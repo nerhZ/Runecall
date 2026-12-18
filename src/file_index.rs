@@ -4,7 +4,7 @@
 //! well-known system folders, and never blocks keystrokes (it runs on a worker thread).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::model::FileEntry;
 
@@ -47,7 +47,7 @@ fn skipped_dir_name(name: &str) -> bool {
 /// name then path so empty-prefix results are deterministic.
 pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
     let mut scan = FileScan::default();
-    let mut push_issue = |scan: &mut FileScan, issue: String| {
+    let push_issue = |scan: &mut FileScan, issue: String| {
         if scan.issues.len() < MAX_ISSUES {
             scan.issues.push(issue);
         }
@@ -167,6 +167,7 @@ pub fn file_query_needle(query: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn touch(path: &Path) {
         if let Some(parent) = path.parent() {
@@ -186,7 +187,7 @@ mod tests {
         touch(&root.join(".git/config"));
         touch(&root.join("$RECYCLE.BIN/junk.bin"));
         touch(&root.join("deep/a/b/c/d/e/f/g/h/i/too-deep.txt"));
-        let scan = scan_file_roots(&[root.clone()]);
+        let scan = scan_file_roots(std::slice::from_ref(&root));
         let names: Vec<&str> = scan.files.iter().map(|f| f.name.as_str()).collect();
         assert!(names.contains(&"notes.txt"));
         assert!(names.contains(&"main.rs"));
@@ -196,7 +197,7 @@ mod tests {
                 .any(|n| *n == "secret.txt" || *n == "config" || *n == "junk.bin")
         );
         assert!(
-            !names.iter().any(|n| *n == "too-deep.txt"),
+            !names.contains(&"too-deep.txt"),
             "depth > MAX_DEPTH is skipped: {names:?}"
         );
         // Sorted by name.

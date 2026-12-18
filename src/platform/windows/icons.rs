@@ -5,6 +5,7 @@
 //! and cached as small PNGs under `%LOCALAPPDATA%\rune-command\icon-cache\`.
 
 #![allow(unsafe_code)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 use std::ffi::OsStr;
 use std::fs;
@@ -96,7 +97,7 @@ pub fn extract_icon(source: &str, shell_parse: bool) -> Result<(u32, u32, Vec<u8
         if ok == 0 || info.hIcon.is_null() {
             return Err(format!("shell returned no icon for `{source}`"));
         }
-        let icon = ShellIcon(info.hIcon as *mut core::ffi::c_void);
+        let icon = ShellIcon(info.hIcon);
         icon_to_rgba(icon.0)
     }
 }
@@ -129,7 +130,7 @@ fn mask_to_rgba(hbm_mask: *mut core::ffi::c_void, width: i32, height: i32) -> Op
         }
         let rows = GetDIBits(
             dc,
-            hbm_mask as *mut core::ffi::c_void,
+            hbm_mask,
             0,
             height as u32,
             buffer.as_mut_ptr() as *mut core::ffi::c_void,
@@ -325,10 +326,8 @@ pub fn cached_icon_png(
         let _ = fs::create_dir_all(parent);
     }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if fs::write(&tmp, &png).is_ok() {
-        if fs::rename(&tmp, &path).is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
+    if fs::write(&tmp, &png).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
     }
     Ok(png)
 }

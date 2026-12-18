@@ -337,7 +337,7 @@ pub fn top_anchor_margin(window_height: f32) -> f32 {
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     };
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
     // SAFETY: all outputs are initialized stack structs; queries are read-only.
@@ -354,7 +354,13 @@ pub fn top_anchor_margin(window_height: f32) -> f32 {
             rcWork: std::mem::zeroed(),
             dwFlags: 0,
         };
-        let dpi = GetDpiForSystem().max(96);
+        let mut dpi = GetDpiForSystem().max(96);
+        if !monitor.is_null() {
+            let (mut dx, mut dy) = (0u32, 0u32);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 {
+                dpi = dx;
+            }
+        }
         let scale = dpi as f32 / 96.0;
         if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
             let work_h = (info.rcWork.bottom - info.rcWork.top) as f32 / scale;

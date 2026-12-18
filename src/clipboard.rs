@@ -97,6 +97,7 @@ impl ClipboardStore {
     }
 
     /// Apply the age and count limits. Pinned entries are exempt. Entries are newest-first.
+    #[cfg(test)]
     pub fn prune(&self, now: u64) {
         let pinned = self.pinned_ids();
         let mut data = self.write();

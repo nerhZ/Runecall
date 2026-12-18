@@ -166,16 +166,6 @@ pub enum LaunchTarget {
 }
 
 impl LaunchTarget {
-    pub fn kind_label(&self) -> &'static str {
-        match self {
-            LaunchTarget::Shortcut(_) => "Application",
-            LaunchTarget::PackagedApp { .. } => "Application",
-            LaunchTarget::App { .. } => "Application",
-            LaunchTarget::Script { .. } => "Script",
-            LaunchTarget::Url(_) => "Link",
-        }
-    }
-
     /// A filesystem path suitable for "Open file location" and "Copy path", when there is one.
     pub fn physical_path(&self) -> Option<&PathBuf> {
         match self {
@@ -183,20 +173,6 @@ impl LaunchTarget {
             LaunchTarget::App { path, .. } => Some(path),
             LaunchTarget::Script { cwd: Some(cwd), .. } => Some(cwd),
             LaunchTarget::Script { cwd: None, .. } => None,
-            _ => None,
-        }
-    }
-
-    /// Executable or shortcut that "Run as administrator" can elevate.
-    pub fn elevatable_path(&self) -> Option<&PathBuf> {
-        match self {
-            LaunchTarget::Shortcut(path) => Some(path),
-            LaunchTarget::App { path, .. } => Some(path),
-            LaunchTarget::PackagedApp { app_id, .. } => {
-                // Not a filesystem path; handled separately by the host.
-                let _ = app_id;
-                None
-            }
             _ => None,
         }
     }
@@ -216,6 +192,7 @@ pub enum BuiltinAction {
 
 impl BuiltinAction {
     /// Maintenance commands stay out of the idle suggestion list.
+    #[cfg(test)]
     pub const fn maintenance(self) -> bool {
         matches!(
             self,
@@ -242,11 +219,6 @@ pub enum Action {
     },
     /// Paste after restoring the previous foreground window (default clipboard action).
     PasteClipboard {
-        id: String,
-        text: String,
-    },
-    /// Copy without pasting (Ctrl+Enter).
-    CopyClipboard {
         id: String,
         text: String,
     },
@@ -288,7 +260,7 @@ impl Action {
             },
             Action::FocusWindow { .. } => "Switch",
             Action::PasteClipboard { .. } | Action::PasteSnippet { .. } => "Paste",
-            Action::CopyClipboard { .. } | Action::CopyCalculator { .. } => "Copy",
+            Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
             Action::RunCommand { .. } => "Run",
@@ -436,6 +408,7 @@ pub struct AppEntry {
 
 impl AppEntry {
     pub fn shortcut(id: String, name: String, path: PathBuf, keywords: Vec<String>) -> Self {
+        let icon_key = Some(path.to_string_lossy().into_owned());
         Self {
             id,
             name,
@@ -443,7 +416,7 @@ impl AppEntry {
             keywords,
             noisy: false,
             packaged_id: None,
-            icon_key: None,
+            icon_key,
         }
     }
 

@@ -102,14 +102,20 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn discover() -> Self {
         let bases = BaseDirs::new();
-        let config_root = bases
-            .as_ref()
-            .map(|b| b.config_dir().to_path_buf())
-            .unwrap_or_else(std::env::temp_dir);
-        let data_root = bases
-            .as_ref()
-            .map(|b| b.data_local_dir().to_path_buf())
-            .unwrap_or_else(|| config_root.clone());
+        let config_override = std::env::var_os("RUNE_COMMAND_CONFIG_DIR").map(PathBuf::from);
+        let data_override = std::env::var_os("RUNE_COMMAND_DATA_DIR").map(PathBuf::from);
+        let config_root = config_override.unwrap_or_else(|| {
+            bases
+                .as_ref()
+                .map(|b| b.config_dir().to_path_buf())
+                .unwrap_or_else(std::env::temp_dir)
+        });
+        let data_root = data_override.unwrap_or_else(|| {
+            bases
+                .as_ref()
+                .map(|b| b.data_local_dir().to_path_buf())
+                .unwrap_or_else(|| config_root.clone())
+        });
         Self::from_roots(
             config_root.join("rune-command"),
             data_root.join("rune-command"),
@@ -561,7 +567,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         }
     };
     let mut quicklink = None;
-    let mut target = match kind.as_str() {
+    let target = match kind.as_str() {
         "quicklink" => {
             reject_extra(
                 extra_action_fields(

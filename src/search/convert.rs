@@ -3,9 +3,7 @@
 //! Each evaluator returns `None` when the input is not clearly a converter expression, and
 //! `Some(Err(..))` when the shape is recognized but a value/unit/target is invalid.
 
-use chrono::{
-    DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
-};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
 use crate::model::{parse_hex_color, parse_rgb_literal};
@@ -203,10 +201,7 @@ fn try_timestamp(input: &str, now_unix: u64) -> Option<Result<String, String>> {
     if lower == "now" || lower == "now to unix" || lower == "now to timestamp" {
         return Some(Ok(now_unix.to_string()));
     }
-    let (left, right) = match split_ci(input, " to ") {
-        Some(parts) => parts,
-        None => return None,
-    };
+    let (left, right) = split_ci(input, " to ")?;
     let target = right.trim().to_ascii_lowercase();
     let left_lower = left.trim().to_ascii_lowercase();
     let known_target = matches!(
@@ -361,12 +356,8 @@ fn try_timezone(input: &str, now_unix: u64) -> Option<Result<String, String>> {
     if tokens.len() != 4 || !tokens[2].eq_ignore_ascii_case("to") {
         return None;
     }
-    let Some(clock) = parse_clock(tokens[0]) else {
-        return None;
-    };
-    let Some(from_zone) = parse_zone(tokens[1]) else {
-        return None;
-    };
+    let clock = parse_clock(tokens[0])?;
+    let from_zone = parse_zone(tokens[1])?;
     let to_zone = match parse_zone(tokens[3]) {
         Some(zone) => zone,
         None => {
@@ -428,7 +419,6 @@ fn unit_kind(unit: &str) -> Option<(UnitKind, f64)> {
         .trim()
         .to_ascii_lowercase()
         .replace('°', "")
-        .replace(' ', " ")
         .trim()
         .trim_end_matches('.')
         .to_owned();

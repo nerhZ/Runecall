@@ -30,12 +30,6 @@ pub fn now_unix() -> u64 {
 
 /// Current local date/time strings used by snippet placeholders.
 pub fn local_date_time() -> (String, String) {
-    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        // Civil date from Unix days (Howard Hinnant's algorithm), then local timezone offset via
-        // the `chrono` crate when available in the caller. To keep this dependency-free, callers
-        // that need local wall-clock time use `chrono::Local`; tests pass fixed context values.
-        let _ = now;
-    }
     let now = chrono::Local::now();
     (
         now.format("%Y-%m-%d").to_string(),
@@ -298,9 +292,8 @@ impl AppState {
         self.entered = false;
         self.focused_once = false;
         self.visible_signal.store(true, Ordering::Release);
-        let focused = self.query.focused;
         self.query = TextEdit::new("");
-        self.query.focused = focused || true;
+        self.query.focused = true;
         self.scope = Scope::All;
         self.selected = 0;
         self.modal = Modal::None;
@@ -547,10 +540,10 @@ impl AppState {
     }
 
     fn select_preserving_id(&mut self, previous_id: Option<String>) {
-        if let Some(id) = previous_id {
-            if let Some(pos) = self.results.iter().position(|row| row.id == id) {
-                self.selected = pos;
-            }
+        if let Some(id) = previous_id
+            && let Some(pos) = self.results.iter().position(|row| row.id == id)
+        {
+            self.selected = pos;
         }
         if self.selected >= self.results.len() {
             self.selected = self.results.len().saturating_sub(1);
@@ -652,12 +645,6 @@ impl AppState {
         self.completion = compute_completion(self.selected_row(), &self.query.text, &self.catalog);
     }
 
-    pub fn completion_hint(&self) -> Option<String> {
-        self.completion
-            .as_ref()
-            .map(|c| format!("Tab  {}", c.full_query))
-    }
-
     /// Accept the ghost completion for the selected row. Returns true when the query changed.
     pub fn accept_completion(&mut self, tx: &mut Tx) -> bool {
         let Some(completion) = self.completion.take() else {
@@ -710,9 +697,8 @@ impl AppState {
     }
 
     pub fn clear_query(&mut self, tx: &mut Tx) {
-        let focused = self.query.focused;
         self.query = TextEdit::new("");
-        self.query.focused = focused || true;
+        self.query.focused = true;
         self.notice = None;
         self.panel_open = false;
         self.completion = None;
@@ -800,12 +786,8 @@ impl AppState {
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
-            Action::CopyClipboard { .. } | Action::CopyCalculator { .. } => {
+            Action::CopyCalculator { .. } => {
                 out.push(PanelAction::CopyOnly);
-                if row.kind == RowKind::Clipboard {
-                    out.push(PanelAction::TogglePin);
-                    out.push(PanelAction::ToggleHidden);
-                }
             }
             Action::OpenFile { .. } => {
                 out.push(PanelAction::OpenFileLocation);
@@ -880,12 +862,6 @@ impl AppState {
         }
         self.panel_selected =
             (self.panel_selected as isize + delta).rem_euclid(len as isize) as usize;
-    }
-
-    pub fn set_panel_selected(&mut self, index: usize) {
-        if index < self.panel_actions.len() {
-            self.panel_selected = index;
-        }
     }
 
     pub fn activate_panel_index(&mut self, index: usize, tx: &mut Tx) {
@@ -983,11 +959,6 @@ impl AppState {
                     Action::PasteSnippet { text, .. } => {
                         let (expanded, _) = self.expand_snippet(text);
                         self.copy_with_hud(&expanded, "Copied snippet", tx);
-                    }
-                    Action::CopyClipboard { id, text } => {
-                        let id = id.clone();
-                        let text = text.clone();
-                        self.copy_clipboard_item(&id, &text, "Copied", tx);
                     }
                     Action::CopyCalculator { value, .. } => {
                         let value = value.clone();
@@ -1198,7 +1169,7 @@ impl AppState {
             return false;
         };
         match row.action {
-            Action::PasteClipboard { id, text } | Action::CopyClipboard { id, text } => {
+            Action::PasteClipboard { id, text } => {
                 self.copy_clipboard_item(&id, &text, "Copied", tx);
                 true
             }
@@ -1239,9 +1210,6 @@ impl AppState {
             }
             Action::PasteClipboard { id, text } => {
                 self.paste_clipboard_item(&id, &text, 0, tx);
-            }
-            Action::CopyClipboard { id, text } => {
-                self.copy_clipboard_item(&id, &text, "Copied", tx);
             }
             Action::CopyCalculator { value, .. } => {
                 self.copy_with_hud(&value, "Copied result", tx);
@@ -1293,6 +1261,10 @@ impl AppState {
     }
 
     fn copy_clipboard_item(&mut self, id: &str, text: &str, hud_title: &str, tx: &mut Tx) {
+        if self.clipboard_is_image(id) {
+            let _ = self.copy_clipboard_image(id, tx);
+            return;
+        }
         match self.host.copy_text(text) {
             Ok(()) => {
                 self.clipboard.promote(id, self.now);
@@ -1309,6 +1281,10 @@ impl AppState {
     }
 
     fn paste_clipboard_item(&mut self, id: &str, text: &str, cursor_left: usize, tx: &mut Tx) {
+        if self.clipboard_is_image(id) {
+            self.paste_clipboard_image(id, tx);
+            return;
+        }
         match self.host.copy_text(text) {
             Ok(()) => {
                 self.clipboard.promote(id, self.now);
@@ -1327,6 +1303,76 @@ impl AppState {
             }
             Err(err) => {
                 self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+            }
+        }
+    }
+
+    fn clipboard_is_image(&self, id: &str) -> bool {
+        self.clipboard
+            .read()
+            .entries
+            .iter()
+            .any(|clip| clip.id == id && clip.kind == crate::model::ClipKind::Image)
+    }
+
+    fn clipboard_image_path(&self, id: &str) -> Option<PathBuf> {
+        let file = self
+            .clipboard
+            .read()
+            .entries
+            .iter()
+            .find(|clip| clip.id == id)
+            .and_then(|clip| clip.image_file.clone())?;
+        self.paths
+            .clipboard_images
+            .as_ref()
+            .map(|dir| dir.join(file))
+    }
+
+    /// Copy an image entry back to the clipboard, promote it and show the HUD.
+    fn copy_clipboard_image(&mut self, id: &str, tx: &mut Tx) -> bool {
+        let Some(path) = self.clipboard_image_path(id) else {
+            self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+            return false;
+        };
+        match self.host.copy_image(&path) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                self.host.show_hud("Copied image", "");
+                true
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                false
+            }
+        }
+    }
+
+    /// Primary action for an image clip: copy the image, hide, then paste it into the previous
+    /// window. A failed paste leaves the image copied and reports via HUD.
+    fn paste_clipboard_image(&mut self, id: &str, tx: &mut Tx) {
+        let Some(path) = self.clipboard_image_path(id) else {
+            self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+            return;
+        };
+        match self.host.copy_image(&path) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                match self.host.paste_text("", 0) {
+                    Ok(()) => self.host.show_hud("Pasted", "Image"),
+                    Err(err) => self
+                        .host
+                        .show_hud("Copied image — couldn't paste here", &err),
+                }
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
             }
         }
     }
@@ -1708,38 +1754,25 @@ impl AppState {
             self.commands_mtime = result.mtime;
             return;
         }
-        if result.issues.is_empty() || !result.commands.is_empty() {
-            // Keep last-good catalog when a broken edit produces no commands at all.
-        }
-        let all_broken = !result.issues.is_empty()
+        self.commands_mtime = result.mtime;
+        self.catalog.issues = result.issues.clone();
+        // A syntax error / broken edit keeps the last-good commands and shows the parse issue;
+        // a deliberately empty but valid file still clears the catalog.
+        let keep_last_good = !result.issues.is_empty()
             && result.commands.is_empty()
             && result.snippets.is_empty()
-            && !self.catalog.commands.is_empty();
-        if all_broken {
-            // Surface the parse error as a non-fatal notice; keep the last-good catalog.
-            self.config_issues = result
-                .issues
-                .iter()
-                .filter(|i| !self.catalog_config_issues_contains(i))
-                .cloned()
-                .collect();
-            return;
+            && !(self.catalog.commands.is_empty() && self.catalog.snippets.is_empty());
+        if !keep_last_good {
+            self.catalog.commands = result.commands;
+            self.catalog.snippets = result.snippets;
+            self.request_icons();
         }
-        self.catalog.commands = result.commands;
-        self.catalog.snippets = result.snippets;
-        self.catalog.issues = result.issues;
-        self.commands_mtime = result.mtime;
         self.invalidate_snapshot();
-        self.request_icons();
         let prev_id = self.previous_row_id();
         if self.visible {
             self.recompute(false);
             self.select_preserving_id(prev_id);
         }
-    }
-
-    fn catalog_config_issues_contains(&self, issue: &str) -> bool {
-        self.catalog.issues.iter().any(|i| i == issue)
     }
 
     pub fn finish_app_scan(&mut self, apps: Vec<AppEntry>, issues: Vec<String>) {

@@ -733,7 +733,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     row_el
 }
 
-fn find_clip<'a>(s: &'a AppState, id: &str) -> Option<ClipEntry> {
+fn find_clip(s: &AppState, id: &str) -> Option<ClipEntry> {
     s.clipboard
         .read()
         .entries
@@ -744,7 +744,7 @@ fn find_clip<'a>(s: &'a AppState, id: &str) -> Option<ClipEntry> {
 
 fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
     match &row_data.action {
-        Action::PasteClipboard { id, .. } | Action::CopyClipboard { id, .. } => find_clip(s, id),
+        Action::PasteClipboard { id, .. } => find_clip(s, id),
         _ => None,
     }
 }

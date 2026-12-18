@@ -736,14 +736,14 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
         row.section = Section::Clipboard;
     }
     // Pinned clipboard entries sort first, preserving recency inside each group.
-    rows.sort_by(|a, b| b.pinned.cmp(&a.pinned));
-    if rows.is_empty() && paused {
-        if let Some(builtin) = builtin_candidates(true, has_clips)
+    rows.sort_by_key(|row| std::cmp::Reverse(row.pinned));
+    if rows.is_empty()
+        && paused
+        && let Some(builtin) = builtin_candidates(true, has_clips)
             .into_iter()
             .find(|b| b.action == BuiltinAction::ToggleClipboard)
-        {
-            rows.push(builtin.row.in_section(Section::Actions));
-        }
+    {
+        rows.push(builtin.row.in_section(Section::Actions));
     }
     SearchOutput {
         rows,
@@ -1816,8 +1816,10 @@ mod tests {
 
     #[test]
     fn pinned_clipboard_entries_sort_first() {
-        let mut f = Fixture::default();
-        f.pinned = vec!["clip-3".into()];
+        let f = Fixture {
+            pinned: vec!["clip-3".into()],
+            ..Fixture::default()
+        };
         let out = f.run("", Scope::Clipboard);
         assert_eq!(out.rows[0].id, "clip-3");
         assert!(out.rows[0].pinned);
@@ -1918,12 +1920,14 @@ mod tests {
 
     #[test]
     fn file_prefix_searches_only_indexed_files() {
-        let mut f = Fixture::default();
-        f.files = vec![
-            FileEntry::from_path("C:/dev/report/final-report.md".into()),
-            FileEntry::from_path("C:/dev/src/main.rs".into()),
-            FileEntry::from_path("C:/dev/docs/report-notes.txt".into()),
-        ];
+        let f = Fixture {
+            files: vec![
+                FileEntry::from_path("C:/dev/report/final-report.md".into()),
+                FileEntry::from_path("C:/dev/src/main.rs".into()),
+                FileEntry::from_path("C:/dev/docs/report-notes.txt".into()),
+            ],
+            ..Fixture::default()
+        };
         let out = f.run("f report", Scope::All);
         assert_eq!(out.rows.len(), 2);
         assert!(out.rows.iter().all(|r| r.kind == RowKind::File));

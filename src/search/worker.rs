@@ -65,15 +65,12 @@ fn worker_loop(rx: Receiver<SearchRequest>, latest: Arc<AtomicU64>, handle: AppH
                 }
             }
             let output = search_snapshot(&request.snapshot, &request.query, request.scope);
-            if generation != latest.load(Ordering::Acquire) {
+            if generation != latest.load(Ordering::Acquire)
+                && let Ok(next) = rx.try_recv()
+            {
                 // A newer request arrived while computing; skip delivery and compute it instead.
-                match rx.try_recv() {
-                    Ok(next) => {
-                        request = next;
-                        continue;
-                    }
-                    Err(_) => {}
-                }
+                request = next;
+                continue;
             }
             let snapshot = Arc::clone(&request.snapshot);
             handle.update(move |s: &mut AppState, _tx: &mut Tx| {

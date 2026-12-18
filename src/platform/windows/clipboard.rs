@@ -8,6 +8,7 @@
 //! own process / self-copy intents.
 
 #![allow(unsafe_code)]
+#![allow(clippy::chunks_exact_to_as_chunks)]
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -46,7 +47,6 @@ const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
-const DIB_RGB_COLORS: u32 = 0;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const OPEN_RETRIES: u32 = 6;
 const RETRY_DELAY: Duration = Duration::from_millis(18);
@@ -783,7 +783,7 @@ fn worker_loop(
     self_copies: SharedSelfCopies,
     store: Arc<ClipboardStore>,
     paused: Arc<AtomicBool>,
-    overlay_visible: Arc<AtomicBool>,
+    _overlay_visible: Arc<AtomicBool>,
     path: Option<PathBuf>,
     denylist: Vec<String>,
 ) {
@@ -800,7 +800,6 @@ fn worker_loop(
                 poll_clipboard(
                     &store,
                     &paused,
-                    &overlay_visible,
                     &handle,
                     &self_copies,
                     &path,
@@ -823,7 +822,6 @@ fn worker_loop(
             poll_clipboard(
                 &store,
                 &paused,
-                &overlay_visible,
                 &handle,
                 &self_copies,
                 &path,
@@ -855,7 +853,6 @@ fn handle_command(
 fn poll_clipboard(
     store: &ClipboardStore,
     paused: &AtomicBool,
-    overlay_visible: &AtomicBool,
     handle: &AppHandle<AppState>,
     self_copies: &SharedSelfCopies,
     path: &Option<PathBuf>,
@@ -929,12 +926,6 @@ fn poll_clipboard(
 
 fn notify_changed(handle: &AppHandle<AppState>) {
     handle.update(|s: &mut AppState, _tx: &mut Tx| s.on_clipboard_changed());
-}
-
-// Keep overlay_visible referenced for future capture gating/telemetry without changing behavior.
-#[allow(dead_code)]
-fn _overlay_visible_used(flag: &AtomicBool) -> bool {
-    flag.load(Ordering::Acquire)
 }
 
 #[cfg(test)]

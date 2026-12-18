@@ -628,7 +628,7 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.clipboard.len() > 0);
+    assert!(!rt.state.clipboard.is_empty());
 
     rt.update(|s, tx| s.open_clear_modal(tx));
     rt.frame(1.0 / 60.0);
@@ -755,6 +755,134 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
 }
 
 // ---- Settings & own window lifecycle ---------------------------------------------------------
+
+#[test]
+fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .expect("demo image clip present");
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(
+        host.copied_images()[0]
+            .replace('\\', "/")
+            .ends_with("img-demo.png")
+    );
+    assert!(
+        host.copied().is_empty(),
+        "image caption text is never copied"
+    );
+    assert_eq!(host.pasted(), vec![(String::new(), 0)]);
+    assert_eq!(host.huds()[0].0, "Pasted");
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.clipboard.read().entries[0].id, "clip-demo-image");
+
+    // Ctrl+Enter on an image copies the image only and never pastes.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .unwrap();
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds()[0].0, "Copied image");
+    assert!(!rt.state.visible);
+
+    // Failed paste keeps the image copied and reports through the HUD.
+    let (mut rt, host) = runtime();
+    host.set_paste_error(Some("the previous window did not regain focus"));
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .unwrap();
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds()[0].0, "Copied image — couldn't paste here");
+}
+
+#[test]
+fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
+    let (mut rt, _host) = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let commands = dir.path().join("commands.toml");
+    std::fs::write(
+        &commands,
+        "[[commands]]\nname = \"Fresh command\"\naction = { type = \"url\", url = \"https://example.com/fresh\" }\n",
+    )
+    .unwrap();
+    rt.update(|s, _| {
+        s.paths.commands = Some(commands.clone());
+        s.on_commands_file_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .catalog
+            .commands
+            .iter()
+            .any(|c| c.name == "Fresh command")
+    );
+    // Searchable without a manual reload.
+    rt.update(|s, _| s.set_query_text("fresh"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Fresh command");
+
+    // Broken edit: last-good catalog survives and the parse issue is surfaced.
+    std::fs::write(&commands, "commands = 7\n").unwrap();
+    rt.update(|s, _| s.on_commands_file_changed());
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .catalog
+            .commands
+            .iter()
+            .any(|c| c.name == "Fresh command")
+    );
+    assert!(!rt.state.catalog.issues.is_empty());
+    assert!(rt.find("issues").is_some());
+
+    // Fixed file: issue clears and catalog updates.
+    std::fs::write(&commands, "# intentionally empty\n").unwrap();
+    rt.update(|s, _| s.on_commands_file_changed());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.catalog.commands.is_empty());
+    assert!(rt.state.catalog.issues.is_empty());
+    assert!(rt.find("issues").is_none());
+}
 
 #[test]
 fn converter_cards_copy_results_and_render_prominently() {
@@ -916,7 +1044,7 @@ fn modal_outside_click_and_os_close_reset_state() {
     });
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.panel_open, false);
+    assert!(!rt.state.panel_open);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);

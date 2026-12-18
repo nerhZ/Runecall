@@ -8,10 +8,6 @@ use rune::{Color, Spring, TextStyle};
 /// Outer window size in logical points. The 12 pt inset leaves room for the card shadow.
 pub const WINDOW_SIZE: (f32, f32) = (752.0, 632.0);
 pub const PANEL_INSET: f32 = 12.0;
-/// Fallback outer window offset from the top of the monitor work area.
-pub const PANEL_TOP: f32 = 80.0;
-/// Fraction of the active monitor's work area used for the fixed top anchor.
-pub const TOP_ANCHOR_FRACTION: f32 = 0.22;
 pub const CARD_RADIUS: f32 = 18.0;
 
 pub const HEADER_HEIGHT: f32 = 58.0;
@@ -21,7 +17,6 @@ pub const FOOTER_HEIGHT: f32 = 34.0;
 pub const ROW_HEIGHT: f32 = 38.0;
 pub const CALC_CARD_HEIGHT: f32 = 56.0;
 pub const SECTION_HEIGHT: f32 = 24.0;
-pub const ROW_GAP: f32 = 0.0;
 pub const ICON_SIZE: f32 = 24.0;
 pub const SPLIT_LIST_WIDTH: f32 = 328.0;
 pub const PANEL_WIDTH: f32 = 238.0;
@@ -218,6 +213,6 @@ mod tests {
             content <= list_h,
             "10 rows + 2 headers ({content}) must fit list viewport ({list_h})"
         );
-        assert!(ROW_HEIGHT >= 36.0 && ROW_HEIGHT <= 44.0);
+        const { assert!(ROW_HEIGHT >= 36.0 && ROW_HEIGHT <= 44.0) };
     }
 }

@@ -320,6 +320,13 @@ impl UiHost for RealHost {
                     };
                     if let Ok((width, height, rgba)) = icons::decode_png(&png) {
                         batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
+                        // Publish in small batches so cold caches fill rows progressively.
+                        if batch.len() >= 12 {
+                            let done = std::mem::take(&mut batch);
+                            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                s.finish_icon_batch(done);
+                            });
+                        }
                     }
                 }
                 in_flight.store(false, Ordering::Release);

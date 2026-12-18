@@ -241,10 +241,9 @@ pub fn demo_image_pixels() -> Pixels {
             let r = (60.0 + 120.0 * fx) as u8;
             let g = (80.0 + 60.0 * fy) as u8;
             let b = (230.0 - 40.0 * fx) as u8;
-            let d = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt();
-            let a = if d < 0.22 { 255 } else { 255 };
+            let alpha = 255u8;
             let i = ((y * w + x) * 4) as usize;
-            data[i..i + 4].copy_from_slice(&[r, g, b, a]);
+            data[i..i + 4].copy_from_slice(&[r, g, b, alpha]);
         }
     }
     Pixels::from_rgba(w, h, data)
@@ -274,6 +273,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.clipboard.replace_all(demo_clips());
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
+    state.clipboard.set_pinned(&[]);
     state.paused = false;
     state.paused_signal.store(false, Ordering::SeqCst);
     state.modal = Modal::None;

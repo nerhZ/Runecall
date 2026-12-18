@@ -369,12 +369,3 @@ impl UiHost for FakeHost {
         self.inner.file_scan_roots.borrow_mut().extend(roots);
     }
 }
-
-/// Convenience for building a launch target in tests.
-pub fn url_target(url: &str) -> LaunchTarget {
-    LaunchTarget::Url(url.to_owned())
-}
-
-pub fn _path_buf(path: &str) -> PathBuf {
-    PathBuf::from(path)
-}
