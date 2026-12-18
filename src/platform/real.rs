@@ -1,24 +1,29 @@
 //! Native host backed by the retained Rune window.
 //!
-//! Shell launching, window switching, and clipboard capture are wired up in later stages; this
-//! module owns the Rune-side window and entrance scheduling from the start.
+//! This module owns the Rune-side window, entrance scheduling, Start Menu rescan, and shell
+//! launching. Window switching and clipboard capture share this host boundary.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, ScreenEdge, Tx};
 
 use crate::app::AppState;
+use crate::catalog;
 use crate::model::{LaunchTarget, WindowEntry};
+use crate::platform::windows::shell;
 use crate::platform::{ClipboardCommand, UiHost};
 use crate::theme::PANEL_TOP;
 
 pub struct RealHost {
     handle: AppHandle<AppState>,
+    scan_in_flight: Arc<AtomicBool>,
 }
 
 impl RealHost {
     pub fn new(handle: AppHandle<AppState>) -> Self {
-        Self { handle }
+        Self { handle, scan_in_flight: Arc::new(AtomicBool::new(false)) }
     }
 
     pub fn app_handle(&self) -> &AppHandle<AppState> {
@@ -63,24 +68,24 @@ impl UiHost for RealHost {
         self.handle.quit();
     }
 
-    fn launch(&self, _target: &LaunchTarget) -> Result<(), String> {
-        Err("Launching is wired up in the next stage".to_owned())
+    fn launch(&self, target: &LaunchTarget) -> Result<(), String> {
+        shell::launch_target(target)
     }
 
     fn focus_window(&self, _hwnd: isize) -> Result<(), String> {
-        Err("Window switching is wired up in a later stage".to_owned())
+        Err("Window switching is wired up in the next stage".to_owned())
     }
 
     fn copy_text(&self, _text: &str) -> Result<(), String> {
-        Err("Clipboard access is wired up in a later stage".to_owned())
+        Err("Clipboard capture is wired up in the next stage".to_owned())
     }
 
-    fn open_in_editor(&self, _path: &Path) -> Result<(), String> {
-        Err("Opening commands.toml is wired up in a later stage".to_owned())
+    fn open_in_editor(&self, path: &Path) -> Result<(), String> {
+        shell::open_in_editor(path)
     }
 
-    fn open_folder(&self, _path: &Path) -> Result<(), String> {
-        Err("Opening the config folder is wired up in a later stage".to_owned())
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        shell::open_folder(path)
     }
 
     fn clipboard_command(&self, _command: ClipboardCommand) {}
@@ -89,5 +94,24 @@ impl UiHost for RealHost {
         Vec::new()
     }
 
-    fn refresh_apps(&self) {}
+    fn refresh_apps(&self) {
+        if self.scan_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let handle = self.handle.clone();
+        let in_flight = Arc::clone(&self.scan_in_flight);
+        let spawned = std::thread::Builder::new()
+            .name("rune-command-scan".to_owned())
+            .spawn(move || {
+                let scan = catalog::scan_start_menu();
+                in_flight.store(false, Ordering::Release);
+                let _ = handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_app_scan(scan.apps, scan.issues);
+                });
+            });
+        if let Err(err) = spawned {
+            self.scan_in_flight.store(false, Ordering::Release);
+            eprintln!("rune-command: could not start Start Menu scan: {err}");
+        }
+    }
 }

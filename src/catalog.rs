@@ -1,0 +1,295 @@
+//! Start Menu shortcut discovery for the launcher index.
+//!
+//! Shortcuts are indexed as paths only; launching goes through Windows' shell so `.lnk` and
+//! `.url` files resolve exactly as they do from the Start Menu.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::model::AppEntry;
+
+const MAX_SCAN_DEPTH: usize = 8;
+const MAX_SCAN_APPS: usize = 4_000;
+const MAX_SCAN_ISSUES: usize = 8;
+
+#[derive(Clone, Debug, Default)]
+pub struct AppScan {
+    pub apps: Vec<AppEntry>,
+    pub issues: Vec<String>,
+}
+
+/// User and machine Start Menu program folders, user first so user shortcuts win duplicates.
+pub fn start_menu_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(programdata) = std::env::var_os("PROGRAMDATA") {
+        let common = PathBuf::from(programdata)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        if !roots.iter().any(|root| same_path(root, &common)) {
+            roots.push(common);
+        }
+    }
+    roots
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+/// Scan the current machine's Start Menu folders.
+pub fn scan_start_menu() -> AppScan {
+    scan_roots(&start_menu_roots())
+}
+
+/// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
+pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
+    let mut scan = AppScan::default();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+
+    'roots: for root in roots {
+        let mut stack: Vec<(PathBuf, Vec<String>, usize)> = vec![(root.clone(), Vec::new(), 0)];
+        while let Some((dir, folders, depth)) = stack.pop() {
+            let read = match fs::read_dir(&dir) {
+                Ok(read) => read,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    push_issue(&mut scan.issues, format!("Start Menu: could not read {}: {err}", dir.display()));
+                    continue;
+                }
+            };
+            let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
+            entries.sort_by(|a, b| {
+                let left = a.file_name().to_string_lossy().to_ascii_lowercase();
+                let right = b.file_name().to_string_lossy().to_ascii_lowercase();
+                left.cmp(&right)
+            });
+
+            let mut child_dirs: Vec<(PathBuf, String)> = Vec::new();
+            for entry in entries {
+                let file_name = entry.file_name();
+                let file_name = file_name.to_string_lossy();
+                let file_type = match entry.file_type() {
+                    Ok(file_type) => file_type,
+                    Err(_) => continue,
+                };
+                if file_type.is_symlink() {
+                    // Avoid cycles through junctions/symlinks; Start Menu shortcuts are plain files.
+                    continue;
+                }
+                if file_type.is_dir() {
+                    if depth < MAX_SCAN_DEPTH {
+                        child_dirs.push((entry.path(), file_name.to_string()));
+                    }
+                    continue;
+                }
+                if !file_type.is_file() {
+                    continue;
+                }
+                let path = entry.path();
+                let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+                if !extension.eq_ignore_ascii_case("lnk") && !extension.eq_ignore_ascii_case("url") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let name = stem.trim();
+                if name.is_empty() || name.starts_with('.') {
+                    continue;
+                }
+                let normalized_folder: Vec<String> =
+                    folders.iter().map(|part| part.to_ascii_lowercase()).collect();
+                let key = format!("{}/{}", normalized_folder.join("/"), name.to_ascii_lowercase());
+                if !seen_keys.insert(key) {
+                    continue;
+                }
+                if scan.apps.len() >= MAX_SCAN_APPS {
+                    push_issue(
+                        &mut scan.issues,
+                        format!("Start Menu scan stopped after {MAX_SCAN_APPS} shortcuts"),
+                    );
+                    break 'roots;
+                }
+                let id = unique_app_id(name, &mut seen_ids);
+                let mut keywords: Vec<String> = Vec::new();
+                for folder in &folders {
+                    push_keywords(&mut keywords, folder);
+                }
+                push_keywords(&mut keywords, name);
+                keywords.sort();
+                keywords.dedup();
+                scan.apps.push(AppEntry {
+                    id,
+                    name: name.to_owned(),
+                    path,
+                    keywords,
+                });
+            }
+            // Push children in reverse so the alphabetically first folder pops first.
+            for (child, folder) in child_dirs.into_iter().rev() {
+                let mut next = folders.clone();
+                next.push(folder);
+                stack.push((child, next, depth + 1));
+            }
+        }
+    }
+
+    scan.apps.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    scan
+}
+
+fn push_issue(issues: &mut Vec<String>, issue: String) {
+    if issues.len() < MAX_SCAN_ISSUES {
+        issues.push(issue);
+    }
+}
+
+fn push_keywords(out: &mut Vec<String>, text: &str) {
+    for token in text.split(|c: char| !c.is_alphanumeric()) {
+        if !token.is_empty() {
+            out.push(token.to_lowercase());
+        }
+    }
+}
+
+pub fn slugify(name: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = true;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug.push_str("command");
+    }
+    slug
+}
+
+fn unique_app_id(name: &str, seen: &mut HashSet<String>) -> String {
+    let base = format!("app:{}", slugify(name));
+    if seen.insert(base.clone()) {
+        return base;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if seen.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, bytes: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn scans_lnk_and_url_shortcuts_recursively_with_keywords() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let common = dir.path().join("common");
+        write(&user.join("Visual Studio Code/Visual Studio Code.lnk"), "");
+        write(&common.join("Google Chrome.lnk"), "");
+        write(&common.join("Docs/Rust Book.url"), "[InternetShortcut]\nURL=https://doc.rust-lang.org/\n");
+        write(&common.join("Docs/notes.txt"), "not a shortcut");
+        write(&common.join("desktop.ini"), "[.ShellClassInfo]");
+        write(&user.join(".hidden.lnk"), "");
+
+        let scan = scan_roots(&[user, common]);
+        assert!(scan.issues.is_empty(), "{:?}", scan.issues);
+        let names: Vec<&str> = scan.apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["Google Chrome", "Rust Book", "Visual Studio Code"]);
+
+        let chrome = &scan.apps[0];
+        assert!(chrome.path.ends_with("Google Chrome.lnk"));
+        assert!(chrome.keywords.contains(&"chrome".to_owned()));
+        let book = &scan.apps[1];
+        assert!(book.path.extension().unwrap().eq_ignore_ascii_case("url"));
+        assert!(book.keywords.contains(&"docs".to_owned()), "parent folder is searchable: {:?}", book.keywords);
+        let code = &scan.apps[2];
+        assert!(code.keywords.contains(&"visual".to_owned()));
+        assert!(code.keywords.contains(&"studio".to_owned()));
+        assert!(code.keywords.contains(&"code".to_owned()));
+        assert!(code.id.starts_with("app:visual-studio-code"));
+    }
+
+    #[test]
+    fn duplicate_shortcuts_across_roots_are_ignored_user_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let common = dir.path().join("common");
+        write(&user.join("Notepad.lnk"), "user");
+        write(&common.join("Notepad.lnk"), "common");
+        let scan = scan_roots(&[user, common]);
+        assert_eq!(scan.apps.len(), 1);
+        let bytes = fs::read(&scan.apps[0].path).unwrap();
+        assert_eq!(bytes, b"user");
+    }
+
+    #[test]
+    fn same_name_in_different_folders_gets_unique_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        write(&root.join("Alpha/Uninstall.lnk"), "");
+        write(&root.join("Beta/Uninstall.lnk"), "");
+        let scan = scan_roots(&[root]);
+        assert_eq!(scan.apps.len(), 2);
+        assert_ne!(scan.apps[0].id, scan.apps[1].id);
+        assert!(scan.apps.iter().all(|a| a.id.starts_with("app:uninstall")));
+        // Sorted by name then id, deterministic.
+        assert_eq!(scan.apps[0].id, "app:uninstall");
+        assert_eq!(scan.apps[1].id, "app:uninstall-2");
+    }
+
+    #[test]
+    fn missing_root_is_empty_without_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let scan = scan_roots(&[dir.path().join("does-not-exist")]);
+        assert!(scan.apps.is_empty());
+        assert!(scan.issues.is_empty());
+    }
+
+    #[test]
+    fn slugify_handles_punctuation_and_empty_names() {
+        assert_eq!(slugify("Visual Studio Code"), "visual-studio-code");
+        assert_eq!(slugify("  C++ & Rust!! "), "c-rust");
+        assert_eq!(slugify("!!!"), "command");
+        assert_eq!(slugify("微信"), "command");
+    }
+}

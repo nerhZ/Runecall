@@ -165,7 +165,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.focused_once = false;
     state.visible_signal.store(true, Ordering::Release);
     state.catalog = demo_catalog();
-    state.config_issue = None;
+    state.config_issues.clear();
     state.startup_warning = None;
     state.windows = demo_windows();
     state.clipboard.replace_all(demo_clips());

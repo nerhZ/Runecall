@@ -43,7 +43,7 @@ pub struct StateInit {
     pub paths: StatePaths,
     pub paused: bool,
     pub startup_warning: Option<String>,
-    pub config_issue: Option<String>,
+    pub config_issues: Vec<String>,
 }
 
 pub struct AppState {
@@ -69,7 +69,7 @@ pub struct AppState {
 
     // Runtime data.
     pub catalog: Catalog,
-    pub config_issue: Option<String>,
+    pub config_issues: Vec<String>,
     pub windows: Vec<WindowEntry>,
     pub window_count: usize,
     pub clipboard_count: usize,
@@ -97,7 +97,7 @@ impl AppState {
             paths,
             paused,
             startup_warning,
-            config_issue,
+            config_issues,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
@@ -122,7 +122,7 @@ impl AppState {
             modal: Modal::None,
             notice: None,
             catalog,
-            config_issue,
+            config_issues,
             windows: Vec::new(),
             window_count: 0,
             clipboard_count,
@@ -508,18 +508,10 @@ impl AppState {
         let result = crate::config::load_commands_from_paths(&self.paths);
         self.catalog.commands = result.commands;
         self.catalog.issues = result.issues;
-        if let Some(issue) = &self.config_issue {
-            self.catalog.issues.push(issue.clone());
-        }
-        let mut message = String::from("Reloaded commands");
-        if self.catalog.apps.is_empty() {
-            self.apps_loading = true;
-            message.push_str("; rescanning apps…");
-        } else {
-            message.push_str("; rescanning apps…");
-        }
+        self.commands_mtime = result.mtime;
+        self.apps_loading = true;
         self.host.refresh_apps();
-        self.notice = Some(Notice::success(message));
+        self.notice = Some(Notice::success("Reloaded commands; rescanning apps…"));
         self.recompute(false);
         tx.focus("query", false);
     }
@@ -532,12 +524,21 @@ impl AppState {
         self.recompute(false);
     }
 
+    /// Start the background Start Menu index if it has not been loaded yet.
+    pub fn start_initial_index(&mut self) {
+        if !self.catalog.apps_loaded {
+            self.apps_loading = true;
+            self.host.refresh_apps();
+        }
+    }
+
     /// Issues shown in the persistent warning banner(s).
     pub fn persistent_issues(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(warning) = &self.startup_warning {
             out.push(warning.clone());
         }
+        out.extend(self.config_issues.iter().cloned());
         out.extend(self.catalog.all_issues().cloned());
         out
     }

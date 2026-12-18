@@ -1,22 +1,186 @@
-//! Configuration files and `commands.toml` loading.
+//! Configuration files, `commands.toml` loading, and user-facing default templates.
 //!
-//! Catalog loading is filled in with the launcher stage; settings persistence already lives here
-//! because the clipboard toggle writes it.
+//! - Settings and launcher definitions live under `%APPDATA%\rune-command\`.
+//! - The files are user-owned: missing files are created from templates, invalid files are never
+//!   overwritten, and problems are surfaced as non-fatal banner issues.
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use crate::app::AppState;
-use crate::model::{CommandEntry, Settings};
+use directories::BaseDirs;
+use serde::Deserialize;
+use url::Url;
 
-#[derive(Clone, Debug, Default)]
-pub struct LoadedCommands {
-    pub commands: Vec<CommandEntry>,
-    pub issues: Vec<String>,
-    pub mtime: Option<std::time::SystemTime>,
+use crate::app::{AppState, StatePaths};
+use crate::catalog::slugify;
+use crate::model::{CommandEntry, LaunchTarget, Settings};
+
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Rune Command settings.
+# hotkey uses Rune shortcut syntax, for example:
+#   "alt+space", "ctrl+alt+space", "ctrl+shift+k", "win+alt+k"
+# Restart Rune Command after changing the hotkey.
+hotkey = "alt+space"
+
+# Set to false to pause clipboard history recording. The built-in
+# "Pause clipboard history" command and the tray toggle update this value.
+clipboard_history = true
+"#;
+
+pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Rune Command custom launchers.
+# Save this file, then choose "Reload commands & apps" (or reopen the overlay).
+# Each command needs a unique-feeling `name` and one `action`:
+#   { type = "url", url = "https://example.com" }
+#   { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
+#   { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/build.ps1"], cwd = "C:/dev/project" }
+#
+# Examples (uncomment to use):
+#
+# [[commands]]
+# name = "Open GitHub"
+# subtitle = "Repositories and pull requests"
+# keywords = ["git", "web"]
+# action = { type = "url", url = "https://github.com" }
+#
+# [[commands]]
+# name = "Deploy blog"
+# subtitle = "Publish and purge cache"
+# keywords = ["ship", "release"]
+# action = { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/deploy.ps1"], cwd = "C:/dev/blog" }
+#
+# [[commands]]
+# name = "Calculator"
+# keywords = ["math"]
+# action = { type = "app", path = "C:/Windows/System32/calc.exe" }
+"#;
+
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub settings: PathBuf,
+    pub commands: PathBuf,
+    pub usage: PathBuf,
+    pub clipboard: PathBuf,
 }
 
-/// Persist `config.toml` atomically. Comments are not preserved; values and hotkey survive.
+impl AppPaths {
+    pub fn discover() -> Self {
+        let bases = BaseDirs::new();
+        let config_root = bases
+            .as_ref()
+            .map(|b| b.config_dir().to_path_buf())
+            .unwrap_or_else(|| std::env::temp_dir());
+        let data_root = bases
+            .as_ref()
+            .map(|b| b.data_local_dir().to_path_buf())
+            .unwrap_or_else(|| config_root.clone());
+        Self::from_roots(config_root.join("rune-command"), data_root.join("rune-command"))
+    }
+
+    pub fn from_roots(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
+        let config_dir = config_dir.into();
+        let data_dir = data_dir.into();
+        Self {
+            settings: config_dir.join("config.toml"),
+            commands: config_dir.join("commands.toml"),
+            usage: data_dir.join("usage.json"),
+            clipboard: data_dir.join("clipboard.json"),
+            config_dir,
+            data_dir,
+        }
+    }
+
+    pub fn state_paths(&self) -> StatePaths {
+        StatePaths {
+            settings: Some(self.settings.clone()),
+            commands: Some(self.commands.clone()),
+            config_dir: Some(self.config_dir.clone()),
+            usage: Some(self.usage.clone()),
+            clipboard: Some(self.clipboard.clone()),
+        }
+    }
+}
+
+/// Create missing config/data folders and template files. Existing files are left untouched.
+pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
+    let mut issues = Vec::new();
+    for dir in [&paths.config_dir, &paths.data_dir] {
+        if let Err(err) = fs::create_dir_all(dir) {
+            issues.push(format!("Could not create {}: {err}", dir.display()));
+        }
+    }
+    if !paths.settings.exists() {
+        if let Err(err) = write_new_file(&paths.settings, DEFAULT_CONFIG_TEMPLATE) {
+            issues.push(format!("Could not create {}: {err}", paths.settings.display()));
+        }
+    }
+    if !paths.commands.exists() {
+        if let Err(err) = write_new_file(&paths.commands, DEFAULT_COMMANDS_TEMPLATE) {
+            issues.push(format!("Could not create {}: {err}", paths.commands.display()));
+        }
+    }
+    issues
+}
+
+fn write_new_file(path: &Path, content: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            use std::io::Write as _;
+            file.write_all(content.as_bytes())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Load `config.toml`, falling back to defaults with a readable issue when it is invalid.
+pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Err(write_err) = write_new_file(path, DEFAULT_CONFIG_TEMPLATE) {
+                issues.push(format!("Could not create {}: {write_err}", path.display()));
+            }
+            return Settings::default();
+        }
+        Err(err) => {
+            issues.push(format!("Could not read {}: {err}", path.display()));
+            return Settings::default();
+        }
+    };
+    match toml::from_str::<Settings>(&raw) {
+        Ok(mut settings) => {
+            settings.hotkey = settings.hotkey.trim().to_owned();
+            if settings.hotkey.is_empty() {
+                issues.push(format!(
+                    "{}: hotkey is empty; using {}",
+                    file_label(path, "config.toml"),
+                    Settings::default().hotkey
+                ));
+                settings.hotkey = Settings::default().hotkey;
+            }
+            settings
+        }
+        Err(err) => {
+            issues.push(format!(
+                "{}: {} (using defaults)",
+                file_label(path, "config.toml"),
+                one_line(&err.to_string())
+            ));
+            Settings::default()
+        }
+    }
+}
+
+/// Persist `config.toml` atomically. Existing values survive a clipboard toggle.
 pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -28,7 +192,11 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         "# Rune Command settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\n",
         settings.hotkey, settings.clipboard_history
     );
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("config.toml");
+    write_atomic(path, &body)
+}
+
+fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
     fs::write(&tmp, body).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
     if let Err(err) = fs::rename(&tmp, path) {
@@ -38,18 +206,592 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-/// Placeholder replaced by the full loader in the catalogs stage.
+#[derive(Clone, Debug, Default)]
+pub struct LoadedCommands {
+    pub commands: Vec<CommandEntry>,
+    pub issues: Vec<String>,
+    pub mtime: Option<SystemTime>,
+}
+
+/// Reload `commands.toml` only when its modification time changed since the last load.
 pub fn reload_commands_if_changed(state: &mut AppState) {
+    let Some(path) = state.paths.commands.clone() else {
+        return;
+    };
+    let mtime = fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+    if mtime.is_some() && state.commands_mtime == mtime {
+        return;
+    }
     let loaded = load_commands_from_paths(&state.paths);
     state.catalog.commands = loaded.commands;
     state.catalog.issues = loaded.issues;
-    if let Some(issue) = &state.config_issue {
-        state.catalog.issues.push(issue.clone());
-    }
     state.commands_mtime = loaded.mtime;
 }
 
-/// Placeholder replaced by the TOML loader in the catalogs stage.
-pub fn load_commands_from_paths(_paths: &crate::app::StatePaths) -> LoadedCommands {
-    LoadedCommands::default()
+/// Parse `commands.toml`. A missing file is recreated from the commented template.
+pub fn load_commands_from_paths(paths: &StatePaths) -> LoadedCommands {
+    let Some(path) = paths.commands.clone() else {
+        return LoadedCommands::default();
+    };
+    if !path.exists() {
+        if let Some(parent) = path.parent()
+            && let Err(err) = fs::create_dir_all(parent)
+        {
+            return LoadedCommands {
+                issues: vec![format!("Could not create {}: {err}", parent.display())],
+                ..Default::default()
+            };
+        }
+        if let Err(err) = write_new_file(&path, DEFAULT_COMMANDS_TEMPLATE) {
+            return LoadedCommands {
+                issues: vec![format!("Could not create {}: {err}", path.display())],
+                ..Default::default()
+            };
+        }
+    }
+    let mtime = fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            return LoadedCommands {
+                issues: vec![format!("Could not read commands.toml: {err}")],
+                mtime,
+                ..Default::default()
+            };
+        }
+    };
+    let mut loaded = parse_commands(&raw);
+    loaded.mtime = mtime;
+    loaded
+}
+
+/// Parse the contents of a `commands.toml` file, collecting per-command errors without dropping
+/// valid neighbours.
+pub fn parse_commands(raw: &str) -> LoadedCommands {
+    let mut loaded = LoadedCommands::default();
+    let root: toml::Table = match toml::from_str(raw) {
+        Ok(table) => table,
+        Err(err) => {
+            loaded.issues.push(format!("commands.toml: {}", one_line(&err.to_string())));
+            return loaded;
+        }
+    };
+    let Some(value) = root.get("commands") else {
+        return loaded;
+    };
+    let Some(items) = value.as_array() else {
+        loaded.issues.push("commands.toml: `commands` must be an array of [[commands]] tables".to_owned());
+        return loaded;
+    };
+    let mut ids: HashSet<String> = HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let position = index + 1;
+        let name_hint = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("unnamed");
+        let raw_command: RawCommand = match item.clone().try_into() {
+            Ok(command) => command,
+            Err(err) => {
+                loaded.issues.push(format!(
+                    "commands.toml: command #{position} (\"{name_hint}\"): {}",
+                    one_line(&err.to_string())
+                ));
+                continue;
+            }
+        };
+        match validate_command(raw_command) {
+            Ok(entry) => {
+                let mut candidate = entry;
+                candidate.id = unique_command_id(&candidate.id, &mut ids);
+                loaded.commands.push(candidate);
+            }
+            Err(message) => loaded.issues.push(format!(
+                "commands.toml: command #{position} (\"{name_hint}\"): {message}"
+            )),
+        }
+    }
+    loaded
+}
+
+fn unique_command_id(base: &str, ids: &mut HashSet<String>) -> String {
+    if ids.insert(base.to_owned()) {
+        return base.to_owned();
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if ids.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCommand {
+    name: String,
+    #[serde(default)]
+    subtitle: Option<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    action: RawAction,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAction {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    program: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
+    let RawCommand { name: raw_name, subtitle, keywords, action } = raw;
+    let RawAction { kind, url, path, program, args, cwd } = action;
+    let name = raw_name.trim().to_owned();
+    if name.is_empty() {
+        return Err("name cannot be empty".to_owned());
+    }
+    let subtitle = subtitle.unwrap_or_default().trim().to_owned();
+    let mut keywords: Vec<String> = keywords
+        .into_iter()
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty())
+        .collect();
+    let kind = kind.trim().to_ascii_lowercase();
+    let reject_extra = |extra: Vec<&'static str>, kind: &str| -> Result<(), String> {
+        if extra.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "`{kind}` actions do not accept {}",
+                extra.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")
+            ))
+        }
+    };
+    let target = match kind.as_str() {
+        "url" => {
+            reject_extra(
+                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["url"]),
+                "url",
+            )?;
+            let raw_url = url.unwrap_or_default().trim().to_owned();
+            if raw_url.is_empty() {
+                return Err("url is required".to_owned());
+            }
+            let parsed = Url::parse(&raw_url).map_err(|err| format!("invalid url `{raw_url}`: {err}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!(
+                    "url must start with http:// or https:// (got `{}`)",
+                    parsed.scheme()
+                ));
+            }
+            if parsed.host_str().is_none() {
+                return Err(format!("url `{raw_url}` has no host"));
+            }
+            LaunchTarget::Url(parsed.to_string())
+        }
+        "app" => {
+            reject_extra(
+                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["path", "args"]),
+                "app",
+            )?;
+            let raw_path = path.unwrap_or_default().trim().to_owned();
+            if raw_path.is_empty() {
+                return Err("path is required".to_owned());
+            }
+            let path = PathBuf::from(&raw_path);
+            let has_separator = raw_path.contains(['/', '\\']);
+            if has_separator && !path.exists() {
+                return Err(format!("app path does not exist: {raw_path}"));
+            }
+            LaunchTarget::App { path, args }
+        }
+        "script" => {
+            reject_extra(
+                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["program", "args", "cwd"]),
+                "script",
+            )?;
+            let program = program.unwrap_or_default().trim().to_owned();
+            if program.is_empty() {
+                return Err("program is required".to_owned());
+            }
+            let cwd_raw = cwd.unwrap_or_default().trim().to_owned();
+            let cwd = if cwd_raw.is_empty() {
+                None
+            } else {
+                let dir = PathBuf::from(&cwd_raw);
+                if !dir.is_dir() {
+                    return Err(format!("script.cwd is not a directory: {cwd_raw}"));
+                }
+                Some(dir)
+            };
+            LaunchTarget::Script { program, args, cwd }
+        }
+        other => {
+            return Err(format!(
+                "unknown action.type `{other}` (expected `app`, `url`, or `script`)"
+            ));
+        }
+    };
+
+    keywords.sort();
+    keywords.dedup();
+    Ok(CommandEntry {
+        id: format!("cmd:{}", slugify(&name)),
+        name,
+        subtitle,
+        keywords,
+        target,
+    })
+}
+
+fn extra_action_fields(
+    url: Option<&str>,
+    path: Option<&str>,
+    program: Option<&str>,
+    args: &[String],
+    cwd: Option<&str>,
+    allowed: &[&str],
+) -> Vec<&'static str> {
+    let mut extra = Vec::new();
+    if url.is_some() && !allowed.contains(&"url") {
+        extra.push("url");
+    }
+    if path.is_some() && !allowed.contains(&"path") {
+        extra.push("path");
+    }
+    if program.is_some() && !allowed.contains(&"program") {
+        extra.push("program");
+    }
+    if !args.is_empty() && !allowed.contains(&"args") {
+        extra.push("args");
+    }
+    if cwd.is_some() && !allowed.contains(&"cwd") {
+        extra.push("cwd");
+    }
+    extra
+}
+
+fn file_label(path: &Path, fallback: &str) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn one_line(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() > 240 {
+        let mut short: String = collapsed.chars().take(239).collect();
+        short.push('…');
+        short
+    } else {
+        collapsed
+    }
+}
+
+/// Friendly label for a Rune accelerator string, e.g. `alt+space` -> `Alt+Space`.
+pub fn hotkey_label(hotkey: &str) -> String {
+    hotkey
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_owned(),
+            "alt" | "option" => "Alt".to_owned(),
+            "shift" => "Shift".to_owned(),
+            "cmd" | "command" | "super" | "win" | "windows" | "logo" | "meta" => "Win".to_owned(),
+            _ => {
+                let lower = part.to_ascii_lowercase();
+                let mut chars = lower.chars();
+                match chars.next() {
+                    Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(dir: &tempfile::TempDir) -> AppPaths {
+        AppPaths::from_roots(dir.path().join("config"), dir.path().join("data"))
+    }
+
+    #[test]
+    fn templates_are_created_once_and_parse_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let issues = ensure_default_files(&paths);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(paths.settings.is_file());
+        assert!(paths.commands.is_file());
+        let raw = fs::read_to_string(&paths.commands).unwrap();
+        assert!(raw.contains("Deploy blog"));
+        let parsed = parse_commands(&raw);
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        assert!(parsed.commands.is_empty(), "template examples are commented out");
+
+        // User edits survive a second ensure pass.
+        fs::write(&paths.settings, "hotkey = \"ctrl+alt+space\"\n").unwrap();
+        assert!(ensure_default_files(&paths).is_empty());
+        assert!(fs::read_to_string(&paths.settings).unwrap().contains("ctrl+alt+space"));
+    }
+
+    #[test]
+    fn config_load_and_save_preserve_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        ensure_default_files(&paths);
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty());
+        assert_eq!(settings, Settings::default());
+
+        let changed = Settings { hotkey: "ctrl+alt+space".into(), clipboard_history: false };
+        save_settings(&paths.settings, &changed).unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty());
+        assert_eq!(loaded, changed);
+        let raw = fs::read_to_string(&paths.settings).unwrap();
+        assert!(raw.contains("ctrl+alt+space"));
+        assert!(raw.contains("clipboard_history = false"));
+    }
+
+    #[test]
+    fn invalid_config_falls_back_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        let original = "hotkey = [not valid\n";
+        fs::write(&paths.settings, original).unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert_eq!(settings, Settings::default());
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("config.toml"));
+        assert!(!issues[0].contains('\n'));
+        assert_eq!(fs::read_to_string(&paths.settings).unwrap(), original, "invalid file is left for the user to fix");
+
+        fs::write(&paths.settings, "hotkey = \"  \"\nclipboard_history = false\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert_eq!(settings.hotkey, "alt+space");
+        assert!(!settings.clipboard_history);
+        assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
+    fn commands_parse_all_action_types_and_keep_keywords() {
+        let dir = tempfile::tempdir().unwrap();
+        let workdir = dir.path().join("project");
+        fs::create_dir_all(&workdir).unwrap();
+        let notepad = dir.path().join("tool.exe");
+        fs::write(&notepad, "").unwrap();
+        let raw = format!(
+            r#"
+[[commands]]
+name = "Open GitHub"
+subtitle = "  Repositories  "
+keywords = [" git ", "web", "git"]
+action = {{ type = "url", url = "https://github.com" }}
+
+[[commands]]
+name = "Run tool"
+action = {{ type = "app", path = "{notepad}", args = ["--flag", "value with spaces"] }}
+
+[[commands]]
+name = "Deploy blog"
+keywords = ["ship"]
+action = {{ type = "script", program = "pwsh", args = ["-NoProfile", "-File", "deploy.ps1"], cwd = "{cwd}" }}
+"#,
+            notepad = notepad.display().to_string().replace('\\', "/"),
+            cwd = workdir.display().to_string().replace('\\', "/"),
+        );
+        let parsed = parse_commands(&raw);
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        assert_eq!(parsed.commands.len(), 3);
+        let github = &parsed.commands[0];
+        assert_eq!(github.id, "cmd:open-github");
+        assert_eq!(github.name, "Open GitHub");
+        assert_eq!(github.subtitle, "Repositories");
+        assert_eq!(github.keywords, vec!["git", "web"]);
+        assert_eq!(github.target, LaunchTarget::Url("https://github.com/".into()));
+        assert!(matches!(&parsed.commands[1].target, LaunchTarget::App { args, .. } if args.len() == 2));
+        assert!(matches!(&parsed.commands[2].target, LaunchTarget::Script { program, cwd: Some(cwd), .. } if program == "pwsh" && cwd == &workdir));
+    }
+
+    #[test]
+    fn invalid_commands_are_skipped_with_precise_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = r#"
+[[commands]]
+name = "Bad scheme"
+action = { type = "url", url = "ftp://example.com/file" }
+
+[[commands]]
+name = "Missing host"
+action = { type = "url", url = "https://" }
+
+[[commands]]
+name = "No url"
+action = { type = "url" }
+
+[[commands]]
+name = "URL with args"
+action = { type = "url", url = "https://example.com", args = ["x"] }
+
+[[commands]]
+name = "Missing app"
+action = { type = "app", path = "C:/definitely/not/here/app.exe" }
+
+[[commands]]
+name = "Missing cwd"
+action = { type = "script", program = "pwsh", cwd = "C:/definitely/not/here" }
+
+[[commands]]
+name = "Typo field"
+action = { type = "script", program = "pwsh", programm = "oops" }
+
+[[commands]]
+name = "Unknown type"
+action = { type = "magic" }
+
+[[commands]]
+name = "   "
+action = { type = "url", url = "https://example.com" }
+
+[[commands]]
+name = "Good"
+action = { type = "url", url = "https://example.com" }
+
+[[commands]]
+name = "Good"
+action = { type = "url", url = "https://example.org" }
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.commands.len(), 2, "two valid entries survive");
+        assert_eq!(parsed.commands[0].id, "cmd:good");
+        assert_eq!(parsed.commands[1].id, "cmd:good-2");
+        assert_eq!(parsed.issues.len(), 9, "{:#?}", parsed.issues);
+        let joined = parsed.issues.join("\n");
+        assert!(joined.contains("command #1 (\"Bad scheme\")"));
+        assert!(joined.contains("http:// or https://"));
+        assert!(joined.contains("invalid url `https://`") || joined.contains("has no host"));
+        assert!(joined.contains("url is required"));
+        assert!(joined.contains("do not accept `args`"));
+        assert!(joined.contains("app path does not exist"));
+        assert!(joined.contains("script.cwd is not a directory"));
+        assert!(joined.contains("unknown field `programm`"));
+        assert!(joined.contains("unknown action.type `magic`"));
+        assert!(joined.contains("name cannot be empty"));
+        assert!(parsed.issues.iter().all(|issue| !issue.contains('\n')));
+        let _ = dir;
+    }
+
+    #[test]
+    fn syntax_error_and_bad_root_are_reported_without_panicking() {
+        let parsed = parse_commands("[[commands]\nname = \"broken\"");
+        assert!(parsed.commands.is_empty());
+        assert_eq!(parsed.issues.len(), 1);
+        assert!(parsed.issues[0].contains("commands.toml"));
+        assert!(!parsed.issues[0].contains('\n'));
+
+        let parsed = parse_commands("commands = \"nope\"");
+        assert!(parsed.commands.is_empty());
+        assert!(parsed.issues[0].contains("array"));
+
+        let parsed = parse_commands("");
+        assert!(parsed.commands.is_empty());
+        assert!(parsed.issues.is_empty());
+    }
+
+    #[test]
+    fn missing_commands_file_is_created_from_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        let state_paths = paths.state_paths();
+        let loaded = load_commands_from_paths(&state_paths);
+        assert!(loaded.commands.is_empty());
+        assert!(loaded.issues.is_empty(), "{:?}", loaded.issues);
+        assert!(loaded.mtime.is_some());
+        assert!(paths.commands.is_file());
+        let raw = fs::read_to_string(&paths.commands).unwrap();
+        assert!(raw.contains("# [[commands]]"));
+    }
+
+    #[test]
+    fn reload_commands_if_changed_tracks_mtime_and_updates_catalog() {
+        use crate::app::{AppState, StateInit};
+        use crate::platform::fake::FakeHost;
+        use crate::usage::Usage;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        ensure_default_files(&paths);
+        let state_paths = paths.state_paths();
+        let mut state = AppState::new(StateInit {
+            host: Box::new(FakeHost::new()),
+            clipboard: Arc::new(crate::clipboard::ClipboardStore::new(Vec::new())),
+            paused_signal: Arc::new(AtomicBool::new(false)),
+            visible_signal: Arc::new(AtomicBool::new(false)),
+            catalog: crate::model::Catalog::default(),
+            usage: Usage::default(),
+            paths: state_paths,
+            paused: false,
+            startup_warning: None,
+            config_issues: Vec::new(),
+        });
+        reload_commands_if_changed(&mut state);
+        assert!(state.catalog.commands.is_empty());
+        assert!(state.commands_mtime.is_some());
+
+        fs::write(
+            &paths.commands,
+            "[[commands]]\nname = \"Docs\"\naction = { type = \"url\", url = \"https://doc.rust-lang.org\" }\n",
+        )
+        .unwrap();
+        // Force the comparison even on filesystems with coarse timestamps.
+        state.commands_mtime = Some(std::time::UNIX_EPOCH);
+        reload_commands_if_changed(&mut state);
+        assert_eq!(state.catalog.commands.len(), 1);
+        assert_eq!(state.catalog.commands[0].name, "Docs");
+        assert!(state.catalog.issues.is_empty());
+
+        fs::write(&paths.commands, "commands = 7").unwrap();
+        state.commands_mtime = Some(std::time::UNIX_EPOCH);
+        reload_commands_if_changed(&mut state);
+        assert!(state.catalog.commands.is_empty());
+        assert_eq!(state.catalog.issues.len(), 1);
+    }
+
+    #[test]
+    fn hotkey_labels_are_friendly() {
+        assert_eq!(hotkey_label("alt+space"), "Alt+Space");
+        assert_eq!(hotkey_label("ctrl+alt+space"), "Ctrl+Alt+Space");
+        assert_eq!(hotkey_label("win+shift+k"), "Win+Shift+K");
+        assert_eq!(hotkey_label("f13"), "F13");
+        assert_eq!(hotkey_label(""), "");
+    }
 }

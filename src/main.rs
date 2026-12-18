@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Rune Command — a keyboard-first command overlay for Windows.
 
 mod app;
+mod catalog;
 mod clipboard;
 mod config;
 mod fixtures;
@@ -23,10 +24,10 @@ use rune::{App, AppSpec, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, Wind
 
 use app::{AppState, StateInit, StatePaths};
 use clipboard::ClipboardStore;
-use model::Catalog;
+use model::{Catalog, Settings};
+use platform::UiHost;
 use platform::fake::FakeHost;
 use platform::real::RealHost;
-use platform::UiHost;
 use usage::Usage;
 
 fn on_hotkey(s: &mut AppState, tx: &mut Tx) {
@@ -85,10 +86,10 @@ fn tray_menu() -> Vec<TrayItem> {
     ]
 }
 
-fn build_tray(app: &App<AppState>) -> (Option<Tray>, Option<String>) {
+fn build_tray(app: &App<AppState>, tooltip: &str) -> (Option<Tray>, Option<String>) {
     let tray_app = app.handle();
     let spec = TraySpec::new("dev.rune.rune-command", "Rune Command", tray_icon())
-        .tooltip("Rune Command — Alt+Space")
+        .tooltip(tooltip)
         .menu(tray_menu());
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
@@ -118,6 +119,22 @@ fn main() {
     }
     let headless = rune::is_headless();
 
+    // Headless snapshots and scripts use deterministic fixtures and never touch user files.
+    let app_paths = config::AppPaths::discover();
+    let mut config_issues: Vec<String> = Vec::new();
+    let settings = if headless {
+        Settings::default()
+    } else {
+        config_issues.extend(config::ensure_default_files(&app_paths));
+        let mut issues = Vec::new();
+        let settings = config::load_settings(&app_paths.settings, &mut issues);
+        config_issues.extend(issues);
+        settings
+    };
+    let hotkey = settings.hotkey.clone();
+    let clipboard_enabled = settings.clipboard_history;
+    let hotkey_label = config::hotkey_label(&hotkey);
+
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
         scenes: fixtures::SCENES,
@@ -126,15 +143,17 @@ fn main() {
     let mut app = App::new(spec)
         .window_options(window_options())
         .keep_running()
-        .global_shortcut("alt+space", on_hotkey)
+        .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx));
 
     let shortcut_probe = app.handle();
+    let hotkey_for_warning = hotkey.clone();
     app = app.on_ready(move |_| {
         let errors = shortcut_probe.take_shortcut_errors();
         if !errors.is_empty() {
             let message = format!(
-                "Could not register Alt+Space: {:?}. Use the tray icon or edit config.toml.",
+                "Could not register {}: {:?}. Use the tray icon or edit config.toml.",
+                config::hotkey_label(&hotkey_for_warning),
                 errors[0]
             );
             shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
@@ -143,14 +162,39 @@ fn main() {
         }
     });
 
-    let (tray, tray_warning) = if headless { (None, None) } else { build_tray(&app) };
+    let tray_tooltip = if hotkey_label.is_empty() {
+        "Rune Command".to_owned()
+    } else {
+        format!("Rune Command — {hotkey_label}")
+    };
+    let (tray, tray_warning) = if headless { (None, None) } else { build_tray(&app, &tray_tooltip) };
     let _tray = tray;
 
     let me = app.handle();
+    let init_hotkey = hotkey.clone();
+    let init_paths = app_paths.clone();
     app = app.init(move || {
+        let paths = init_paths.state_paths();
         let clipboard = Arc::new(ClipboardStore::new(Vec::new()));
-        let paused_signal = Arc::new(AtomicBool::new(false));
+        let paused_signal = Arc::new(AtomicBool::new(!clipboard_enabled));
         let visible_signal = Arc::new(AtomicBool::new(false));
+
+        // Load local usage data; a corrupt cache falls back to empty with an inline note.
+        let mut issues = config_issues;
+        let usage = if headless {
+            Usage::default()
+        } else if let Some(usage_path) = &paths.usage {
+            match Usage::load_file(usage_path) {
+                Ok(usage) => usage,
+                Err(err) => {
+                    issues.push(format!("{err} (usage history starts fresh)"));
+                    Usage::default()
+                }
+            }
+        } else {
+            Usage::default()
+        };
+
         let host: Box<dyn UiHost> = if headless {
             Box::new(FakeHost::new())
         } else {
@@ -162,14 +206,18 @@ fn main() {
             paused_signal,
             visible_signal,
             catalog: Catalog::default(),
-            usage: Usage::default(),
-            paths: StatePaths::default(),
-            paused: false,
+            usage,
+            paths: if headless { StatePaths::default() } else { paths },
+            paused: !clipboard_enabled,
             startup_warning: tray_warning,
-            config_issue: None,
+            config_issues: issues,
         });
+        state.hotkey = init_hotkey;
         if headless {
             fixtures::apply_demo(&mut state);
+        } else {
+            config::reload_commands_if_changed(&mut state);
+            state.start_initial_index();
         }
         state
     });

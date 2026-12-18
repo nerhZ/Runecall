@@ -29,7 +29,7 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         paths: StatePaths::default(),
         paused: false,
         startup_warning: None,
-        config_issue: None,
+        config_issues: Vec::new(),
     });
     fixtures::apply_demo(&mut state);
     state.windows = windows;
