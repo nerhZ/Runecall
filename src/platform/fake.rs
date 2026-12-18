@@ -18,6 +18,7 @@ struct FakeHostInner {
     copied: RefCell<Vec<String>>,
     focused_windows: RefCell<Vec<isize>>,
     clipboard_commands: RefCell<Vec<ClipboardCommand>>,
+    tray_syncs: RefCell<Vec<bool>>,
     opened_editors: RefCell<Vec<String>>,
     opened_folders: RefCell<Vec<String>>,
     windows: RefCell<Vec<WindowEntry>>,
@@ -98,6 +99,10 @@ impl FakeHost {
         self.inner.clipboard_commands.borrow().clone()
     }
 
+    pub fn tray_syncs(&self) -> Vec<bool> {
+        self.inner.tray_syncs.borrow().clone()
+    }
+
     pub fn opened_editors(&self) -> Vec<String> {
         self.inner.opened_editors.borrow().clone()
     }
@@ -169,6 +174,10 @@ impl UiHost for FakeHost {
 
     fn clipboard_command(&self, command: ClipboardCommand) {
         self.inner.clipboard_commands.borrow_mut().push(command);
+    }
+
+    fn sync_tray(&self, paused: bool) {
+        self.inner.tray_syncs.borrow_mut().push(paused);
     }
 
     fn list_windows(&self) -> Vec<WindowEntry> {

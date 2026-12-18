@@ -36,6 +36,8 @@ pub trait UiHost {
     fn open_in_editor(&self, path: &Path) -> Result<(), String>;
     fn open_folder(&self, path: &Path) -> Result<(), String>;
     fn clipboard_command(&self, command: ClipboardCommand);
+    /// Reflect the clipboard recording state in the tray menu.
+    fn sync_tray(&self, paused: bool);
     fn list_windows(&self) -> Vec<WindowEntry>;
     /// Start a background Start Menu rescan; completion calls `AppState::finish_app_scan`.
     fn refresh_apps(&self);

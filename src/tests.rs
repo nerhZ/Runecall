@@ -372,6 +372,101 @@ fn entrance_spring_traverses_intermediate_positions() {
 }
 
 #[test]
+fn show_refreshes_window_list_from_host_snapshot() {
+    let host = FakeHost::with_windows(Vec::new());
+    let (state, host) = state_with(host, Vec::new());
+    let mut rt = Runtime::new(state, view::view, theme::WINDOW_SIZE, Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    // The host's window list changed after the fixture state was built; the next open must see it.
+    host.set_windows(vec![
+        WindowEntry { hwnd: 0x77, title: "Live Window — Editor".into(), app: "Editor".into(), minimized: false },
+        WindowEntry { hwnd: 0x78, title: "Minimized Docs".into(), app: "Browser".into(), minimized: true },
+    ]);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.window_count, 2);
+    rt.update(|s, _tx| s.begin_entrance());
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.results[0].title, "Live Window — Editor");
+    assert!(rt.state.results[1].subtitle.contains("Minimized"));
+}
+
+#[test]
+fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
+    use crate::app::StatePaths;
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (mut state, host) = state_with(host, fixtures::demo_windows());
+    state.hotkey = "ctrl+alt+space".into();
+    state.paths = StatePaths { settings: Some(settings_path.clone()), ..StatePaths::default() };
+    let mut rt = Runtime::new(state, view::view, theme::WINDOW_SIZE, Env { system_dark: true, scale: 2.0 });
+    rt.frame(0.0);
+    paste(&mut rt, "pause");
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.paused);
+    assert_eq!(host.tray_syncs(), vec![true]);
+    let raw = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(raw.contains("clipboard_history = false"), "raw: {raw}");
+    assert!(raw.contains("hotkey = \"ctrl+alt+space\""), "custom hotkey is preserved: {raw}");
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.paused);
+    assert_eq!(host.tray_syncs(), vec![true, false]);
+    let raw = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(raw.contains("clipboard_history = true"));
+    assert!(raw.contains("hotkey = \"ctrl+alt+space\""));
+}
+
+#[test]
+fn tray_toggle_stays_hidden_and_tray_clear_opens_confirmation() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+
+    rt.update(|s, tx| s.tray_toggle_clipboard(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.paused);
+    assert!(!rt.state.visible, "tray pause toggle does not pop the overlay open");
+    assert!(!host.is_visible());
+    assert_eq!(host.tray_syncs(), vec![true]);
+
+    rt.update(|s, tx| s.tray_clear_clipboard(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert!(host.is_visible());
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.modal, crate::model::Modal::ClearClipboard);
+    assert!(rt.find("clear-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+}
+
+#[test]
+fn clipboard_capture_updates_an_open_overlay() {
+    use crate::model::ClipEntry;
+
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command('3'), Mods::CMD));
+    assert_eq!(rt.state.clipboard_count, 5);
+    rt.update(|s, _tx| {
+        s.clipboard.upsert("clip-live".into(), "fresh from the clipboard worker".into(), s.now);
+        s.on_clipboard_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.clipboard_count, 6);
+    assert_eq!(rt.state.results[0].id, "clip-live");
+    assert_eq!(rt.state.results.len(), 6);
+    let _ = ClipEntry::from_text("x".into(), "y".into(), 1);
+}
+
+#[test]
 fn accessibility_tree_exposes_search_listbox_options_and_dialog() {
     use rune::a11y::{Node, Role};
 

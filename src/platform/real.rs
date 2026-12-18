@@ -1,9 +1,9 @@
 //! Native host backed by the retained Rune window.
 //!
-//! This module owns the Rune-side window, entrance scheduling, Start Menu rescan, and shell
-//! launching. Window switching and clipboard capture share this host boundary.
+//! This module owns the Rune-side window, entrance scheduling, Start Menu rescan, shell
+//! launching, window switching, and the clipboard worker handle.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,19 +11,39 @@ use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, ScreenEdge, Tx};
 
 use crate::app::AppState;
 use crate::catalog;
+use crate::clipboard::ClipboardStore;
 use crate::model::{LaunchTarget, WindowEntry};
-use crate::platform::windows::shell;
+use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
+use crate::platform::windows::{shell, windows as win_windows};
 use crate::platform::{ClipboardCommand, UiHost};
 use crate::theme::PANEL_TOP;
+use crate::tray::{self, TraySlot};
 
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
+    clipboard_worker: ClipboardWorker,
+    tray_slot: TraySlot,
 }
 
 impl RealHost {
-    pub fn new(handle: AppHandle<AppState>) -> Self {
-        Self { handle, scan_in_flight: Arc::new(AtomicBool::new(false)) }
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        handle: AppHandle<AppState>,
+        store: Arc<ClipboardStore>,
+        paused: Arc<AtomicBool>,
+        overlay_visible: Arc<AtomicBool>,
+        clipboard_path: Option<PathBuf>,
+        tray_slot: TraySlot,
+    ) -> Self {
+        let clipboard_worker =
+            win_clipboard::spawn_worker(handle.clone(), store, paused, overlay_visible, clipboard_path);
+        Self {
+            handle,
+            scan_in_flight: Arc::new(AtomicBool::new(false)),
+            clipboard_worker,
+            tray_slot,
+        }
     }
 
     pub fn app_handle(&self) -> &AppHandle<AppState> {
@@ -72,12 +92,19 @@ impl UiHost for RealHost {
         shell::launch_target(target)
     }
 
-    fn focus_window(&self, _hwnd: isize) -> Result<(), String> {
-        Err("Window switching is wired up in the next stage".to_owned())
+    fn focus_window(&self, hwnd: isize) -> Result<(), String> {
+        win_windows::focus_window(hwnd)
     }
 
-    fn copy_text(&self, _text: &str) -> Result<(), String> {
-        Err("Clipboard capture is wired up in the next stage".to_owned())
+    fn copy_text(&self, text: &str) -> Result<(), String> {
+        self.clipboard_worker.expect_self_copy(text);
+        match win_clipboard::copy_text(text) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.clipboard_worker.cancel_self_copy(text);
+                Err(err)
+            }
+        }
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {
@@ -88,10 +115,16 @@ impl UiHost for RealHost {
         shell::open_folder(path)
     }
 
-    fn clipboard_command(&self, _command: ClipboardCommand) {}
+    fn clipboard_command(&self, command: ClipboardCommand) {
+        self.clipboard_worker.send(command);
+    }
+
+    fn sync_tray(&self, paused: bool) {
+        tray::sync_menu(&self.tray_slot, paused);
+    }
 
     fn list_windows(&self) -> Vec<WindowEntry> {
-        Vec::new()
+        win_windows::list_windows(std::process::id())
     }
 
     fn refresh_apps(&self) {

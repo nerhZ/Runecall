@@ -421,27 +421,99 @@ impl AppState {
     // ---- Clipboard controls -----------------------------------------------------------------
 
     pub fn toggle_clipboard(&mut self, tx: &mut Tx) {
-        self.paused = !self.paused;
-        self.paused_signal.store(self.paused, Ordering::SeqCst);
-        self.host.clipboard_command(if self.paused { ClipboardCommand::Persist } else { ClipboardCommand::Resume });
-        self.persist_settings();
-        self.notice = Some(Notice::success(if self.paused {
-            "Clipboard history paused"
-        } else {
-            "Clipboard history resumed"
-        }));
+        let next = !self.paused;
+        let save_error = self.apply_clipboard_pause(next);
+        self.notice = Some(match save_error {
+            Some(err) => Notice::error(format!("Clipboard state changed, but saving config.toml failed: {err}")),
+            None => Notice::success(if next { "Clipboard history paused" } else { "Clipboard history resumed" }),
+        });
         self.recompute(false);
         tx.focus("query", false);
     }
 
-    fn persist_settings(&mut self) {
-        let Some(path) = self.paths.settings.clone() else {
+    /// Tray toggle: update the menu and state without opening the panel when it is hidden.
+    pub fn tray_toggle_clipboard(&mut self, tx: &mut Tx) {
+        if self.visible {
+            self.toggle_clipboard(tx);
+            return;
+        }
+        let _ = self.apply_clipboard_pause(!self.paused);
+    }
+
+    fn apply_clipboard_pause(&mut self, paused: bool) -> Option<String> {
+        self.paused = paused;
+        self.paused_signal.store(paused, Ordering::SeqCst);
+        self.host
+            .clipboard_command(if paused { ClipboardCommand::Persist } else { ClipboardCommand::Resume });
+        let error = self.persist_settings();
+        self.host.sync_tray(paused);
+        error
+    }
+
+    fn persist_settings(&mut self) -> Option<String> {
+        let path = self.paths.settings.clone()?;
+        let settings = Settings { hotkey: self.hotkey.clone(), clipboard_history: !self.paused };
+        crate::config::save_settings(&path, &settings).err()
+    }
+
+    /// Tray "Clear clipboard history…": show the deck in Clipboard scope and open the confirmation.
+    pub fn tray_clear_clipboard(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.show(tx);
+        }
+        self.set_scope(Scope::Clipboard, tx);
+        self.open_clear_modal(tx);
+    }
+
+    /// Tray "Edit commands.toml": open the file without a needless open/hide flicker when hidden.
+    pub fn tray_open_commands(&mut self, tx: &mut Tx) {
+        let Some(path) = self.paths.commands.clone() else {
+            self.show_with_notice(Notice::error("commands.toml location is unavailable"), tx);
             return;
         };
-        let settings = Settings { hotkey: self.hotkey.clone(), clipboard_history: !self.paused };
-        if let Err(err) = crate::config::save_settings(&path, &settings) {
-            self.notice = Some(Notice::error(format!("Could not save settings: {err}")));
+        match self.host.open_in_editor(&path) {
+            Ok(()) => {
+                if self.visible {
+                    self.hide(tx);
+                }
+            }
+            Err(err) => {
+                self.show_with_notice(Notice::error(format!("Could not open commands.toml: {err}")), tx);
+            }
         }
+    }
+
+    /// Tray "Open config folder".
+    pub fn tray_open_config_folder(&mut self, tx: &mut Tx) {
+        let Some(path) = self.paths.config_dir.clone() else {
+            self.show_with_notice(Notice::error("Config folder location is unavailable"), tx);
+            return;
+        };
+        match self.host.open_folder(&path) {
+            Ok(()) => {
+                if self.visible {
+                    self.hide(tx);
+                }
+            }
+            Err(err) => {
+                self.show_with_notice(Notice::error(format!("Could not open config folder: {err}")), tx);
+            }
+        }
+    }
+
+    /// Tray "Reload commands & apps": show feedback even when the deck was hidden.
+    pub fn tray_reload(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.show(tx);
+        }
+        self.reload_catalog(tx);
+    }
+
+    fn show_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
+        if !self.visible {
+            self.show(tx);
+        }
+        self.notice = Some(notice);
     }
 
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {

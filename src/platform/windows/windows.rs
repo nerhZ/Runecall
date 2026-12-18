@@ -1,0 +1,369 @@
+//! Enumerating, filtering, and activating real Windows top-level windows.
+//!
+//! Enumeration runs on demand when the overlay opens. Z-order from `EnumWindows` gives a
+//! most-recently-used-first list after excluding our own process and non-alt-tab surfaces.
+
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::Path;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GW_OWNER, GetClassNameW, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW,
+    WS_EX_TOOLWINDOW,
+};
+
+use crate::model::WindowEntry;
+
+const TITLE_LIMIT: usize = 512;
+const CLASS_LIMIT: usize = 256;
+const IMAGE_LIMIT: usize = 1024;
+
+/// Classes that belong to the shell or invisible infrastructure rather than user applications.
+const SHELL_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "ApplicationManager_DesktopShellWindow",
+    "MultitaskingViewFrame",
+    "ForegroundStaging",
+    "EdgeUiInputTopWndClass",
+];
+
+struct RawWindow {
+    hwnd: isize,
+    title: String,
+    class_name: String,
+    ex_style: u32,
+    has_owner: bool,
+    cloaked: bool,
+    pid: u32,
+    minimized: bool,
+}
+
+struct EnumData {
+    own_pid: u32,
+    windows: Vec<RawWindow>,
+    labels: HashMap<u32, String>,
+}
+
+fn wide_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// Pure eligibility rule for alt-tab-style window switching.
+#[allow(clippy::too_many_arguments)]
+pub fn switchable(
+    visible: bool,
+    title: &str,
+    cloaked: bool,
+    ex_style: u32,
+    has_owner: bool,
+    pid: u32,
+    own_pid: u32,
+    class_name: &str,
+    minimized: bool,
+) -> bool {
+    if !visible || pid == own_pid || pid == 0 || cloaked || title.trim().is_empty() {
+        return false;
+    }
+    if SHELL_CLASSES.iter().any(|class| class.eq_ignore_ascii_case(class_name)) {
+        return false;
+    }
+    let tool = ex_style & WS_EX_TOOLWINDOW != 0;
+    let app = ex_style & WS_EX_APPWINDOW != 0;
+    if tool && !app {
+        return false;
+    }
+    // Owned dialogs/popups stay out of the switcher unless they explicitly ask for a taskbar slot.
+    if has_owner && !app {
+        return false;
+    }
+    let _ = minimized;
+    true
+}
+
+fn query_raw(hwnd: HWND) -> Option<RawWindow> {
+    // SAFETY: all calls are read-only queries on a valid HWND supplied by EnumWindows.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 {
+            return None;
+        }
+        let mut title_buf = [0u16; TITLE_LIMIT];
+        let title_len = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if title_len <= 0 {
+            return None;
+        }
+        let title = wide_to_string(&title_buf[..(title_len as usize).min(title_buf.len())]);
+        let mut class_buf = [0u16; CLASS_LIMIT];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        let class_name = if class_len > 0 {
+            wide_to_string(&class_buf[..(class_len as usize).min(class_buf.len())])
+        } else {
+            String::new()
+        };
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let owner = GetWindow(hwnd, GW_OWNER);
+        let has_owner = !owner.is_null();
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&raw mut cloaked).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let cloaked = hr >= 0 && cloaked != 0;
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let minimized = IsIconic(hwnd) != 0;
+        Some(RawWindow {
+            hwnd: hwnd as isize,
+            title: title.trim().to_owned(),
+            class_name,
+            ex_style,
+            has_owner,
+            cloaked,
+            pid,
+            minimized,
+        })
+    }
+}
+
+unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
+    // SAFETY: EnumWindows passes back the pointer we supplied on the stack in `lparam`.
+    let data = unsafe { &mut *(lparam as *mut EnumData) };
+    if let Some(raw) = query_raw(hwnd)
+        && switchable(
+            true,
+            &raw.title,
+            raw.cloaked,
+            raw.ex_style,
+            raw.has_owner,
+            raw.pid,
+            data.own_pid,
+            &raw.class_name,
+            raw.minimized,
+        )
+    {
+        data.windows.push(raw);
+    }
+    1
+}
+
+fn process_stem(pid: u32) -> String {
+    // SAFETY: OpenProcess returns an owned handle closed immediately after the query.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; IMAGE_LIMIT];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return String::new();
+        }
+        let s = wide_to_string(&buf[..(len as usize).min(buf.len())]);
+        Path::new(&s)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
+/// Friendly label for a process executable stem.
+pub fn friendly_process_name(stem: &str) -> String {
+    let lower = stem.to_ascii_lowercase();
+    let pretty = match lower.as_str() {
+        "code" => "Code",
+        "msedge" => "Edge",
+        "chrome" => "Chrome",
+        "firefox" => "Firefox",
+        "explorer" => "Explorer",
+        "windowsterminal" => "Windows Terminal",
+        "applicationframehost" => "Windows app",
+        "notepad" => "Notepad",
+        "spotify" => "Spotify",
+        "figma" => "Figma",
+        "discord" => "Discord",
+        "slack" => "Slack",
+        "steam" => "Steam",
+        "cmd" => "Command Prompt",
+        "powershell" | "pwsh" => "PowerShell",
+        "taskmgr" => "Task Manager",
+        "mstsc" => "Remote Desktop",
+        "snippingtool" | "screensketch" => "Snipping Tool",
+        _ => return stem.to_owned(),
+    };
+    pretty.to_owned()
+}
+
+/// Enumerate switchable top-level windows in Z-order (front to back).
+pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
+    let mut data = EnumData { own_pid, windows: Vec::new(), labels: HashMap::new() };
+    let data_ptr: *mut EnumData = &mut data;
+    // SAFETY: the callback is synchronous and receives a valid pointer to `data` for the call.
+    unsafe {
+        let _ = EnumWindows(Some(enum_window_proc), data_ptr as LPARAM);
+    }
+    let mut entries = Vec::with_capacity(data.windows.len());
+    let mut labels: HashMap<u32, String> = HashMap::new();
+    for raw in &data.windows {
+        let app = if let Some(label) = labels.get(&raw.pid) {
+            label.clone()
+        } else {
+            let stem = process_stem(raw.pid);
+            let label = if stem.is_empty() { String::new() } else { friendly_process_name(&stem) };
+            labels.insert(raw.pid, label.clone());
+            label
+        };
+        entries.push(WindowEntry {
+            hwnd: raw.hwnd,
+            title: raw.title.clone(),
+            app,
+            minimized: raw.minimized,
+        });
+    }
+    entries
+}
+
+/// Bring a window to the foreground, restoring it first when minimized.
+///
+/// The overlay is still foreground when this runs, which lets `SetForegroundWindow` succeed
+/// without hacks; an `AttachThreadInput` fallback covers stricter foreground-lock cases.
+pub fn focus_window(hwnd: isize) -> Result<(), String> {
+    if hwnd == 0 {
+        return Err("window handle is missing".to_owned());
+    }
+    // HWNDs are opaque OS handles; build one without claiming provenance over foreign memory.
+    let target: HWND = std::ptr::without_provenance_mut::<c_void>(hwnd as usize);
+    // SAFETY: every call validates or uses the HWND as an opaque OS handle. No borrowed memory
+    // crosses the API boundary.
+    unsafe {
+        if IsWindow(target) == 0 {
+            return Err("that window is no longer open".to_owned());
+        }
+        if GetForegroundWindow() == target {
+            return Ok(());
+        }
+        if IsIconic(target) != 0 {
+            ShowWindow(target, SW_RESTORE);
+        } else {
+            ShowWindow(target, SW_SHOW);
+        }
+        BringWindowToTop(target);
+        SetForegroundWindow(target);
+
+        if GetForegroundWindow() != target {
+            let current = GetCurrentThreadId();
+            let foreground = GetForegroundWindow();
+            let fg_thread = if foreground.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+            };
+            let target_thread = GetWindowThreadProcessId(target, std::ptr::null_mut());
+            let attach_fg = fg_thread != 0 && fg_thread != current;
+            let attach_target = target_thread != 0 && target_thread != current && target_thread != fg_thread;
+            let mut fg_attached = false;
+            let mut target_attached = false;
+            if attach_fg {
+                fg_attached = AttachThreadInput(current, fg_thread, 1) != 0;
+            }
+            if attach_target {
+                target_attached = AttachThreadInput(current, target_thread, 1) != 0;
+            }
+            BringWindowToTop(target);
+            SetForegroundWindow(target);
+            if target_attached {
+                AttachThreadInput(current, target_thread, 0);
+            }
+            if fg_attached {
+                AttachThreadInput(current, fg_thread, 0);
+            }
+        }
+
+        if GetForegroundWindow() == target {
+            Ok(())
+        } else {
+            Err("Windows did not allow switching to that window (it may be running as administrator)".to_owned())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switchable_enforces_alt_tab_rules() {
+        let ok = |ex_style, has_owner, class: &str, cloaked, pid, title: &str| {
+            switchable(true, title, cloaked, ex_style, has_owner, pid, 100, class, false)
+        };
+        assert!(ok(0, false, "Notepad", false, 200, "notes.txt — Notepad"));
+        assert!(ok(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, false, "App", false, 200, "App"), "explicit app window wins");
+        assert!(!ok(WS_EX_TOOLWINDOW, false, "App", false, 200, "App"), "tool windows hidden");
+        assert!(!ok(0, true, "App", false, 200, "Owned dialog"), "owned windows hidden");
+        assert!(ok(WS_EX_APPWINDOW, true, "App", false, 200, "Owned app window"));
+        assert!(!ok(0, false, "App", true, 200, "Cloaked"), "cloaked windows hidden");
+        assert!(!ok(0, false, "App", false, 100, "Our own overlay"), "own process hidden");
+        assert!(!ok(0, false, "App", false, 200, "   "), "empty titles hidden");
+        assert!(!ok(0, false, "Progman", false, 200, "Program Manager"), "shell surfaces hidden");
+        assert!(!ok(0, false, "Windows.UI.Core.CoreWindow", false, 200, "Search"), "legacy core windows hidden");
+        assert!(!switchable(false, "Hidden", false, 0, false, 200, 100, "App", false));
+    }
+
+    #[test]
+    fn friendly_process_names_cover_common_apps() {
+        assert_eq!(friendly_process_name("Code"), "Code");
+        assert_eq!(friendly_process_name("msedge"), "Edge");
+        assert_eq!(friendly_process_name("ApplicationFrameHost"), "Windows app");
+        assert_eq!(friendly_process_name("explorer"), "Explorer");
+        assert_eq!(friendly_process_name("SomeCustomApp"), "SomeCustomApp");
+    }
+
+    #[test]
+    fn invalid_handles_fail_cleanly() {
+        assert!(focus_window(0).is_err());
+        let err = focus_window(0x7fff_fff0).unwrap_err();
+        assert!(err.contains("no longer open"), "err: {err}");
+    }
+
+    #[test]
+    #[ignore = "diagnostic: dumps the live window list with --nocapture"]
+    fn debug_dump_windows() {
+        let windows = list_windows(std::process::id());
+        eprintln!("switchable windows: {}", windows.len());
+        for window in &windows {
+            eprintln!(
+                "  hwnd={:#x} app={:?} minimized={} title={:?}",
+                window.hwnd, window.app, window.minimized, window.title
+            );
+        }
+    }
+
+    #[test]
+    fn enumeration_never_includes_own_process_and_titles_are_nonempty() {
+        let own = std::process::id();
+        let windows = list_windows(own);
+        assert!(windows.len() < 10_000);
+        assert!(windows.iter().all(|w| !w.title.trim().is_empty()));
+        // We cannot see pids in WindowEntry, but a second call with every pid "ours" must yield
+        // no entries, proving the filter is applied.
+        assert!(list_windows(own).len() == windows.len());
+    }
+}

@@ -11,23 +11,25 @@ mod model;
 mod platform;
 mod search;
 mod theme;
+mod tray;
 mod usage;
 mod view;
 
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
-use rune::{App, AppSpec, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowOptions};
+use rune::{App, AppSpec, Tray, Tx, WindowOptions};
 
-use app::{AppState, StateInit, StatePaths};
+use app::{AppState, StateInit, StatePaths, now_unix};
 use clipboard::ClipboardStore;
 use model::{Catalog, Settings};
 use platform::UiHost;
 use platform::fake::FakeHost;
 use platform::real::RealHost;
+use tray::TraySlot;
 use usage::Usage;
 
 fn on_hotkey(s: &mut AppState, tx: &mut Tx) {
@@ -42,75 +44,6 @@ fn window_options() -> WindowOptions {
         .always_on_top(true)
         .resizable(false)
         .min_size((0.0, 0.0))
-}
-
-fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 { ((px - ax) * dx + (py - ay) * dy) / len2 } else { 0.0 }.clamp(0.0, 1.0);
-    let (cx, cy) = (ax + dx * t, ay + dy * t);
-    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
-}
-
-fn tray_icon() -> TrayIcon {
-    const SIZE: u32 = 44;
-    let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let (bg, fg) = ([112u8, 118, 255], [255u8, 255, 255]);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let dist = ((px - 22.0).powi(2) + (py - 22.0).powi(2)).sqrt();
-            let coverage = (19.0 - dist + 0.5).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-            let chevron = segment_distance(px, py, 15.5, 26.5, 22.0, 17.0)
-                .min(segment_distance(px, py, 22.0, 17.0, 28.5, 26.5));
-            let mark = (1.8 - chevron + 0.5).clamp(0.0, 1.0);
-            let mut c = [0u8; 3];
-            for i in 0..3 {
-                c[i] = (bg[i] as f32 + (fg[i] as f32 - bg[i] as f32) * mark).round() as u8;
-            }
-            let idx = ((y * SIZE + x) * 4) as usize;
-            pixels[idx..idx + 4].copy_from_slice(&[c[0], c[1], c[2], (coverage * 255.0).round() as u8]);
-        }
-    }
-    TrayIcon::rgba(SIZE, SIZE, pixels)
-}
-
-fn tray_menu() -> Vec<TrayItem> {
-    vec![
-        TrayItem::action("open", "Open Rune Command"),
-        TrayItem::Separator,
-        TrayItem::action("quit", "Quit Rune Command"),
-    ]
-}
-
-fn build_tray(app: &App<AppState>, tooltip: &str) -> (Option<Tray>, Option<String>) {
-    let tray_app = app.handle();
-    let spec = TraySpec::new("dev.rune.rune-command", "Rune Command", tray_icon())
-        .tooltip(tooltip)
-        .menu(tray_menu());
-    match Tray::new(spec, move |event| match event {
-        TrayEvent::Activate { .. } => {
-            let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.toggle(tx));
-        }
-        TrayEvent::Menu(id) => match id.as_str() {
-            "open" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| {
-                    if !s.visible {
-                        s.show(tx);
-                    }
-                });
-            }
-            "quit" => tray_app.quit(),
-            _ => {}
-        },
-        _ => {}
-    }) {
-        Ok(tray) => (Some(tray), None),
-        Err(err) => (None, Some(format!("System tray unavailable: {err}"))),
-    }
 }
 
 fn main() {
@@ -133,6 +66,7 @@ fn main() {
     };
     let hotkey = settings.hotkey.clone();
     let clipboard_enabled = settings.clipboard_history;
+    let initial_paused = !clipboard_enabled;
     let hotkey_label = config::hotkey_label(&hotkey);
 
     let spec = AppSpec::<AppState> {
@@ -167,20 +101,40 @@ fn main() {
     } else {
         format!("Rune Command — {hotkey_label}")
     };
-    let (tray, tray_warning) = if headless { (None, None) } else { build_tray(&app, &tray_tooltip) };
-    let _tray = tray;
+    let (tray_slot, tray_warning): (TraySlot, Option<String>) = if headless {
+        (Arc::new(Mutex::new(None)), None)
+    } else {
+        tray::spawn(&app, &tray_tooltip, initial_paused)
+    };
+    let _tray_slot: Arc<Mutex<Option<Tray>>> = Arc::clone(&tray_slot);
 
     let me = app.handle();
     let init_hotkey = hotkey.clone();
     let init_paths = app_paths.clone();
     app = app.init(move || {
         let paths = init_paths.state_paths();
-        let clipboard = Arc::new(ClipboardStore::new(Vec::new()));
+        let mut issues = config_issues;
+        let now = now_unix();
+
+        // Load clipboard history from local app data; a corrupt file is reported and left alone
+        // until the next capture rewrites valid JSON.
+        let clipboard_path = if headless { None } else { paths.clipboard.clone() };
+        let clip_entries = if let Some(path) = &clipboard_path {
+            match clipboard::load_file(path, now) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    issues.push(format!("{err} (starting clipboard history empty)"));
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let clipboard = Arc::new(ClipboardStore::new(clip_entries));
         let paused_signal = Arc::new(AtomicBool::new(!clipboard_enabled));
         let visible_signal = Arc::new(AtomicBool::new(false));
 
-        // Load local usage data; a corrupt cache falls back to empty with an inline note.
-        let mut issues = config_issues;
+        // Local usage data; a corrupt cache falls back to empty with an inline note.
         let usage = if headless {
             Usage::default()
         } else if let Some(usage_path) = &paths.usage {
@@ -198,7 +152,14 @@ fn main() {
         let host: Box<dyn UiHost> = if headless {
             Box::new(FakeHost::new())
         } else {
-            Box::new(RealHost::new(me.clone()))
+            Box::new(RealHost::new(
+                me.clone(),
+                Arc::clone(&clipboard),
+                Arc::clone(&paused_signal),
+                Arc::clone(&visible_signal),
+                clipboard_path,
+                Arc::clone(&tray_slot),
+            ))
         };
         let mut state = AppState::new(StateInit {
             host,
