@@ -1,189 +1,36 @@
 #![forbid(unsafe_code)]
 
 //! Rune Command — a keyboard-first command overlay for Windows.
-//!
-//! Phase 0 spike: hidden frameless window, global hotkey, tray icon, focus-loss dismissal,
-//! and native Acrylic material. The full command deck is layered on in later stages.
 
-use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayPlacement,
-    ScreenEdge, Spring, SystemMaterial, TextEdit, TextStyle, Tray, TrayEvent, TrayIcon, TrayItem,
-    TraySpec, Tx, WindowOptions, col, el, row, text, text_input,
-};
+mod app;
+mod clipboard;
+mod config;
+mod fixtures;
+mod model;
+mod platform;
+mod search;
+mod theme;
+mod usage;
+mod view;
 
-const WINDOW_SIZE: (f32, f32) = (720.0, 488.0);
-const PANEL_INSET: f32 = 14.0;
-const PANEL_TOP: f32 = 82.0;
+#[cfg(test)]
+mod tests;
 
-struct State {
-    app: AppHandle<State>,
-    _tray: Option<Tray>,
-    query: TextEdit,
-    open: bool,
-    focused_once: bool,
-    warning: Option<String>,
-}
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-impl State {
-    fn new(app: AppHandle<State>, tray: Option<Tray>, warning: Option<String>) -> Self {
-        let mut query = TextEdit::new("");
-        query.focused = true;
-        Self { app, _tray: tray, query, open: false, focused_once: false, warning }
-    }
+use rune::{App, AppSpec, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, WindowOptions};
 
-    fn open(&mut self, tx: &mut Tx) {
-        self.query.clear();
-        self.open = true;
-        self.focused_once = false;
-        self.app.place(
-            DisplayTarget::UnderPointer,
-            OverlayPlacement::Edge {
-                edge: ScreenEdge::Top,
-                margin: PANEL_TOP,
-                align: Align::Center,
-                inset: 0.0,
-            },
-        );
-        if let Some(token) = tx.activation_token() {
-            self.app.activate(token);
-        } else {
-            self.app.open();
-        }
-        tx.focus_when_shown("query", false);
-    }
+use app::{AppState, StateInit, StatePaths};
+use clipboard::ClipboardStore;
+use model::Catalog;
+use platform::fake::FakeHost;
+use platform::real::RealHost;
+use platform::UiHost;
+use usage::Usage;
 
-    fn hide(&mut self) {
-        self.app.hide();
-        self.open = false;
-        self.focused_once = false;
-        self.query.clear();
-    }
-
-    fn toggle(&mut self, tx: &mut Tx) {
-        if self.open || self.app.is_visible() {
-            self.hide();
-        } else {
-            self.open(tx);
-        }
-    }
-}
-
-fn toggle_launcher(s: &mut State, tx: &mut Tx) {
+fn on_hotkey(s: &mut AppState, tx: &mut Tx) {
     s.toggle(tx);
-}
-
-fn on_focus(s: &mut State, focused: bool, _: &mut Tx) {
-    if focused {
-        s.focused_once = true;
-    } else if s.open && s.focused_once {
-        s.hide();
-    }
-}
-
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if ev.key == Key::Escape && s.open {
-        s.hide();
-        true
-    } else {
-        false
-    }
-}
-
-fn query_keys(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
-    if ev.key == Key::Escape {
-        s.hide();
-        true
-    } else {
-        false
-    }
-}
-
-fn view(s: &State, cx: &mut Cx<State>) -> El {
-    if !s.open {
-        // The retained window is hidden while closed; keep its last presented frame transparent.
-        return el().key("root").w_full().h_full();
-    }
-    let ink = Color { r: 0.965, g: 0.97, b: 1.0, a: 1.0 };
-    let muted = Color { r: 0.64, g: 0.67, b: 0.77, a: 1.0 };
-    let accent = Color { r: 0.46, g: 0.5, b: 1.0, a: 1.0 };
-    let dark = cx.system_dark();
-
-    let input = text_input(&s.query, TextStyle::new(20.0, 450.0))
-        .key("query")
-        .label("Search apps, windows, and clipboard")
-        .single_line()
-        .grow(1.0)
-        .color(ink)
-        .placeholder("Search apps, windows, clipboard, or type 2+2…", muted)
-        .on_edit(|s: &mut State| &mut s.query)
-        .on_input_key(query_keys)
-        .on_submit(|s: &mut State, _: &mut Tx| s.hide());
-
-    let mut body = col().w_full().grow(1.0).gap(10.0);
-    if let Some(warning) = &s.warning {
-        body = body.child(
-            row()
-                .key("warning")
-                .w_full()
-                .px(14.0)
-                .py(10.0)
-                .radius(10.0)
-                .fill(Color { r: 0.35, g: 0.2, b: 0.08, a: 0.72 })
-                .child(text(warning.clone()).font(TextStyle::new(13.0, 500.0)).color(Color::WHITE)),
-        );
-    }
-    body = body.child(
-        col()
-            .key("placeholder")
-            .w_full()
-            .grow(1.0)
-            .center()
-            .gap(8.0)
-            .child(text("Command deck is warming up").font(TextStyle::new(24.0, 650.0)).color(ink))
-            .child(
-                text(format!(
-                    "Phase 0 spike · {} material · Alt+Space toggles",
-                    if dark { "dark" } else { "light" }
-                ))
-                .font(TextStyle::new(14.0, 450.0))
-                .color(muted),
-            ),
-    );
-
-    let card = col()
-        .key("card")
-        .w_full()
-        .h_full()
-        .radius(20.0)
-        .padding(16.0)
-        .gap(8.0)
-        .shadow(14.0, 40.0, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.46 })
-        .system_material(SystemMaterial::Popover)
-        .fill(Color { r: 0.055, g: 0.06, b: 0.085, a: 0.58 })
-        .border(1.0, Color::WHITE.alpha(0.12))
-        .motion(Spring::new(0.26, 0.08))
-        .child(
-            row()
-                .key("search-row")
-                .w_full()
-                .h(60.0)
-                .px(8.0)
-                .gap(12.0)
-                .center_y()
-                .child(
-                    el()
-                        .size(30.0, 30.0)
-                        .radius(9.0)
-                        .fill(accent)
-                        .center()
-                        .child(text("R").font(TextStyle::new(16.0, 750.0)).color(Color::WHITE)),
-                )
-                .child(input),
-        )
-        .child(el().h(1.0).w_full().fill(Color::WHITE.alpha(0.08)))
-        .child(body);
-
-    row().key("root").w_full().h_full().padding(PANEL_INSET).child(card)
 }
 
 fn window_options() -> WindowOptions {
@@ -207,7 +54,7 @@ fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32
 fn tray_icon() -> TrayIcon {
     const SIZE: u32 = 44;
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let (bg, fg) = ([98u8, 108, 255], [255u8, 255, 255]);
+    let (bg, fg) = ([112u8, 118, 255], [255u8, 255, 255]);
     for y in 0..SIZE {
         for x in 0..SIZE {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -234,8 +81,35 @@ fn tray_menu() -> Vec<TrayItem> {
     vec![
         TrayItem::action("open", "Open Rune Command"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit"),
+        TrayItem::action("quit", "Quit Rune Command"),
     ]
+}
+
+fn build_tray(app: &App<AppState>) -> (Option<Tray>, Option<String>) {
+    let tray_app = app.handle();
+    let spec = TraySpec::new("dev.rune.rune-command", "Rune Command", tray_icon())
+        .tooltip("Rune Command — Alt+Space")
+        .menu(tray_menu());
+    match Tray::new(spec, move |event| match event {
+        TrayEvent::Activate { .. } => {
+            let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.toggle(tx));
+        }
+        TrayEvent::Menu(id) => match id.as_str() {
+            "open" => {
+                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| {
+                    if !s.visible {
+                        s.show(tx);
+                    }
+                });
+            }
+            "quit" => tray_app.quit(),
+            _ => {}
+        },
+        _ => {}
+    }) {
+        Ok(tray) => (Some(tray), None),
+        Err(err) => (None, Some(format!("System tray unavailable: {err}"))),
+    }
 }
 
 fn main() {
@@ -244,59 +118,60 @@ fn main() {
     }
     let headless = rune::is_headless();
 
-    let spec = AppSpec::<State> {
-        on_key: Some(on_key),
-        ..AppSpec::new("Rune Command", WINDOW_SIZE, || unreachable!(), view)
+    let spec = AppSpec::<AppState> {
+        on_key: Some(app::handle_app_key),
+        scenes: fixtures::SCENES,
+        ..AppSpec::new("Rune Command", theme::WINDOW_SIZE, || unreachable!(), view::view)
     };
     let mut app = App::new(spec)
         .window_options(window_options())
         .keep_running()
-        .global_shortcut("alt+space", toggle_launcher)
-        .on_focus(on_focus);
+        .global_shortcut("alt+space", on_hotkey)
+        .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx));
 
     let shortcut_probe = app.handle();
     app = app.on_ready(move |_| {
         let errors = shortcut_probe.take_shortcut_errors();
         if !errors.is_empty() {
-            let message = format!("Could not register Alt+Space: {:?}. Use the tray icon or edit config.toml.", errors[0]);
-            shortcut_probe.update(move |s, _| s.warning = Some(message));
+            let message = format!(
+                "Could not register Alt+Space: {:?}. Use the tray icon or edit config.toml.",
+                errors[0]
+            );
+            shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
+                s.startup_warning = Some(message);
+            });
         }
     });
 
-    let mut warning = None;
-    let tray = if headless {
-        None
-    } else {
-        let tray_app = app.handle();
-        let tray_spec = TraySpec::new("dev.rune.rune-command", "Rune Command", tray_icon())
-            .tooltip("Rune Command — Alt+Space")
-            .menu(tray_menu());
-        match Tray::new(tray_spec, move |event| match event {
-            TrayEvent::Activate { .. } => {
-                let _ = tray_app.update(|s, tx| s.toggle(tx));
-            }
-            TrayEvent::Menu(id) => match id.as_str() {
-                "open" => {
-                    let _ = tray_app.update(|s, tx| {
-                        if !s.open && !s.app.is_visible() {
-                            s.open(tx);
-                        }
-                    });
-                }
-                "quit" => tray_app.quit(),
-                _ => {}
-            },
-            _ => {}
-        }) {
-            Ok(tray) => Some(tray),
-            Err(err) => {
-                warning = Some(format!("System tray unavailable: {err}"));
-                None
-            }
-        }
-    };
+    let (tray, tray_warning) = if headless { (None, None) } else { build_tray(&app) };
+    let _tray = tray;
 
     let me = app.handle();
-    app = app.init(move || State::new(me.clone(), tray, warning));
+    app = app.init(move || {
+        let clipboard = Arc::new(ClipboardStore::new(Vec::new()));
+        let paused_signal = Arc::new(AtomicBool::new(false));
+        let visible_signal = Arc::new(AtomicBool::new(false));
+        let host: Box<dyn UiHost> = if headless {
+            Box::new(FakeHost::new())
+        } else {
+            Box::new(RealHost::new(me.clone()))
+        };
+        let mut state = AppState::new(StateInit {
+            host,
+            clipboard,
+            paused_signal,
+            visible_signal,
+            catalog: Catalog::default(),
+            usage: Usage::default(),
+            paths: StatePaths::default(),
+            paused: false,
+            startup_warning: tray_warning,
+            config_issue: None,
+        });
+        if headless {
+            fixtures::apply_demo(&mut state);
+        }
+        state
+    });
     app.run();
 }

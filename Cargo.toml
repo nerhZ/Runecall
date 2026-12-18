@@ -10,6 +10,28 @@ hot = ["rune/hot"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", default-features = true, features = ["windows-system-material"] }
+directories = "6"
+nucleo-matcher = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.dev]
 debug = 0
