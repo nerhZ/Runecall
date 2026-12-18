@@ -19,6 +19,7 @@ pub const TABS_HEIGHT: f32 = 34.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
 /// Compact single-line row height. 10 rows + 2 section headers fit inside the list viewport.
 pub const ROW_HEIGHT: f32 = 38.0;
+pub const CALC_CARD_HEIGHT: f32 = 56.0;
 pub const SECTION_HEIGHT: f32 = 24.0;
 pub const ROW_GAP: f32 = 0.0;
 pub const ICON_SIZE: f32 = 24.0;

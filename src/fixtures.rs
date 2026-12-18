@@ -6,8 +6,8 @@ use rune::Pixels;
 
 use crate::app::AppState;
 use crate::model::{
-    AppEntry, Catalog, ClipEntry, CommandEntry, LaunchTarget, LocalPrefs, Modal, Quicklink,
-    RowKind, Scope, SnippetEntry, SubView, WindowEntry,
+    AppEntry, Catalog, ClipEntry, CommandEntry, FileEntry, LaunchTarget, LocalPrefs, Modal,
+    Quicklink, RowKind, Scope, SnippetEntry, SubView, WindowEntry,
 };
 use crate::usage::Usage;
 
@@ -286,6 +286,9 @@ pub fn apply_demo(state: &mut AppState) {
     state
         .icons
         .insert("clipimage:clip-demo-image".to_owned(), demo_image_pixels());
+    state.files.clear();
+    state.files_loading = false;
+    state.file_issues.clear();
     state.query = rune::TextEdit::new("");
     state.query.focused = true;
     state.scope = Scope::All;
@@ -408,6 +411,51 @@ pub fn scene_hidden_pinned(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn demo_files() -> Vec<FileEntry> {
+    [
+        "C:/dev/rune-command/src/main.rs",
+        "C:/dev/rune-command/src/view.rs",
+        "C:/dev/rune-command/README.md",
+        "C:/dev/rune-command/scripts/snapshots.ps1",
+        "C:/dev/blog/2026/release-report.md",
+        "C:/dev/blog/2026/report-notes.txt",
+        "C:/dev/blog/2026/cover.png",
+        "C:/dev/blog/2026/final-report.pdf",
+        "C:/Users/you/Documents/quarterly-report.docx",
+        "C:/Users/you/Downloads/archive.zip",
+    ]
+    .into_iter()
+    .map(|p| FileEntry::from_path(p.into()))
+    .collect()
+}
+
+pub fn scene_convert_unit(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("10 km to mi");
+}
+
+pub fn scene_convert_color(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("#7c88ff to rgb");
+}
+
+pub fn scene_convert_timestamp(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("1700000000 to utc");
+}
+
+pub fn scene_convert_timezone(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("14:30 utc to jst");
+}
+
+pub fn scene_files(state: &mut AppState) {
+    apply_demo(state);
+    state.files = demo_files();
+    state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
+    state.set_query_text("f report");
+}
+
 pub fn scene_paused(state: &mut AppState) {
     apply_demo(state);
     state.clipboard.clear();
@@ -474,6 +522,11 @@ pub const SCENES: &[Scene] = &[
     ("default", scene_default),
     ("search", scene_search),
     ("calc", scene_calc),
+    ("convert-unit", scene_convert_unit),
+    ("convert-color", scene_convert_color),
+    ("convert-timestamp", scene_convert_timestamp),
+    ("convert-timezone", scene_convert_timezone),
+    ("files", scene_files),
     ("windows", scene_windows),
     ("windows-search", scene_windows_search),
     ("clipboard", scene_clipboard),

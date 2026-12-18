@@ -757,6 +757,121 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
 // ---- Settings & own window lifecycle ---------------------------------------------------------
 
 #[test]
+fn converter_cards_copy_results_and_render_prominently() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "10 km to mi");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title, "6.2137 mi");
+    assert_eq!(rt.state.results[0].subtitle, "10 km to mi");
+    rt.frame(1.0 / 60.0);
+    let card = rt.presented("list-0").expect("calculator card laid out").0;
+    assert!(
+        (card[3] - theme::CALC_CARD_HEIGHT).abs() < 0.8,
+        "calculator card is taller than a normal row: {}",
+        card[3]
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied(), vec!["6.2137 mi".to_owned()]);
+    assert_eq!(host.huds()[0].0, "Copied result");
+    assert!(!rt.state.visible);
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "#7c88ff to rgb");
+    assert_eq!(rt.state.results[0].title, "rgb(124, 136, 255)");
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "1700000000 to utc");
+    assert_eq!(rt.state.results[0].title, "2023-11-14 22:13:20 UTC");
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "14:30 utc to jst");
+    assert!(rt.state.results[0].title.contains("23:30"));
+}
+
+#[test]
+fn file_search_prefix_opens_files_and_offers_file_actions() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.files = fixtures::demo_files();
+        s.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
+        s.set_query_text("f final-report");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].kind, RowKind::File);
+    assert_eq!(rt.state.results[0].title, "final-report.pdf");
+    assert!(rt.find("files").is_none());
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.opened_paths().len(), 1);
+    assert!(host.opened_paths()[0].ends_with("final-report.pdf"));
+    assert!(!rt.state.visible);
+
+    // File action panel: Open in Terminal uses the containing folder.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.files = fixtures::demo_files();
+        s.set_query_text("f final-report");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let actions = rt.state.panel_actions.clone();
+    assert!(actions.contains(&PanelAction::OpenFileLocation));
+    assert!(actions.contains(&PanelAction::OpenFolder));
+    assert!(actions.contains(&PanelAction::OpenInTerminal));
+    assert!(actions.contains(&PanelAction::CopyPath));
+    let index = actions
+        .iter()
+        .position(|a| *a == PanelAction::OpenInTerminal)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.opened_terminals().len(), 1);
+    assert!(
+        host.opened_terminals()[0]
+            .replace('\\', "/")
+            .ends_with("C:/dev/blog/2026")
+    );
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn file_search_shows_indexing_and_offline_states_without_blocking() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.settings.file_search_roots = vec!["C:/dev/projects".into()];
+        s.start_file_index();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files_loading);
+    assert_eq!(
+        host.file_scan_roots(),
+        vec![std::path::PathBuf::from("C:/dev/projects")]
+    );
+    paste(&mut rt, "f report");
+    assert!(rt.state.results.is_empty());
+    assert!(rt.find("empty").is_some());
+    assert!(rt.find("index-status").is_some());
+    rt.update(|s, _| s.finish_file_index(Vec::new(), Vec::new()));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.files_loading);
+    assert!(rt.state.results.is_empty());
+    rt.update(|s, _| {
+        s.files = fixtures::demo_files();
+        s.invalidate_snapshot();
+        s.recompute(true);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::File));
+
+    // With no configured roots the prefix explains how to opt in.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "f report");
+    assert!(rt.state.results.is_empty());
+    assert!(rt.find("empty").is_some());
+}
+
+#[test]
 fn settings_view_shows_totals_and_hidden_pinned_manager() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));

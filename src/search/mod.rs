@@ -1,6 +1,7 @@
 //! Unified search, ranking, dynamic rows, sections, and fuzzy highlighting.
 
 pub mod calc;
+pub mod convert;
 pub mod url;
 pub mod worker;
 
@@ -10,9 +11,10 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::clipboard::MAX_SEARCH_CHARS;
+use crate::file_index;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipKind, CommandEntry, LaunchTarget,
-    ResultRow, RowKind, Scope, Section, WindowEntry,
+    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipKind, CommandEntry, FileEntry,
+    LaunchTarget, ResultRow, RowKind, Scope, Section, WindowEntry,
 };
 use crate::usage::Usage;
 
@@ -59,6 +61,7 @@ pub struct SearchInput<'a> {
     pub pinned: &'a [String],
     pub hidden: &'a [String],
     pub options: &'a SearchOptions,
+    pub files: &'a [FileEntry],
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -74,6 +77,7 @@ pub struct SearchSnapshot {
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
     pub options: SearchOptions,
+    pub files: Vec<FileEntry>,
 }
 
 impl SearchSnapshot {
@@ -91,6 +95,7 @@ impl SearchSnapshot {
             pinned: &self.pinned,
             hidden: &self.hidden,
             options: &self.options,
+            files: &self.files,
         }
     }
 }
@@ -134,6 +139,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let needle_storage = compact_query(raw_query);
     let needle: &str = &needle_storage;
 
+    // Opt-in file search: `f ` / `file ` prefix searches only the background-built file index.
+    if input.scope == Scope::All && file_index::file_prefix_len(raw_query).is_some() {
+        return file_search_output(input, raw_query);
+    }
+
     match input.scope {
         Scope::Clipboard if needle.is_empty() => {
             return clipboard_list_output(input, input.paused, has_clips);
@@ -164,6 +174,16 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         if let Some(evaluation) = calc::auto_calculate(raw_query) {
             let expression = raw_query.trim();
             dynamic.push(calc_row(expression, &evaluation));
+        } else if let Some(conversion) = convert::evaluate(raw_query, input.now) {
+            match conversion {
+                Ok(value) => dynamic.push(conversion_row(raw_query, &value)),
+                Err(err) => {
+                    return SearchOutput {
+                        rows: Vec::new(),
+                        calc_error: Some(err),
+                    };
+                }
+            }
         }
         if let Some(typed) = url::detect(raw_query) {
             dynamic.push(
@@ -636,6 +656,73 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     rows
 }
 
+fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
+    let needle = file_index::file_query_needle(raw_query).unwrap_or("");
+    if input.files.is_empty() {
+        return SearchOutput::default();
+    }
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut ranked: Vec<(f32, &FileEntry)> = Vec::new();
+    if needle.is_empty() {
+        ranked.extend(input.files.iter().take(input.max_rows).map(|f| (0.0, f)));
+    } else {
+        let lower = needle.to_lowercase();
+        for file in input.files {
+            let name_score = fuzzy_score(&file.name, needle, &mut matcher).map(|s| {
+                let mut score = s as f32;
+                if file.name.to_lowercase().starts_with(&lower) {
+                    score *= 1.2;
+                }
+                score
+            });
+            let path_score =
+                fuzzy_score(&file.search, needle, &mut matcher).map(|s| s as f32 * 0.35);
+            if let Some(score) = name_score
+                .into_iter()
+                .chain(path_score)
+                .fold(None, |best, s| Some(best.map_or(s, |b: f32| b.max(s))))
+            {
+                ranked.push((score, file));
+            }
+        }
+        ranked.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+                .then_with(|| a.1.path.cmp(&b.1.path))
+        });
+        ranked.truncate(input.max_rows);
+    }
+    let mut rows: Vec<ResultRow> = ranked
+        .into_iter()
+        .map(|(_, file)| {
+            let parent = file
+                .path
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let mut row = ResultRow::new(
+                file.id(),
+                RowKind::File,
+                file.name.clone(),
+                parent,
+                Action::OpenFile {
+                    path: file.path.clone(),
+                },
+            )
+            .in_section(Section::Files);
+            if !needle.is_empty() {
+                row.spans = highlight_spans(&file.name, needle, &mut matcher);
+            }
+            row
+        })
+        .collect();
+    rows.truncate(input.max_rows);
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
 fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool) -> SearchOutput {
     let mut rows: Vec<ResultRow> = input
         .clipboard
@@ -665,14 +752,18 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
 }
 
 fn calc_row(expression: &str, evaluation: &calc::Evaluation) -> ResultRow {
+    conversion_row(expression, &evaluation.formatted)
+}
+
+fn conversion_row(expression: &str, result: &str) -> ResultRow {
     ResultRow::new(
         format!("calc:{expression}"),
         RowKind::Calculator,
-        evaluation.formatted.clone(),
+        result.to_owned(),
         expression.to_owned(),
         Action::CopyCalculator {
             expression: expression.to_owned(),
-            value: evaluation.formatted.clone(),
+            value: result.to_owned(),
         },
     )
     .in_section(Section::Top)
@@ -1373,6 +1464,7 @@ mod tests {
         pinned: Vec<String>,
         hidden: Vec<String>,
         options: SearchOptions,
+        files: Vec<FileEntry>,
     }
 
     impl Default for Fixture {
@@ -1386,6 +1478,7 @@ mod tests {
                 pinned: vec![],
                 hidden: vec![],
                 options: SearchOptions::default(),
+                files: vec![],
             }
         }
     }
@@ -1405,6 +1498,7 @@ mod tests {
                 pinned: &self.pinned,
                 hidden: &self.hidden,
                 options: &self.options,
+                files: &self.files,
             })
         }
     }
@@ -1748,6 +1842,7 @@ mod tests {
             pinned: &[],
             hidden: &[],
             options: &f.options,
+            files: &f.files,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -1785,10 +1880,77 @@ mod tests {
             pinned: f.pinned.clone(),
             hidden: f.hidden.clone(),
             options: f.options.clone(),
+            files: f.files.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);
         assert_eq!(a.rows, b.rows);
+    }
+
+    #[test]
+    fn converters_appear_as_top_calculator_cards() {
+        let f = Fixture::default();
+        let out = f.run("10 km to mi", Scope::All);
+        assert_eq!(out.rows[0].kind, RowKind::Calculator);
+        assert_eq!(out.rows[0].title, "6.2137 mi");
+        assert_eq!(out.rows[0].subtitle, "10 km to mi");
+        assert_eq!(out.rows[0].section, Section::Top);
+        assert!(matches!(
+            out.rows[0].action,
+            Action::CopyCalculator { ref value, .. } if value == "6.2137 mi"
+        ));
+
+        let out = f.run("#7c88ff to rgb", Scope::All);
+        assert_eq!(out.rows[0].title, "rgb(124, 136, 255)");
+        let out = f.run("1700000000 to utc", Scope::All);
+        assert_eq!(out.rows[0].title, "2023-11-14 22:13:20 UTC");
+        let out = f.run("14:30 utc to jst", Scope::All);
+        assert!(
+            out.rows[0].title.contains("23:30"),
+            "{:?}",
+            out.rows[0].title
+        );
+
+        let out = f.run("10 km to zzz", Scope::All);
+        assert!(out.rows.is_empty());
+        assert!(out.calc_error.unwrap().contains("Unknown unit"));
+    }
+
+    #[test]
+    fn file_prefix_searches_only_indexed_files() {
+        let mut f = Fixture::default();
+        f.files = vec![
+            FileEntry::from_path("C:/dev/report/final-report.md".into()),
+            FileEntry::from_path("C:/dev/src/main.rs".into()),
+            FileEntry::from_path("C:/dev/docs/report-notes.txt".into()),
+        ];
+        let out = f.run("f report", Scope::All);
+        assert_eq!(out.rows.len(), 2);
+        assert!(out.rows.iter().all(|r| r.kind == RowKind::File));
+        assert_eq!(out.rows[0].section, Section::Files);
+        assert!(out.rows.iter().any(|r| r.title.contains("report")));
+        assert!(
+            out.rows
+                .iter()
+                .all(|r| matches!(r.action, Action::OpenFile { .. }))
+        );
+        assert!(
+            out.rows.iter().any(|r| matches!(
+                &r.action,
+                Action::OpenFile { path } if path.ends_with("final-report.md")
+            )),
+            "every matching report file is offered"
+        );
+        assert!(!out.rows[0].spans.is_empty());
+
+        let out = f.run("file ", Scope::All);
+        assert_eq!(out.rows.len(), 3, "empty prefix lists indexed files");
+        let out = f.run("f main", Scope::All);
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].title, "main.rs");
+        // Without the prefix, files never leak into normal results.
+        let out = f.run("main", Scope::All);
+        assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
     }
 
     #[test]

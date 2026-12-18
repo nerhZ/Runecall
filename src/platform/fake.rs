@@ -41,6 +41,7 @@ struct FakeHostInner {
     refresh_apps_calls: Cell<u32>,
     icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
     clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
+    file_scan_roots: RefCell<Vec<PathBuf>>,
     defer_entrance: Cell<bool>,
 }
 
@@ -185,6 +186,10 @@ impl FakeHost {
 
     pub fn clip_image_requests(&self) -> Vec<(String, PathBuf)> {
         self.inner.clip_image_requests.borrow().clone()
+    }
+
+    pub fn file_scan_roots(&self) -> Vec<PathBuf> {
+        self.inner.file_scan_roots.borrow().clone()
     }
 }
 
@@ -358,6 +363,10 @@ impl UiHost for FakeHost {
             .clip_image_requests
             .borrow_mut()
             .push((key, path));
+    }
+
+    fn refresh_files(&self, roots: Vec<PathBuf>) {
+        self.inner.file_scan_roots.borrow_mut().extend(roots);
     }
 }
 

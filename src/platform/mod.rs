@@ -74,4 +74,6 @@ pub trait UiHost {
     fn refresh_icons(&self, requests: Vec<IconRequest>);
     /// Decode a cached clipboard image PNG off-thread and deliver it under `clipimage:<id>`.
     fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
+    /// Scan opt-in file roots off-thread; completion calls `AppState::finish_file_index`.
+    fn refresh_files(&self, roots: Vec<std::path::PathBuf>);
 }

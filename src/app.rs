@@ -13,8 +13,8 @@ use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 
 use crate::clipboard::ClipboardStore;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, LaunchTarget, LocalPrefs, Modal, Notice,
-    PanelAction, ResultRow, RowKind, Scope, Section, Settings, SubView, WindowEntry,
+    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, FileEntry, LaunchTarget, LocalPrefs,
+    Modal, Notice, PanelAction, ResultRow, RowKind, Scope, Section, Settings, SubView, WindowEntry,
 };
 use crate::platform::{ClipboardCommand, IconRequest, UiHost};
 use crate::search::worker::{SearchRequest, SearchService};
@@ -145,6 +145,10 @@ pub struct AppState {
     pub commands_mtime: Option<std::time::SystemTime>,
     /// Extracted icon pixels keyed by app id or icon key. Monogram fallback is used on a miss.
     pub icons: HashMap<String, Pixels>,
+    /// Opt-in background-built file index (searched only through `f ` / `file `).
+    pub files: Vec<FileEntry>,
+    pub files_loading: bool,
+    pub file_issues: Vec<String>,
 
     // Search worker / snapshot cache.
     search_service: Option<SearchService>,
@@ -223,6 +227,9 @@ impl AppState {
             local,
             commands_mtime: None,
             icons,
+            files: Vec::new(),
+            files_loading: false,
+            file_issues: Vec::new(),
             search_service,
             search_generation: 0,
             search_pending: false,
@@ -276,6 +283,7 @@ impl AppState {
             pinned: self.local.pinned.clone(),
             hidden: self.local.hidden.clone(),
             options: self.search_options(),
+            files: self.files.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -1684,6 +1692,7 @@ impl AppState {
         self.invalidate_snapshot();
         self.host.refresh_apps();
         self.request_icons();
+        self.start_file_index();
         self.notice = Some(Notice::success("Reloaded commands; rescanning apps…"));
         self.recompute(false);
         tx.focus("query", false);
@@ -1808,6 +1817,38 @@ impl AppState {
         }
     }
 
+    /// Start (or clear) the opt-in file index from `file_search_roots`.
+    pub fn start_file_index(&mut self) {
+        let roots: Vec<PathBuf> = self
+            .settings
+            .file_search_roots
+            .iter()
+            .map(|r| r.trim())
+            .filter(|r| !r.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        self.file_issues.clear();
+        if roots.is_empty() {
+            self.files.clear();
+            self.files_loading = false;
+            self.invalidate_snapshot();
+            return;
+        }
+        self.files_loading = true;
+        self.host.refresh_files(roots);
+    }
+
+    /// Called by the native worker when the opt-in file scan completes.
+    pub fn finish_file_index(&mut self, files: Vec<FileEntry>, issues: Vec<String>) {
+        self.files = files;
+        self.file_issues = issues;
+        self.files_loading = false;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
     /// Start the background Start Menu index if it has not been loaded yet.
     pub fn start_initial_index(&mut self) {
         if !self.catalog.apps_loaded {
@@ -1823,6 +1864,7 @@ impl AppState {
             out.push(warning.clone());
         }
         out.extend(self.config_issues.iter().cloned());
+        out.extend(self.file_issues.iter().cloned());
         out.extend(self.catalog.all_issues().cloned());
         out
     }

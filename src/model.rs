@@ -525,6 +525,31 @@ impl WindowEntry {
     }
 }
 
+/// One indexed local file for opt-in async file search (`f ` / `file ` prefix).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: PathBuf,
+    pub name: String,
+    /// Lowercased full path used as secondary fuzzy text.
+    pub search: String,
+}
+
+impl FileEntry {
+    pub fn from_path(path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let search = path.to_string_lossy().to_lowercase();
+        Self { path, name, search }
+    }
+
+    pub fn id(&self) -> String {
+        format!("file:{}", self.path.to_string_lossy())
+    }
+}
+
 /// Clipboard entry classification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

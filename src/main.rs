@@ -6,6 +6,7 @@ mod app;
 mod catalog;
 mod clipboard;
 mod config;
+mod file_index;
 mod fixtures;
 mod hud;
 mod model;
@@ -257,6 +258,7 @@ fn main() {
         } else {
             config::reload_commands_if_changed(&mut state);
             state.start_initial_index();
+            state.start_file_index();
         }
         state
     });

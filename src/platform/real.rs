@@ -27,6 +27,7 @@ pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
     icon_scan_in_flight: Arc<AtomicBool>,
+    file_scan_in_flight: Arc<AtomicBool>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
@@ -76,6 +77,7 @@ impl RealHost {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_scan_in_flight: Arc::new(AtomicBool::new(false)),
+            file_scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_cache_dir,
             clipboard_worker,
             tray_slot,
@@ -349,5 +351,26 @@ impl UiHost for RealHost {
                     s.finish_icon_batch(vec![(key, pixels)]);
                 });
             });
+    }
+
+    fn refresh_files(&self, roots: Vec<PathBuf>) {
+        if roots.is_empty() || self.file_scan_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let handle = self.handle.clone();
+        let in_flight = Arc::clone(&self.file_scan_in_flight);
+        let spawned = std::thread::Builder::new()
+            .name("rune-command-files".to_owned())
+            .spawn(move || {
+                let scan = crate::file_index::scan_file_roots(&roots);
+                in_flight.store(false, Ordering::Release);
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_file_index(scan.files, scan.issues);
+                });
+            });
+        if let Err(err) = spawned {
+            self.file_scan_in_flight.store(false, Ordering::Release);
+            eprintln!("rune-command: could not start file indexer: {err}");
+        }
     }
 }

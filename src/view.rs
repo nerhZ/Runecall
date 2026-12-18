@@ -9,15 +9,16 @@ use rune::{
 };
 
 use crate::app::{AppState, ListEntry};
+use crate::file_index;
 use crate::model::{
     Action, BuiltinAction, ClipEntry, ClipKind, LaunchTarget, Modal, NoticeTone, ResultRow,
     RowKind, Scope, SubView,
 };
 use crate::theme::{
-    self, AMBER, BORDER_FAINT, BORDER_SOFT, CARD_RADIUS, CARD_TINT, CYAN, ENTRANCE_FADE,
-    ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE, INK, INSET_TINT,
-    IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT, SECTION_HEIGHT,
-    SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
+    self, AMBER, BORDER_FAINT, BORDER_SOFT, CALC_CARD_HEIGHT, CARD_RADIUS, CARD_TINT, CYAN,
+    ENTRANCE_FADE, ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE,
+    INK, INSET_TINT, IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT,
+    SECTION_HEIGHT, SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
 };
 
 pub const QUERY_KEY: &str = "query";
@@ -214,7 +215,10 @@ fn scope_bar(s: &AppState) -> El {
     for scope in Scope::ALL {
         tabs = tabs.child(scope_tab(s, scope));
     }
-    let status = if s.apps_loading {
+    let show_file_scan = file_index::file_prefix_len(&s.query.text).is_some() && s.files_loading;
+    let status = if show_file_scan {
+        Some(("Indexing files…", CYAN))
+    } else if s.apps_loading {
         Some(("Indexing apps…", IRIS_SOFT))
     } else if s.scope == Scope::Clipboard && s.paused {
         Some(("Paused · recording off", AMBER))
@@ -434,6 +438,13 @@ fn results_area(s: &AppState) -> El {
         )
         .virtual_row_heights(|s: &AppState, i| match s.entries.get(i) {
             Some(ListEntry::Header { .. }) => SECTION_HEIGHT,
+            Some(ListEntry::Row(row_index))
+                if s.results
+                    .get(*row_index)
+                    .is_some_and(|row| row.kind == RowKind::Calculator) =>
+            {
+                CALC_CARD_HEIGHT
+            }
             _ => ROW_HEIGHT,
         });
     let mut scroll = col()
@@ -465,7 +476,16 @@ pub fn content_overflows(s: &AppState) -> bool {
         .iter()
         .map(|entry| match entry {
             ListEntry::Header { .. } => SECTION_HEIGHT,
-            ListEntry::Row(_) => ROW_HEIGHT,
+            ListEntry::Row(index) => {
+                if s.results
+                    .get(*index)
+                    .is_some_and(|row| row.kind == RowKind::Calculator)
+                {
+                    CALC_CARD_HEIGHT
+                } else {
+                    ROW_HEIGHT
+                }
+            }
         })
         .sum();
     let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
@@ -485,6 +505,7 @@ fn list_entry_el(s: &AppState, entry_index: usize) -> El {
     match s.entries.get(entry_index) {
         Some(ListEntry::Header { section }) => section_header(*section),
         Some(ListEntry::Row(row_index)) => match s.results.get(*row_index) {
+            Some(result) if result.kind == RowKind::Calculator => calc_card(s, *row_index, result),
             Some(result) => result_row(s, *row_index, result),
             None => el().h(ROW_HEIGHT),
         },
@@ -504,6 +525,90 @@ fn section_header(section: crate::model::Section) -> El {
             text(section.label().to_uppercase())
                 .font(theme::style(9.5, 700.0))
                 .color(FAINT),
+        )
+}
+
+fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
+    let selected = index == s.selected;
+    let expression = row_data.subtitle.clone();
+    let result = row_data.title.clone();
+    row()
+        .w_full()
+        .h(CALC_CARD_HEIGHT)
+        .px(11.0)
+        .gap(11.0)
+        .radius(11.0)
+        .center_y()
+        .role("option")
+        .label(format!("{result} equals {expression}"))
+        .a11y_selected(selected)
+        .fill(if selected {
+            theme::alpha(IRIS, 0.19)
+        } else {
+            theme::alpha(IRIS, 0.09)
+        })
+        .border(1.0, theme::alpha(IRIS, if selected { 0.4 } else { 0.18 }))
+        .hover_fill(if selected {
+            theme::alpha(IRIS, 0.19)
+        } else {
+            theme::alpha(IRIS, 0.14)
+        })
+        .motion(Spring::new(0.18, 0.0))
+        .preserve_focus_on_press(true)
+        .on_hover(move |s: &mut AppState| s.hover_index(index))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
+            IRIS_SOFT
+        } else {
+            Color::TRANSPARENT
+        }))
+        .child(
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .fill(theme::alpha(IRIS, 0.20))
+                .border(1.0, theme::alpha(IRIS, 0.34))
+                .center()
+                .child(text("=").font(theme::style(15.0, 760.0)).color(theme::mix(
+                    IRIS_SOFT,
+                    Color::WHITE,
+                    0.35,
+                ))),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .justify_center()
+                .child(
+                    text("EXPRESSION")
+                        .font(theme::style(9.0, 700.0))
+                        .color(FAINT),
+                )
+                .child(
+                    text(expression)
+                        .font(theme::style(12.5, 520.0))
+                        .color(if selected { INK } else { MUTED })
+                        .truncate(),
+                ),
+        )
+        .child(el().w(1.0).h(28.0).fill(BORDER_FAINT))
+        .child(
+            col()
+                .max_w(310.0)
+                .gap(1.0)
+                .justify_center()
+                .child(text("RESULT").font(theme::style(9.0, 700.0)).color(FAINT))
+                .child(
+                    text(result.clone())
+                        .font(theme::style(20.0, 680.0))
+                        .color(if selected {
+                            Color::WHITE
+                        } else {
+                            theme::mix(IRIS_SOFT, Color::WHITE, 0.55)
+                        })
+                        .truncate(),
+                ),
         )
 }
 
@@ -1148,8 +1253,14 @@ fn settings_view(s: &AppState) -> El {
         .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
     let file_search = if s.settings.file_search_roots.is_empty() {
         "Off (opt-in)".to_owned()
+    } else if s.files_loading {
+        format!("Indexing {} root(s)…", s.settings.file_search_roots.len())
     } else {
-        format!("{} root(s)", s.settings.file_search_roots.len())
+        format!(
+            "{} files · {} root(s)",
+            s.files.len(),
+            s.settings.file_search_roots.len()
+        )
     };
 
     let manage_button = small_button(
@@ -1360,8 +1471,46 @@ fn hidden_pinned_view(s: &AppState) -> El {
 
 fn empty_state(s: &AppState) -> El {
     let query = s.query.text.trim();
+    let file_mode_title = |s: &AppState| -> Option<(String, String)> {
+        let needle = file_index::file_query_needle(&s.query.text)?;
+        if s.files_loading {
+            return Some((
+                "Indexing files…".to_owned(),
+                "Scanning the configured roots in the background. Keep typing; matches appear as soon as the index is ready."
+                    .to_owned(),
+            ));
+        }
+        if s.settings.file_search_roots.is_empty() {
+            return Some((
+                "File search is off".to_owned(),
+                "Add file_search_roots to config.toml (for example [\"C:/dev\"]) and restart, then type f or file followed by a name."
+                    .to_owned(),
+            ));
+        }
+        if s.files.is_empty() {
+            return Some((
+                "No files indexed".to_owned(),
+                "The configured roots produced no indexable files. Hidden folders, system folders, and links are skipped."
+                    .to_owned(),
+            ));
+        }
+        if !needle.is_empty() {
+            return Some((
+                "No file matches".to_owned(),
+                format!(
+                    "No indexed file matched “{needle}”. Try fewer characters or a different file prefix."
+                ),
+            ));
+        }
+        None
+    };
     let (glyph, title, subtitle) = if let Some(error) = &s.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
+    } else if s.subview.is_none()
+        && s.scope == Scope::All
+        && let Some((title, subtitle)) = file_mode_title(s)
+    {
+        ("▤", title, subtitle)
     } else if !query.is_empty() {
         (
             "?",
