@@ -72,12 +72,15 @@ impl AppPaths {
         let config_root = bases
             .as_ref()
             .map(|b| b.config_dir().to_path_buf())
-            .unwrap_or_else(|| std::env::temp_dir());
+            .unwrap_or_else(std::env::temp_dir);
         let data_root = bases
             .as_ref()
             .map(|b| b.data_local_dir().to_path_buf())
             .unwrap_or_else(|| config_root.clone());
-        Self::from_roots(config_root.join("rune-command"), data_root.join("rune-command"))
+        Self::from_roots(
+            config_root.join("rune-command"),
+            data_root.join("rune-command"),
+        )
     }
 
     pub fn from_roots(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
@@ -112,15 +115,21 @@ pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
             issues.push(format!("Could not create {}: {err}", dir.display()));
         }
     }
-    if !paths.settings.exists() {
-        if let Err(err) = write_new_file(&paths.settings, DEFAULT_CONFIG_TEMPLATE) {
-            issues.push(format!("Could not create {}: {err}", paths.settings.display()));
-        }
+    if !paths.settings.exists()
+        && let Err(err) = write_new_file(&paths.settings, DEFAULT_CONFIG_TEMPLATE)
+    {
+        issues.push(format!(
+            "Could not create {}: {err}",
+            paths.settings.display()
+        ));
     }
-    if !paths.commands.exists() {
-        if let Err(err) = write_new_file(&paths.commands, DEFAULT_COMMANDS_TEMPLATE) {
-            issues.push(format!("Could not create {}: {err}", paths.commands.display()));
-        }
+    if !paths.commands.exists()
+        && let Err(err) = write_new_file(&paths.commands, DEFAULT_COMMANDS_TEMPLATE)
+    {
+        issues.push(format!(
+            "Could not create {}: {err}",
+            paths.commands.display()
+        ));
     }
     issues
 }
@@ -131,7 +140,11 @@ fn write_new_file(path: &Path, content: &str) -> io::Result<()> {
     {
         fs::create_dir_all(parent)?;
     }
-    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
         Ok(mut file) => {
             use std::io::Write as _;
             file.write_all(content.as_bytes())
@@ -159,13 +172,24 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
     match toml::from_str::<Settings>(&raw) {
         Ok(mut settings) => {
             settings.hotkey = settings.hotkey.trim().to_owned();
-            if settings.hotkey.is_empty() {
+            let fallback = Settings::default().hotkey;
+            let invalid = if settings.hotkey.is_empty() {
+                Some("hotkey is empty".to_owned())
+            } else {
+                match settings.hotkey.parse::<rune::Shortcut>() {
+                    Ok(shortcut) => shortcut
+                        .require_modifier()
+                        .err()
+                        .map(|err| format!("invalid hotkey `{}`: {err}", settings.hotkey)),
+                    Err(err) => Some(format!("invalid hotkey `{}`: {err}", settings.hotkey)),
+                }
+            };
+            if let Some(reason) = invalid {
                 issues.push(format!(
-                    "{}: hotkey is empty; using {}",
-                    file_label(path, "config.toml"),
-                    Settings::default().hotkey
+                    "{}: {reason}; using {fallback}",
+                    file_label(path, "config.toml")
                 ));
-                settings.hotkey = Settings::default().hotkey;
+                settings.hotkey = fallback;
             }
             settings
         }
@@ -218,7 +242,9 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     let Some(path) = state.paths.commands.clone() else {
         return;
     };
-    let mtime = fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+    let mtime = fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
     if mtime.is_some() && state.commands_mtime == mtime {
         return;
     }
@@ -249,7 +275,9 @@ pub fn load_commands_from_paths(paths: &StatePaths) -> LoadedCommands {
             };
         }
     }
-    let mtime = fs::metadata(&path).ok().and_then(|meta| meta.modified().ok());
+    let mtime = fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
     let raw = match fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(err) => {
@@ -272,7 +300,9 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
     let root: toml::Table = match toml::from_str(raw) {
         Ok(table) => table,
         Err(err) => {
-            loaded.issues.push(format!("commands.toml: {}", one_line(&err.to_string())));
+            loaded
+                .issues
+                .push(format!("commands.toml: {}", one_line(&err.to_string())));
             return loaded;
         }
     };
@@ -280,7 +310,9 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
         return loaded;
     };
     let Some(items) = value.as_array() else {
-        loaded.issues.push("commands.toml: `commands` must be an array of [[commands]] tables".to_owned());
+        loaded
+            .issues
+            .push("commands.toml: `commands` must be an array of [[commands]] tables".to_owned());
         return loaded;
     };
     let mut ids: HashSet<String> = HashSet::new();
@@ -359,8 +391,20 @@ struct RawAction {
 }
 
 fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
-    let RawCommand { name: raw_name, subtitle, keywords, action } = raw;
-    let RawAction { kind, url, path, program, args, cwd } = action;
+    let RawCommand {
+        name: raw_name,
+        subtitle,
+        keywords,
+        action,
+    } = raw;
+    let RawAction {
+        kind,
+        url,
+        path,
+        program,
+        args,
+        cwd,
+    } = action;
     let name = raw_name.trim().to_owned();
     if name.is_empty() {
         return Err("name cannot be empty".to_owned());
@@ -378,21 +422,33 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         } else {
             Err(format!(
                 "`{kind}` actions do not accept {}",
-                extra.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ")
+                extra
+                    .iter()
+                    .map(|f| format!("`{f}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ))
         }
     };
     let target = match kind.as_str() {
         "url" => {
             reject_extra(
-                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["url"]),
+                extra_action_fields(
+                    url.as_deref(),
+                    path.as_deref(),
+                    program.as_deref(),
+                    &args,
+                    cwd.as_deref(),
+                    &["url"],
+                ),
                 "url",
             )?;
             let raw_url = url.unwrap_or_default().trim().to_owned();
             if raw_url.is_empty() {
                 return Err("url is required".to_owned());
             }
-            let parsed = Url::parse(&raw_url).map_err(|err| format!("invalid url `{raw_url}`: {err}"))?;
+            let parsed =
+                Url::parse(&raw_url).map_err(|err| format!("invalid url `{raw_url}`: {err}"))?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return Err(format!(
                     "url must start with http:// or https:// (got `{}`)",
@@ -406,7 +462,14 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         }
         "app" => {
             reject_extra(
-                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["path", "args"]),
+                extra_action_fields(
+                    url.as_deref(),
+                    path.as_deref(),
+                    program.as_deref(),
+                    &args,
+                    cwd.as_deref(),
+                    &["path", "args"],
+                ),
                 "app",
             )?;
             let raw_path = path.unwrap_or_default().trim().to_owned();
@@ -422,7 +485,14 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         }
         "script" => {
             reject_extra(
-                extra_action_fields(url.as_deref(), path.as_deref(), program.as_deref(), &args, cwd.as_deref(), &["program", "args", "cwd"]),
+                extra_action_fields(
+                    url.as_deref(),
+                    path.as_deref(),
+                    program.as_deref(),
+                    &args,
+                    cwd.as_deref(),
+                    &["program", "args", "cwd"],
+                ),
                 "script",
             )?;
             let program = program.unwrap_or_default().trim().to_owned();
@@ -548,12 +618,19 @@ mod tests {
         assert!(raw.contains("Deploy blog"));
         let parsed = parse_commands(&raw);
         assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
-        assert!(parsed.commands.is_empty(), "template examples are commented out");
+        assert!(
+            parsed.commands.is_empty(),
+            "template examples are commented out"
+        );
 
         // User edits survive a second ensure pass.
         fs::write(&paths.settings, "hotkey = \"ctrl+alt+space\"\n").unwrap();
         assert!(ensure_default_files(&paths).is_empty());
-        assert!(fs::read_to_string(&paths.settings).unwrap().contains("ctrl+alt+space"));
+        assert!(
+            fs::read_to_string(&paths.settings)
+                .unwrap()
+                .contains("ctrl+alt+space")
+        );
     }
 
     #[test]
@@ -566,7 +643,10 @@ mod tests {
         assert!(issues.is_empty());
         assert_eq!(settings, Settings::default());
 
-        let changed = Settings { hotkey: "ctrl+alt+space".into(), clipboard_history: false };
+        let changed = Settings {
+            hotkey: "ctrl+alt+space".into(),
+            clipboard_history: false,
+        };
         save_settings(&paths.settings, &changed).unwrap();
         let mut issues = Vec::new();
         let loaded = load_settings(&paths.settings, &mut issues);
@@ -590,14 +670,63 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert!(issues[0].contains("config.toml"));
         assert!(!issues[0].contains('\n'));
-        assert_eq!(fs::read_to_string(&paths.settings).unwrap(), original, "invalid file is left for the user to fix");
+        assert_eq!(
+            fs::read_to_string(&paths.settings).unwrap(),
+            original,
+            "invalid file is left for the user to fix"
+        );
 
-        fs::write(&paths.settings, "hotkey = \"  \"\nclipboard_history = false\n").unwrap();
+        fs::write(
+            &paths.settings,
+            "hotkey = \"  \"\nclipboard_history = false\n",
+        )
+        .unwrap();
         let mut issues = Vec::new();
         let settings = load_settings(&paths.settings, &mut issues);
         assert_eq!(settings.hotkey, "alt+space");
         assert!(!settings.clipboard_history);
         assert_eq!(issues.len(), 1);
+    }
+
+    #[test]
+    fn invalid_hotkeys_and_unknown_settings_fall_back_with_an_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        fs::create_dir_all(&paths.config_dir).unwrap();
+
+        fs::write(
+            &paths.settings,
+            "hotkey = \"ctrl+alt+\"\nclipboard_history = false\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert_eq!(settings.hotkey, "alt+space");
+        assert!(!settings.clipboard_history);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("invalid hotkey"), "issue: {}", issues[0]);
+        assert!(!issues[0].contains('\n'));
+
+        fs::write(&paths.settings, "hotkey = \"k\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert_eq!(
+            settings.hotkey, "alt+space",
+            "a bare printable key is not a legal global hotkey"
+        );
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("invalid hotkey"), "issue: {}", issues[0]);
+
+        fs::write(
+            &paths.settings,
+            "hotkey = \"alt+space\"\nclipboard_histroy = true\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert_eq!(settings, Settings::default());
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("config.toml"), "issue: {}", issues[0]);
     }
 
     #[test]
@@ -635,9 +764,16 @@ action = {{ type = "script", program = "pwsh", args = ["-NoProfile", "-File", "d
         assert_eq!(github.name, "Open GitHub");
         assert_eq!(github.subtitle, "Repositories");
         assert_eq!(github.keywords, vec!["git", "web"]);
-        assert_eq!(github.target, LaunchTarget::Url("https://github.com/".into()));
-        assert!(matches!(&parsed.commands[1].target, LaunchTarget::App { args, .. } if args.len() == 2));
-        assert!(matches!(&parsed.commands[2].target, LaunchTarget::Script { program, cwd: Some(cwd), .. } if program == "pwsh" && cwd == &workdir));
+        assert_eq!(
+            github.target,
+            LaunchTarget::Url("https://github.com/".into())
+        );
+        assert!(
+            matches!(&parsed.commands[1].target, LaunchTarget::App { args, .. } if args.len() == 2)
+        );
+        assert!(
+            matches!(&parsed.commands[2].target, LaunchTarget::Script { program, cwd: Some(cwd), .. } if program == "pwsh" && cwd == &workdir)
+        );
     }
 
     #[test]

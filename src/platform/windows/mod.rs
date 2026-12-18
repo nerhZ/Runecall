@@ -4,4 +4,5 @@
 
 pub mod clipboard;
 pub mod shell;
+#[allow(clippy::module_inception)]
 pub mod windows;

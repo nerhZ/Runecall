@@ -37,11 +37,15 @@ impl Usage {
     }
 
     pub fn record(&mut self, id: &str, now: u64) {
-        let entry = self.entries.entry(id.to_owned()).or_insert(UsageEntry { count: 0, last_used: now });
+        let entry = self.entries.entry(id.to_owned()).or_insert(UsageEntry {
+            count: 0,
+            last_used: now,
+        });
         entry.count = entry.count.saturating_add(1).min(u32::MAX / 2);
         entry.last_used = entry.last_used.max(now);
     }
 
+    #[cfg(test)]
     pub fn count(&self, id: &str) -> u32 {
         self.entries.get(id).map_or(0, |entry| entry.count)
     }
@@ -61,7 +65,8 @@ impl Usage {
             return 0.0;
         }
         let recency = Self::recency(entry, now);
-        let count_factor = ((1.0 + f64::from(entry.count)).ln() / (1.0 + COUNT_SATURATION).ln()).clamp(0.0, 1.0);
+        let count_factor =
+            ((1.0 + f64::from(entry.count)).ln() / (1.0 + COUNT_SATURATION).ln()).clamp(0.0, 1.0);
         let factor = (0.35 + 0.65 * count_factor) * (0.45 + 0.55 * recency);
         factor.clamp(0.0, 1.0) as f32
     }
@@ -89,12 +94,15 @@ impl Usage {
         if self.entries.len() > MAX_TRACKED {
             let mut ranked: Vec<(String, u64)> = self
                 .entries
-                .iter()
-                .map(|(id, _entry)| (id.clone(), self.hotness(id, now).to_bits()))
+                .keys()
+                .map(|id| (id.clone(), self.hotness(id, now).to_bits()))
                 .collect();
             ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            let keep: std::collections::BTreeSet<String> =
-                ranked.into_iter().take(MAX_TRACKED).map(|(id, _)| id).collect();
+            let keep: std::collections::BTreeSet<String> = ranked
+                .into_iter()
+                .take(MAX_TRACKED)
+                .map(|(id, _)| id)
+                .collect();
             self.entries.retain(|id, _| keep.contains(id));
         }
     }
@@ -122,7 +130,10 @@ impl Usage {
         }
         let json = serde_json::to_string_pretty(&pruned)
             .map_err(|err| format!("Could not encode usage data: {err}"))?;
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("usage.json");
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("usage.json");
         let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
         fs::write(&tmp, json).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
         if let Err(err) = fs::rename(&tmp, path) {
@@ -202,6 +213,10 @@ mod tests {
         assert_eq!(loaded.entries["app:a"].last_used, NOW + 1);
 
         fs::write(&path, "not json").unwrap();
-        assert!(Usage::load_file(&path).unwrap_err().contains("Could not parse"));
+        assert!(
+            Usage::load_file(&path)
+                .unwrap_err()
+                .contains("Could not parse")
+        );
     }
 }

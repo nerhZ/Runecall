@@ -9,7 +9,6 @@ use crate::model::{
 use crate::usage::Usage;
 
 pub const NOW: u64 = 1_800_000_000;
-pub const GENERATED_AT: u64 = NOW - 2 * 86_400;
 
 pub fn demo_catalog() -> Catalog {
     let app = |name: &str, file: &str, keywords: &[&str]| AppEntry {
@@ -18,18 +17,27 @@ pub fn demo_catalog() -> Catalog {
         path: format!("C:/ProgramData/Microsoft/Windows/Start Menu/Programs/{file}").into(),
         keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
     };
-    let command = |name: &str, subtitle: &str, keywords: &[&str], target: LaunchTarget| CommandEntry {
-        id: format!("cmd:{}", slug(name)),
-        name: name.to_owned(),
-        subtitle: subtitle.to_owned(),
-        keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
-        target,
-    };
+    let command =
+        |name: &str, subtitle: &str, keywords: &[&str], target: LaunchTarget| CommandEntry {
+            id: format!("cmd:{}", slug(name)),
+            name: name.to_owned(),
+            subtitle: subtitle.to_owned(),
+            keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
+            target,
+        };
     Catalog {
         apps: vec![
-            app("Visual Studio Code", "Visual Studio Code.lnk", &["editor", "ide", "vscode"]),
+            app(
+                "Visual Studio Code",
+                "Visual Studio Code.lnk",
+                &["editor", "ide", "vscode"],
+            ),
             app("Microsoft Edge", "Microsoft Edge.lnk", &["browser", "web"]),
-            app("Windows Terminal", "Windows Terminal.lnk", &["shell", "console", "powershell"]),
+            app(
+                "Windows Terminal",
+                "Windows Terminal.lnk",
+                &["shell", "console", "powershell"],
+            ),
             app("Calculator", "Calculator.lnk", &["math"]),
             app("File Explorer", "File Explorer.lnk", &["files", "folders"]),
             app("Notepad", "Notepad.lnk", &["notes", "text"]),
@@ -49,7 +57,11 @@ pub fn demo_catalog() -> Catalog {
                 &["ship", "release", "script"],
                 LaunchTarget::Script {
                     program: "pwsh".into(),
-                    args: vec!["-NoProfile".into(), "-File".into(), "C:/scripts/deploy-blog.ps1".into()],
+                    args: vec![
+                        "-NoProfile".into(),
+                        "-File".into(),
+                        "C:/scripts/deploy-blog.ps1".into(),
+                    ],
                     cwd: Some("C:/dev/blog".into()),
                 },
             ),
@@ -63,7 +75,10 @@ pub fn demo_catalog() -> Catalog {
                 "Projects folder",
                 "Open C:/dev",
                 &["work", "code", "folder"],
-                LaunchTarget::App { path: "C:/dev".into(), args: vec![] },
+                LaunchTarget::App {
+                    path: "C:/dev".into(),
+                    args: vec![],
+                },
             ),
         ],
         issues: Vec::new(),
@@ -74,7 +89,13 @@ pub fn demo_catalog() -> Catalog {
 
 fn slug(name: &str) -> String {
     name.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .split('-')
         .filter(|part| !part.is_empty())
@@ -182,6 +203,17 @@ pub fn apply_demo(state: &mut AppState) {
     state.recompute(true);
 }
 
+/// Prime demo data but arm the overlay hidden, matching the real app's startup state. Headless
+/// scripts can then summon it with the virtual global shortcut.
+pub fn arm_hidden(state: &mut AppState) {
+    apply_demo(state);
+    state.visible = false;
+    state.entered = false;
+    state.focused_once = false;
+    state.visible_signal.store(false, Ordering::Release);
+    state.query.focused = false;
+}
+
 /// Default headless state: visible demo dashboard with suggestions.
 pub fn scene_default(state: &mut AppState) {
     apply_demo(state);
@@ -221,6 +253,15 @@ pub fn scene_clipboard_search(state: &mut AppState) {
     state.set_query_text("fox");
 }
 
+/// Multi-line clipboard entry selected so the preview strip shows wrapped lines.
+pub fn scene_clipboard_preview(state: &mut AppState) {
+    apply_demo(state);
+    state.scope = Scope::Clipboard;
+    state.set_query_text("");
+    state.selected = 1;
+    state.recompute(false);
+}
+
 pub fn scene_paused(state: &mut AppState) {
     apply_demo(state);
     state.clipboard.clear();
@@ -244,10 +285,14 @@ pub fn scene_calc_error(state: &mut AppState) {
 pub fn scene_issues(state: &mut AppState) {
     apply_demo(state);
     state.catalog.issues = vec![
-        "commands.toml: command #2 (\"Deploy blog\"): script.cwd does not exist: C:/dev/blog".into(),
-        "commands.toml: command #4 (\"Old link\"): action.url must start with http:// or https://".into(),
+        "commands.toml: command #2 (\"Deploy blog\"): script.cwd does not exist: C:/dev/blog"
+            .into(),
+        "commands.toml: command #4 (\"Old link\"): action.url must start with http:// or https://"
+            .into(),
     ];
-    state.startup_warning = Some("Could not register Alt+Space: Conflict. Use the tray icon or edit config.toml.".into());
+    state.startup_warning = Some(
+        "Could not register Alt+Space: Conflict. Use the tray icon or edit config.toml.".into(),
+    );
     state.set_query_text("deploy");
 }
 
@@ -269,7 +314,9 @@ pub fn scene_error_notice(state: &mut AppState) {
     ));
 }
 
-pub const SCENES: &[(&str, fn(&mut AppState))] = &[
+pub type Scene = (&'static str, fn(&mut AppState));
+
+pub const SCENES: &[Scene] = &[
     ("default", scene_default),
     ("search", scene_search),
     ("calc", scene_calc),
@@ -277,6 +324,7 @@ pub const SCENES: &[(&str, fn(&mut AppState))] = &[
     ("windows-search", scene_windows_search),
     ("clipboard", scene_clipboard),
     ("clipboard-search", scene_clipboard_search),
+    ("clipboard-preview", scene_clipboard_preview),
     ("paused", scene_paused),
     ("empty", scene_empty),
     ("calc-error", scene_calc_error),

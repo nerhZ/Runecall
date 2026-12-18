@@ -33,15 +33,6 @@ pub enum UpsertOutcome {
     SkippedTooLarge,
 }
 
-impl UpsertOutcome {
-    pub fn id(&self) -> Option<&str> {
-        match self {
-            UpsertOutcome::Added(id) | UpsertOutcome::Deduped(id) => Some(id),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ClipboardData {
     pub entries: Vec<ClipEntry>,
@@ -62,7 +53,9 @@ pub fn new_clip_id(now_millis: u128) -> String {
 
 impl ClipboardStore {
     pub fn new(entries: Vec<ClipEntry>) -> Self {
-        Self { inner: RwLock::new(ClipboardData { entries }) }
+        Self {
+            inner: RwLock::new(ClipboardData { entries }),
+        }
     }
 
     pub fn read(&self) -> std::sync::RwLockReadGuard<'_, ClipboardData> {
@@ -81,10 +74,6 @@ impl ClipboardStore {
         self.len() == 0
     }
 
-    pub fn snapshot(&self) -> Vec<ClipEntry> {
-        self.read().entries.clone()
-    }
-
     pub fn replace_all(&self, entries: Vec<ClipEntry>) {
         self.write().entries = entries;
     }
@@ -96,13 +85,12 @@ impl ClipboardStore {
     }
 
     pub fn clear(&self) -> usize {
-        let removed = {
+        {
             let mut data = self.write();
             let count = data.entries.len();
             data.entries.clear();
             count
-        };
-        removed
+        }
     }
 
     pub fn remove(&self, id: &str) -> bool {
@@ -213,7 +201,10 @@ pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
     }
-    let payload = ClipboardFile { version: FILE_VERSION, entries: entries.to_vec() };
+    let payload = ClipboardFile {
+        version: FILE_VERSION,
+        entries: entries.to_vec(),
+    };
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|err| format!("Could not encode clipboard history: {err}"))?;
     let file_name = path
@@ -240,12 +231,21 @@ mod tests {
     #[test]
     fn upsert_rejects_empty_and_oversized() {
         let store = ClipboardStore::new(Vec::new());
-        assert_eq!(store.upsert("a".into(), "  \n\t ".into(), 100), UpsertOutcome::SkippedEmpty);
+        assert_eq!(
+            store.upsert("a".into(), "  \n\t ".into(), 100),
+            UpsertOutcome::SkippedEmpty
+        );
         let huge = "x".repeat(MAX_CLIP_CHARS + 1);
-        assert_eq!(store.upsert("b".into(), huge, 100), UpsertOutcome::SkippedTooLarge);
+        assert_eq!(
+            store.upsert("b".into(), huge, 100),
+            UpsertOutcome::SkippedTooLarge
+        );
         assert!(store.is_empty());
         let exact = "x".repeat(MAX_CLIP_CHARS);
-        assert_eq!(store.upsert("c".into(), exact, 100), UpsertOutcome::Added("c".into()));
+        assert_eq!(
+            store.upsert("c".into(), exact, 100),
+            UpsertOutcome::Added("c".into())
+        );
         assert_eq!(store.len(), 1);
     }
 
@@ -304,7 +304,10 @@ mod tests {
         let path = dir.path().join("nested").join("clipboard.json");
         let now = 2_000_000_000u64;
         assert_eq!(load_file(&path, now).unwrap(), Vec::<ClipEntry>::new());
-        let entries = vec![clip("b", "second", now - 20), clip("a", "first\nline", now - 10)];
+        let entries = vec![
+            clip("b", "second", now - 20),
+            clip("a", "first\nline", now - 10),
+        ];
         save_file(&path, &entries).unwrap();
         let loaded = load_file(&path, now).unwrap();
         assert_eq!(loaded, entries);

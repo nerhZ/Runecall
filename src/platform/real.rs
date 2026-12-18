@@ -36,18 +36,19 @@ impl RealHost {
         clipboard_path: Option<PathBuf>,
         tray_slot: TraySlot,
     ) -> Self {
-        let clipboard_worker =
-            win_clipboard::spawn_worker(handle.clone(), store, paused, overlay_visible, clipboard_path);
+        let clipboard_worker = win_clipboard::spawn_worker(
+            handle.clone(),
+            store,
+            paused,
+            overlay_visible,
+            clipboard_path,
+        );
         Self {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
             clipboard_worker,
             tray_slot,
         }
-    }
-
-    pub fn app_handle(&self) -> &AppHandle<AppState> {
-        &self.handle
     }
 }
 
@@ -74,14 +75,15 @@ impl UiHost for RealHost {
         }
     }
 
-    fn queue_entrance(&self) {
+    fn queue_entrance(&self) -> bool {
         let handle = self.handle.clone();
-        let _ = handle.update(|s: &mut AppState, tx: &mut Tx| {
+        handle.update(|s: &mut AppState, tx: &mut Tx| {
             if s.visible && !s.entered {
                 s.entered = true;
                 tx.animated();
             }
         });
+        true
     }
 
     fn quit(&self) {
@@ -138,7 +140,7 @@ impl UiHost for RealHost {
             .spawn(move || {
                 let scan = catalog::scan_start_menu();
                 in_flight.store(false, Ordering::Release);
-                let _ = handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                     s.finish_app_scan(scan.apps, scan.issues);
                 });
             });

@@ -1,0 +1,15 @@
+{
+  "events": [
+    {"t": 0.40, "type": "shortcut", "chord": "alt+space"},
+    {"t": 0.80, "type": "type", "text": "deploy", "every": 0.06},
+    {"t": 1.50, "type": "key", "name": "Down"},
+    {"t": 1.75, "type": "key", "name": "Up"},
+    {"t": 2.05, "type": "key", "name": "Tab"},
+    {"t": 2.35, "type": "key", "name": "Tab"},
+    {"t": 2.65, "type": "key", "name": "Tab"},
+    {"t": 2.95, "type": "key", "name": "Escape"},
+    {"t": 3.25, "type": "shortcut", "chord": "alt+space"},
+    {"t": 3.70, "type": "type", "text": "sqrt(144) + 2^3", "every": 0.05},
+    {"t": 4.60, "type": "mark", "name": "end"}
+  ]
+}

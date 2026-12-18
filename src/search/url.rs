@@ -31,12 +31,16 @@ pub fn detect(input: &str) -> Option<TypedUrl> {
         }
         parsed.host_str()?;
         let display = display_label(&parsed);
-        return Some(TypedUrl { url: parsed.to_string(), display });
+        return Some(TypedUrl {
+            url: parsed.to_string(),
+            display,
+        });
     }
 
     // A scheme-like prefix like `mailto:` or `ftp:` is never reinterpreted as a bare host.
     if let Some((before, _)) = trimmed.split_once(':')
-        && !before.contains(['/', '?', '#']) && !before.contains('.')
+        && !before.contains(['/', '?', '#'])
+        && !before.contains('.')
     {
         return None;
     }
@@ -50,7 +54,10 @@ pub fn detect(input: &str) -> Option<TypedUrl> {
         return None;
     }
     let display = display_label(&parsed);
-    Some(TypedUrl { url: parsed.to_string(), display })
+    Some(TypedUrl {
+        url: parsed.to_string(),
+        display,
+    })
 }
 
 fn is_plausible_bare_host(host: &str) -> bool {
@@ -68,7 +75,10 @@ fn is_plausible_bare_host(host: &str) -> bool {
         if label.starts_with('-') || label.ends_with('-') {
             return false;
         }
-        if !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
             return false;
         }
     }
@@ -106,7 +116,10 @@ mod tests {
         assert_eq!(u.display, "github.com/rust-lang/rust");
         let u = detect("http://example.com").unwrap();
         assert_eq!(u.display, "example.com");
-        assert_eq!(detect("https://www.example.com/").unwrap().display, "example.com");
+        assert_eq!(
+            detect("https://www.example.com/").unwrap().display,
+            "example.com"
+        );
     }
 
     #[test]

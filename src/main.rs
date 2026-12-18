@@ -44,6 +44,8 @@ fn window_options() -> WindowOptions {
         .always_on_top(true)
         .resizable(false)
         .min_size((0.0, 0.0))
+        // A tool window stays off the taskbar and out of Alt-Tab while remaining activatable.
+        .windows(|w| w.tool_window(true))
 }
 
 fn main() {
@@ -72,13 +74,19 @@ fn main() {
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
         scenes: fixtures::SCENES,
-        ..AppSpec::new("Rune Command", theme::WINDOW_SIZE, || unreachable!(), view::view)
+        ..AppSpec::new(
+            "Rune Command",
+            theme::WINDOW_SIZE,
+            || unreachable!(),
+            view::view,
+        )
     };
     let mut app = App::new(spec)
         .window_options(window_options())
         .keep_running()
         .global_shortcut(&hotkey, on_hotkey)
-        .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx));
+        .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx))
+        .on_close(app::on_window_closed);
 
     let shortcut_probe = app.handle();
     let hotkey_for_warning = hotkey.clone();
@@ -90,6 +98,7 @@ fn main() {
                 config::hotkey_label(&hotkey_for_warning),
                 errors[0]
             );
+            eprintln!("rune-command: {message}");
             shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
                 s.startup_warning = Some(message);
             });
@@ -118,7 +127,11 @@ fn main() {
 
         // Load clipboard history from local app data; a corrupt file is reported and left alone
         // until the next capture rewrites valid JSON.
-        let clipboard_path = if headless { None } else { paths.clipboard.clone() };
+        let clipboard_path = if headless {
+            None
+        } else {
+            paths.clipboard.clone()
+        };
         let clip_entries = if let Some(path) = &clipboard_path {
             match clipboard::load_file(path, now) {
                 Ok(entries) => entries,
@@ -168,14 +181,20 @@ fn main() {
             visible_signal,
             catalog: Catalog::default(),
             usage,
-            paths: if headless { StatePaths::default() } else { paths },
+            paths: if headless {
+                StatePaths::default()
+            } else {
+                paths
+            },
             paused: !clipboard_enabled,
             startup_warning: tray_warning,
             config_issues: issues,
         });
         state.hotkey = init_hotkey;
         if headless {
-            fixtures::apply_demo(&mut state);
+            // Headless runs start hidden with demo data primed, just like the real background
+            // app. Scenes make the deck visible; scripts can summon it with the virtual shortcut.
+            fixtures::arm_hidden(&mut state);
         } else {
             config::reload_commands_if_changed(&mut state);
             state.start_initial_index();

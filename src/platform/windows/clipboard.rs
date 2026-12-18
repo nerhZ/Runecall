@@ -22,7 +22,9 @@ use windows_sys::Win32::System::DataExchange::{
     EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
@@ -40,7 +42,10 @@ const RETRY_DELAY: Duration = Duration::from_millis(18);
 const MAX_CLIPBOARD_BYTES: usize = (MAX_CLIP_CHARS * 2 + 8) * 2;
 
 fn wide(value: &str) -> Vec<u16> {
-    OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
 /// Closes the clipboard when dropped, including on early returns and panics.
@@ -118,7 +123,9 @@ fn owned_by_this_process() -> bool {
 /// Whether Windows clipboard exclusion markers ask monitors not to record this content.
 fn clipboard_excluded() -> bool {
     // Password managers and privacy tools set one of these documented formats.
-    if format_available(registered_format("ExcludeClipboardContentFromMonitorProcessing")) {
+    if format_available(registered_format(
+        "ExcludeClipboardContentFromMonitorProcessing",
+    )) {
         return true;
     }
     if format_available(registered_format("Clipboard Viewer Ignore")) {
@@ -127,10 +134,7 @@ fn clipboard_excluded() -> bool {
     // Windows Cloud Clipboard convention: a DWORD 0 in CanIncludeInClipboardHistory excludes it
     // from local clipboard history as well.
     let include_format = registered_format("CanIncludeInClipboardHistory");
-    if format_available(include_format) && format_dword(include_format) == Some(0) {
-        return true;
-    }
-    false
+    format_available(include_format) && format_dword(include_format) == Some(0)
 }
 
 pub enum Capture {
@@ -276,12 +280,23 @@ pub fn spawn_worker(
     let spawned = thread::Builder::new()
         .name("rune-command-clipboard".to_owned())
         .spawn(move || {
-            worker_loop(receiver, handle, thread_self_copies, store, paused, overlay_visible, path);
+            worker_loop(
+                receiver,
+                handle,
+                thread_self_copies,
+                store,
+                paused,
+                overlay_visible,
+                path,
+            );
         });
     if let Err(err) = spawned {
         eprintln!("rune-command: could not start clipboard worker: {err}");
     }
-    ClipboardWorker { sender, self_copies }
+    ClipboardWorker {
+        sender,
+        self_copies,
+    }
 }
 
 fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
@@ -313,7 +328,15 @@ fn worker_loop(
             Ok(command) => handle_command(command, &store, &mut last_seq, &path),
             Err(RecvTimeoutError::Timeout) => {
                 last_poll = Instant::now();
-                poll_clipboard(&store, &paused, &overlay_visible, &handle, &self_copies, &path, &mut last_seq);
+                poll_clipboard(
+                    &store,
+                    &paused,
+                    &overlay_visible,
+                    &handle,
+                    &self_copies,
+                    &path,
+                    &mut last_seq,
+                );
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -326,7 +349,15 @@ fn worker_loop(
         }
         if last_poll.elapsed() >= POLL_INTERVAL {
             last_poll = Instant::now();
-            poll_clipboard(&store, &paused, &overlay_visible, &handle, &self_copies, &path, &mut last_seq);
+            poll_clipboard(
+                &store,
+                &paused,
+                &overlay_visible,
+                &handle,
+                &self_copies,
+                &path,
+                &mut last_seq,
+            );
         }
     }
 }
@@ -385,7 +416,7 @@ fn poll_clipboard(
             if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
                 persist(store, path.as_ref());
                 if overlay_visible.load(Ordering::Acquire) {
-                    let _ = handle.update(|s: &mut AppState, _tx: &mut Tx| s.on_clipboard_changed());
+                    handle.update(|s: &mut AppState, _tx: &mut Tx| s.on_clipboard_changed());
                 }
             }
         }

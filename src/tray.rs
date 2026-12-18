@@ -11,7 +11,12 @@ pub type TraySlot = Arc<Mutex<Option<Tray>>>;
 fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
     let len2 = dx * dx + dy * dy;
-    let t = if len2 > 0.0 { ((px - ax) * dx + (py - ay) * dy) / len2 } else { 0.0 }.clamp(0.0, 1.0);
+    let t = if len2 > 0.0 {
+        ((px - ax) * dx + (py - ay) * dy) / len2
+    } else {
+        0.0
+    }
+    .clamp(0.0, 1.0);
     let (cx, cy) = (ax + dx * t, ay + dy * t);
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
@@ -37,7 +42,12 @@ pub fn tray_icon() -> TrayIcon {
                 c[i] = (bg[i] as f32 + (fg[i] as f32 - bg[i] as f32) * mark).round() as u8;
             }
             let idx = ((y * SIZE + x) * 4) as usize;
-            pixels[idx..idx + 4].copy_from_slice(&[c[0], c[1], c[2], (coverage * 255.0).round() as u8]);
+            pixels[idx..idx + 4].copy_from_slice(&[
+                c[0],
+                c[1],
+                c[2],
+                (coverage * 255.0).round() as u8,
+            ]);
         }
     }
     TrayIcon::rgba(SIZE, SIZE, pixels)
@@ -68,30 +78,30 @@ pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Opt
         .menu(tray_menu(paused));
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
-            let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.toggle(tx));
+            tray_app.update(|s: &mut AppState, tx: &mut Tx| s.toggle(tx));
         }
         TrayEvent::Menu(id) => match id.as_str() {
             "open" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| {
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| {
                     if !s.visible {
                         s.show(tx);
                     }
                 });
             }
             "toggle-clipboard" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_toggle_clipboard(tx));
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_toggle_clipboard(tx));
             }
             "clear-clipboard" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_clear_clipboard(tx));
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_clear_clipboard(tx));
             }
             "commands" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_commands(tx));
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_commands(tx));
             }
             "config-folder" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_config_folder(tx));
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_config_folder(tx));
             }
             "reload" => {
-                let _ = tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_reload(tx));
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_reload(tx));
             }
             "quit" => tray_app.quit(),
             _ => {}

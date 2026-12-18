@@ -28,6 +28,7 @@ struct FakeHostInner {
     editor_error: RefCell<Option<String>>,
     folder_error: RefCell<Option<String>>,
     refresh_apps_calls: Cell<u32>,
+    defer_entrance: Cell<bool>,
 }
 
 /// Shared handle around recorded host calls. Cloning keeps pointing at the same log.
@@ -36,9 +37,15 @@ pub struct FakeHost {
     inner: Rc<FakeHostInner>,
 }
 
+#[allow(dead_code)]
 impl FakeHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Mimic the real host's deferred entrance so tests can inspect the transparent first frame.
+    pub fn set_defer_entrance(&self, deferred: bool) {
+        self.inner.defer_entrance.set(deferred);
     }
 
     pub fn with_windows(windows: Vec<WindowEntry>) -> Self {
@@ -124,8 +131,11 @@ impl UiHost for FakeHost {
         }
     }
 
-    fn queue_entrance(&self) {
-        self.inner.entrance_requests.set(self.inner.entrance_requests.get() + 1);
+    fn queue_entrance(&self) -> bool {
+        self.inner
+            .entrance_requests
+            .set(self.inner.entrance_requests.get() + 1);
+        self.inner.defer_entrance.get()
     }
 
     fn quit(&self) {
@@ -160,7 +170,10 @@ impl UiHost for FakeHost {
         if let Some(message) = self.inner.editor_error.borrow().as_ref() {
             return Err(message.clone());
         }
-        self.inner.opened_editors.borrow_mut().push(path.display().to_string());
+        self.inner
+            .opened_editors
+            .borrow_mut()
+            .push(path.display().to_string());
         Ok(())
     }
 
@@ -168,7 +181,10 @@ impl UiHost for FakeHost {
         if let Some(message) = self.inner.folder_error.borrow().as_ref() {
             return Err(message.clone());
         }
-        self.inner.opened_folders.borrow_mut().push(path.display().to_string());
+        self.inner
+            .opened_folders
+            .borrow_mut()
+            .push(path.display().to_string());
         Ok(())
     }
 
@@ -185,6 +201,8 @@ impl UiHost for FakeHost {
     }
 
     fn refresh_apps(&self) {
-        self.inner.refresh_apps_calls.set(self.inner.refresh_apps_calls.get() + 1);
+        self.inner
+            .refresh_apps_calls
+            .set(self.inner.refresh_apps_calls.get() + 1);
     }
 }

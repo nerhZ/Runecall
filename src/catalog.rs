@@ -46,7 +46,8 @@ pub fn start_menu_roots() -> Vec<PathBuf> {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 /// Scan the current machine's Start Menu folders.
@@ -67,7 +68,10 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 Ok(read) => read,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    push_issue(&mut scan.issues, format!("Start Menu: could not read {}: {err}", dir.display()));
+                    push_issue(
+                        &mut scan.issues,
+                        format!("Start Menu: could not read {}: {err}", dir.display()),
+                    );
                     continue;
                 }
             };
@@ -100,8 +104,12 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     continue;
                 }
                 let path = entry.path();
-                let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                if !extension.eq_ignore_ascii_case("lnk") && !extension.eq_ignore_ascii_case("url") {
+                let extension = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default();
+                if !extension.eq_ignore_ascii_case("lnk") && !extension.eq_ignore_ascii_case("url")
+                {
                     continue;
                 }
                 let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -111,9 +119,15 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 if name.is_empty() || name.starts_with('.') {
                     continue;
                 }
-                let normalized_folder: Vec<String> =
-                    folders.iter().map(|part| part.to_ascii_lowercase()).collect();
-                let key = format!("{}/{}", normalized_folder.join("/"), name.to_ascii_lowercase());
+                let normalized_folder: Vec<String> = folders
+                    .iter()
+                    .map(|part| part.to_ascii_lowercase())
+                    .collect();
+                let key = format!(
+                    "{}/{}",
+                    normalized_folder.join("/"),
+                    name.to_ascii_lowercase()
+                );
                 if !seen_keys.insert(key) {
                     continue;
                 }
@@ -226,7 +240,10 @@ mod tests {
         let common = dir.path().join("common");
         write(&user.join("Visual Studio Code/Visual Studio Code.lnk"), "");
         write(&common.join("Google Chrome.lnk"), "");
-        write(&common.join("Docs/Rust Book.url"), "[InternetShortcut]\nURL=https://doc.rust-lang.org/\n");
+        write(
+            &common.join("Docs/Rust Book.url"),
+            "[InternetShortcut]\nURL=https://doc.rust-lang.org/\n",
+        );
         write(&common.join("Docs/notes.txt"), "not a shortcut");
         write(&common.join("desktop.ini"), "[.ShellClassInfo]");
         write(&user.join(".hidden.lnk"), "");
@@ -234,14 +251,21 @@ mod tests {
         let scan = scan_roots(&[user, common]);
         assert!(scan.issues.is_empty(), "{:?}", scan.issues);
         let names: Vec<&str> = scan.apps.iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, vec!["Google Chrome", "Rust Book", "Visual Studio Code"]);
+        assert_eq!(
+            names,
+            vec!["Google Chrome", "Rust Book", "Visual Studio Code"]
+        );
 
         let chrome = &scan.apps[0];
         assert!(chrome.path.ends_with("Google Chrome.lnk"));
         assert!(chrome.keywords.contains(&"chrome".to_owned()));
         let book = &scan.apps[1];
         assert!(book.path.extension().unwrap().eq_ignore_ascii_case("url"));
-        assert!(book.keywords.contains(&"docs".to_owned()), "parent folder is searchable: {:?}", book.keywords);
+        assert!(
+            book.keywords.contains(&"docs".to_owned()),
+            "parent folder is searchable: {:?}",
+            book.keywords
+        );
         let code = &scan.apps[2];
         assert!(code.keywords.contains(&"visual".to_owned()));
         assert!(code.keywords.contains(&"studio".to_owned()));

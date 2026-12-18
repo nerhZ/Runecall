@@ -80,13 +80,16 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     .windows
                     .iter()
                     .take(input.max_rows)
-                    .map(|window| window_row(window))
+                    .map(window_row)
                     .collect(),
                 calc_error: None,
             };
         }
         Scope::All if needle.is_empty() => {
-            return SearchOutput { rows: suggestions(input, has_clips), calc_error: None };
+            return SearchOutput {
+                rows: suggestions(input, has_clips),
+                calc_error: None,
+            };
         }
         _ => {}
     }
@@ -198,7 +201,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let remaining = input.max_rows.saturating_sub(dynamic.len());
     let mut rows: Vec<ResultRow> = dynamic;
-    rows.extend(candidates.into_iter().take(remaining).map(|candidate| candidate.row));
+    rows.extend(
+        candidates
+            .into_iter()
+            .take(remaining)
+            .map(|candidate| candidate.row),
+    );
 
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
@@ -206,7 +214,10 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    SearchOutput { rows, calc_error: None }
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
 }
 
 struct Candidate {
@@ -240,7 +251,10 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
             rows.push(builtin.row);
         }
     }
-    SearchOutput { rows, calc_error: None }
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
 }
 
 fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
@@ -263,10 +277,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
             recents.push((command.id.clone(), heat, false, i));
         }
     }
-    recents.sort_by(|a, b| {
-        b.1.total_cmp(&a.1)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    recents.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     for (id, _, is_app, index) in recents.into_iter().take(RECENT_LIMIT) {
         if rows.len() >= SUGGESTION_LIMIT {
             break;
@@ -338,7 +349,11 @@ fn calc_row(expression: &str, evaluation: &calc::Evaluation) -> ResultRow {
 }
 
 fn app_row(app: &AppEntry, recent: bool) -> ResultRow {
-    let subtitle = if recent { "Application · Recent" } else { "Application" };
+    let subtitle = if recent {
+        "Application · Recent"
+    } else {
+        "Application"
+    };
     ResultRow::new(
         app.id.clone(),
         RowKind::App,
@@ -363,14 +378,21 @@ fn command_row(command: &CommandEntry, recent: bool) -> ResultRow {
     } else {
         format!("{kind} · {}", command.subtitle)
     };
-    let meta = if matches!(command.target, LaunchTarget::Script { .. }) { "Run" } else { "Open" };
+    let meta = if matches!(command.target, LaunchTarget::Script { .. }) {
+        "Run"
+    } else {
+        "Open"
+    };
     ResultRow::new(
         command.id.clone(),
         RowKind::Command,
         command.name.clone(),
         subtitle,
         meta,
-        Action::Launch { name: command.name.clone(), target: command.target.clone() },
+        Action::Launch {
+            name: command.name.clone(),
+            target: command.target.clone(),
+        },
     )
 }
 
@@ -389,7 +411,10 @@ fn window_row(window: &WindowEntry) -> ResultRow {
         window.title.clone(),
         subtitle,
         "Switch",
-        Action::FocusWindow { hwnd: window.hwnd, title: window.title.clone() },
+        Action::FocusWindow {
+            hwnd: window.hwnd,
+            title: window.title.clone(),
+        },
     )
 }
 
@@ -407,9 +432,14 @@ fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
         title,
         subtitle,
         "Copy",
-        Action::CopyClipboard { id: clip.id.clone(), text: clip.text.clone() },
+        Action::CopyClipboard {
+            id: clip.id.clone(),
+            text: clip.text.clone(),
+        },
     )
-    .with_detail(Some(clip.preview(CLIP_PREVIEW_LINES, CLIP_PREVIEW_LINE_CHARS)))
+    .with_detail(Some(
+        clip.preview(CLIP_PREVIEW_LINES, CLIP_PREVIEW_LINE_CHARS),
+    ))
 }
 
 struct BuiltinCandidate {
@@ -433,7 +463,15 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 Action::Builtin(BuiltinAction::ToggleClipboard),
             ),
             action: BuiltinAction::ToggleClipboard,
-            keywords: &["clipboard", "history", "resume", "start", "record", "capture", "unpause"],
+            keywords: &[
+                "clipboard",
+                "history",
+                "resume",
+                "start",
+                "record",
+                "capture",
+                "unpause",
+            ],
         }
     } else {
         BuiltinCandidate {
@@ -463,7 +501,15 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 Action::Builtin(BuiltinAction::ClearClipboard),
             ),
             action: BuiltinAction::ClearClipboard,
-            keywords: &["clipboard", "history", "clear", "delete", "wipe", "forget", "remove"],
+            keywords: &[
+                "clipboard",
+                "history",
+                "clear",
+                "delete",
+                "wipe",
+                "forget",
+                "remove",
+            ],
         });
     }
     out.push(BuiltinCandidate {
@@ -477,7 +523,16 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             Action::Builtin(BuiltinAction::OpenCommands),
         ),
         action: BuiltinAction::OpenCommands,
-        keywords: &["commands", "config", "configure", "scripts", "urls", "edit", "apps", "toml"],
+        keywords: &[
+            "commands",
+            "config",
+            "configure",
+            "scripts",
+            "urls",
+            "edit",
+            "apps",
+            "toml",
+        ],
     });
     out.push(BuiltinCandidate {
         id: "builtin:open-config-folder".into(),
@@ -490,7 +545,9 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             Action::Builtin(BuiltinAction::OpenConfigFolder),
         ),
         action: BuiltinAction::OpenConfigFolder,
-        keywords: &["config", "folder", "settings", "data", "location", "explorer"],
+        keywords: &[
+            "config", "folder", "settings", "data", "location", "explorer",
+        ],
     });
     out.push(BuiltinCandidate {
         id: "builtin:reload".into(),
@@ -503,7 +560,15 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             Action::Builtin(BuiltinAction::ReloadCatalog),
         ),
         action: BuiltinAction::ReloadCatalog,
-        keywords: &["reload", "refresh", "rescan", "apps", "commands", "index", "start menu"],
+        keywords: &[
+            "reload",
+            "refresh",
+            "rescan",
+            "apps",
+            "commands",
+            "index",
+            "start menu",
+        ],
     });
     out.push(BuiltinCandidate {
         id: "builtin:quit".into(),
@@ -546,7 +611,11 @@ fn score_fields(
         if !needle.is_empty() && title.is_ascii() && needle.is_ascii() {
             if title.eq_ignore_ascii_case(needle) {
                 score *= 1.08;
-            } else if title.as_bytes().get(..needle.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle.as_bytes())) {
+            } else if title
+                .as_bytes()
+                .get(..needle.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(needle.as_bytes()))
+            {
                 score *= 1.04;
             }
         }
@@ -558,16 +627,21 @@ fn score_fields(
             best = Some(best.map_or(weighted, |b| b.max(weighted)));
         }
     }
-    if let Some(subtitle) = subtitle {
-        if let Some(score) = fuzzy_score(subtitle, needle, matcher) {
-            let weighted = score as f32 * 0.45;
-            best = Some(best.map_or(weighted, |b| b.max(weighted)));
-        }
+    if let Some(subtitle) = subtitle
+        && let Some(score) = fuzzy_score(subtitle, needle, matcher)
+    {
+        let weighted = score as f32 * 0.45;
+        best = Some(best.map_or(weighted, |b| b.max(weighted)));
     }
     best
 }
 
-fn app_match(app: &AppEntry, needle: &str, input: &SearchInput<'_>, matcher: &mut Matcher) -> Option<f32> {
+fn app_match(
+    app: &AppEntry,
+    needle: &str,
+    input: &SearchInput<'_>,
+    matcher: &mut Matcher,
+) -> Option<f32> {
     let keywords: Vec<&str> = app.keywords.iter().map(String::as_str).collect();
     let score = score_fields(&app.name, &keywords, None, needle, matcher)?;
     Some(score * input.usage.boost(&app.id, input.now))
@@ -665,7 +739,12 @@ mod tests {
         }
     }
 
-    fn command(name: &str, subtitle: &str, keywords: &[&str], target: LaunchTarget) -> CommandEntry {
+    fn command(
+        name: &str,
+        subtitle: &str,
+        keywords: &[&str],
+        target: LaunchTarget,
+    ) -> CommandEntry {
         CommandEntry {
             id: format!("cmd:{}", name.to_lowercase().replace(' ', "-")),
             name: name.to_owned(),
@@ -680,7 +759,12 @@ mod tests {
     }
 
     fn window(hwnd: isize, title: &str, app: &str) -> WindowEntry {
-        WindowEntry { hwnd, title: title.to_owned(), app: app.to_owned(), minimized: false }
+        WindowEntry {
+            hwnd,
+            title: title.to_owned(),
+            app: app.to_owned(),
+            minimized: false,
+        }
     }
 
     fn catalog() -> Catalog {
@@ -764,7 +848,10 @@ mod tests {
         let out = run("code", Scope::All, &catalog, &[], &[], &usage, false);
         assert_eq!(out.rows[0].title, "Visual Studio Code");
         assert_eq!(out.rows[0].kind, RowKind::App);
-        assert!(!out.rows[0].spans.is_empty(), "matched letters are highlighted");
+        assert!(
+            !out.rows[0].spans.is_empty(),
+            "matched letters are highlighted"
+        );
         let title = &out.rows[0].title;
         for &(start, end) in &out.rows[0].spans {
             assert!(title.is_char_boundary(start) && title.is_char_boundary(end));
@@ -772,11 +859,17 @@ mod tests {
         }
 
         let out = run("ship", Scope::All, &catalog, &[], &[], &usage, false);
-        assert_eq!(out.rows[0].title, "Deploy blog", "keyword match finds scripts");
+        assert_eq!(
+            out.rows[0].title, "Deploy blog",
+            "keyword match finds scripts"
+        );
         assert!(out.rows[0].subtitle.contains("Script"));
 
         let out = run("visual code", Scope::All, &catalog, &[], &[], &usage, false);
-        assert_eq!(out.rows[0].title, "Visual Studio Code", "spaces in a query are compacted");
+        assert_eq!(
+            out.rows[0].title, "Visual Studio Code",
+            "spaces in a query are compacted"
+        );
     }
 
     #[test]
@@ -809,7 +902,10 @@ mod tests {
         assert_eq!(out.rows[0].title, "4");
         assert_eq!(out.rows[0].meta, "Copy");
         assert_eq!(
-            out.rows.iter().filter(|r| r.kind == RowKind::Calculator).count(),
+            out.rows
+                .iter()
+                .filter(|r| r.kind == RowKind::Calculator)
+                .count(),
             1,
             "the calculator card is rendered once at the top"
         );
@@ -834,7 +930,15 @@ mod tests {
     fn calculator_is_not_injected_outside_all_scope() {
         let catalog = catalog();
         let usage = Usage::default();
-        let out = run("2+2", Scope::Windows, &catalog, &windows(), &clips(), &usage, false);
+        let out = run(
+            "2+2",
+            Scope::Windows,
+            &catalog,
+            &windows(),
+            &clips(),
+            &usage,
+            false,
+        );
         assert!(out.rows.iter().all(|r| r.kind != RowKind::Calculator));
         assert!(out.rows.iter().all(|r| r.kind == RowKind::Window));
     }
@@ -843,15 +947,34 @@ mod tests {
     fn typed_urls_create_a_dynamic_row_above_ranked_matches() {
         let catalog = catalog();
         let usage = Usage::default();
-        let out = run("github.com/rust-lang", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = run(
+            "github.com/rust-lang",
+            Scope::All,
+            &catalog,
+            &[],
+            &[],
+            &usage,
+            false,
+        );
         assert_eq!(out.rows[0].kind, RowKind::Url);
         assert_eq!(out.rows[0].title, "github.com/rust-lang");
         assert!(matches!(
             &out.rows[0].action,
             Action::Launch { target: LaunchTarget::Url(url), .. } if url == "https://github.com/rust-lang"
         ));
-        let out = run("github.com", Scope::Windows, &catalog, &windows(), &[], &usage, false);
-        assert!(out.rows.iter().all(|r| r.kind != RowKind::Url), "URL rows are All-only");
+        let out = run(
+            "github.com",
+            Scope::Windows,
+            &catalog,
+            &windows(),
+            &[],
+            &usage,
+            false,
+        );
+        assert!(
+            out.rows.iter().all(|r| r.kind != RowKind::Url),
+            "URL rows are All-only"
+        );
     }
 
     #[test]
@@ -871,15 +994,41 @@ mod tests {
         let kinds: Vec<RowKind> = out.rows.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, vec![RowKind::Clipboard; 3]);
         assert_eq!(out.rows[0].title, "git rebase -i HEAD~3");
-        assert!(out.rows[0].detail.as_deref().unwrap().contains("git rebase"));
+        assert!(
+            out.rows[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("git rebase")
+        );
         assert!(out.rows[1].subtitle.contains("2 lines"));
 
-        let out = run("edge", Scope::Windows, &catalog, &wins, &clips, &usage, false);
+        let out = run(
+            "edge",
+            Scope::Windows,
+            &catalog,
+            &wins,
+            &clips,
+            &usage,
+            false,
+        );
         assert_eq!(out.rows[0].kind, RowKind::Window);
         assert!(out.rows.iter().all(|r| r.kind == RowKind::Window));
-        assert!(out.rows.iter().any(|r| r.title.contains("Rust Documentation")));
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| r.title.contains("Rust Documentation"))
+        );
 
-        let out = run("cargo", Scope::Clipboard, &catalog, &wins, &clips, &usage, false);
+        let out = run(
+            "cargo",
+            Scope::Clipboard,
+            &catalog,
+            &wins,
+            &clips,
+            &usage,
+            false,
+        );
         assert_eq!(out.rows[0].title, "cargo test --all-targets");
         assert_eq!(out.rows[0].spans.first().map(|s| s.0), Some(0));
     }
@@ -889,11 +1038,25 @@ mod tests {
         let catalog = catalog();
         let usage = Usage::default();
         let clips = clips();
-        let out = run("lazy dog", Scope::Clipboard, &catalog, &[], &clips, &usage, false);
+        let out = run(
+            "lazy dog",
+            Scope::Clipboard,
+            &catalog,
+            &[],
+            &clips,
+            &usage,
+            false,
+        );
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].id, "clip-2");
         assert!(out.rows[0].subtitle.starts_with("Clipboard · 2 lines · "));
-        assert!(out.rows[0].detail.as_deref().unwrap().contains("Second line"));
+        assert!(
+            out.rows[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("Second line")
+        );
     }
 
     #[test]
@@ -904,32 +1067,79 @@ mod tests {
         let clips = clips();
 
         let out = run("git", Scope::All, &catalog, &wins, &clips, &usage, false);
-        assert!(out.rows.iter().any(|r| r.kind == RowKind::Clipboard && r.id == "clip-1"));
-        assert!(out.rows.iter().any(|r| r.kind == RowKind::Command && r.title == "Open GitHub"));
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| r.kind == RowKind::Clipboard && r.id == "clip-1")
+        );
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| r.kind == RowKind::Command && r.title == "Open GitHub")
+        );
 
-        let out = run("terminal", Scope::All, &catalog, &wins, &clips, &usage, false);
+        let out = run(
+            "terminal",
+            Scope::All,
+            &catalog,
+            &wins,
+            &clips,
+            &usage,
+            false,
+        );
         assert!(out.rows.iter().any(|r| r.kind == RowKind::App));
-        assert!(out.rows.iter().any(|r| r.kind == RowKind::Window && r.title == "Windows Terminal"));
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| r.kind == RowKind::Window && r.title == "Windows Terminal")
+        );
     }
 
     #[test]
     fn empty_all_suggestions_start_with_recent_launches() {
         let catalog = catalog();
         let mut usage = Usage::default();
-        let out = run("", Scope::All, &catalog, &windows(), &clips(), &usage, false);
-        assert!(out.rows.iter().all(|r| r.kind == RowKind::Action || r.kind == RowKind::App));
+        let out = run(
+            "",
+            Scope::All,
+            &catalog,
+            &windows(),
+            &clips(),
+            &usage,
+            false,
+        );
+        assert!(
+            out.rows
+                .iter()
+                .all(|r| r.kind == RowKind::Action || r.kind == RowKind::App)
+        );
         assert_eq!(out.rows[0].title, "Pause clipboard history");
-        assert!(out.rows.iter().any(|r| r.title == "Clear clipboard history…"));
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| r.title == "Clear clipboard history…")
+        );
         assert!(out.rows.iter().any(|r| r.kind == RowKind::App));
         assert!(out.rows.len() <= 10);
 
         usage.record("app:terminal", NOW);
         usage.record("cmd:open-github", NOW);
-        let out = run("", Scope::All, &catalog, &windows(), &clips(), &usage, false);
+        let out = run(
+            "",
+            Scope::All,
+            &catalog,
+            &windows(),
+            &clips(),
+            &usage,
+            false,
+        );
         assert_eq!(out.rows[0].title, "Terminal");
         assert!(out.rows[0].subtitle.contains("Recent"));
         assert_eq!(out.rows[1].title, "Open GitHub");
-        assert!(out.rows.iter().filter(|r| r.id == "app:terminal").count() == 1, "no duplicate fill app");
+        assert!(
+            out.rows.iter().filter(|r| r.id == "app:terminal").count() == 1,
+            "no duplicate fill app"
+        );
     }
 
     #[test]
@@ -940,10 +1150,17 @@ mod tests {
         assert_eq!(out.rows[0].title, "Pause clipboard history");
         let out = run("resume", Scope::All, &catalog, &[], &clips(), &usage, true);
         assert_eq!(out.rows[0].title, "Resume clipboard history");
-        assert_eq!(out.rows[0].action.builtin(), Some(BuiltinAction::ToggleClipboard));
+        assert_eq!(
+            out.rows[0].action.builtin(),
+            Some(BuiltinAction::ToggleClipboard)
+        );
         // Without history there is nothing to clear.
         let out = run("clear", Scope::All, &catalog, &[], &[], &usage, false);
-        assert!(out.rows.iter().all(|r| r.action.builtin() != Some(BuiltinAction::ClearClipboard)));
+        assert!(
+            out.rows
+                .iter()
+                .all(|r| r.action.builtin() != Some(BuiltinAction::ClearClipboard))
+        );
     }
 
     #[test]
@@ -953,7 +1170,10 @@ mod tests {
         let out = run("", Scope::Clipboard, &catalog, &[], &[], &usage, true);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].title, "Resume clipboard history");
-        assert_eq!(out.rows[0].action.builtin(), Some(BuiltinAction::ToggleClipboard));
+        assert_eq!(
+            out.rows[0].action.builtin(),
+            Some(BuiltinAction::ToggleClipboard)
+        );
         let out = run("", Scope::Clipboard, &catalog, &[], &[], &usage, false);
         assert!(out.rows.is_empty());
     }
@@ -986,7 +1206,10 @@ mod tests {
         // "é" does not equal "e" under codepoint matching, so the fuzzy match uses c, a, f, e in order
         // only if an e exists; there is none, so no spans is valid. A real unicode match:
         let spans_ok = highlight_spans("Café Notes", "caf", &mut matcher);
-        assert_eq!(spans_ok.first().map(|s| &"Café Notes"[s.0..s.1]), Some("Caf"));
+        assert_eq!(
+            spans_ok.first().map(|s| &"Café Notes"[s.0..s.1]),
+            Some("Caf")
+        );
         // Ensure byte boundaries remain valid for any spans returned.
         for &(start, end) in spans.iter().chain(spans_ok.iter()) {
             assert!("Café Notes".is_char_boundary(start));

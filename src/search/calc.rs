@@ -149,7 +149,9 @@ fn tokenize(source: &str) -> Result<Vec<Token>, CalcError> {
                     i += 1;
                 }
                 if dots > 1 {
-                    return Err(CalcError::Invalid("A number can contain only one decimal point".into()));
+                    return Err(CalcError::Invalid(
+                        "A number can contain only one decimal point".into(),
+                    ));
                 }
                 // Scientific notation: only consume `e`/`E` when it is followed by a valid exponent.
                 if i < chars.len() && matches!(chars[i], 'e' | 'E') {
@@ -180,11 +182,16 @@ fn tokenize(source: &str) -> Result<Vec<Token>, CalcError> {
                 while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                     i += 1;
                 }
-                let name: String = chars[start..i].iter().collect::<String>().to_ascii_lowercase();
+                let name: String = chars[start..i]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase();
                 tokens.push(Token::Ident(name));
             }
             other => {
-                return Err(CalcError::Invalid(format!("Unexpected character `{other}`")));
+                return Err(CalcError::Invalid(format!(
+                    "Unexpected character `{other}`"
+                )));
             }
         }
     }
@@ -199,7 +206,11 @@ struct Parser {
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, pos: 0, depth: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            depth: 0,
+        }
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -232,7 +243,10 @@ impl Parser {
         }
         let value = self.parse_expr()?;
         if let Some(token) = self.peek() {
-            return Err(CalcError::Invalid(format!("Unexpected `{}`", token.describe())));
+            return Err(CalcError::Invalid(format!(
+                "Unexpected `{}`",
+                token.describe()
+            )));
         }
         checked(value)
     }
@@ -366,7 +380,10 @@ impl Parser {
             }
             Token::RParen => Err(CalcError::Invalid("Unexpected `)`".into())),
             Token::Comma => Err(CalcError::Invalid("Unexpected `,`".into())),
-            other => Err(CalcError::Invalid(format!("Expected a number before `{}`", other.describe()))),
+            other => Err(CalcError::Invalid(format!(
+                "Expected a number before `{}`",
+                other.describe()
+            ))),
         }
     }
 
@@ -430,10 +447,15 @@ fn call_function(name: &str, args: &[f64]) -> Result<f64, CalcError> {
     match name {
         "sqrt" => {
             if args.len() != 1 {
-                return Err(CalcError::Invalid(format!("`sqrt` takes 1 argument, got {}", args.len())));
+                return Err(CalcError::Invalid(format!(
+                    "`sqrt` takes 1 argument, got {}",
+                    args.len()
+                )));
             }
             if args[0] < 0.0 {
-                return Err(CalcError::Invalid("Square root needs a non-negative number".into()));
+                return Err(CalcError::Invalid(
+                    "Square root needs a non-negative number".into(),
+                ));
             }
             checked(args[0].sqrt())
         }
@@ -447,16 +469,24 @@ fn call_function(name: &str, args: &[f64]) -> Result<f64, CalcError> {
         "exp" => unary(f64::exp),
         "ln" => {
             if args.len() != 1 {
-                return Err(CalcError::Invalid(format!("`ln` takes 1 argument, got {}", args.len())));
+                return Err(CalcError::Invalid(format!(
+                    "`ln` takes 1 argument, got {}",
+                    args.len()
+                )));
             }
             if args[0] <= 0.0 {
-                return Err(CalcError::Invalid("Natural log needs a positive number".into()));
+                return Err(CalcError::Invalid(
+                    "Natural log needs a positive number".into(),
+                ));
             }
             checked(args[0].ln())
         }
         "log" | "log10" => {
             if args.len() != 1 {
-                return Err(CalcError::Invalid(format!("`{name}` takes 1 argument, got {}", args.len())));
+                return Err(CalcError::Invalid(format!(
+                    "`{name}` takes 1 argument, got {}",
+                    args.len()
+                )));
             }
             if args[0] <= 0.0 {
                 return Err(CalcError::Invalid("Log needs a positive number".into()));
@@ -465,7 +495,10 @@ fn call_function(name: &str, args: &[f64]) -> Result<f64, CalcError> {
         }
         "log2" => {
             if args.len() != 1 {
-                return Err(CalcError::Invalid(format!("`log2` takes 1 argument, got {}", args.len())));
+                return Err(CalcError::Invalid(format!(
+                    "`log2` takes 1 argument, got {}",
+                    args.len()
+                )));
             }
             if args[0] <= 0.0 {
                 return Err(CalcError::Invalid("Log needs a positive number".into()));
@@ -513,7 +546,10 @@ pub fn evaluate(input: &str) -> Result<f64, CalcError> {
 /// Evaluate and format a non-empty expression.
 pub fn calculate(input: &str) -> Result<Evaluation, CalcError> {
     let value = evaluate(input)?;
-    Ok(Evaluation { value, formatted: format_number(value) })
+    Ok(Evaluation {
+        value,
+        formatted: format_number(value),
+    })
 }
 
 /// Whether the text looks like arithmetic rather than a search phrase.
@@ -521,7 +557,12 @@ pub fn calculate(input: &str) -> Result<Evaluation, CalcError> {
 /// Bare numbers and constants are intentionally excluded so typing `42` or `edge` never turns
 /// into a calculator result. A leading `=` is handled separately by [`explicit_calculate`].
 pub fn has_math_signal(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')' | '×' | '÷' | '−' | '–' | '（' | '）'))
+    text.chars().any(|c| {
+        matches!(
+            c,
+            '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')' | '×' | '÷' | '−' | '–' | '（' | '）'
+        )
+    })
 }
 
 /// Auto-detected calculator result for normal search input.
@@ -640,7 +681,10 @@ mod tests {
         assert_eq!(value("abs(-7.25)"), 7.25);
         assert_eq!(value("floor(2.9) + ceil(2.1)"), 5.0);
         assert_eq!(value("pow(2, 10)"), 1024.0);
-        assert!(calculate("2(3)").is_err(), "implicit multiplication is not supported");
+        assert!(
+            calculate("2(3)").is_err(),
+            "implicit multiplication is not supported"
+        );
     }
 
     #[test]
@@ -677,13 +721,19 @@ mod tests {
         assert!(auto_calculate("").is_none());
         assert_eq!(auto_calculate("2+2").unwrap().formatted, "4");
         assert_eq!(auto_calculate(" sqrt(16) ").unwrap().formatted, "4");
-        assert!(auto_calculate("2+").is_none(), "incomplete expressions do not pop in automatically");
+        assert!(
+            auto_calculate("2+").is_none(),
+            "incomplete expressions do not pop in automatically"
+        );
         assert!(auto_calculate("1/0").is_none());
     }
 
     #[test]
     fn explicit_mode_reports_progress_and_errors() {
-        assert_eq!(explicit_calculate("= 2+2").unwrap().1.unwrap().formatted, "4");
+        assert_eq!(
+            explicit_calculate("= 2+2").unwrap().1.unwrap().formatted,
+            "4"
+        );
         let (expr, result) = explicit_calculate("=sqrt(").unwrap();
         assert_eq!(expr, "sqrt(");
         assert_eq!(result, Err(CalcError::Incomplete));

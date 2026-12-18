@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GWL_EXSTYLE, GW_OWNER, GetClassNameW, GetForegroundWindow,
+    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW,
@@ -55,7 +55,6 @@ struct RawWindow {
 struct EnumData {
     own_pid: u32,
     windows: Vec<RawWindow>,
-    labels: HashMap<u32, String>,
 }
 
 fn wide_to_string(buf: &[u16]) -> String {
@@ -79,7 +78,10 @@ pub fn switchable(
     if !visible || pid == own_pid || pid == 0 || cloaked || title.trim().is_empty() {
         return false;
     }
-    if SHELL_CLASSES.iter().any(|class| class.eq_ignore_ascii_case(class_name)) {
+    if SHELL_CLASSES
+        .iter()
+        .any(|class| class.eq_ignore_ascii_case(class_name))
+    {
         return false;
     }
     let tool = ex_style & WS_EX_TOOLWINDOW != 0;
@@ -214,7 +216,10 @@ pub fn friendly_process_name(stem: &str) -> String {
 
 /// Enumerate switchable top-level windows in Z-order (front to back).
 pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
-    let mut data = EnumData { own_pid, windows: Vec::new(), labels: HashMap::new() };
+    let mut data = EnumData {
+        own_pid,
+        windows: Vec::new(),
+    };
     let data_ptr: *mut EnumData = &mut data;
     // SAFETY: the callback is synchronous and receives a valid pointer to `data` for the call.
     unsafe {
@@ -227,7 +232,11 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
             label.clone()
         } else {
             let stem = process_stem(raw.pid);
-            let label = if stem.is_empty() { String::new() } else { friendly_process_name(&stem) };
+            let label = if stem.is_empty() {
+                String::new()
+            } else {
+                friendly_process_name(&stem)
+            };
             labels.insert(raw.pid, label.clone());
             label
         };
@@ -278,7 +287,8 @@ pub fn focus_window(hwnd: isize) -> Result<(), String> {
             };
             let target_thread = GetWindowThreadProcessId(target, std::ptr::null_mut());
             let attach_fg = fg_thread != 0 && fg_thread != current;
-            let attach_target = target_thread != 0 && target_thread != current && target_thread != fg_thread;
+            let attach_target =
+                target_thread != 0 && target_thread != current && target_thread != fg_thread;
             let mut fg_attached = false;
             let mut target_attached = false;
             if attach_fg {
@@ -312,19 +322,61 @@ mod tests {
     #[test]
     fn switchable_enforces_alt_tab_rules() {
         let ok = |ex_style, has_owner, class: &str, cloaked, pid, title: &str| {
-            switchable(true, title, cloaked, ex_style, has_owner, pid, 100, class, false)
+            switchable(
+                true, title, cloaked, ex_style, has_owner, pid, 100, class, false,
+            )
         };
         assert!(ok(0, false, "Notepad", false, 200, "notes.txt — Notepad"));
-        assert!(ok(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW, false, "App", false, 200, "App"), "explicit app window wins");
-        assert!(!ok(WS_EX_TOOLWINDOW, false, "App", false, 200, "App"), "tool windows hidden");
-        assert!(!ok(0, true, "App", false, 200, "Owned dialog"), "owned windows hidden");
-        assert!(ok(WS_EX_APPWINDOW, true, "App", false, 200, "Owned app window"));
-        assert!(!ok(0, false, "App", true, 200, "Cloaked"), "cloaked windows hidden");
-        assert!(!ok(0, false, "App", false, 100, "Our own overlay"), "own process hidden");
-        assert!(!ok(0, false, "App", false, 200, "   "), "empty titles hidden");
-        assert!(!ok(0, false, "Progman", false, 200, "Program Manager"), "shell surfaces hidden");
-        assert!(!ok(0, false, "Windows.UI.Core.CoreWindow", false, 200, "Search"), "legacy core windows hidden");
-        assert!(!switchable(false, "Hidden", false, 0, false, 200, 100, "App", false));
+        assert!(
+            ok(
+                WS_EX_TOOLWINDOW | WS_EX_APPWINDOW,
+                false,
+                "App",
+                false,
+                200,
+                "App"
+            ),
+            "explicit app window wins"
+        );
+        assert!(
+            !ok(WS_EX_TOOLWINDOW, false, "App", false, 200, "App"),
+            "tool windows hidden"
+        );
+        assert!(
+            !ok(0, true, "App", false, 200, "Owned dialog"),
+            "owned windows hidden"
+        );
+        assert!(ok(
+            WS_EX_APPWINDOW,
+            true,
+            "App",
+            false,
+            200,
+            "Owned app window"
+        ));
+        assert!(
+            !ok(0, false, "App", true, 200, "Cloaked"),
+            "cloaked windows hidden"
+        );
+        assert!(
+            !ok(0, false, "App", false, 100, "Our own overlay"),
+            "own process hidden"
+        );
+        assert!(
+            !ok(0, false, "App", false, 200, "   "),
+            "empty titles hidden"
+        );
+        assert!(
+            !ok(0, false, "Progman", false, 200, "Program Manager"),
+            "shell surfaces hidden"
+        );
+        assert!(
+            !ok(0, false, "Windows.UI.Core.CoreWindow", false, 200, "Search"),
+            "legacy core windows hidden"
+        );
+        assert!(!switchable(
+            false, "Hidden", false, 0, false, 200, 100, "App", false
+        ));
     }
 
     #[test]

@@ -57,10 +57,7 @@ pub fn shell_open(value: &OsStr) -> Result<(), String> {
     if code > 32 {
         Ok(())
     } else {
-        Err(format!(
-            "{} (error {code})",
-            shell_error_name(code)
-        ))
+        Err(format!("{} (error {code})", shell_error_name(code)))
     }
 }
 
@@ -129,7 +126,8 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
 
 /// Show a folder in File Explorer, creating it first when needed.
 pub fn open_folder(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path).map_err(|err| format!("could not create {}: {err}", path.display()))?;
+    std::fs::create_dir_all(path)
+        .map_err(|err| format!("could not create {}: {err}", path.display()))?;
     open_path(path)
 }
 
@@ -141,14 +139,43 @@ mod tests {
     #[test]
     fn wide_strings_are_nul_terminated() {
         let value = wide(OsStr::new("rune"));
-        assert_eq!(value, vec![b'r' as u16, b'u' as u16, b'n' as u16, b'e' as u16, 0]);
+        assert_eq!(
+            value,
+            vec![b'r' as u16, b'u' as u16, b'n' as u16, b'e' as u16, 0]
+        );
     }
 
     #[test]
     fn missing_app_returns_shell_error_without_panicking() {
         let missing = PathBuf::from(r"C:\rune-command-does-not-exist\missing-app-xyz.exe");
-        let err = launch_target(&LaunchTarget::App { path: missing.clone(), args: vec![] }).unwrap_err();
+        let err = launch_target(&LaunchTarget::App {
+            path: missing.clone(),
+            args: vec![],
+        })
+        .unwrap_err();
         assert!(err.contains("missing-app-xyz.exe"), "err: {err}");
+    }
+
+    #[test]
+    fn script_launch_spawns_detached_and_writes_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = LaunchTarget::Script {
+            program: "cmd.exe".into(),
+            args: vec!["/C".into(), "echo ok>marker.txt".into()],
+            cwd: Some(dir.path().to_path_buf()),
+        };
+        launch_target(&target).expect("cmd.exe should start");
+        let marker = dir.path().join("marker.txt");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&marker)
+                .expect("marker written")
+                .trim(),
+            "ok"
+        );
     }
 
     #[test]

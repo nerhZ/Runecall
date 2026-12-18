@@ -28,7 +28,10 @@ pub trait UiHost {
     /// Show (place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
     /// Schedule the spring entrance once the first shown frame has committed.
-    fn queue_entrance(&self);
+    ///
+    /// Returns `true` when the host will set `entered` asynchronously; `false` lets the state
+    /// snap straight to entered (used by the headless in-memory host).
+    fn queue_entrance(&self) -> bool;
     fn quit(&self);
     fn launch(&self, target: &LaunchTarget) -> Result<(), String>;
     fn focus_window(&self, hwnd: isize) -> Result<(), String>;

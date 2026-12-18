@@ -70,18 +70,6 @@ pub enum RowKind {
 }
 
 impl RowKind {
-    pub const fn label(self) -> &'static str {
-        match self {
-            RowKind::Calculator => "Calculator",
-            RowKind::App => "Application",
-            RowKind::Command => "Command",
-            RowKind::Url => "Link",
-            RowKind::Window => "Window",
-            RowKind::Clipboard => "Clipboard",
-            RowKind::Action => "Action",
-        }
-    }
-
     /// Tie-break order when two candidates have equal scores.
     pub const fn rank(self) -> u8 {
         match self {
@@ -192,11 +180,6 @@ impl ResultRow {
         }
     }
 
-    pub fn with_spans(mut self, spans: Vec<(usize, usize)>) -> Self {
-        self.spans = spans;
-        self
-    }
-
     pub fn with_detail(mut self, detail: Option<String>) -> Self {
         self.detail = detail;
         self
@@ -206,7 +189,9 @@ impl ResultRow {
     pub fn enter_hint(&self) -> &'static str {
         match &self.action {
             Action::Launch { target, .. } => match target {
-                LaunchTarget::Url(_) | LaunchTarget::Shortcut(_) | LaunchTarget::App { .. } => "Open",
+                LaunchTarget::Url(_) | LaunchTarget::Shortcut(_) | LaunchTarget::App { .. } => {
+                    "Open"
+                }
                 LaunchTarget::Script { .. } => "Run",
             },
             Action::FocusWindow { .. } => "Switch",
@@ -221,7 +206,7 @@ impl ResultRow {
 
 /// Keyboard availability and record controls in one small serialisable struct.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
     pub clipboard_history: bool,
@@ -306,7 +291,13 @@ impl ClipEntry {
     pub fn from_text(id: String, text: String, copied_at: u64) -> Self {
         let lines = text.lines().count().max(1) as u32;
         let chars = text.chars().count();
-        Self { id, text, copied_at, lines, chars }
+        Self {
+            id,
+            text,
+            copied_at,
+            lines,
+            chars,
+        }
     }
 
     /// Whitespace-collapsed, length-limited single-line preview used as the row title.
@@ -351,7 +342,11 @@ impl ClipEntry {
             if i >= max_lines {
                 break;
             }
-            let line: String = raw.trim_end_matches('\r').chars().take(max_line_chars).collect();
+            let line: String = raw
+                .trim_end_matches('\r')
+                .chars()
+                .take(max_line_chars)
+                .collect();
             let clipped = raw.chars().count() > max_line_chars;
             if i > 0 {
                 out.push('\n');
@@ -408,15 +403,24 @@ pub struct Notice {
 
 impl Notice {
     pub fn info(text: impl Into<String>) -> Self {
-        Self { tone: NoticeTone::Info, text: text.into() }
+        Self {
+            tone: NoticeTone::Info,
+            text: text.into(),
+        }
     }
 
     pub fn success(text: impl Into<String>) -> Self {
-        Self { tone: NoticeTone::Success, text: text.into() }
+        Self {
+            tone: NoticeTone::Success,
+            text: text.into(),
+        }
     }
 
     pub fn error(text: impl Into<String>) -> Self {
-        Self { tone: NoticeTone::Error, text: text.into() }
+        Self {
+            tone: NoticeTone::Error,
+            text: text.into(),
+        }
     }
 }
 
@@ -464,7 +468,11 @@ mod tests {
             10,
         );
         let short = clip.collapsed(24);
-        assert_eq!(short.chars().count(), 25, "24 chars plus ellipsis: {short:?}");
+        assert_eq!(
+            short.chars().count(),
+            25,
+            "24 chars plus ellipsis: {short:?}"
+        );
         assert!(short.ends_with('…'));
         assert!(!short.contains('\n'));
         assert!(!short.contains("  "));

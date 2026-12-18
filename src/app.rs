@@ -20,7 +20,10 @@ use crate::search::{self, MAX_ROWS, SearchInput};
 use crate::usage::Usage;
 
 pub fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// File-system locations the UI may need for built-in commands or persistence.
@@ -160,6 +163,12 @@ impl AppState {
         self.calc_error = None;
         self.reload_commands_if_changed();
         self.windows = self.host.list_windows();
+        // Enforce retention on each summon; prune only rewrites history when something expired.
+        let before_prune = self.clipboard.len();
+        self.clipboard.prune(self.now);
+        if self.clipboard.len() != before_prune {
+            self.host.clipboard_command(ClipboardCommand::Persist);
+        }
         self.refresh_runtime_counts();
         self.recompute(true);
         let _ = tx;
@@ -171,7 +180,9 @@ impl AppState {
         }
         self.prepare_for_open(tx);
         self.host.set_visible(true, tx);
-        self.host.queue_entrance();
+        if !self.host.queue_entrance() {
+            self.entered = true;
+        }
     }
 
     pub fn hide(&mut self, tx: &mut Tx) {
@@ -205,8 +216,20 @@ impl AppState {
     }
 
     /// Called by the host when the panel has committed its first shown frame.
+    #[cfg(test)]
     pub fn begin_entrance(&mut self) {
         self.entered = true;
+    }
+
+    /// The OS closed our window (for example Alt+F4). The app keeps running in the tray, so
+    /// clear in-window state and let the next summon recreate the retained window.
+    pub fn handle_window_closed(&mut self) {
+        self.visible = false;
+        self.entered = false;
+        self.focused_once = false;
+        self.modal = Modal::None;
+        self.notice = None;
+        self.visible_signal.store(false, Ordering::Release);
     }
 
     pub fn refresh_runtime_counts(&mut self) {
@@ -293,13 +316,6 @@ impl AppState {
         tx.scroll_into_view(format!("row-{next}"));
     }
 
-    pub fn set_selection(&mut self, index: usize, tx: &mut Tx) {
-        if index < self.results.len() {
-            self.selected = index;
-            tx.scroll_into_view(format!("row-{index}"));
-        }
-    }
-
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
         if self.scope == scope {
             tx.focus("query", false);
@@ -314,7 +330,11 @@ impl AppState {
     }
 
     pub fn cycle_scope(&mut self, backwards: bool, tx: &mut Tx) {
-        let next = if backwards { self.scope.previous() } else { self.scope.next() };
+        let next = if backwards {
+            self.scope.previous()
+        } else {
+            self.scope.next()
+        };
         self.set_scope(next, tx);
     }
 
@@ -347,7 +367,9 @@ impl AppState {
             }
             Action::FocusWindow { hwnd, .. } => match self.host.focus_window(hwnd) {
                 Ok(()) => self.hide(tx),
-                Err(err) => self.notice = Some(Notice::error(format!("Could not switch window: {err}"))),
+                Err(err) => {
+                    self.notice = Some(Notice::error(format!("Could not switch window: {err}")))
+                }
             },
             Action::CopyClipboard { id, text } => match self.host.copy_text(&text) {
                 Ok(()) => {
@@ -359,7 +381,9 @@ impl AppState {
             },
             Action::CopyCalculator { value, .. } => match self.host.copy_text(&value) {
                 Ok(()) => self.hide(tx),
-                Err(err) => self.notice = Some(Notice::error(format!("Could not copy result: {err}"))),
+                Err(err) => {
+                    self.notice = Some(Notice::error(format!("Could not copy result: {err}")))
+                }
             },
             Action::Builtin(action) => self.run_builtin(action, tx),
         }
@@ -376,7 +400,11 @@ impl AppState {
                 };
                 match self.host.open_in_editor(&path) {
                     Ok(()) => self.hide(tx),
-                    Err(err) => self.notice = Some(Notice::error(format!("Could not open commands.toml: {err}"))),
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!(
+                            "Could not open commands.toml: {err}"
+                        )))
+                    }
                 }
             }
             BuiltinAction::OpenConfigFolder => {
@@ -386,7 +414,11 @@ impl AppState {
                 };
                 match self.host.open_folder(&path) {
                     Ok(()) => self.hide(tx),
-                    Err(err) => self.notice = Some(Notice::error(format!("Could not open config folder: {err}"))),
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!(
+                            "Could not open config folder: {err}"
+                        )))
+                    }
                 }
             }
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
@@ -424,8 +456,14 @@ impl AppState {
         let next = !self.paused;
         let save_error = self.apply_clipboard_pause(next);
         self.notice = Some(match save_error {
-            Some(err) => Notice::error(format!("Clipboard state changed, but saving config.toml failed: {err}")),
-            None => Notice::success(if next { "Clipboard history paused" } else { "Clipboard history resumed" }),
+            Some(err) => Notice::error(format!(
+                "Clipboard state changed, but saving config.toml failed: {err}"
+            )),
+            None => Notice::success(if next {
+                "Clipboard history paused"
+            } else {
+                "Clipboard history resumed"
+            }),
         });
         self.recompute(false);
         tx.focus("query", false);
@@ -443,8 +481,11 @@ impl AppState {
     fn apply_clipboard_pause(&mut self, paused: bool) -> Option<String> {
         self.paused = paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
-        self.host
-            .clipboard_command(if paused { ClipboardCommand::Persist } else { ClipboardCommand::Resume });
+        self.host.clipboard_command(if paused {
+            ClipboardCommand::Persist
+        } else {
+            ClipboardCommand::Resume
+        });
         let error = self.persist_settings();
         self.host.sync_tray(paused);
         error
@@ -452,7 +493,10 @@ impl AppState {
 
     fn persist_settings(&mut self) -> Option<String> {
         let path = self.paths.settings.clone()?;
-        let settings = Settings { hotkey: self.hotkey.clone(), clipboard_history: !self.paused };
+        let settings = Settings {
+            hotkey: self.hotkey.clone(),
+            clipboard_history: !self.paused,
+        };
         crate::config::save_settings(&path, &settings).err()
     }
 
@@ -478,7 +522,10 @@ impl AppState {
                 }
             }
             Err(err) => {
-                self.show_with_notice(Notice::error(format!("Could not open commands.toml: {err}")), tx);
+                self.show_with_notice(
+                    Notice::error(format!("Could not open commands.toml: {err}")),
+                    tx,
+                );
             }
         }
     }
@@ -496,7 +543,10 @@ impl AppState {
                 }
             }
             Err(err) => {
-                self.show_with_notice(Notice::error(format!("Could not open config folder: {err}")), tx);
+                self.show_with_notice(
+                    Notice::error(format!("Could not open config folder: {err}")),
+                    tx,
+                );
             }
         }
     }
@@ -541,7 +591,9 @@ impl AppState {
         if removed > 0 {
             self.host.clipboard_command(ClipboardCommand::Persist);
             let noun = if removed == 1 { "entry" } else { "entries" };
-            self.notice = Some(Notice::success(format!("Cleared {removed} clipboard {noun}")));
+            self.notice = Some(Notice::success(format!(
+                "Cleared {removed} clipboard {noun}"
+            )));
         }
         self.recompute(false);
         tx.focus("query", false);
@@ -614,6 +666,11 @@ impl AppState {
         out.extend(self.catalog.all_issues().cloned());
         out
     }
+}
+
+/// `App::on_close` hook for OS-initiated window close.
+pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
+    s.handle_window_closed();
 }
 
 /// App-level key fallback used when focus is not in the query field and no modal is active.
