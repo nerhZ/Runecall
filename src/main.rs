@@ -7,6 +7,8 @@ mod app;
 mod catalog;
 mod clipboard;
 mod config;
+mod emoji;
+mod eval;
 mod file_index;
 mod fixtures;
 mod hud;
@@ -16,6 +18,7 @@ mod prefs;
 mod search;
 mod snippets;
 mod theme;
+mod transforms;
 mod tray;
 mod usage;
 mod view;
@@ -37,10 +40,6 @@ use platform::fake::FakeHost;
 use platform::real::RealHost;
 use tray::TraySlot;
 use usage::Usage;
-
-fn on_hotkey(s: &mut AppState, tx: &mut Tx) {
-    s.toggle(tx);
-}
 
 fn window_options() -> WindowOptions {
     WindowOptions::default()
@@ -73,6 +72,7 @@ fn main() {
         settings
     };
     let hotkey = settings.hotkey.clone();
+    let clipboard_hotkey = settings.clipboard_hotkey.clone();
     let clipboard_enabled = settings.clipboard_history;
     let initial_paused = !clipboard_enabled;
     let hotkey_label = config::hotkey_label(&hotkey);
@@ -85,7 +85,6 @@ fn main() {
     let mut app = App::new(spec)
         .window_options(window_options())
         .keep_running()
-        .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx))
         .on_reopen(|s: &mut AppState, _has_visible: bool, tx: &mut Tx| {
             s.show(tx);
@@ -94,23 +93,36 @@ fn main() {
         .on_close(app::on_window_closed);
 
     let shortcut_probe = app.handle();
-    let hotkey_for_warning = hotkey.clone();
+    let main_hk = hotkey.clone();
+    let clip_hk = clipboard_hotkey.clone();
+    let mut shortcuts_registered = false;
     app = app.on_ready(move |_| {
-        let errors = shortcut_probe.take_shortcut_errors();
-        if !errors.is_empty() {
-            let message = format!(
-                "Could not register {}: {:?}. Use the tray icon or edit config.toml.",
-                config::hotkey_label(&hotkey_for_warning),
-                errors[0]
-            );
-            eprintln!("runekey: {message}");
-            shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
+        if shortcuts_registered {
+            return;
+        }
+        shortcuts_registered = true;
+        let main_hk = main_hk.clone();
+        let clip_hk = clip_hk.clone();
+        shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
+            if let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Main, &main_hk) {
+                let message = format!("{err}. Open Settings to choose another hotkey.");
+                eprintln!("runekey: {message}");
                 s.startup_warning = Some(match s.startup_warning.take() {
                     Some(existing) => format!("{existing} · {message}"),
                     None => message,
                 });
-            });
-        }
+            }
+            if !clip_hk.is_empty()
+                && let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Clipboard, &clip_hk)
+            {
+                let message = format!("Clipboard hotkey: {err}.");
+                eprintln!("runekey: {message}");
+                s.startup_warning = Some(match s.startup_warning.take() {
+                    Some(existing) => format!("{existing} · {message}"),
+                    None => message,
+                });
+            }
+        });
     });
 
     let tray_tooltip = if hotkey_label.is_empty() {
@@ -227,6 +239,12 @@ fn main() {
             }
         };
 
+        let live_eval_service = if headless {
+            None
+        } else {
+            eval::live::LiveEvalService::spawn(me.clone()).ok()
+        };
+
         let host: Box<dyn UiHost> = if headless {
             Box::new(FakeHost::new())
         } else {
@@ -260,6 +278,7 @@ fn main() {
             settings: init_settings,
             local,
             search_service,
+            live_eval_service,
             icons: std::collections::HashMap::new(),
         });
         state.hotkey = init_hotkey;

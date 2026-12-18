@@ -25,8 +25,12 @@ use crate::model::{CommandEntry, LaunchTarget, Settings};
 pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runekey settings.
 # hotkey uses Rune shortcut syntax, for example:
 #   "alt+space", "ctrl+alt+space", "ctrl+shift+k", "win+alt+k"
-# Restart Runekey after changing the hotkey.
+# Restart Runekey after changing either hotkey.
 hotkey = "alt+space"
+
+# Optional global hotkey that opens directly into Clipboard History (e.g. "ctrl+shift+v").
+# Leave empty to disable.
+clipboard_hotkey = ""
 
 # Set to false to pause clipboard history recording. The built-in
 # "Pause clipboard history" command and the tray toggle update this value.
@@ -100,6 +104,7 @@ pub struct AppPaths {
     pub usage: PathBuf,
     pub clipboard: PathBuf,
     pub state: PathBuf,
+    pub eval_history: PathBuf,
     pub clipboard_images: PathBuf,
 }
 
@@ -136,6 +141,7 @@ impl AppPaths {
             usage: data_dir.join("usage.json"),
             clipboard: data_dir.join("clipboard.json"),
             state: data_dir.join("state.json"),
+            eval_history: data_dir.join("eval_history.json"),
             clipboard_images: data_dir.join("clipboard-images"),
             config_dir,
             data_dir,
@@ -150,6 +156,7 @@ impl AppPaths {
             usage: Some(self.usage.clone()),
             clipboard: Some(self.clipboard.clone()),
             state: Some(self.state.clone()),
+            eval_history: Some(self.eval_history.clone()),
             clipboard_images: Some(self.clipboard_images.clone()),
         }
     }
@@ -278,6 +285,28 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                 ));
                 settings.hotkey = fallback;
             }
+            settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
+            if !settings.clipboard_hotkey.is_empty() {
+                let clip_invalid = match settings.clipboard_hotkey.parse::<rune::Shortcut>() {
+                    Ok(shortcut) => shortcut.require_modifier().err().map(|err| {
+                        format!(
+                            "invalid clipboard_hotkey `{}`: {err}",
+                            settings.clipboard_hotkey
+                        )
+                    }),
+                    Err(err) => Some(format!(
+                        "invalid clipboard_hotkey `{}`: {err}",
+                        settings.clipboard_hotkey
+                    )),
+                };
+                if let Some(reason) = clip_invalid {
+                    issues.push(format!(
+                        "{}: {reason}; disabling clipboard_hotkey",
+                        file_label(path, "config.toml")
+                    ));
+                    settings.clipboard_hotkey.clear();
+                }
+            }
             settings
         }
         Err(err) => {
@@ -301,20 +330,118 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let eval = &settings.evaluation;
+    let ctrl_enter = match eval.ctrl_enter_action {
+        crate::eval::EvalCtrlEnter::Paste => "paste",
+        crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
+    };
     let body = format!(
-        "# Runekey settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
+        "# Runekey settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
+        toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
         list(&settings.clipboard_denylist),
         settings.include_start_menu_noise,
         list(&settings.file_search_roots),
         settings.web_fallback,
-        settings.run_command_fallback
+        settings.run_command_fallback,
+        eval.syntax_highlighting,
+        eval.enable_color_conversion,
+        eval.enable_weather,
+        eval.enable_travel_time,
+        eval.rem_base_px,
+        toml_string(&eval.locale),
+        toml_string(&eval.default_currency),
+        toml_string(&eval.default_time_zone),
+        toml_string(&eval.default_location),
+        toml_string(ctrl_enter),
     );
     write_atomic_bytes(path, body.as_bytes())
 }
 
 static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Save custom commands, quicklinks, and snippets to `commands.toml` atomically.
+pub fn save_commands_file(
+    path: &Path,
+    commands: &[CommandEntry],
+    snippets: &[crate::model::SnippetEntry],
+) -> Result<(), String> {
+    let ts = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    let list =
+        |items: &[String]| -> String { items.iter().map(|s| ts(s)).collect::<Vec<_>>().join(", ") };
+    let mut out = String::from("# Runekey custom commands, quicklinks, and snippets.\n");
+    for cmd in commands {
+        out.push_str("\n[[commands]]\n");
+        out.push_str(&format!("name = {}\n", ts(&cmd.name)));
+        if !cmd.subtitle.is_empty() {
+            out.push_str(&format!("subtitle = {}\n", ts(&cmd.subtitle)));
+        }
+        if !cmd.keywords.is_empty() {
+            out.push_str(&format!("keywords = [{}]\n", list(&cmd.keywords)));
+        }
+        if let Some(ql) = &cmd.quicklink {
+            out.push_str(&format!(
+                "action = {{ type = \"quicklink\", pattern = {}, url = {} }}\n",
+                ts(&ql.pattern),
+                ts(&ql.url_template)
+            ));
+        } else {
+            match &cmd.target {
+                LaunchTarget::Url(url) => {
+                    out.push_str(&format!(
+                        "action = {{ type = \"url\", url = {} }}\n",
+                        ts(url)
+                    ));
+                }
+                LaunchTarget::App { path, args } => {
+                    out.push_str(&format!(
+                        "action = {{ type = \"app\", path = {}, args = [{}] }}\n",
+                        ts(&path.to_string_lossy()),
+                        list(args)
+                    ));
+                }
+                LaunchTarget::Script { program, args, cwd } => {
+                    if let Some(cwd) = cwd {
+                        out.push_str(&format!(
+                            "action = {{ type = \"script\", program = {}, args = [{}], cwd = {} }}\n",
+                            ts(program),
+                            list(args),
+                            ts(&cwd.to_string_lossy())
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "action = {{ type = \"script\", program = {}, args = [{}] }}\n",
+                            ts(program),
+                            list(args)
+                        ));
+                    }
+                }
+                LaunchTarget::Shortcut(path) => {
+                    out.push_str(&format!(
+                        "action = {{ type = \"app\", path = {} }}\n",
+                        ts(&path.to_string_lossy())
+                    ));
+                }
+                LaunchTarget::PackagedApp { app_id, .. } => {
+                    out.push_str(&format!(
+                        "action = {{ type = \"app\", path = {} }}\n",
+                        ts(&format!("shell:AppsFolder\\{app_id}"))
+                    ));
+                }
+            }
+        }
+    }
+    for sn in snippets {
+        out.push_str("\n[[snippets]]\n");
+        out.push_str(&format!("name = {}\n", ts(&sn.name)));
+        if let Some(kw) = &sn.keyword {
+            out.push_str(&format!("keyword = {}\n", ts(kw)));
+        }
+        out.push_str(&format!("text = {}\n", ts(&sn.text)));
+    }
+    write_atomic_bytes(path, out.as_bytes())
+}
 
 /// Write bytes atomically with a unique temp file, `sync_all`, and Windows sharing-violation retry.
 pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -709,14 +836,34 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         .to_owned(),
                 );
             }
-            let probe = template.replace("{query}", "test");
-            let parsed = Url::parse(&probe)
-                .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
-            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            let has_scheme = template.contains("://");
+            let is_local_path = !has_scheme
+                && (template.as_bytes().get(1) == Some(&b':')
+                    || template.starts_with(r"\\")
+                    || template.starts_with('/'));
+            let target = if has_scheme {
+                let probe = template
+                    .replace("{query}", "probe")
+                    .replace("{clipboard}", "probe");
+                let parsed = Url::parse(&probe)
+                    .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                    return Err(
+                        "quicklink url must be an http:// or https:// URL with a host".to_owned(),
+                    );
+                }
+                LaunchTarget::Url(template.clone())
+            } else if is_local_path {
+                LaunchTarget::App {
+                    path: PathBuf::from(&template),
+                    args: Vec::new(),
+                }
+            } else {
                 return Err(
-                    "quicklink url must be an http:// or https:// URL with a host".to_owned(),
+                    "quicklink target must be an http(s):// URL or a local file/folder path"
+                        .to_owned(),
                 );
-            }
+            };
             let normalized_pattern = if rest.is_empty() {
                 keyword.to_owned()
             } else {
@@ -724,9 +871,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             };
             quicklink = Some(crate::model::Quicklink {
                 pattern: normalized_pattern,
-                url_template: template.clone(),
+                url_template: template,
             });
-            LaunchTarget::Url(template)
+            target
         }
         "url" => {
             reject_extra(
@@ -1015,12 +1162,14 @@ mod tests {
 
         let changed = Settings {
             hotkey: "ctrl+alt+space".into(),
+            clipboard_hotkey: "ctrl+shift+v".into(),
             clipboard_history: false,
             clipboard_denylist: vec!["keepass".into()],
             include_start_menu_noise: true,
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,
+            evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&paths.settings, &changed).unwrap();
         let mut issues = Vec::new();
@@ -1276,6 +1425,7 @@ action = { type = "url", url = "https://example.org" }
             settings: crate::model::Settings::default(),
             local: crate::model::LocalPrefs::default(),
             search_service: None,
+            live_eval_service: None,
             icons: std::collections::HashMap::new(),
         });
         reload_commands_if_changed(&mut state);
@@ -1380,12 +1530,14 @@ text = "   "
         let path = dir.path().join("config.toml");
         let settings = Settings {
             hotkey: "alt+space".into(),
+            clipboard_hotkey: "ctrl+shift+v".into(),
             clipboard_history: true,
             clipboard_denylist: vec!["KeePassXC".into(), "1Password".into()],
             include_start_menu_noise: true,
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,
+            evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&path, &settings).unwrap();
         let mut issues = Vec::new();

@@ -36,7 +36,7 @@ pub fn demo_catalog() -> Catalog {
             quicklink: None,
         };
     let mut noisy = app("Uninstall Helper", "Uninstall Helper.lnk", &["uninstall"]);
-    noisy.noisy = true;
+    noisy.tier = crate::model::AppTier::Noise;
     let mut quicklink = command(
         "GitHub Search",
         "Search repositories on GitHub",

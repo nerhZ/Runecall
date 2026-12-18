@@ -13,7 +13,7 @@ use std::path::Path;
 
 use rune::Tx;
 
-use crate::model::{LaunchTarget, WindowEntry};
+use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 
 /// One icon to resolve on the native icon worker. `shell_parse` asks the host to parse the
 /// source as a shell parsing name (for `shell:AppsFolder\<AUMID>`) instead of a file path.
@@ -76,4 +76,14 @@ pub trait UiHost {
     fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
     /// Scan opt-in file roots off-thread; completion calls `AppState::finish_file_index`.
     fn refresh_files(&self, roots: Vec<std::path::PathBuf>);
+    /// Execute a built-in Windows system action. Returns a short HUD confirmation string.
+    fn run_system_action(&self, action: SystemAction) -> Result<String, String>;
+    /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
+    /// Whether Runekey is configured to start automatically at sign-in.
+    fn startup_enabled(&self) -> bool;
+    /// Enable or disable auto-start at sign-in.
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), String>;
+    /// Refresh cached FX/crypto currency rates in the background (`force` ignores TTL).
+    fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
 }

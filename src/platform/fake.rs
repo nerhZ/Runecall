@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::Tx;
 
-use crate::model::{LaunchTarget, WindowEntry};
+use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{ClipboardCommand, UiHost};
 
 #[derive(Default)]
@@ -42,6 +42,9 @@ struct FakeHostInner {
     icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
     clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
+    system_actions: RefCell<Vec<SystemAction>>,
+    hotkeys: RefCell<Vec<(HotkeyTarget, String)>>,
+    startup: Cell<bool>,
     defer_entrance: Cell<bool>,
 }
 
@@ -190,6 +193,14 @@ impl FakeHost {
 
     pub fn file_scan_roots(&self) -> Vec<PathBuf> {
         self.inner.file_scan_roots.borrow().clone()
+    }
+
+    pub fn system_actions(&self) -> Vec<SystemAction> {
+        self.inner.system_actions.borrow().clone()
+    }
+
+    pub fn hotkey_updates(&self) -> Vec<(HotkeyTarget, String)> {
+        self.inner.hotkeys.borrow().clone()
     }
 }
 
@@ -368,4 +379,41 @@ impl UiHost for FakeHost {
     fn refresh_files(&self, roots: Vec<PathBuf>) {
         self.inner.file_scan_roots.borrow_mut().extend(roots);
     }
+
+    fn run_system_action(&self, action: SystemAction) -> Result<String, String> {
+        self.inner.system_actions.borrow_mut().push(action);
+        if action == SystemAction::CopyLocalIp {
+            Ok("192.168.1.42".to_owned())
+        } else {
+            Ok(format!("Ran {}", action.title()))
+        }
+    }
+
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
+        if !chord.is_empty() {
+            chord
+                .parse::<rune::Shortcut>()
+                .map_err(|err| format!("Invalid shortcut `{chord}`: {err}"))?
+                .require_modifier()
+                .map_err(|err| format!("Invalid shortcut `{chord}`: {err}"))?;
+        } else if target == HotkeyTarget::Main {
+            return Err("Main hotkey cannot be empty".to_owned());
+        }
+        self.inner
+            .hotkeys
+            .borrow_mut()
+            .push((target, chord.to_owned()));
+        Ok(())
+    }
+
+    fn startup_enabled(&self) -> bool {
+        self.inner.startup.get()
+    }
+
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), String> {
+        self.inner.startup.set(enabled);
+        Ok(())
+    }
+
+    fn refresh_currency(&self, _cache_path: PathBuf, _now_unix: u64, _force: bool) {}
 }

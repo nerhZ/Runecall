@@ -14,13 +14,19 @@ pub struct HudState {
 pub const HUD_SIZE: (f32, f32) = (392.0, 64.0);
 
 pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
+    let is_error = s.title.contains("couldn't") || s.title.contains("Could not");
+    let badge_accent = if is_error {
+        theme::ORANGE
+    } else {
+        theme::GREEN
+    };
     let card = row()
         .key("hud-card")
         .w_full()
         .h_full()
         .px(14.0)
         .gap(10.0)
-        .radius(16.0)
+        .radius(14.0)
         .center_y()
         .system_material(SystemMaterial::Popover)
         .fill(theme::CARD_TINT)
@@ -32,25 +38,20 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: 0.45,
+                a: 0.55,
             },
         )
         .motion(Spring::new(0.2, 0.0))
         .child(
             el().size(28.0, 28.0)
-                .radius(9.0)
-                .linear_gradient(2.2, [(0.0, theme::IRIS), (1.0, theme::VIOLET)])
+                .radius(8.0)
+                .fill(theme::SURFACE_RAISED)
+                .border(1.0, theme::alpha(badge_accent, 0.42))
                 .center()
                 .child(
-                    text(
-                        if s.title.contains("couldn't") || s.title.contains("Could not") {
-                            "!"
-                        } else {
-                            "✓"
-                        },
-                    )
-                    .font(theme::style(13.0, 750.0))
-                    .color(Color::WHITE),
+                    text(if is_error { "!" } else { "✓" })
+                        .font(theme::style(13.0, 750.0))
+                        .color(badge_accent),
                 ),
         )
         .child(

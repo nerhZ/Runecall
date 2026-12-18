@@ -1,7 +1,8 @@
-//! Visual tokens for the frosted obsidian command deck.
+//! Visual tokens for the carbon-black terminal command deck (`lymbery.dev` palette).
 //!
-//! Rune `Color` stores linear-light sRGB. Hex values noted in comments are decoded with
-//! `from_srgb8` / pre-decoded constants so rendered colours match the intended palette.
+//! Deep carbon black/charcoal surfaces, crisp warm-white text, solar orange secondary colour,
+//! and terminal mint-green accents. Rune `Color` stores linear-light sRGB; hex values noted in
+//! comments are decoded via pre-decoded constants or `from_srgb8`.
 
 use rune::{Color, Spring, TextStyle};
 
@@ -21,85 +22,127 @@ pub const ICON_SIZE: f32 = 24.0;
 pub const SPLIT_LIST_WIDTH: f32 = 328.0;
 pub const PANEL_WIDTH: f32 = 238.0;
 
-// Core inks (sRGB #F4F6FB, #9BA3B8, #5A6076).
+// Core inks (sRGB #F0F0EC, #8C918B, #5E635D, #B8BDB7).
 pub const INK: Color = Color {
-    r: 0.905,
-    g: 0.922,
-    b: 0.965,
+    r: 0.871,
+    g: 0.871,
+    b: 0.840,
     a: 1.0,
 };
 pub const MUTED: Color = Color {
-    r: 0.328,
-    g: 0.366,
-    b: 0.479,
+    r: 0.262,
+    g: 0.283,
+    b: 0.258,
     a: 1.0,
 };
 pub const FAINT: Color = Color {
-    r: 0.159,
-    g: 0.188,
-    b: 0.279,
+    r: 0.112,
+    g: 0.125,
+    b: 0.109,
+    a: 1.0,
+};
+/// Neutral light grey for keycaps, active counts, and selected category labels.
+pub const KEYCAP_TEXT: Color = Color {
+    r: 0.480,
+    g: 0.509,
+    b: 0.474,
     a: 1.0,
 };
 
-// Accents.
-pub const IRIS: Color = Color {
-    r: 0.202,
-    g: 0.246,
-    b: 1.0,
+// Brand accents: warm solar orange secondary + quiet terminal green flavour.
+// ORANGE: sRGB #EB7B3E
+pub const ORANGE: Color = Color {
+    r: 0.831,
+    g: 0.198,
+    b: 0.048,
     a: 1.0,
 };
-pub const IRIS_SOFT: Color = Color {
-    r: 0.484,
-    g: 0.527,
-    b: 1.0,
+// ORANGE_SOFT: sRGB #F59D6B
+pub const ORANGE_SOFT: Color = Color {
+    r: 0.913,
+    g: 0.337,
+    b: 0.147,
     a: 1.0,
 };
-pub const VIOLET: Color = Color {
-    r: 0.456,
-    g: 0.266,
-    b: 1.0,
+// GREEN: sRGB #6AD496
+pub const GREEN: Color = Color {
+    r: 0.144,
+    g: 0.658,
+    b: 0.305,
     a: 1.0,
 };
-pub const MINT: Color = Color {
-    r: 0.168,
+// GREEN_SOFT: sRGB #88E0AC
+pub const GREEN_SOFT: Color = Color {
+    r: 0.246,
     g: 0.745,
-    b: 0.445,
+    b: 0.413,
     a: 1.0,
 };
-pub const AMBER: Color = Color {
-    r: 1.0,
-    g: 0.515,
-    b: 0.141,
+// Quiet muted sage for `$` section prompt prefixes (sRGB #4EA873).
+pub const PROMPT_GREEN: Color = Color {
+    r: 0.076,
+    g: 0.391,
+    b: 0.171,
     a: 1.0,
 };
+
+// Semantic aliases kept consistent across the carbon / orange / green system.
+pub const IRIS: Color = GREEN;
+pub const IRIS_SOFT: Color = GREEN_SOFT;
+pub const VIOLET: Color = ORANGE;
+pub const MINT: Color = GREEN;
+pub const AMBER: Color = ORANGE;
 pub const ROSE: Color = Color {
-    r: 1.0,
-    g: 0.219,
-    b: 0.283,
+    r: 0.896,
+    g: 0.095,
+    b: 0.136,
     a: 1.0,
 };
-pub const CYAN: Color = Color {
-    r: 0.159,
-    g: 0.68,
-    b: 0.905,
-    a: 1.0,
-};
+pub const CYAN: Color = GREEN_SOFT;
 
-pub const TILE_COLORS: [Color; 6] = [IRIS, VIOLET, MINT, AMBER, ROSE, CYAN];
+pub const TILE_COLORS: [Color; 6] = [MUTED, ORANGE, PROMPT_GREEN, KEYCAP_TEXT, ORANGE_SOFT, MUTED];
 
-/// Translucent obsidian glass painted over the native Acrylic material (sRGB #171A24 at 62%).
+/// Deep carbon obsidian glass painted over native Acrylic (sRGB #0B0C0B at 92%).
 pub const CARD_TINT: Color = Color {
-    r: 0.007,
-    g: 0.009,
-    b: 0.015,
-    a: 0.62,
+    r: 0.0033,
+    g: 0.0037,
+    b: 0.0033,
+    a: 0.92,
 };
-/// Slightly deeper inset surface for previews, icon wells, and panels.
+/// Slightly deeper inset surface for previews and panels (sRGB #080908 at 88%).
 pub const INSET_TINT: Color = Color {
-    r: 0.003,
-    g: 0.004,
+    r: 0.0022,
+    g: 0.0026,
+    b: 0.0022,
+    a: 0.88,
+};
+/// Elevated charcoal surface for the brand mark and keycaps (sRGB #141514).
+pub const SURFACE_RAISED: Color = Color {
+    r: 0.007,
+    g: 0.0075,
     b: 0.007,
-    a: 0.46,
+    a: 0.98,
+};
+/// Neutral raised fill for active scope tabs (sRGB #1B1D1B).
+pub const TAB_ACTIVE_FILL: Color = Color {
+    r: 0.011,
+    g: 0.012,
+    b: 0.011,
+    a: 1.0,
+};
+/// Neutral hairline border for active scope tabs (sRGB #323532).
+pub const TAB_ACTIVE_BORDER: Color = Color {
+    r: 0.032,
+    g: 0.036,
+    b: 0.032,
+    a: 1.0,
+};
+/// Neutral hairline border for the selected row / option (sRGB #2D302D).
+pub const SELECTION_BORDER: Color = Color {
+    r: 0.026,
+    g: 0.030,
+    b: 0.026,
+    a: 1.0,
 };
 pub const BORDER_FAINT: Color = Color {
     r: 1.0,
@@ -180,12 +223,12 @@ pub fn monogram(text: &str) -> String {
         .unwrap_or_else(|| "•".to_owned())
 }
 
-/// sRGB #7C88FF used behind the active scope/selection (linear-light).
+/// Neutral charcoal behind the active row / option (sRGB #161816).
 pub const SELECTION_TINT: Color = Color {
-    r: 0.20,
-    g: 0.25,
-    b: 1.0,
-    a: 0.16,
+    r: 0.008,
+    g: 0.009,
+    b: 0.008,
+    a: 1.0,
 };
 
 #[cfg(test)]

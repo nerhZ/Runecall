@@ -1,11 +1,10 @@
 //! Unified search, ranking, dynamic rows, sections, and fuzzy highlighting.
 
-pub mod calc;
-pub mod convert;
 pub mod url;
 pub mod worker;
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
@@ -13,8 +12,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::clipboard::MAX_SEARCH_CHARS;
 use crate::file_index;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipKind, CommandEntry, FileEntry,
-    LaunchTarget, ResultRow, RowKind, Scope, Section, WindowEntry,
+    Action, AppEntry, AppTier, BuiltinAction, Catalog, ClipEntry, ClipFilter, ClipKind,
+    CommandEntry, FileEntry, LaunchTarget, ResultRow, RowKind, Scope, Section, SystemAction,
+    WindowEntry,
 };
 use crate::usage::Usage;
 
@@ -60,6 +60,13 @@ pub struct SearchInput<'a> {
     pub max_rows: usize,
     pub pinned: &'a [String],
     pub hidden: &'a [String],
+    pub aliases: &'a BTreeMap<String, String>,
+    pub clip_filter: ClipFilter,
+    pub eval_history: &'a [crate::eval::EvalHistoryEntry],
+    pub currency: &'a crate::eval::CurrencyRates,
+    pub eval_config: &'a crate::eval::EngineConfig,
+    pub locale: &'a crate::eval::LocaleFormat,
+    pub live_eval: Option<&'a crate::eval::EvaluationResult>,
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
 }
@@ -76,6 +83,13 @@ pub struct SearchSnapshot {
     pub max_rows: usize,
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
+    pub aliases: BTreeMap<String, String>,
+    pub clip_filter: ClipFilter,
+    pub eval_history: Vec<crate::eval::EvalHistoryEntry>,
+    pub currency: crate::eval::CurrencyRates,
+    pub eval_config: crate::eval::EngineConfig,
+    pub locale: crate::eval::LocaleFormat,
+    pub live_eval: Option<crate::eval::EvaluationResult>,
     pub options: SearchOptions,
     pub files: Vec<FileEntry>,
 }
@@ -94,6 +108,13 @@ impl SearchSnapshot {
             max_rows: self.max_rows,
             pinned: &self.pinned,
             hidden: &self.hidden,
+            aliases: &self.aliases,
+            clip_filter: self.clip_filter,
+            eval_history: &self.eval_history,
+            currency: &self.currency,
+            eval_config: &self.eval_config,
+            locale: &self.locale,
+            live_eval: self.live_eval.as_ref(),
             options: &self.options,
             files: &self.files,
         }
@@ -117,35 +138,131 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let raw_query = input.query.trim();
     let has_clips = !input.clipboard.is_empty();
 
+    let eval_ctx = crate::eval::EngineContext {
+        config: input.eval_config,
+        now_unix: input.now,
+        currency: input.currency,
+        locale: input.locale,
+    };
+
     // Explicit calculator mode applies to All scope (so Clipboard/Windows can search `=SUM(...)`).
+    // When empty after `=`, show recent 90-day evaluation history if available.
     if input.scope == Scope::All
-        && let Some((expression, result)) = calc::explicit_calculate(raw_query)
+        && let Some((mode, result)) = crate::eval::evaluate_explicit_math(raw_query, &eval_ctx)
     {
+        if mode == "empty" && !input.eval_history.is_empty() {
+            let rows = input
+                .eval_history
+                .iter()
+                .take(input.max_rows)
+                .map(|entry| history_row(entry).in_section(Section::Recent))
+                .collect();
+            return SearchOutput {
+                rows,
+                calc_error: None,
+            };
+        }
         return match result {
-            Ok(evaluation) => SearchOutput {
-                rows: vec![calc_row(expression, &evaluation)],
+            Ok(eval_res) => SearchOutput {
+                rows: vec![eval_row(eval_res)],
                 calc_error: None,
             },
             Err(err) => SearchOutput {
                 rows: Vec::new(),
-                calc_error: Some(match err {
-                    calc::CalcError::Incomplete if expression.is_empty() => {
-                        "Type an expression after =, for example =2+2".to_owned()
-                    }
-                    other => other.message(),
-                }),
+                calc_error: Some(err),
             },
         };
     }
 
+    // Emoji & symbol picker: `em ` / `emoji ` prefix (or bare `emoji`).
+    if input.scope == Scope::All {
+        let lower_raw = input.query.trim_start().to_ascii_lowercase();
+        let emoji_needle = if let Some(rest) = lower_raw.strip_prefix("emoji ") {
+            Some(rest)
+        } else if lower_raw == "emoji" {
+            Some("")
+        } else {
+            lower_raw.strip_prefix("em ")
+        };
+        if let Some(q) = emoji_needle {
+            let mut items = crate::emoji::search(q);
+            items.sort_by(|a, b| {
+                let ha = input.usage.hotness(&format!("emoji:{}", a.name), input.now);
+                let hb = input.usage.hotness(&format!("emoji:{}", b.name), input.now);
+                hb.total_cmp(&ha)
+            });
+            let rows = items
+                .into_iter()
+                .take(input.max_rows)
+                .map(|item| {
+                    ResultRow::new(
+                        format!("emoji:{}", item.name),
+                        RowKind::Emoji,
+                        format!("{}  {}", item.ch, item.name),
+                        item.keywords,
+                        Action::PasteEmoji {
+                            ch: item.ch.to_owned(),
+                            name: item.name.to_owned(),
+                        },
+                    )
+                    .in_section(Section::Top)
+                })
+                .collect();
+            return SearchOutput {
+                rows,
+                calc_error: None,
+            };
+        }
+        if let Some(rest) = lower_raw.strip_prefix("calc ")
+            && rest.trim().is_empty()
+            && !input.eval_history.is_empty()
+        {
+            let rows = input
+                .eval_history
+                .iter()
+                .take(input.max_rows)
+                .map(|entry| history_row(entry).in_section(Section::Recent))
+                .collect();
+            return SearchOutput {
+                rows,
+                calc_error: None,
+            };
+        }
+    }
+
     let needle_storage = compact_query(raw_query);
-    let needle: &str = &needle_storage;
 
     // Opt-in file search: `f ` / `file ` prefix searches only the background-built file index.
     // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
     if input.scope == Scope::All && file_index::has_explicit_file_prefix(input.query) {
         return file_search_output(input, input.query.trim_start());
     }
+
+    // Section alias queries (`cb `, `win `, `app `, `cmd `, `sys `, `snip ` followed by space)
+    // filter strictly to that section without hijacking bare prefixes like `winrar`.
+    let alias_filter = if input.scope == Scope::All {
+        parse_section_alias(input.query)
+    } else {
+        None
+    };
+    let (raw_query, needle_storage) = if let Some((_kind, rest)) = alias_filter {
+        let rest_trimmed = rest.trim();
+        (rest_trimmed, compact_query(rest_trimmed).into_owned())
+    } else {
+        (raw_query, needle_storage.into_owned())
+    };
+    let needle: &str = &needle_storage;
+    let alias_kind = alias_filter.map(|(k, _)| k);
+    let allow_apps = alias_kind.is_none() || alias_kind == Some(AliasSection::Apps);
+    let allow_commands = alias_kind.is_none() || alias_kind == Some(AliasSection::Commands);
+    let allow_snippets = alias_kind.is_none()
+        || matches!(
+            alias_kind,
+            Some(AliasSection::Commands | AliasSection::Snippets)
+        );
+    let allow_windows = alias_kind.is_none() || alias_kind == Some(AliasSection::Windows);
+    let allow_clipboard = alias_kind.is_none() || alias_kind == Some(AliasSection::Clipboard);
+    let allow_builtins = alias_kind.is_none() || alias_kind == Some(AliasSection::System);
 
     match input.scope {
         Scope::Clipboard if needle.is_empty() => {
@@ -168,7 +285,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 calc_error: None,
             };
         }
-        Scope::All if needle.is_empty() => {
+        Scope::All if needle.is_empty() && alias_kind.is_none() => {
             return SearchOutput {
                 rows: suggestions(input, has_clips),
                 calc_error: None,
@@ -179,18 +296,17 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut dynamic = Vec::new();
-    let mut calc_error: Option<String> = None;
-    if input.scope == Scope::All {
-        if let Some(evaluation) = calc::auto_calculate(raw_query) {
-            let expression = raw_query.trim();
-            dynamic.push(calc_row(expression, &evaluation));
-        } else if let Some(conversion) = convert::evaluate(raw_query, input.now) {
-            match conversion {
-                Ok(value) => dynamic.push(conversion_row(raw_query, &value)),
-                // Keep normal search results visible when an input merely resembles a conversion
-                // (e.g. "now to do", "10 km to mil" mid-typing, "2 d in blender").
-                Err(err) => calc_error = Some(err),
-            }
+    let calc_error: Option<String> = None;
+    if input.scope == Scope::All && alias_kind.is_none() {
+        if let Some(eval_res) = crate::eval::evaluate(raw_query, &eval_ctx) {
+            dynamic.push(eval_row(eval_res));
+        } else if let Some(live) = input.live_eval
+            && (live.raw_input.trim().eq_ignore_ascii_case(raw_query.trim())
+                || (crate::eval::live::detect_intent(&live.raw_input, input.eval_config).is_some()
+                    && crate::eval::live::detect_intent(&live.raw_input, input.eval_config)
+                        == crate::eval::live::detect_intent(raw_query, input.eval_config)))
+        {
+            dynamic.push(eval_row(live.clone()));
         }
         if let Some(typed) = url::detect(raw_query) {
             dynamic.push(
@@ -212,26 +328,80 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut order = 0usize;
 
-    if matches!(input.scope, Scope::All) {
+    if matches!(input.scope, Scope::All) && allow_apps {
+        let query_tokens = alphanumeric_tokens(raw_query);
+        let has_strong_app_match = query_tokens.len() == 1
+            && input.catalog.apps.iter().any(|app| {
+                if app.tier != AppTier::App || input.hidden.iter().any(|h| h == &app.id) {
+                    return false;
+                }
+                let q = &query_tokens[0];
+                let name_lower = app.name.to_lowercase();
+                name_lower.starts_with(q)
+                    || name_lower
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w == q)
+            });
+
         for app in &input.catalog.apps {
             if input.hidden.iter().any(|h| h == &app.id) {
                 continue;
             }
-            if app.noisy && !noise_allowed(app, needle, input.options.include_noise) {
+            let exact_alias = is_exact_user_alias(&app.id, needle, input.aliases);
+            if !exact_alias && !needle.is_empty() {
+                match app.tier {
+                    AppTier::App => {}
+                    AppTier::Noise => {
+                        if !noise_allowed(app, needle, input.options.include_noise) {
+                            continue;
+                        }
+                    }
+                    AppTier::Tool => {
+                        if !tool_allowed(
+                            app,
+                            raw_query,
+                            &query_tokens,
+                            has_strong_app_match,
+                            input.options.include_noise,
+                        ) {
+                            continue;
+                        }
+                    }
+                }
+            } else if needle.is_empty() && app.tier != AppTier::App && !input.options.include_noise
+            {
                 continue;
             }
-            if let Some(score) = app_match(app, needle, input, &mut matcher) {
-                let pinned = input.pinned.iter().any(|p| p == &app.id);
-                let mut row = app_row(app, false);
-                row.pinned = pinned;
-                if pinned {
-                    row.section = Section::Pinned;
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else if exact_alias {
+                Some(2_000.0)
+            } else {
+                app_match(app, needle, input, &mut matcher)
+            };
+            if let Some(base_score) = matched {
+                let score = if app.tier == AppTier::Tool && !exact_alias {
+                    base_score * 0.85
                 } else {
-                    row.section = Section::Applications;
-                }
+                    base_score
+                };
+                let pinned = input.pinned.iter().any(|p| p == &app.id);
+                let mut row = app_row(app, false).with_alias(alias_for(input, &app.id));
+                row.pinned = pinned;
+                row.section = if exact_alias {
+                    Section::Top
+                } else if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Applications
+                };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned { score * 1.35 } else { score },
+                    score: if pinned && !exact_alias {
+                        score * 1.35
+                    } else {
+                        score
+                    },
                     rank: RowKind::App.rank(),
                     order,
                     id: app.id.clone(),
@@ -239,6 +409,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 order += 1;
             }
         }
+    }
+    if matches!(input.scope, Scope::All) && allow_commands {
         for command in &input.catalog.commands {
             if command.quicklink.is_some() {
                 continue;
@@ -246,18 +418,32 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &command.id) {
                 continue;
             }
-            if let Some(score) = command_match(command, needle, input, &mut matcher) {
+            let exact_alias = is_exact_user_alias(&command.id, needle, input.aliases);
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else if exact_alias {
+                Some(2_000.0)
+            } else {
+                command_match(command, needle, input, &mut matcher)
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &command.id);
-                let mut row = command_row(command, false);
+                let mut row = command_row(command, false).with_alias(alias_for(input, &command.id));
                 row.pinned = pinned;
-                if pinned {
-                    row.section = Section::Pinned;
+                row.section = if exact_alias {
+                    Section::Top
+                } else if pinned {
+                    Section::Pinned
                 } else {
-                    row.section = Section::Commands;
-                }
+                    Section::Commands
+                };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned { score * 1.35 } else { score },
+                    score: if pinned && !exact_alias {
+                        score * 1.35
+                    } else {
+                        score
+                    },
                     rank: RowKind::Command.rank(),
                     order,
                     id: command.id.clone(),
@@ -265,23 +451,40 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 order += 1;
             }
         }
+    }
+    if matches!(input.scope, Scope::All) && allow_snippets {
         for snippet in &input.catalog.snippets {
             if input.hidden.iter().any(|h| h == &snippet.id) {
                 continue;
             }
-            if let Some(score) = snippet_match(snippet, needle, &mut matcher) {
-                let score = score * input.usage.boost(&snippet.id, input.now);
+            let exact_alias = is_exact_user_alias(&snippet.id, needle, input.aliases);
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else if exact_alias {
+                Some(2_000.0)
+            } else {
+                snippet_match(snippet, needle, &mut matcher)
+                    .map(|s| s * input.usage.boost(&snippet.id, input.now))
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &snippet.id);
-                let mut row = snippet_row(snippet, false);
+                let mut row = snippet_row(snippet, false)
+                    .with_alias(alias_for(input, &snippet.id).or_else(|| snippet.keyword.clone()));
                 row.pinned = pinned;
-                row.section = if pinned {
+                row.section = if exact_alias {
+                    Section::Top
+                } else if pinned {
                     Section::Pinned
                 } else {
                     Section::Commands
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned { score * 1.35 } else { score },
+                    score: if pinned && !exact_alias {
+                        score * 1.35
+                    } else {
+                        score
+                    },
                     rank: RowKind::Snippet.rank(),
                     order,
                     id: snippet.id.clone(),
@@ -289,6 +492,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 order += 1;
             }
         }
+    }
+    if matches!(input.scope, Scope::All) && allow_commands {
         // Quicklinks match by pattern prefix, not just by title.
         for command in &input.catalog.commands {
             let Some(link) = &command.quicklink else {
@@ -297,20 +502,39 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &command.id) {
                 continue;
             }
-            if let Some(score) =
+            let exact_alias = is_exact_user_alias(&command.id, needle, input.aliases);
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else if exact_alias {
+                Some(2_000.0)
+            } else {
                 quicklink_match(command, link, needle, raw_query, input, &mut matcher)
-            {
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &command.id);
-                let mut row = quicklink_row(command, link, raw_query);
+                let clip_text = input
+                    .clipboard
+                    .iter()
+                    .find(|c| !c.is_image())
+                    .map(|c| c.text.as_str())
+                    .unwrap_or("");
+                let mut row = quicklink_row(command, link, raw_query, clip_text)
+                    .with_alias(alias_for(input, &command.id));
                 row.pinned = pinned;
-                row.section = if pinned {
+                row.section = if exact_alias {
+                    Section::Top
+                } else if pinned {
                     Section::Pinned
                 } else {
                     Section::Commands
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned { score * 1.35 } else { score },
+                    score: if pinned && !exact_alias {
+                        score * 1.35
+                    } else {
+                        score
+                    },
                     rank: RowKind::Quicklink.rank(),
                     order,
                     id: command.id.clone(),
@@ -320,14 +544,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    if matches!(input.scope, Scope::All | Scope::Windows) {
+    if matches!(input.scope, Scope::All | Scope::Windows) && allow_windows {
         for window in input.windows {
             if input.hidden.iter().any(|h| h == &window.id()) {
                 continue;
             }
-            if let Some(score) = window_match(window, needle, &mut matcher) {
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else {
+                window_match(window, needle, &mut matcher)
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &window.id());
-                let mut row = window_row(window, pinned);
+                let mut row = window_row(window, pinned).with_alias(alias_for(input, &window.id()));
                 row.section = if pinned {
                     Section::Pinned
                 } else {
@@ -345,14 +574,22 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    if matches!(input.scope, Scope::All | Scope::Clipboard) {
+    if matches!(input.scope, Scope::All | Scope::Clipboard) && allow_clipboard {
         for clip in input.clipboard {
             if input.hidden.iter().any(|h| h == &clip.id) {
                 continue;
             }
-            if let Some(score) = clip_match(clip, needle, &mut matcher) {
+            if input.scope == Scope::Clipboard && !input.clip_filter.matches(clip.kind) {
+                continue;
+            }
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else {
+                clip_match(clip, needle, &mut matcher)
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &clip.id);
-                let mut row = clip_row(clip, input.now);
+                let mut row = clip_row(clip, input.now).with_alias(alias_for(input, &clip.id));
                 row.pinned = pinned;
                 row.section = if pinned {
                     Section::Pinned
@@ -371,7 +608,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    if matches!(input.scope, Scope::All) {
+    if matches!(input.scope, Scope::All) && allow_builtins {
         for builtin in builtin_candidates(input.paused, has_clips) {
             if input.hidden.iter().any(|h| h == &builtin.id) {
                 continue;
@@ -380,18 +617,37 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if candidates.iter().any(|c| c.id == builtin.id) {
                 continue;
             }
-            if let Some(score) = builtin_match(&builtin, needle, &mut matcher) {
+            let exact_alias = is_exact_user_alias(&builtin.id, needle, input.aliases)
+                || builtin
+                    .alias
+                    .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
+            let matched = if needle.is_empty() {
+                Some(0.0)
+            } else if exact_alias {
+                Some(2_000.0)
+            } else {
+                builtin_match(&builtin, needle, &mut matcher)
+            };
+            if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &builtin.id);
-                let mut row = builtin.row;
+                let badge =
+                    alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
+                let mut row = builtin.row.with_alias(badge);
                 row.pinned = pinned;
-                row.section = if pinned {
+                row.section = if exact_alias {
+                    Section::Top
+                } else if pinned {
                     Section::Pinned
                 } else {
                     Section::Actions
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned { score * 1.35 } else { score },
+                    score: if pinned && !exact_alias {
+                        score * 1.35
+                    } else {
+                        score
+                    },
                     rank: RowKind::Action.rank(),
                     order,
                     id: builtin.id,
@@ -414,6 +670,102 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    // Pre-emptive autocomplete suggestions for partial evaluation engine keywords (`wea` -> `weather`),
+    // AND related options directly underneath an active default eval card (`wea` -> card + `weather in <city>`).
+    if input.scope == Scope::All && alias_kind.is_none() && !raw_query.is_empty() {
+        if let Some(active_eval) = dynamic.first().and_then(|r| r.eval.as_deref()) {
+            let related = crate::eval::predict::related_for(active_eval, input.eval_config);
+            for rel in related {
+                dynamic.push(
+                    ResultRow::new(
+                        format!("eval-predict:{}", rel.fill),
+                        RowKind::Action,
+                        rel.title,
+                        rel.subtitle,
+                        Action::CompleteQuery { query: rel.fill },
+                    )
+                    .in_section(Section::Top)
+                    .with_alias(Some(rel.module.badge().to_owned())),
+                );
+            }
+        } else if dynamic.is_empty() {
+            let (preds, prefer_top) = crate::eval::predict::suggest(raw_query, &eval_ctx);
+            if !preds.is_empty() {
+                let q_lower = raw_query.to_ascii_lowercase();
+                let has_strong_app = q_lower.len() < 3
+                    && candidates.iter().any(|c| {
+                        c.row.section == Section::Applications
+                            && c.row.title.to_ascii_lowercase().starts_with(&q_lower)
+                    });
+                for (idx, pred) in preds.into_iter().enumerate() {
+                    let section = if prefer_top && !has_strong_app {
+                        Section::Top
+                    } else {
+                        Section::Commands
+                    };
+                    // Zero-arg date/time prefixes (`tod`, `tom`, `yes`) render directly as a live
+                    // eval card when promoted to Top, followed by related options below.
+                    if section == Section::Top
+                        && idx == 0
+                        && matches!(pred.fill.as_str(), "today" | "tomorrow" | "yesterday")
+                        && let Some(mut eval_res) = crate::eval::evaluate(&pred.fill, &eval_ctx)
+                    {
+                        eval_res.normalized_expression =
+                            format!("{} (from {})", eval_res.normalized_expression, raw_query);
+                        let related =
+                            crate::eval::predict::related_for(&eval_res, input.eval_config);
+                        dynamic.push(eval_row(eval_res));
+                        for rel in related {
+                            dynamic.push(
+                                ResultRow::new(
+                                    format!("eval-predict:{}", rel.fill),
+                                    RowKind::Action,
+                                    rel.title,
+                                    rel.subtitle,
+                                    Action::CompleteQuery { query: rel.fill },
+                                )
+                                .in_section(Section::Top)
+                                .with_alias(Some(rel.module.badge().to_owned())),
+                            );
+                        }
+                        continue;
+                    }
+                    let id = format!("eval-predict:{}", pred.fill);
+                    let row = ResultRow::new(
+                        id.clone(),
+                        RowKind::Action,
+                        pred.title,
+                        pred.subtitle,
+                        Action::CompleteQuery { query: pred.fill },
+                    )
+                    .in_section(section)
+                    .with_alias(Some(pred.module.badge().to_owned()));
+                    if section == Section::Top {
+                        dynamic.push(row);
+                    } else {
+                        candidates.push(Candidate {
+                            row,
+                            score: 900.0 + pred.score * 10.0,
+                            rank: 4,
+                            order: idx,
+                            id,
+                        });
+                    }
+                }
+                if candidates.iter().any(|c| c.id.starts_with("eval-predict:")) {
+                    candidates.sort_by(|a, b| {
+                        section_order(a.row.section)
+                            .cmp(&section_order(b.row.section))
+                            .then_with(|| b.score.total_cmp(&a.score))
+                            .then_with(|| a.rank.cmp(&b.rank))
+                            .then_with(|| a.order.cmp(&b.order))
+                            .then_with(|| a.id.cmp(&b.id))
+                    });
+                }
+            }
+        }
+    }
+
     // When a query resembles a conversion that fails and there are no local matches, surface the
     // conversion error instead of turning it into a web search fallback.
     if dynamic.is_empty()
@@ -427,7 +779,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     }
 
     let mut fallback_rows = Vec::new();
-    if input.scope == Scope::All && !raw_query.is_empty() && weak && dynamic.is_empty() {
+    if input.scope == Scope::All
+        && alias_kind.is_none()
+        && !raw_query.is_empty()
+        && weak
+        && dynamic.is_empty()
+    {
         let query = raw_query.to_owned();
         if input.options.web_fallback {
             fallback_rows.push(
@@ -508,6 +865,51 @@ fn section_order(section: Section) -> u8 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AliasSection {
+    Apps,
+    Commands,
+    Snippets,
+    Windows,
+    Clipboard,
+    System,
+}
+
+/// Match an explicit section alias prefix followed by whitespace (e.g. `"cb "`, `"win code"`).
+/// Requiring whitespace avoids hijacking normal typing like `"winrar"` or `"apple"`.
+fn parse_section_alias(query: &str) -> Option<(AliasSection, &str)> {
+    let trimmed = query.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for (prefix, section) in [
+        ("cb", AliasSection::Clipboard),
+        ("clip", AliasSection::Clipboard),
+        ("win", AliasSection::Windows),
+        ("app", AliasSection::Apps),
+        ("cmd", AliasSection::Commands),
+        ("snip", AliasSection::Snippets),
+        ("sys", AliasSection::System),
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && rest.starts_with(char::is_whitespace)
+            && trimmed.is_char_boundary(prefix.len())
+        {
+            return Some((section, &trimmed[prefix.len()..]));
+        }
+    }
+    None
+}
+
+fn is_exact_user_alias(id: &str, needle: &str, aliases: &BTreeMap<String, String>) -> bool {
+    !needle.is_empty()
+        && aliases
+            .get(id)
+            .is_some_and(|a| a.eq_ignore_ascii_case(needle))
+}
+
+fn alias_for(input: &SearchInput<'_>, id: &str) -> Option<String> {
+    input.aliases.get(id).cloned()
+}
+
 fn compact_query(query: &str) -> Cow<'_, str> {
     if query.chars().any(char::is_whitespace) {
         Cow::Owned(query.split_whitespace().collect())
@@ -539,6 +941,57 @@ fn noise_allowed(_app: &AppEntry, needle: &str, include_noise: bool) -> bool {
     }
     let lower = needle.to_lowercase();
     NOISE_TERMS.iter().any(|term| lower.contains(term))
+}
+
+fn alphanumeric_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Tool/variant shortcuts stay hidden on idle and broad queries (e.g. "64", "vs") and surface
+/// only when the query specifically names them.
+fn tool_allowed(
+    app: &AppEntry,
+    raw_query: &str,
+    query_tokens: &[String],
+    has_strong_app_match: bool,
+    include_noise: bool,
+) -> bool {
+    if include_noise {
+        return true;
+    }
+    if query_tokens.is_empty() {
+        return false;
+    }
+    let lower_query = raw_query.to_lowercase();
+    let name_lower = app.name.to_lowercase();
+    if name_lower.contains("private browsing") {
+        return lower_query.contains("private");
+    }
+    let total_chars: usize = query_tokens.iter().map(|t| t.chars().count()).sum();
+    if total_chars < 3 {
+        return false;
+    }
+    let name_tokens = alphanumeric_tokens(&name_lower);
+    if query_tokens.len() >= 2 {
+        return total_chars >= 5
+            && query_tokens
+                .iter()
+                .all(|qt| name_tokens.iter().any(|nt| nt.starts_with(qt)));
+    }
+    if has_strong_app_match {
+        return false;
+    }
+    let q = &query_tokens[0];
+    let q_len = q.chars().count();
+    if q_len < 4 {
+        return false;
+    }
+    name_tokens
+        .iter()
+        .any(|nt| nt == q || (q_len >= 5 && nt.starts_with(q)))
 }
 
 /// Build the curated idle state: Pinned, Recent, Open Windows, Commands, Applications.
@@ -592,7 +1045,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     for app in &input.catalog.apps {
         if input.hidden.iter().any(|h| h == &app.id)
             || included.iter().any(|x| x == &app.id)
-            || (app.noisy && !input.options.include_noise)
+            || (app.tier != AppTier::App && !input.options.include_noise)
         {
             continue;
         }
@@ -703,8 +1156,8 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         }
         let app = &input.catalog.apps[index];
         if input.hidden.iter().any(|h| h == &app.id)
-            || included.iter().any(|id| id == &app.id)
-            || (app.noisy && !input.options.include_noise)
+            || included.iter().any(|x| x == &app.id)
+            || (app.tier != AppTier::App && !input.options.include_noise)
         {
             continue;
         }
@@ -713,6 +1166,11 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         rows.push(row);
     }
 
+    for row in &mut rows {
+        if row.alias.is_none() {
+            row.alias = alias_for(input, &row.id);
+        }
+    }
     rows.truncate(input.max_rows.min(SUGGESTION_LIMIT));
     rows
 }
@@ -806,8 +1264,8 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     let mut rows: Vec<ResultRow> = input
         .clipboard
         .iter()
-        .filter(|c| !input.hidden.iter().any(|h| h == &c.id))
-        .map(|clip| clip_row(clip, input.now))
+        .filter(|c| !input.hidden.iter().any(|h| h == &c.id) && input.clip_filter.matches(c.kind))
+        .map(|clip| clip_row(clip, input.now).with_alias(alias_for(input, &clip.id)))
         .collect();
     for row in &mut rows {
         row.pinned = input.pinned.iter().any(|p| p == &row.id);
@@ -830,22 +1288,37 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     }
 }
 
-fn calc_row(expression: &str, evaluation: &calc::Evaluation) -> ResultRow {
-    conversion_row(expression, &evaluation.formatted)
-}
-
-fn conversion_row(expression: &str, result: &str) -> ResultRow {
+fn eval_row(eval: crate::eval::EvaluationResult) -> ResultRow {
+    let id = eval.id.clone();
+    let title = eval.formatted_output.clone();
+    let subtitle = eval.normalized_expression.clone();
+    let expr = eval.raw_input.clone();
+    let value = eval.copy_value.clone();
     ResultRow::new(
-        format!("calc:{expression}"),
+        id,
         RowKind::Calculator,
-        result.to_owned(),
-        expression.to_owned(),
+        title,
+        subtitle,
         Action::CopyCalculator {
-            expression: expression.to_owned(),
-            value: result.to_owned(),
+            expression: expr,
+            value,
         },
     )
     .in_section(Section::Top)
+    .with_eval(eval)
+}
+
+fn history_row(entry: &crate::eval::EvalHistoryEntry) -> ResultRow {
+    let eval = crate::eval::EvaluationResult::new(
+        entry.module,
+        entry.raw_input.clone(),
+        entry.normalized_expression.clone(),
+        entry.formatted_output.clone(),
+        entry.copy_value.clone(),
+        None,
+        Vec::new(),
+    );
+    eval_row(eval)
 }
 
 fn app_row(app: &AppEntry, recent: bool) -> ResultRow {
@@ -960,9 +1433,28 @@ pub fn quicklink_argument<'a>(pattern: &str, query: &'a str) -> Option<&'a str> 
     Some(rest.trim_start())
 }
 
-fn quicklink_row(command: &CommandEntry, link: &crate::model::Quicklink, query: &str) -> ResultRow {
+fn quicklink_row(
+    command: &CommandEntry,
+    link: &crate::model::Quicklink,
+    query: &str,
+    clipboard_text: &str,
+) -> ResultRow {
     let argument = quicklink_argument(&link.pattern, query).unwrap_or("");
-    let url = expand_quicklink(&link.url_template, argument);
+    let is_local = matches!(command.target, LaunchTarget::App { .. });
+    let target = if is_local {
+        let expanded = link
+            .url_template
+            .replace("{query}", argument)
+            .replace("{clipboard}", clipboard_text);
+        LaunchTarget::App {
+            path: std::path::PathBuf::from(expanded),
+            args: Vec::new(),
+        }
+    } else {
+        let expanded = expand_quicklink(&link.url_template, argument)
+            .replace("{clipboard}", &url::encode_component(clipboard_text));
+        LaunchTarget::Url(expanded)
+    };
     let subtitle = if argument.is_empty() {
         link.pattern.clone()
     } else {
@@ -975,7 +1467,7 @@ fn quicklink_row(command: &CommandEntry, link: &crate::model::Quicklink, query: 
         subtitle,
         Action::Launch {
             name: command.name.clone(),
-            target: LaunchTarget::Url(url),
+            target,
         },
     )
 }
@@ -1073,10 +1565,200 @@ struct BuiltinCandidate {
     row: ResultRow,
     action: BuiltinAction,
     keywords: &'static [&'static str],
+    alias: Option<&'static str>,
+}
+
+fn system_builtin(
+    action: SystemAction,
+    subtitle: &str,
+    keywords: &'static [&'static str],
+) -> BuiltinCandidate {
+    let id = format!(
+        "builtin:sys:{}",
+        action
+            .title()
+            .to_ascii_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+            .trim_matches('-')
+    );
+    BuiltinCandidate {
+        id: id.clone(),
+        row: ResultRow::new(
+            id,
+            RowKind::Action,
+            action.title(),
+            subtitle,
+            Action::Builtin(BuiltinAction::System(action)),
+        ),
+        action: BuiltinAction::System(action),
+        keywords,
+        alias: None,
+    }
 }
 
 fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
     let mut out = Vec::new();
+    out.push(BuiltinCandidate {
+        id: "builtin:scope-clipboard".into(),
+        row: ResultRow::new(
+            "builtin:scope-clipboard",
+            RowKind::Action,
+            "Open Clipboard History",
+            "Browse, filter, and paste copied items",
+            Action::Builtin(BuiltinAction::SwitchScope(Scope::Clipboard)),
+        ),
+        action: BuiltinAction::SwitchScope(Scope::Clipboard),
+        keywords: &["clipboard", "history", "cb", "clip", "paste", "copies"],
+        alias: Some("cb"),
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:scope-windows".into(),
+        row: ResultRow::new(
+            "builtin:scope-windows",
+            RowKind::Action,
+            "Open Window Switcher",
+            "Switch between open desktop windows",
+            Action::Builtin(BuiltinAction::SwitchScope(Scope::Windows)),
+        ),
+        action: BuiltinAction::SwitchScope(Scope::Windows),
+        keywords: &["windows", "switch", "win", "open"],
+        alias: Some("win"),
+    });
+    out.extend([
+        system_builtin(
+            SystemAction::LockScreen,
+            "Lock this Windows session",
+            &["lock", "screen", "win+l", "security", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::Sleep,
+            "Put the PC to sleep",
+            &["sleep", "suspend", "power", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::Restart,
+            "Restart Windows (confirmation required)",
+            &["restart", "reboot", "power", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::ShutDown,
+            "Shut down Windows (confirmation required)",
+            &["shutdown", "shut", "down", "power", "off", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::EmptyRecycleBin,
+            "Permanently delete items in the Recycle Bin",
+            &["empty", "recycle", "bin", "trash", "clean", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::ToggleDarkMode,
+            "Switch Windows app and system theme",
+            &[
+                "dark",
+                "light",
+                "mode",
+                "theme",
+                "appearance",
+                "system",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::ToggleMute,
+            "Toggle system audio mute",
+            &[
+                "mute", "unmute", "audio", "sound", "volume", "system", "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::FlushDns,
+            "Run ipconfig /flushdns in the background",
+            &[
+                "dns", "flush", "network", "cache", "ipconfig", "system", "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::CopyLocalIp,
+            "Copy your primary local IPv4 address",
+            &["ip", "address", "local", "ipv4", "network", "copy", "sys"],
+        ),
+        system_builtin(
+            SystemAction::DisplaySettings,
+            "Open Windows Display Settings",
+            &[
+                "display",
+                "monitor",
+                "resolution",
+                "brightness",
+                "settings",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SoundSettings,
+            "Open Windows Sound Settings",
+            &["sound", "audio", "speaker", "microphone", "settings", "sys"],
+        ),
+        system_builtin(
+            SystemAction::NetworkSettings,
+            "Open Windows Network Settings",
+            &["network", "wifi", "ethernet", "internet", "settings", "sys"],
+        ),
+        system_builtin(
+            SystemAction::BluetoothSettings,
+            "Open Windows Bluetooth Settings",
+            &["bluetooth", "devices", "headphones", "settings", "sys"],
+        ),
+        system_builtin(
+            SystemAction::WindowsUpdate,
+            "Open Windows Update",
+            &["update", "windows", "patch", "settings", "sys"],
+        ),
+        system_builtin(
+            SystemAction::SnapLeft,
+            "Tile the active window to the left half",
+            &["snap", "tile", "left", "half", "window", "manage", "sys"],
+        ),
+        system_builtin(
+            SystemAction::SnapRight,
+            "Tile the active window to the right half",
+            &["snap", "tile", "right", "half", "window", "manage", "sys"],
+        ),
+        system_builtin(
+            SystemAction::SnapTop,
+            "Tile the active window to the top half",
+            &["snap", "tile", "top", "half", "window", "manage", "sys"],
+        ),
+        system_builtin(
+            SystemAction::SnapBottom,
+            "Tile the active window to the bottom half",
+            &["snap", "tile", "bottom", "half", "window", "manage", "sys"],
+        ),
+        system_builtin(
+            SystemAction::MaximizeWindow,
+            "Maximize the active window",
+            &["maximize", "full", "window", "manage", "snap", "sys"],
+        ),
+        system_builtin(
+            SystemAction::CenterWindow,
+            "Center and size the active window",
+            &["center", "middle", "window", "manage", "snap", "sys"],
+        ),
+        system_builtin(
+            SystemAction::NextDisplay,
+            "Move active window to the next monitor",
+            &[
+                "next", "display", "monitor", "screen", "window", "move", "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::PreviousDisplay,
+            "Move active window to the previous monitor",
+            &[
+                "previous", "prev", "display", "monitor", "screen", "window", "move", "sys",
+            ],
+        ),
+    ]);
     let toggle = if paused {
         BuiltinCandidate {
             id: "builtin:toggle-clipboard".into(),
@@ -1097,6 +1779,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 "capture",
                 "unpause",
             ],
+            alias: None,
         }
     } else {
         BuiltinCandidate {
@@ -1110,6 +1793,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             ),
             action: BuiltinAction::ToggleClipboard,
             keywords: &["clipboard", "history", "pause", "stop", "record", "privacy"],
+            alias: None,
         }
     };
     out.push(toggle);
@@ -1133,6 +1817,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 "forget",
                 "remove",
             ],
+            alias: None,
         });
     }
     out.push(BuiltinCandidate {
@@ -1155,6 +1840,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "hidden",
             "pinned",
         ],
+        alias: None,
     });
     out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
@@ -1176,6 +1862,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "apps",
             "toml",
         ],
+        alias: None,
     });
     out.push(BuiltinCandidate {
         id: "builtin:open-config-folder".into(),
@@ -1190,6 +1877,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         keywords: &[
             "config", "folder", "settings", "data", "location", "explorer",
         ],
+        alias: None,
     });
     out.push(BuiltinCandidate {
         id: "builtin:reload".into(),
@@ -1210,6 +1898,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "index",
             "start menu",
         ],
+        alias: None,
     });
     out.push(BuiltinCandidate {
         id: "builtin:quit".into(),
@@ -1222,6 +1911,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         action: BuiltinAction::Quit,
         keywords: &["quit", "exit", "close", "stop", "shutdown"],
+        alias: None,
     });
     out
 }
@@ -1446,7 +2136,13 @@ mod tests {
 
     fn noisy_app(name: &str) -> AppEntry {
         let mut app = app(name);
-        app.noisy = true;
+        app.tier = AppTier::Noise;
+        app
+    }
+
+    fn tool_app(name: &str) -> AppEntry {
+        let mut app = app(name);
+        app.tier = AppTier::Tool;
         app
     }
 
@@ -1566,6 +2262,12 @@ mod tests {
         paused: bool,
         pinned: Vec<String>,
         hidden: Vec<String>,
+        aliases: BTreeMap<String, String>,
+        clip_filter: ClipFilter,
+        eval_history: Vec<crate::eval::EvalHistoryEntry>,
+        currency: crate::eval::CurrencyRates,
+        eval_config: crate::eval::EngineConfig,
+        locale: crate::eval::LocaleFormat,
         options: SearchOptions,
         files: Vec<FileEntry>,
     }
@@ -1580,6 +2282,12 @@ mod tests {
                 paused: false,
                 pinned: vec![],
                 hidden: vec![],
+                aliases: BTreeMap::new(),
+                clip_filter: ClipFilter::All,
+                eval_history: Vec::new(),
+                currency: crate::eval::CurrencyRates::default(),
+                eval_config: crate::eval::EngineConfig::default(),
+                locale: crate::eval::LocaleFormat::for_tag("en-US"),
                 options: SearchOptions::default(),
                 files: vec![],
             }
@@ -1600,6 +2308,13 @@ mod tests {
                 max_rows: MAX_ROWS,
                 pinned: &self.pinned,
                 hidden: &self.hidden,
+                aliases: &self.aliases,
+                clip_filter: self.clip_filter,
+                eval_history: &self.eval_history,
+                currency: &self.currency,
+                eval_config: &self.eval_config,
+                locale: &self.locale,
+                live_eval: None,
                 options: &self.options,
                 files: &self.files,
             })
@@ -1766,6 +2481,92 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("Second line")
+        );
+    }
+
+    #[test]
+    fn tool_shortcuts_stay_hidden_until_specifically_searched() {
+        let mut f = Fixture::default();
+        f.catalog.apps.extend([
+            app("HWiNFO 64"),
+            app("Node.js"),
+            app("PowerShell 7 (x64)"),
+            app("Zen"),
+            tool_app("ODBC Data Sources (64-bit)"),
+            tool_app("x64 Native Tools Command Prompt for VS"),
+            tool_app("Node.js command prompt"),
+            tool_app("Windows PowerShell ISE 5.1"),
+            tool_app("Zen Private Browsing"),
+        ]);
+
+        // Idle hides all tools.
+        let idle = f.run("", Scope::All);
+        assert!(idle.rows.iter().all(|r| !r.title.contains("ODBC")));
+        assert!(idle.rows.iter().all(|r| !r.title.contains("Native Tools")));
+        assert!(
+            idle.rows
+                .iter()
+                .all(|r| !r.title.contains("Private Browsing"))
+        );
+
+        // Broad query "64" shows genuine apps only.
+        let q64 = f.run("64", Scope::All);
+        let titles64: Vec<&str> = q64.rows.iter().map(|r| r.title.as_str()).collect();
+        assert!(titles64.contains(&"HWiNFO 64"));
+        assert!(titles64.contains(&"PowerShell 7 (x64)"));
+        assert!(!titles64.contains(&"ODBC Data Sources (64-bit)"));
+        assert!(!titles64.contains(&"x64 Native Tools Command Prompt for VS"));
+
+        // "vs" hides VS developer command prompt.
+        let qvs = f.run("vs", Scope::All);
+        assert!(
+            qvs.rows
+                .iter()
+                .all(|r| !r.title.contains("Command Prompt for VS"))
+        );
+
+        // Single-word matches that already match a genuine app hide sibling tool wrappers.
+        let qnode = f.run("node", Scope::All);
+        assert!(qnode.rows.iter().any(|r| r.title == "Node.js"));
+        assert!(
+            qnode
+                .rows
+                .iter()
+                .all(|r| r.title != "Node.js command prompt")
+        );
+        let qps = f.run("powershell", Scope::All);
+        assert!(qps.rows.iter().any(|r| r.title == "PowerShell 7 (x64)"));
+        assert!(
+            qps.rows
+                .iter()
+                .all(|r| r.title != "Windows PowerShell ISE 5.1")
+        );
+
+        // Private Browsing stays hidden on "zen" and appears on "private".
+        let qzen = f.run("zen", Scope::All);
+        assert!(qzen.rows.iter().any(|r| r.title == "Zen"));
+        assert!(qzen.rows.iter().all(|r| r.title != "Zen Private Browsing"));
+        let qpriv = f.run("private", Scope::All);
+        assert!(qpriv.rows.iter().any(|r| r.title == "Zen Private Browsing"));
+
+        // Specific single-word or multi-word tool queries reveal them.
+        assert!(
+            f.run("odbc", Scope::All)
+                .rows
+                .iter()
+                .any(|r| r.title == "ODBC Data Sources (64-bit)")
+        );
+        assert!(
+            f.run("x64 native", Scope::All)
+                .rows
+                .iter()
+                .any(|r| r.title == "x64 Native Tools Command Prompt for VS")
+        );
+        assert!(
+            f.run("powershell ise", Scope::All)
+                .rows
+                .iter()
+                .any(|r| r.title == "Windows PowerShell ISE 5.1")
         );
     }
 
@@ -1987,10 +2788,108 @@ mod tests {
             max_rows: 12,
             pinned: &[],
             hidden: &[],
+            aliases: &f.aliases,
+            clip_filter: ClipFilter::All,
+            eval_history: &f.eval_history,
+            currency: &f.currency,
+            eval_config: &f.eval_config,
+            locale: &f.locale,
+            live_eval: None,
             options: &f.options,
             files: &f.files,
         });
         assert_eq!(out.rows.len(), 12);
+    }
+
+    #[test]
+    fn aliases_section_prefixes_clip_filter_and_system_commands() {
+        let mut f = Fixture::default();
+        f.aliases
+            .insert("app:visual-studio-code".into(), "v".into());
+        let aliased = f.run("v", Scope::All);
+        assert_eq!(aliased.rows[0].id, "app:visual-studio-code");
+        assert_eq!(aliased.rows[0].section, Section::Top);
+        assert_eq!(aliased.rows[0].alias.as_deref(), Some("v"));
+
+        // Exact built-in alias `cb` jumps to Clipboard History as Top Result.
+        let cb = f.run("cb", Scope::All);
+        assert_eq!(
+            cb.rows[0].action,
+            Action::Builtin(BuiltinAction::SwitchScope(Scope::Clipboard))
+        );
+        assert_eq!(cb.rows[0].alias.as_deref(), Some("cb"));
+
+        // Section alias with space filters strictly to that section.
+        let cb_list = f.run("cb ", Scope::All);
+        assert!(!cb_list.rows.is_empty());
+        assert!(cb_list.rows.iter().all(|r| r.kind == RowKind::Clipboard));
+        let cb_git = f.run("cb git", Scope::All);
+        assert!(cb_git.rows.iter().all(|r| r.kind == RowKind::Clipboard));
+        assert!(cb_git.rows.iter().any(|r| r.title.contains("git rebase")));
+
+        // Bare `win` does not swallow apps named WinRAR.
+        f.catalog.apps.push(app("WinRAR"));
+        let win_bare = f.run("win", Scope::All);
+        assert!(win_bare.rows.iter().any(|r| r.title == "WinRAR"));
+        let win_scoped = f.run("win ", Scope::All);
+        assert!(win_scoped.rows.iter().all(|r| r.kind == RowKind::Window));
+
+        // Clipboard type filter restricts Clipboard scope entries.
+        f.clip_filter = ClipFilter::Color;
+        let colors = f.run("", Scope::Clipboard);
+        assert_eq!(colors.rows.len(), 1);
+        assert!(colors.rows[0].title.contains("#7c88ff"));
+        f.clip_filter = ClipFilter::All;
+
+        // System commands are searchable via `sys ` and direct keywords.
+        let sys = f.run("sys lock", Scope::All);
+        assert!(
+            sys.rows
+                .iter()
+                .any(|r| r.action
+                    == Action::Builtin(BuiltinAction::System(SystemAction::LockScreen)))
+        );
+        let dark = f.run("dark mode", Scope::All);
+        assert!(dark.rows.iter().any(|r| {
+            r.action == Action::Builtin(BuiltinAction::System(SystemAction::ToggleDarkMode))
+        }));
+    }
+
+    #[test]
+    fn emoji_calc_history_currency_and_window_snaps() {
+        let mut f = Fixture::default();
+        // Emoji picker via `em ` and `emoji `.
+        let em = f.run("em rocket", Scope::All);
+        assert!(!em.rows.is_empty());
+        assert_eq!(em.rows[0].kind, RowKind::Emoji);
+        assert!(em.rows[0].title.contains('🚀'));
+
+        // Calc history via empty `=` and `calc `.
+        f.eval_history.push(crate::eval::EvalHistoryEntry {
+            id: "evalhist:1".into(),
+            module: crate::eval::EvalModule::Math,
+            raw_input: "2+2".into(),
+            normalized_expression: "2+2".into(),
+            formatted_output: "4".into(),
+            copy_value: "4".into(),
+            evaluated_at: NOW,
+        });
+        let eq = f.run("=", Scope::All);
+        assert_eq!(eq.rows[0].title, "4");
+        assert_eq!(eq.rows[0].subtitle, "2+2");
+        let calc = f.run("calc ", Scope::All);
+        assert_eq!(calc.rows[0].title, "4");
+
+        // Currency conversion (offline baseline).
+        let fx = f.run("100 usd to gbp", Scope::All);
+        assert!(fx.rows[0].title.contains("79.00 GBP"));
+
+        // Window snap commands via `sys`.
+        let snap = f.run("sys left", Scope::All);
+        assert!(snap
+            .rows
+            .iter()
+            .any(|r| r.action == Action::Builtin(BuiltinAction::System(SystemAction::SnapLeft))));
     }
 
     #[test]
@@ -2025,6 +2924,13 @@ mod tests {
             max_rows: MAX_ROWS,
             pinned: f.pinned.clone(),
             hidden: f.hidden.clone(),
+            aliases: f.aliases.clone(),
+            clip_filter: f.clip_filter,
+            eval_history: f.eval_history.clone(),
+            currency: f.currency.clone(),
+            eval_config: f.eval_config.clone(),
+            locale: f.locale.clone(),
+            live_eval: None,
             options: f.options.clone(),
             files: f.files.clone(),
         };
@@ -2057,9 +2963,10 @@ mod tests {
             out.rows[0].title
         );
 
+        // Unrecognized target falls back gracefully to normal search (no calculator row).
         let out = f.run("10 km to zzz", Scope::All);
-        assert!(out.rows.is_empty());
-        assert!(out.calc_error.unwrap().contains("Unknown unit"));
+        assert!(out.rows.iter().all(|r| r.kind != RowKind::Calculator));
+        assert!(out.calc_error.is_none());
     }
 
     #[test]

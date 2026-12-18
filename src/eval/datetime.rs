@@ -1,0 +1,876 @@
+//! Module D: Dates, Times, Time Zones, Countdowns, ISO 8601, Durations & Work Schedules (local).
+
+use chrono::{
+    DateTime, Datelike, Duration, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime,
+    TimeZone, Utc, Weekday,
+};
+use chrono_tz::Tz;
+
+use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction};
+
+#[derive(Clone, Copy)]
+enum Zone {
+    Fixed(FixedOffset, &'static str),
+    Named(Tz),
+}
+
+fn fixed(minutes: i32, label: &'static str) -> Option<Zone> {
+    FixedOffset::east_opt(minutes * 60).map(|o| Zone::Fixed(o, label))
+}
+
+/// Fold common Latin diacritics so `"São Paulo"` matches `"sao paulo"`.
+fn fold_accents(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ã' | 'á' | 'à' | 'â' | 'ä' | 'å' | 'Ã' | 'Á' | 'À' | 'Â' | 'Ä' | 'Å' => {
+                'a'
+            }
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'Ó' | 'Ò' | 'Ô' | 'Ö' | 'Õ' | 'Ø' => {
+                'o'
+            }
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => 'u',
+            'ç' | 'Ç' => 'c',
+            'ñ' | 'Ñ' => 'n',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn parse_zone(raw: &str) -> Option<Zone> {
+    let folded = fold_accents(raw.trim());
+    let compact: String = folded
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '/' || *c == '_')
+        .collect();
+    let fixed_minutes: Option<(i32, &'static str)> = match compact.as_str() {
+        "utc" | "gmt" | "z" => Some((0, "UTC")),
+        "est" => Some((-5 * 60, "EST")),
+        "edt" => Some((-4 * 60, "EDT")),
+        "cst" => Some((-6 * 60, "CST")),
+        "cdt" => Some((-5 * 60, "CDT")),
+        "mst" => Some((-7 * 60, "MST")),
+        "mdt" => Some((-6 * 60, "MDT")),
+        "pst" => Some((-8 * 60, "PST")),
+        "pdt" => Some((-7 * 60, "PDT")),
+        "cet" => Some((60, "CET")),
+        "cest" => Some((120, "CEST")),
+        "bst" => Some((60, "BST")),
+        "ist" => Some((330, "IST")),
+        "jst" => Some((540, "JST")),
+        "kst" => Some((540, "KST")),
+        "aest" => Some((600, "AEST")),
+        "aedt" => Some((660, "AEDT")),
+        "nzst" => Some((720, "NZST")),
+        "nzdt" => Some((780, "NZDT")),
+        _ => None,
+    };
+    if let Some((minutes, label)) = fixed_minutes {
+        return fixed(minutes, label);
+    }
+    let alias = match compact.as_str() {
+        // Cities, abbreviations & IATA airport codes.
+        "london" | "ldn" | "lhr" | "lgw" | "stn" | "ltn" | "uk" => "Europe/London",
+        "manchester" | "man" => "Europe/London",
+        "edinburgh" | "edi" => "Europe/London",
+        "dublin" | "dub" => "Europe/Dublin",
+        "paris" | "cdg" | "ory" => "Europe/Paris",
+        "berlin" | "ber" | "munich" | "muc" | "frankfurt" | "fra" => "Europe/Berlin",
+        "amsterdam" | "ams" => "Europe/Amsterdam",
+        "zurich" | "zrh" | "geneva" | "gva" => "Europe/Zurich",
+        "madrid" | "mad" | "barcelona" | "bcn" => "Europe/Madrid",
+        "rome" | "fco" | "milan" | "mxp" => "Europe/Rome",
+        "lisbon" | "lis" => "Europe/Lisbon",
+        "stockholm" | "arn" => "Europe/Stockholm",
+        "oslo" | "osl" => "Europe/Oslo",
+        "copenhagen" | "cph" => "Europe/Copenhagen",
+        "warsaw" | "waw" => "Europe/Warsaw",
+        "prague" | "prg" => "Europe/Prague",
+        "athens" | "ath" => "Europe/Athens",
+        "istanbul" => "Europe/Istanbul",
+        "moscow" | "svo" | "dme" => "Europe/Moscow",
+        "newyork" | "nyc" | "jfk" | "lga" | "ewr" | "boston" | "bos" | "miami" | "mia"
+        | "atlanta" | "atl" | "dc" | "washington" | "iad" => "America/New_York",
+        "chicago" | "chi" | "ord" | "mdw" | "dallas" | "dfw" | "houston" | "iah" | "austin"
+        | "aus" => "America/Chicago",
+        "denver" | "den" => "America/Denver",
+        "phoenix" | "phx" => "America/Phoenix",
+        "losangeles" | "la" | "lax" | "sf" | "sanfrancisco" | "sfo" | "seattle" | "sea"
+        | "lasvegas" | "las" | "sandiego" | "san" => "America/Los_Angeles",
+        "toronto" | "yyz" | "montreal" | "yul" => "America/Toronto",
+        "vancouver" | "yvr" => "America/Vancouver",
+        "saopaulo" | "gru" | "cgh" | "rio" | "riodejaneiro" | "gig" => "America/Sao_Paulo",
+        "buenosaires" | "eze" => "America/Argentina/Buenos_Aires",
+        "mexicocity" | "mex" => "America/Mexico_City",
+        "tokyo" | "tyo" | "hnd" | "nrt" | "osaka" | "kix" => "Asia/Tokyo",
+        "seoul" | "icn" | "gmp" => "Asia/Seoul",
+        "shanghai" | "pvg" | "beijing" | "pek" | "china" => "Asia/Shanghai",
+        "hongkong" | "hk" | "hkg" => "Asia/Hong_Kong",
+        "taipei" | "tpe" => "Asia/Taipei",
+        "singapore" | "sin" => "Asia/Singapore",
+        "bangkok" | "bkk" => "Asia/Bangkok",
+        "india" | "mumbai" | "bom" | "delhi" | "del" | "bangalore" | "blr" => "Asia/Kolkata",
+        "dubai" | "dxb" | "abudhabi" | "auh" => "Asia/Dubai",
+        "sydney" | "syd" => "Australia/Sydney",
+        "melbourne" | "mel" => "Australia/Melbourne",
+        "brisbane" | "bne" => "Australia/Brisbane",
+        "perth" | "per" => "Australia/Perth",
+        "auckland" | "akl" => "Pacific/Auckland",
+        "honolulu" | "hnl" => "Pacific/Honolulu",
+        "cairo" | "cai" => "Africa/Cairo",
+        "johannesburg" | "jnb" | "capetown" | "cpt" => "Africa/Johannesburg",
+        _ => "",
+    };
+    let name = if alias.is_empty() { raw.trim() } else { alias };
+    name.parse::<Tz>().ok().map(Zone::Named)
+}
+
+fn zone_now(now_utc: DateTime<Utc>, zone: Zone) -> DateTime<FixedOffset> {
+    match zone {
+        Zone::Fixed(offset, _) => now_utc.with_timezone(&offset),
+        Zone::Named(tz) => now_utc.with_timezone(&tz).fixed_offset(),
+    }
+}
+
+fn zone_label(dt: &DateTime<FixedOffset>, zone: Zone, fallback: &str) -> String {
+    match zone {
+        Zone::Fixed(_, label) => label.to_owned(),
+        Zone::Named(tz) => {
+            let abbr = dt.with_timezone(&tz).format("%Z").to_string();
+            if abbr.is_empty() || abbr.starts_with('+') || abbr.starts_with('-') {
+                tz.name()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(fallback)
+                    .replace('_', " ")
+            } else {
+                abbr
+            }
+        }
+    }
+}
+
+fn parse_clock(raw: &str) -> Option<NaiveTime> {
+    let lower = raw.trim().to_ascii_lowercase();
+    for fmt in ["%H:%M:%S", "%H:%M", "%I:%M%p", "%I%p", "%I:%M %p", "%I %p"] {
+        if let Ok(t) = NaiveTime::parse_from_str(&lower, fmt) {
+            return Some(t);
+        }
+    }
+    // Single-digit 12-hour shorthand like `"5pm"`, `"9am"`, `"5 pm"`.
+    let (num_part, is_pm) = if let Some(s) = lower.strip_suffix("pm") {
+        (s.trim(), true)
+    } else {
+        let s = lower.strip_suffix("am")?;
+        (s.trim(), false)
+    };
+    let (h_s, m_s) = match num_part.split_once(':') {
+        Some((h, m)) => (h.trim(), m.trim()),
+        None => (num_part, "0"),
+    };
+    let h: u32 = h_s.parse().ok()?;
+    let m: u32 = m_s.parse().ok()?;
+    if !(1..=12).contains(&h) || m > 59 {
+        return None;
+    }
+    let h24 = match (h, is_pm) {
+        (12, false) => 0,
+        (12, true) => 12,
+        (x, true) => x + 12,
+        (x, false) => x,
+    };
+    NaiveTime::from_hms_opt(h24, m, 0)
+}
+
+fn split_ci<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let lower = input.to_ascii_lowercase();
+    let pos = lower.find(needle)?;
+    Some((input[..pos].trim(), input[pos + needle.len()..].trim()))
+}
+
+fn parse_duration_secs(s: &str) -> Option<(i64, String)> {
+    let lower = s.trim().to_ascii_lowercase();
+    let mut parts = lower.split_whitespace();
+    let num_s = parts.next()?;
+    let unit_s = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let val: f64 = num_s.replace(',', "").parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    let factor = match unit_s {
+        "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+        "min" | "mins" | "minute" | "minutes" => 60.0,
+        "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+        "d" | "day" | "days" => 86_400.0,
+        "wk" | "week" | "weeks" => 604_800.0,
+        _ => return None,
+    };
+    Some(((val * factor).round() as i64, format!("{num_s} {unit_s}")))
+}
+
+fn format_timespan(mut secs: i64) -> String {
+    let neg = secs < 0;
+    secs = secs.abs();
+    let days = secs / 86_400;
+    secs %= 86_400;
+    let hours = secs / 3600;
+    secs %= 3600;
+    let mins = secs / 60;
+    secs %= 60;
+    let mut parts = Vec::new();
+    if days > 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if mins > 0 {
+        parts.push(format!("{mins}m"));
+    }
+    if secs > 0 || parts.is_empty() {
+        parts.push(format!("{secs}s"));
+    }
+    let joined = parts.join(" ");
+    if neg { format!("-{joined}") } else { joined }
+}
+
+fn parse_weekday(s: &str) -> Option<Weekday> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "mon" | "monday" => Some(Weekday::Mon),
+        "tue" | "tues" | "tuesday" => Some(Weekday::Tue),
+        "wed" | "wednesday" => Some(Weekday::Wed),
+        "thu" | "thur" | "thurs" | "thursday" => Some(Weekday::Thu),
+        "fri" | "friday" => Some(Weekday::Fri),
+        "sat" | "saturday" => Some(Weekday::Sat),
+        "sun" | "sunday" => Some(Weekday::Sun),
+        _ => None,
+    }
+}
+
+fn parse_month_day(s: &str, default_year: i32) -> Option<NaiveDate> {
+    let trimmed = s.trim();
+    if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return Some(d);
+    }
+    for fmt in [
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d %Y",
+        "%B %d %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ] {
+        if let Ok(d) = NaiveDate::parse_from_str(trimmed, fmt) {
+            return Some(d);
+        }
+    }
+    let with_year = format!("{trimmed} {default_year}");
+    for fmt in ["%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y"] {
+        if let Ok(d) = NaiveDate::parse_from_str(&with_year, fmt) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn format_offset_diff(secs: i32) -> String {
+    if secs == 0 {
+        return "Same time".to_owned();
+    }
+    let sign = if secs > 0 { "+" } else { "-" };
+    let abs = secs.abs();
+    let h = abs / 3600;
+    let m = (abs % 3600) / 60;
+    if m == 0 {
+        format!("{sign}{h}h")
+    } else {
+        format!("{sign}{h}h {m}m")
+    }
+}
+
+pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    let now_utc = DateTime::<Utc>::from_timestamp(ctx.now_unix as i64, 0)?;
+    let local_now = match ctx.default_tz() {
+        Some(tz) => now_utc.with_timezone(&tz).fixed_offset(),
+        None => now_utc.with_timezone(&Local).fixed_offset(),
+    };
+    let lower = input.trim().to_ascii_lowercase();
+
+    // 1. Immediate keywords: `now`, `today`, `tomorrow`, `yesterday`, `time`.
+    match lower.as_str() {
+        "now" | "time" => {
+            let fmt = local_now.format("%H:%M · %a %d %b %Y").to_string();
+            let copy = local_now.format("%H:%M").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                "Current local time",
+                fmt,
+                copy,
+                None,
+                Vec::new(),
+            ));
+        }
+        "today" => {
+            let fmt = local_now.format("%A, %d %B %Y").to_string();
+            let copy = local_now.format("%Y-%m-%d").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                "Today",
+                fmt,
+                copy,
+                None,
+                Vec::new(),
+            ));
+        }
+        "tomorrow" => {
+            let d = local_now.date_naive() + Duration::days(1);
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                "Tomorrow",
+                d.format("%A, %d %B %Y").to_string(),
+                d.format("%Y-%m-%d").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+        "yesterday" => {
+            let d = local_now.date_naive() - Duration::days(1);
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                "Yesterday",
+                d.format("%A, %d %B %Y").to_string(),
+                d.format("%Y-%m-%d").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+        _ => {}
+    }
+
+    // 2. ISO 8601 timestamp (`2024-03-15T14:30:00Z` or with offset).
+    if input.contains('T')
+        && input.len() >= 19
+        && input.as_bytes()[4] == b'-'
+        && let Ok(parsed) = DateTime::parse_from_rfc3339(input)
+    {
+        let local_dt = parsed.with_timezone(&Local);
+        let fmt = local_dt.format("%a %d %b %Y · %H:%M %Z").to_string();
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!("ISO 8601 · unix {}", parsed.timestamp()),
+            fmt.clone(),
+            local_dt.format("%Y-%m-%d %H:%M:%S %Z").to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    // 3. Epoch timestamps (`1700000000 to utc|iso|local|date`, `now to unix|iso|utc`).
+    if let Some(res) = try_epoch(input, now_utc, ctx.now_unix) {
+        return Some(res);
+    }
+
+    // 4. Durations & work schedules (`145 mins to timespan`, `55h in workdays`, `workhours in 2026`).
+    if let Some(res) = try_durations_and_work(input, ctx) {
+        return Some(res);
+    }
+
+    // 5. Time differences (`time diff Paris`, `diff Paris`).
+    if let Some(city) = lower
+        .strip_prefix("time diff ")
+        .or_else(|| lower.strip_prefix("time difference "))
+        .or_else(|| lower.strip_prefix("diff "))
+    {
+        let zone = parse_zone(city)?;
+        let target = zone_now(now_utc, zone);
+        let diff_secs = target.offset().local_minus_utc() - local_now.offset().local_minus_utc();
+        let label = zone_label(&target, zone, city);
+        let out = format!(
+            "{} ({})",
+            format_offset_diff(diff_secs),
+            target.format("%H:%M")
+        );
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!("Local vs {label}"),
+            out,
+            format_offset_diff(diff_secs),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    // 6. Relative target offsets (`time in brisbane + 4 hours`, `time in 4 hours in San Francisco`,
+    //    `time in 4 hours`).
+    if let Some(rest) = lower.strip_prefix("time in ") {
+        // `time in brisbane + 4 hours` or `- 2 hours`.
+        if let Some((city, off)) = rest.split_once(" + ").or_else(|| rest.split_once('+'))
+            && let Some(zone) = parse_zone(city)
+            && let Some((secs, _)) = parse_duration_secs(off)
+        {
+            let target_utc = now_utc + Duration::seconds(secs);
+            let target = zone_now(target_utc, zone);
+            let label = zone_label(&target, zone, city);
+            let fmt = target.format("%H:%M %a %d %b").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                format!("{label} + {}", off.trim()),
+                fmt.clone(),
+                fmt,
+                None,
+                Vec::new(),
+            ));
+        }
+        if let Some((city, off)) = rest.split_once(" - ")
+            && let Some(zone) = parse_zone(city)
+            && let Some((secs, _)) = parse_duration_secs(off)
+        {
+            let target_utc = now_utc - Duration::seconds(secs);
+            let target = zone_now(target_utc, zone);
+            let label = zone_label(&target, zone, city);
+            let fmt = target.format("%H:%M %a %d %b").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                format!("{label} - {}", off.trim()),
+                fmt.clone(),
+                fmt,
+                None,
+                Vec::new(),
+            ));
+        }
+        // `time in 4 hours in San Francisco`.
+        if let Some((dur_s, city)) = split_ci(rest, " in ")
+            && let Some((secs, _)) = parse_duration_secs(dur_s)
+            && let Some(zone) = parse_zone(city)
+        {
+            let target_utc = now_utc + Duration::seconds(secs);
+            let target = zone_now(target_utc, zone);
+            let label = zone_label(&target, zone, city);
+            let fmt = target.format("%H:%M %a %d %b").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                format!("Now + {dur_s} in {label}"),
+                fmt.clone(),
+                fmt,
+                None,
+                Vec::new(),
+            ));
+        }
+        // `time in 4 hours`.
+        if let Some((secs, _)) = parse_duration_secs(rest) {
+            let target_utc = now_utc + Duration::seconds(secs);
+            let target = match ctx.default_tz() {
+                Some(tz) => target_utc.with_timezone(&tz).fixed_offset(),
+                None => target_utc.with_timezone(&Local).fixed_offset(),
+            };
+            let fmt = target.format("%H:%M · %a %d %b").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                format!("Now + {rest}"),
+                fmt.clone(),
+                target.format("%H:%M").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+        // Direct city/airport lookup: `time in tokyo`, `time in São Paulo`, `time in JFK`.
+        let orig_city = input[8..].trim();
+        if let Some(zone) = parse_zone(orig_city) {
+            let target = zone_now(now_utc, zone);
+            let label = zone_label(&target, zone, orig_city);
+            let fmt = format!("{} · {label}", target.format("%H:%M · %a %d %b"));
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                format!("Time in {orig_city}"),
+                fmt,
+                target.format("%H:%M").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+    }
+
+    // 7. Countdowns: `days until 31 Mar`.
+    if let Some(target_s) = lower
+        .strip_prefix("days until ")
+        .or_else(|| lower.strip_prefix("days to "))
+    {
+        let today = local_now.date_naive();
+        let mut date = parse_month_day(target_s, today.year())?;
+        if date < today && !target_s.chars().any(|c| c.is_ascii_digit()) {
+            date = date.with_year(today.year() + 1).unwrap_or(date);
+        } else if date < today && !target_s.contains("20") && !target_s.contains("19") {
+            date = parse_month_day(target_s, today.year() + 1).unwrap_or(date);
+        }
+        let days = (date - today).num_days();
+        let label = format!("{days} {}", if days.abs() == 1 { "day" } else { "days" });
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!("Until {}", date.format("%d %b %Y")),
+            label,
+            days.to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    // 8. Relative weekday: `monday in 3 weeks`, `next friday`.
+    if let Some((wd_s, dur_s)) = split_ci(&lower, " in ")
+        && let Some(target_wd) = parse_weekday(wd_s)
+        && let Some((secs, _)) = parse_duration_secs(dur_s)
+    {
+        let base_date = (local_now + Duration::seconds(secs)).date_naive();
+        let cur = base_date.weekday().num_days_from_monday() as i64;
+        let want = target_wd.num_days_from_monday() as i64;
+        let delta = (want - cur).rem_euclid(7);
+        let result = base_date + Duration::days(delta);
+        let fmt = result.format("%A, %d %B %Y").to_string();
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            fmt,
+            result.format("%Y-%m-%d").to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    // 9. Direct addition/subtraction: `August 5 + 5` (days), `3:45pm + 5` (hours).
+    if let Some((lhs, rhs)) = input.split_once(" + ").or_else(|| input.split_once(" - ")) {
+        let is_sub = input.contains(" - ");
+        let rhs_trim = rhs.trim();
+        let sign = if is_sub { -1 } else { 1 };
+        if let Some(clock) = parse_clock(lhs) {
+            let hours: i64 = rhs_trim
+                .strip_suffix("hours")
+                .or_else(|| rhs_trim.strip_suffix("hour"))
+                .or_else(|| rhs_trim.strip_suffix("hrs"))
+                .or_else(|| rhs_trim.strip_suffix("h"))
+                .unwrap_or(rhs_trim)
+                .trim()
+                .parse()
+                .ok()?;
+            let dt =
+                NaiveDateTime::new(local_now.date_naive(), clock) + Duration::hours(hours * sign);
+            let fmt = dt.format("%H:%M · %a %d %b").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                input,
+                fmt,
+                dt.format("%H:%M").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+        if let Some(date) = parse_month_day(lhs, local_now.year()) {
+            let days: i64 = rhs_trim
+                .strip_suffix("days")
+                .or_else(|| rhs_trim.strip_suffix("day"))
+                .or_else(|| rhs_trim.strip_suffix('d'))
+                .unwrap_or(rhs_trim)
+                .trim()
+                .parse()
+                .ok()?;
+            let res = date + Duration::days(days * sign);
+            let fmt = res.format("%A, %d %B %Y").to_string();
+            return Some(EvaluationResult::new(
+                EvalModule::DateTime,
+                input,
+                input,
+                fmt,
+                res.format("%Y-%m-%d").to_string(),
+                None,
+                Vec::new(),
+            ));
+        }
+    }
+
+    // 10. Time zone conversions: `5pm ldn in sf`, `14:30 utc to jst`, `9:30 am est to utc`.
+    try_tz_convert(input, now_utc)
+}
+
+fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<EvaluationResult> {
+    let (left, right) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
+    let target = right.to_ascii_lowercase();
+    if !matches!(
+        target.as_str(),
+        "date" | "utc" | "local" | "iso" | "unix" | "time" | "timestamp"
+    ) {
+        return None;
+    }
+    if left.eq_ignore_ascii_case("now") {
+        let out = match target.as_str() {
+            "date" | "local" | "time" => now_utc
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S %Z")
+                .to_string(),
+            "utc" => now_utc.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            "iso" => now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            _ => now_unix.to_string(),
+        };
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            out.clone(),
+            out,
+            None,
+            Vec::new(),
+        ));
+    }
+    let digits = left.strip_prefix('-').unwrap_or(left);
+    if digits.len() >= 9 && digits.chars().all(|c| c.is_ascii_digit()) {
+        let raw: i64 = left.parse().ok()?;
+        let secs = if raw.unsigned_abs() >= 100_000_000_000 {
+            raw / 1000
+        } else {
+            raw
+        };
+        let dt = DateTime::<Utc>::from_timestamp(secs, 0)?;
+        let out = match target.as_str() {
+            "date" | "local" | "time" => dt
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S %Z")
+                .to_string(),
+            "utc" => dt.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+            "iso" => dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            _ => secs.to_string(),
+        };
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            out.clone(),
+            out,
+            None,
+            Vec::new(),
+        ));
+    }
+    None
+}
+
+fn try_durations_and_work(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    let lower = input.to_ascii_lowercase();
+
+    // `workhours in 2026` / `workdays in 2026`.
+    if let Some(year_s) = lower
+        .strip_prefix("workhours in ")
+        .or_else(|| lower.strip_prefix("work hours in "))
+    {
+        let year: i32 = year_s.trim().parse().ok()?;
+        let days = count_weekdays_in_year(year)?;
+        let hours = days * 8;
+        let out = format!(
+            "{} work hours ({days} days)",
+            ctx.locale.format_number(hours as f64, 0)
+        );
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            out,
+            hours.to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+    if let Some(year_s) = lower
+        .strip_prefix("workdays in ")
+        .or_else(|| lower.strip_prefix("work days in "))
+    {
+        let year: i32 = year_s.trim().parse().ok()?;
+        let days = count_weekdays_in_year(year)?;
+        let out = format!("{days} workdays");
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            out,
+            days.to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    let (lhs, rhs) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
+    let target = rhs.to_ascii_lowercase();
+
+    // `145 mins to timespan`.
+    if matches!(target.as_str(), "timespan" | "duration" | "hh:mm") {
+        let (secs, _) = parse_duration_secs(lhs)?;
+        let span = format_timespan(secs);
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            span.clone(),
+            span,
+            None,
+            Vec::new(),
+        ));
+    }
+
+    // `55h in workdays` / `55 hours to work days`.
+    if matches!(
+        target.as_str(),
+        "workday" | "workdays" | "work day" | "work days"
+    ) {
+        let clean = lhs
+            .to_ascii_lowercase()
+            .replace("hours", " hours")
+            .replace("hrs", " hrs");
+        let (secs, _) = if let Some(h_s) = clean
+            .strip_suffix('h')
+            .filter(|s| s.trim().parse::<f64>().is_ok())
+        {
+            let h: f64 = h_s.trim().parse().ok()?;
+            ((h * 3600.0).round() as i64, lhs.to_owned())
+        } else {
+            parse_duration_secs(&clean)?
+        };
+        let workdays = (secs as f64) / (8.0 * 3600.0);
+        let fmt = format!("{} workdays", ctx.locale.format_number(workdays, 3));
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            input,
+            fmt,
+            ctx.locale.format_plain(workdays, 3),
+            None,
+            Vec::new(),
+        ));
+    }
+
+    None
+}
+
+fn count_weekdays_in_year(year: i32) -> Option<u32> {
+    if !(1900..=2200).contains(&year) {
+        return None;
+    }
+    let mut d = NaiveDate::from_ymd_opt(year, 1, 1)?;
+    let end = NaiveDate::from_ymd_opt(year, 12, 31)?;
+    let mut count = 0u32;
+    while d <= end {
+        if !matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+            count += 1;
+        }
+        d = d.succ_opt()?;
+    }
+    Some(count)
+}
+
+fn try_tz_convert(input: &str, now_utc: DateTime<Utc>) -> Option<EvaluationResult> {
+    let (lhs, to_str) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
+    // Split `lhs` into clock + source zone (supports `5pm ldn`, `9:30 am est`, `14:30 São Paulo`).
+    let tokens: Vec<&str> = lhs.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let (clock_str, from_str) = if tokens.len() >= 3
+        && (tokens[1].eq_ignore_ascii_case("am") || tokens[1].eq_ignore_ascii_case("pm"))
+    {
+        (
+            format!("{} {}", tokens[0], tokens[1]),
+            tokens[2..].join(" "),
+        )
+    } else {
+        (tokens[0].to_owned(), tokens[1..].join(" "))
+    };
+    let clock = parse_clock(&clock_str)?;
+    let from_zone = parse_zone(&from_str)?;
+    let to_zone = parse_zone(to_str)?;
+
+    let today = match from_zone {
+        Zone::Fixed(offset, _) => now_utc.with_timezone(&offset).date_naive(),
+        Zone::Named(tz) => now_utc.with_timezone(&tz).date_naive(),
+    };
+    let naive = NaiveDateTime::new(today, clock);
+    let source_dt = match from_zone {
+        Zone::Fixed(offset, _) => offset.from_local_datetime(&naive).single()?,
+        Zone::Named(tz) => tz.from_local_datetime(&naive).earliest()?.fixed_offset(),
+    };
+    let target_dt = match to_zone {
+        Zone::Fixed(offset, _) => source_dt.with_timezone(&offset),
+        Zone::Named(tz) => source_dt.with_timezone(&tz).fixed_offset(),
+    };
+    let label = zone_label(&target_dt, to_zone, to_str);
+    let out = format!("{} {label}", target_dt.format("%H:%M · %a %d %b"));
+    let copy = format!("{} {label}", target_dt.format("%Y-%m-%d %H:%M"));
+    let swap = format!("{clock_str} {to_str} in {from_str}");
+    Some(EvaluationResult::new(
+        EvalModule::DateTime,
+        input,
+        input,
+        out,
+        copy,
+        None,
+        vec![ResultAction::SwapUnits {
+            swapped_query: swap,
+        }],
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
+
+    fn run(q: &str) -> String {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_767_268_800, // 2026-01-01 12:00:00 UTC (Thu)
+            currency: &rates,
+            locale: &locale,
+        };
+        evaluate(q, &ctx)
+            .unwrap_or_else(|| panic!("evaluate returned None for {q:?}"))
+            .formatted_output
+    }
+
+    #[test]
+    fn keywords_airports_iso_offsets_durations_and_work() {
+        assert!(!run("now").is_empty());
+        assert!(run("today").contains("2026"));
+        assert!(run("tomorrow").contains("2026"));
+        assert!(run("yesterday").contains("2025"));
+        assert!(run("time in tokyo").contains("JST"));
+        assert!(
+            run("time in São Paulo").contains("Paulo") || run("time in São Paulo").contains("BRT")
+        );
+        assert!(run("time in JFK").contains("EST"));
+        assert!(run("5pm ldn in sf").contains("09:00"));
+        assert!(run("time diff Paris").contains("h"));
+        assert!(run("time in 4 hours in San Francisco").contains("08:00"));
+        assert!(run("time in brisbane + 4 hours").contains("02:00"));
+        assert!(run("monday in 3 weeks").contains("Monday"));
+        assert!(run("days until 31 Mar").contains("days"));
+        assert!(run("August 5 + 5").contains("10 August"));
+        assert!(run("3:45pm + 5").contains("20:45"));
+        assert!(run("2024-03-15T14:30:00Z").contains("2024"));
+        assert_eq!(run("145 mins to timespan"), "2h 25m");
+        assert!(run("55h in workdays").contains("6.875 workdays"));
+        assert!(run("workhours in 2026").contains("2,088 work hours"));
+    }
+}

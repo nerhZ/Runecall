@@ -1,0 +1,412 @@
+//! Windows system actions (power, Recycle Bin, dark mode, mute, DNS, settings, local IP).
+
+#![allow(unsafe_code)]
+
+use std::ffi::OsStr;
+use std::net::UdpSocket;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+
+use windows_sys::Win32::System::Power::SetSuspendState;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, RegCloseKey, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
+};
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_VOLUME_MUTE,
+};
+use windows_sys::Win32::UI::Shell::{
+    SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+};
+
+use crate::model::SystemAction;
+use crate::platform::windows::shell::{shell_open, system_binary};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn wide(value: &str) -> Vec<u16> {
+    OsStr::new(value)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Run a Windows system action and return a short HUD confirmation message on success.
+pub fn run(action: SystemAction) -> Result<String, String> {
+    match action {
+        SystemAction::LockScreen => {
+            // SAFETY: takes no pointers or handles.
+            let ok = unsafe { LockWorkStation() };
+            if ok != 0 {
+                Ok("Locked screen".to_owned())
+            } else {
+                Err("Could not lock screen".to_owned())
+            }
+        }
+        SystemAction::Sleep => {
+            // SAFETY: `SetSuspendState(false, false, false)` requests standard sleep (not hibernate).
+            let ok = unsafe { SetSuspendState(false, false, false) };
+            if ok {
+                Ok("Sleeping…".to_owned())
+            } else {
+                Err("Could not enter sleep".to_owned())
+            }
+        }
+        SystemAction::Restart => {
+            spawn_hidden(&system_binary(r"System32\shutdown.exe"), &["/r", "/t", "0"])?;
+            Ok("Restarting…".to_owned())
+        }
+        SystemAction::ShutDown => {
+            spawn_hidden(&system_binary(r"System32\shutdown.exe"), &["/s", "/t", "0"])?;
+            Ok("Shutting down…".to_owned())
+        }
+        SystemAction::EmptyRecycleBin => {
+            // SAFETY: null owner and null root path empty all drives without prompting (caller
+            // already showed Runekey's confirmation dialog).
+            let hr = unsafe {
+                SHEmptyRecycleBinW(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+                )
+            };
+            // S_OK (0) or E_UNEXPECTED (0x8000FFFF, returned by Windows when the bin is already empty).
+            if hr == 0 || hr == 0x8000_FFFF_u32 as i32 {
+                Ok("Recycle Bin emptied".to_owned())
+            } else {
+                Err(format!("Could not empty Recycle Bin (0x{hr:08x})"))
+            }
+        }
+        SystemAction::ToggleDarkMode => toggle_dark_mode(),
+        SystemAction::ToggleMute => {
+            toggle_mute()?;
+            Ok("Toggled mute".to_owned())
+        }
+        SystemAction::FlushDns => {
+            let output = Command::new(system_binary(r"System32\ipconfig.exe"))
+                .arg("/flushdns")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|err| format!("Could not run ipconfig: {err}"))?;
+            if output.success() {
+                Ok("DNS cache flushed".to_owned())
+            } else {
+                Err(format!("ipconfig exited with {output}"))
+            }
+        }
+        SystemAction::CopyLocalIp => local_ipv4(),
+        SystemAction::DisplaySettings => {
+            shell_open(OsStr::new("ms-settings:display"))?;
+            Ok("Opened Display Settings".to_owned())
+        }
+        SystemAction::SoundSettings => {
+            shell_open(OsStr::new("ms-settings:sound"))?;
+            Ok("Opened Sound Settings".to_owned())
+        }
+        SystemAction::NetworkSettings => {
+            shell_open(OsStr::new("ms-settings:network-status"))?;
+            Ok("Opened Network Settings".to_owned())
+        }
+        SystemAction::BluetoothSettings => {
+            shell_open(OsStr::new("ms-settings:bluetooth"))?;
+            Ok("Opened Bluetooth Settings".to_owned())
+        }
+        SystemAction::WindowsUpdate => {
+            shell_open(OsStr::new("ms-settings:windowsupdate"))?;
+            Ok("Opened Windows Update".to_owned())
+        }
+        SystemAction::SnapLeft
+        | SystemAction::SnapRight
+        | SystemAction::SnapTop
+        | SystemAction::SnapBottom
+        | SystemAction::MaximizeWindow
+        | SystemAction::CenterWindow
+        | SystemAction::NextDisplay
+        | SystemAction::PreviousDisplay => {
+            Err("Window snap actions must run through RealHost::snap_window".to_owned())
+        }
+    }
+}
+
+fn spawn_hidden(program: &std::path::Path, args: &[&str]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not run {}: {err}", program.display()))
+}
+
+fn toggle_mute() -> Result<(), String> {
+    let make = |flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_VOLUME_MUTE,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [make(0), make(KEYEVENTF_KEYUP)];
+    // SAFETY: valid contiguous slice of INPUT structs matching the passed element count.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == inputs.len() as u32 {
+        Ok(())
+    } else {
+        Err("Could not send mute key".to_owned())
+    }
+}
+
+fn toggle_dark_mode() -> Result<String, String> {
+    let subkey = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let apps_name = wide("AppsUseLightTheme");
+    let sys_name = wide("SystemUsesLightTheme");
+
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_WRITE,
+            &mut key,
+        )
+    };
+    if status != 0 {
+        return Err(format!(
+            "Could not open theme registry key (error {status})"
+        ));
+    }
+
+    struct KeyGuard(HKEY);
+    impl Drop for KeyGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was successfully opened by `RegOpenKeyExW`.
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
+    }
+    let _guard = KeyGuard(key);
+
+    let mut current: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let mut kind: u32 = 0;
+    // SAFETY: `apps_name` is NUL-terminated UTF-16; `current` holds `size` bytes.
+    let query_status = unsafe {
+        RegQueryValueExW(
+            key,
+            apps_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            (&mut current as *mut u32).cast::<u8>(),
+            &mut size,
+        )
+    };
+    let next_light: u32 = if query_status == 0 && current == 0 {
+        1
+    } else {
+        0
+    };
+    let bytes = next_light.to_ne_bytes();
+    for name in [&apps_name, &sys_name] {
+        // SAFETY: `name` is NUL-terminated UTF-16 and `bytes` holds a 4-byte REG_DWORD.
+        let set_status = unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_DWORD,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            )
+        };
+        if set_status != 0 {
+            return Err(format!(
+                "Could not update theme setting (error {set_status})"
+            ));
+        }
+    }
+
+    let param = wide("ImmersiveColorSet");
+    let mut result = 0usize;
+    // SAFETY: broadcasts WM_SETTINGCHANGE with a valid NUL-terminated UTF-16 string and timeout.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            param.as_ptr() as isize,
+            SMTO_ABORTIFHUNG,
+            1_000,
+            &mut result,
+        );
+    }
+
+    Ok(if next_light == 1 {
+        "Switched to Light Mode".to_owned()
+    } else {
+        "Switched to Dark Mode".to_owned()
+    })
+}
+
+fn local_ipv4() -> Result<String, String> {
+    // Connecting a UDP socket picks the default outbound interface without sending any traffic.
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|err| format!("Network error: {err}"))?;
+    socket
+        .connect("8.8.8.8:80")
+        .map_err(|err| format!("Could not determine local IP: {err}"))?;
+    let addr = socket
+        .local_addr()
+        .map_err(|err| format!("Could not read local address: {err}"))?;
+    Ok(addr.ip().to_string())
+}
+
+const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE_NAME: &str = "Runekey";
+
+/// Check whether Runekey is registered to launch automatically at Windows sign-in.
+pub fn startup_enabled() -> bool {
+    let subkey = wide(RUN_SUBKEY);
+    let name = wide(RUN_VALUE_NAME);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status != 0 {
+        return false;
+    }
+    let mut size: u32 = 0;
+    let mut kind: u32 = 0;
+    // SAFETY: queries existence/size only with a null buffer.
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    q == 0 && size > 0
+}
+
+/// Enable or disable auto-start at Windows sign-in using `HKCU\...\Run`.
+pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    use windows_sys::Win32::System::Registry::{REG_SZ, RegDeleteValueW};
+    let subkey = wide(RUN_SUBKEY);
+    let name = wide(RUN_VALUE_NAME);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_WRITE, &mut key) };
+    if status != 0 {
+        return Err(format!("Could not open Run registry key (error {status})"));
+    }
+    let res = if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|err| format!("Could not resolve executable path: {err}"))?;
+        let quoted = format!("\"{}\"", exe.display());
+        let data = wide(&quoted);
+        let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
+        // SAFETY: `data` is NUL-terminated UTF-16 and `byte_len` matches its byte length.
+        let s = unsafe {
+            RegSetValueExW(
+                key,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast::<u8>(),
+                byte_len,
+            )
+        };
+        if s == 0 {
+            Ok(())
+        } else {
+            Err(format!("Could not save startup entry (error {s})"))
+        }
+    } else {
+        // SAFETY: `name` is NUL-terminated UTF-16.
+        let s = unsafe { RegDeleteValueW(key, name.as_ptr()) };
+        // ERROR_FILE_NOT_FOUND (2) means already disabled.
+        if s == 0 || s == 2 {
+            Ok(())
+        } else {
+            Err(format!("Could not remove startup entry (error {s})"))
+        }
+    };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    res
+}
+
+/// Read the active Windows user locale metadata (BCP-47 tag, decimal/group separators, ISO 4217
+/// currency code, and ISO country code).
+pub fn user_locale() -> (String, String, String, String, String) {
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, GetUserDefaultLocaleName, LOCALE_SDECIMAL, LOCALE_SINTLSYMBOL,
+        LOCALE_SISO3166CTRYNAME, LOCALE_STHOUSAND,
+    };
+
+    fn read_locale_info(locale_w: &[u16], lctype: u32) -> String {
+        let mut buf = [0u16; 64];
+        // SAFETY: `locale_w` is NUL-terminated UTF-16 and `buf` has length `buf.len()`.
+        let len = unsafe {
+            GetLocaleInfoEx(
+                locale_w.as_ptr(),
+                lctype,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            )
+        };
+        if len <= 1 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..(len as usize - 1)])
+            .trim()
+            .to_owned()
+    }
+
+    let mut name_buf = [0u16; 85];
+    // SAFETY: `name_buf` is a writable buffer of length 85 (LOCALE_NAME_MAX_LENGTH).
+    let len = unsafe { GetUserDefaultLocaleName(name_buf.as_mut_ptr(), name_buf.len() as i32) };
+    let tag = if len > 1 {
+        String::from_utf16_lossy(&name_buf[..(len as usize - 1)])
+    } else {
+        "en-US".to_owned()
+    };
+    let locale_w = wide(&tag);
+    let decimal = read_locale_info(&locale_w, LOCALE_SDECIMAL);
+    let group = read_locale_info(&locale_w, LOCALE_STHOUSAND);
+    let currency = read_locale_info(&locale_w, LOCALE_SINTLSYMBOL);
+    let country = read_locale_info(&locale_w, LOCALE_SISO3166CTRYNAME);
+    (tag, decimal, group, currency, country)
+}

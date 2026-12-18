@@ -13,8 +13,9 @@ use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 
 use crate::clipboard::ClipboardStore;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, FileEntry, LaunchTarget, LocalPrefs,
-    Modal, Notice, PanelAction, ResultRow, RowKind, Scope, Section, Settings, SubView, WindowEntry,
+    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
+    LaunchTarget, LocalPrefs, Modal, Notice, PanelAction, ResultRow, RowKind, Scope, Section,
+    Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{ClipboardCommand, IconRequest, UiHost};
 use crate::search::worker::{SearchRequest, SearchService};
@@ -46,6 +47,7 @@ pub struct StatePaths {
     pub usage: Option<PathBuf>,
     pub clipboard: Option<PathBuf>,
     pub state: Option<PathBuf>,
+    pub eval_history: Option<PathBuf>,
     pub clipboard_images: Option<PathBuf>,
 }
 
@@ -63,6 +65,7 @@ pub struct StateInit {
     pub settings: Settings,
     pub local: LocalPrefs,
     pub search_service: Option<SearchService>,
+    pub live_eval_service: Option<crate::eval::live::LiveEvalService>,
     pub icons: HashMap<String, Pixels>,
 }
 
@@ -73,12 +76,24 @@ pub enum ListEntry {
     Row(usize),
 }
 
+/// Inline creation form open in `Settings → Library`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibAddMode {
+    #[default]
+    None,
+    Command,
+    Quicklink,
+    Snippet,
+    FileRoot,
+}
+
 /// One layer of the Escape unwind chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscLayer {
     Modal,
     ActionPanel,
     SubView,
+    ClipFilter,
     Scope,
     Query,
     Hide,
@@ -99,7 +114,9 @@ pub struct AppState {
 
     // Query + results.
     pub query: TextEdit,
+    pub alias_draft: TextEdit,
     pub scope: Scope,
+    pub clip_filter: ClipFilter,
     pub selected: usize,
     pub results: Vec<ResultRow>,
     pub entries: Vec<ListEntry>,
@@ -113,6 +130,24 @@ pub struct AppState {
     pub panel_selected: usize,
     pub panel_actions: Vec<PanelAction>,
     pub subview: Option<SubView>,
+    pub settings_tab: SettingsTab,
+    pub recording_hotkey: Option<HotkeyTarget>,
+    pub lib_mode: LibAddMode,
+    pub lib_name: TextEdit,
+    pub lib_target: TextEdit,
+    pub lib_extra: TextEdit,
+    pub currency: crate::eval::CurrencyRates,
+    pub eval_history: crate::eval::EvalHistory,
+    pub locale: crate::eval::LocaleFormat,
+    pub live_eval: Option<crate::eval::EvaluationResult>,
+    pub live_eval_intent: Option<crate::eval::live::LiveIntent>,
+    pub live_eval_generation: u64,
+    live_eval_service: Option<crate::eval::live::LiveEvalService>,
+    pub rem_base_draft: TextEdit,
+    pub eval_currency_draft: TextEdit,
+    pub eval_locale_draft: TextEdit,
+    pub eval_tz_draft: TextEdit,
+    pub eval_location_draft: TextEdit,
 
     // Scroll metrics reported by Rune scroll viewports (points).
     pub list_scroll_offset: f32,
@@ -177,6 +212,7 @@ impl AppState {
             settings,
             local,
             search_service,
+            live_eval_service,
             icons,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
@@ -187,6 +223,27 @@ impl AppState {
         let apps_loading = !catalog.apps_loaded;
         let clipboard_count = clipboard.len();
         let hotkey = settings.hotkey.clone();
+        let currency = paths
+            .clipboard
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|dir| crate::eval::CurrencyRates::load_cache(&dir.join("currency.json")))
+            .unwrap_or_default();
+        let now = now_unix();
+        let eval_history = paths
+            .eval_history
+            .as_deref()
+            .and_then(|p| crate::eval::history::load_file(p, now).ok())
+            .unwrap_or_default();
+        let locale = crate::eval::LocaleFormat::resolve(
+            &settings.evaluation.locale,
+            &settings.evaluation.default_currency,
+        );
+        let rem_base_draft = TextEdit::new(format!("{}", settings.evaluation.rem_base_px));
+        let eval_currency_draft = TextEdit::new(settings.evaluation.default_currency.clone());
+        let eval_locale_draft = TextEdit::new(settings.evaluation.locale.clone());
+        let eval_tz_draft = TextEdit::new(settings.evaluation.default_time_zone.clone());
+        let eval_location_draft = TextEdit::new(settings.evaluation.default_location.clone());
         Self {
             host,
             clipboard,
@@ -197,7 +254,9 @@ impl AppState {
             focused_once: false,
             startup_warning,
             query,
+            alias_draft: TextEdit::new(""),
             scope: Scope::All,
+            clip_filter: ClipFilter::All,
             selected: 0,
             results: Vec::new(),
             entries: Vec::new(),
@@ -209,6 +268,24 @@ impl AppState {
             panel_selected: 0,
             panel_actions: Vec::new(),
             subview: None,
+            settings_tab: SettingsTab::General,
+            recording_hotkey: None,
+            lib_mode: LibAddMode::None,
+            lib_name: TextEdit::new(""),
+            lib_target: TextEdit::new(""),
+            lib_extra: TextEdit::new(""),
+            currency,
+            eval_history,
+            locale,
+            live_eval: None,
+            live_eval_intent: None,
+            live_eval_generation: 0,
+            live_eval_service,
+            rem_base_draft,
+            eval_currency_draft,
+            eval_locale_draft,
+            eval_tz_draft,
+            eval_location_draft,
             list_scroll_offset: 0.0,
             list_scroll_max: 0.0,
             list_scroll_viewport: 0.0,
@@ -331,6 +408,13 @@ impl AppState {
             max_rows: MAX_ROWS,
             pinned: self.local.pinned.clone(),
             hidden: self.local.hidden.clone(),
+            aliases: self.local.aliases.clone(),
+            clip_filter: self.clip_filter,
+            eval_history: self.eval_history.entries.clone(),
+            currency: self.currency.clone(),
+            eval_config: self.settings.evaluation.clone(),
+            locale: self.locale.clone(),
+            live_eval: self.live_eval.clone(),
             options: self.search_options(),
             files: self.files.clone(),
         });
@@ -350,6 +434,7 @@ impl AppState {
         self.query = TextEdit::new("");
         self.query.focused = true;
         self.scope = Scope::All;
+        self.clip_filter = ClipFilter::All;
         self.selected = 0;
         self.modal = Modal::None;
         self.notice = None;
@@ -357,9 +442,17 @@ impl AppState {
         self.panel_selected = 0;
         self.subview = None;
         self.calc_error = None;
+        self.live_eval = None;
+        self.live_eval_intent = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.reload_commands_if_changed();
+        if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
+            let cache = dir.join("currency.json");
+            if self.currency.is_stale(self.now) {
+                self.host.refresh_currency(cache, self.now, false);
+            }
+        }
         self.windows = self.host.list_windows();
         // Ensure newly opened windows get icons extracted if missing from cache.
         if self.windows.iter().any(|w| {
@@ -408,6 +501,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.host.set_visible(false, tx);
@@ -418,6 +512,24 @@ impl AppState {
             self.hide(tx);
         } else {
             self.show(tx);
+        }
+    }
+
+    /// Global shortcut dedicated to Clipboard History: open straight into Clipboard scope, or
+    /// hide if already showing Clipboard History.
+    pub fn toggle_clipboard_scope(&mut self, tx: &mut Tx) {
+        if self.visible && self.scope == Scope::Clipboard {
+            self.hide(tx);
+        } else if self.visible {
+            self.set_scope(Scope::Clipboard, tx);
+        } else {
+            self.prepare_for_open(tx);
+            self.scope = Scope::Clipboard;
+            self.recompute_sync(true);
+            self.host.set_visible(true, tx);
+            if !self.host.queue_entrance() {
+                self.entered = true;
+            }
         }
     }
 
@@ -449,6 +561,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.search_generation = self.search_generation.wrapping_add(1);
@@ -602,8 +715,10 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
     }
@@ -683,9 +798,30 @@ impl AppState {
         self.notice = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);
+    }
+
+    pub fn set_clip_filter(&mut self, filter: ClipFilter, tx: &mut Tx) {
+        if self.clip_filter == filter {
+            tx.focus("query", false);
+            return;
+        }
+        self.clip_filter = filter;
+        self.selected = 0;
+        self.notice = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.invalidate_snapshot();
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn cycle_clip_filter(&mut self, tx: &mut Tx) {
+        self.set_clip_filter(self.clip_filter.next(), tx);
     }
 
     pub fn cycle_scope(&mut self, backwards: bool, tx: &mut Tx) {
@@ -741,6 +877,8 @@ impl AppState {
             EscLayer::ActionPanel
         } else if self.subview.is_some() {
             EscLayer::SubView
+        } else if self.scope == Scope::Clipboard && self.clip_filter != ClipFilter::All {
+            EscLayer::ClipFilter
         } else if self.scope != Scope::All {
             EscLayer::Scope
         } else if !self.query.text.is_empty() {
@@ -759,6 +897,7 @@ impl AppState {
             EscLayer::Modal => self.cancel_modal(tx),
             EscLayer::ActionPanel => self.close_panel(tx),
             EscLayer::SubView => self.close_subview(tx),
+            EscLayer::ClipFilter => self.set_clip_filter(ClipFilter::All, tx),
             EscLayer::Scope => self.set_scope(Scope::All, tx),
             EscLayer::Query => self.clear_query(tx),
             EscLayer::Hide => self.hide(tx),
@@ -832,6 +971,7 @@ impl AppState {
                     out.push(PanelAction::CopyPath);
                 }
                 out.push(PanelAction::TogglePin);
+                out.push(PanelAction::SetAlias);
                 out.push(PanelAction::ToggleHidden);
             }
             Action::FocusWindow { pid, .. } => {
@@ -849,6 +989,12 @@ impl AppState {
                 if !is_image {
                     out.push(PanelAction::CopyOnly);
                     out.push(PanelAction::PastePlainText);
+                    out.push(PanelAction::SaveAsSnippet);
+                    if let Some(clip) = self.find_clip_by_text_or_id(&row.id) {
+                        for tr in crate::transforms::TextTransform::available_for(&clip.text) {
+                            out.push(PanelAction::Transform(tr));
+                        }
+                    }
                 } else {
                     out.push(PanelAction::CopyImage);
                 }
@@ -859,9 +1005,28 @@ impl AppState {
             Action::PasteSnippet { .. } => {
                 out.push(PanelAction::CopyOnly);
                 out.push(PanelAction::TogglePin);
+                out.push(PanelAction::SetAlias);
                 out.push(PanelAction::ToggleHidden);
             }
-            Action::CopyCalculator { .. } => {}
+            Action::PasteEmoji { .. } => {
+                out.push(PanelAction::CopyOnly);
+            }
+            Action::CopyCalculator { .. } => {
+                out.push(PanelAction::PasteResult);
+                out.push(PanelAction::PutInSearchBar);
+                if let Some(eval) = &row.eval {
+                    if eval.swapped_query().is_some() {
+                        out.push(PanelAction::SwapUnits);
+                    }
+                    if eval.can_refresh_currencies() {
+                        out.push(PanelAction::RefreshCurrencies);
+                    }
+                    if eval.external_url().is_some() {
+                        out.push(PanelAction::OpenExternal);
+                    }
+                }
+                out.push(PanelAction::ShowEvalHistory);
+            }
             Action::OpenFile { .. } => {
                 out.push(PanelAction::OpenFileLocation);
                 out.push(PanelAction::OpenFolder);
@@ -870,7 +1035,11 @@ impl AppState {
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
-            Action::Builtin(_) | Action::SearchWeb { .. } | Action::RunCommand { .. } => {}
+            Action::Builtin(_) => {
+                out.push(PanelAction::SetAlias);
+            }
+            Action::SearchWeb { .. } | Action::RunCommand { .. } | Action::CompleteQuery { .. } => {
+            }
         }
         out
     }
@@ -897,6 +1066,13 @@ impl AppState {
                     "Pin".to_owned()
                 }
             }
+            PanelAction::SetAlias => {
+                if let Some(existing) = self.local.alias_for(&row.id) {
+                    format!("Edit Alias ({existing})…")
+                } else {
+                    "Set Alias…".to_owned()
+                }
+            }
             PanelAction::ToggleHidden => {
                 if self.local.is_hidden(&row.id) {
                     "Unhide from Results".to_owned()
@@ -915,6 +1091,7 @@ impl AppState {
             PanelAction::CopyOnly => match row.kind {
                 RowKind::Clipboard => "Copy".to_owned(),
                 RowKind::Snippet => "Copy Snippet".to_owned(),
+                RowKind::Emoji => "Copy Emoji".to_owned(),
                 RowKind::Calculator => "Copy Result".to_owned(),
                 _ => "Copy".to_owned(),
             },
@@ -923,6 +1100,12 @@ impl AppState {
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::OpenExternal => row
+                .eval
+                .as_ref()
+                .and_then(|e| e.external_url())
+                .map(|(_, label)| label.to_owned())
+                .unwrap_or_else(|| "Open in Browser".to_owned()),
             PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
             _ => action.label().to_owned(),
         }
@@ -984,6 +1167,18 @@ impl AppState {
                 } else {
                     "Unpinned"
                 }));
+            }
+            PanelAction::SetAlias => {
+                let existing = self.local.alias_for(&id).unwrap_or("").to_owned();
+                self.alias_draft = TextEdit::new(existing);
+                self.alias_draft.focused = true;
+                self.panel_open = false;
+                self.modal = Modal::SetAlias {
+                    id,
+                    label: row.title,
+                };
+                self.notice = None;
+                tx.focus_when_shown("alias-input", false);
             }
             PanelAction::ToggleHidden => {
                 let hidden = self.local.toggle_hidden(&id);
@@ -1048,11 +1243,93 @@ impl AppState {
                         let (expanded, _) = self.expand_snippet(text);
                         self.copy_with_hud(&expanded, "Copied snippet", tx);
                     }
-                    Action::CopyCalculator { value, .. } => {
+                    Action::PasteEmoji { ch, .. } => {
+                        let ch = ch.clone();
+                        self.copy_with_hud(&ch, "Copied emoji", tx);
+                    }
+                    Action::CopyCalculator {
+                        expression, value, ..
+                    } => {
+                        let expression = expression.clone();
                         let value = value.clone();
+                        self.record_eval_row(&row);
                         self.copy_with_hud(&value, "Copied result", tx);
+                        let _ = expression;
                     }
                     _ => {}
+                }
+            }
+            PanelAction::PasteResult => {
+                self.panel_open = false;
+                if let Action::CopyCalculator { value, .. } = &row.action {
+                    let value = value.clone();
+                    self.record_eval_row(&row);
+                    self.hide(tx);
+                    match self.host.paste_text(&value, 0) {
+                        Ok(()) => self.host.show_hud("Pasted", &value),
+                        Err(err) => {
+                            let _ = self.host.copy_text(&value);
+                            self.host.show_hud("Copied — couldn't paste here", &err);
+                        }
+                    }
+                }
+            }
+            PanelAction::PutInSearchBar => {
+                self.panel_open = false;
+                if let Action::CopyCalculator { value, .. } = &row.action {
+                    let value = value.clone();
+                    self.apply_query_prefix(&value, tx);
+                }
+            }
+            PanelAction::SwapUnits => {
+                self.panel_open = false;
+                if let Some(swapped) = row
+                    .eval
+                    .as_ref()
+                    .and_then(|e| e.swapped_query())
+                    .map(str::to_owned)
+                {
+                    self.apply_query_prefix(&swapped, tx);
+                }
+            }
+            PanelAction::RefreshCurrencies => {
+                self.panel_open = false;
+                self.force_refresh_currencies();
+            }
+            PanelAction::OpenExternal => {
+                self.panel_open = false;
+                if let Some((url, _)) = row.eval.as_ref().and_then(|e| e.external_url()) {
+                    let url = url.to_owned();
+                    self.hide(tx);
+                    if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                        self.reopen_with_error(format!("Could not open link: {err}"), tx);
+                    }
+                }
+            }
+            PanelAction::ShowEvalHistory => {
+                self.panel_open = false;
+                self.open_subview(SubView::EvalHistory, tx);
+            }
+            PanelAction::SaveAsSnippet => {
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    let preview = preview_line(text, 28);
+                    self.lib_name = TextEdit::new(preview);
+                    self.lib_target = TextEdit::new(text.clone());
+                    self.lib_extra = TextEdit::new("");
+                    self.lib_mode = LibAddMode::Snippet;
+                    self.panel_open = false;
+                    self.settings_tab = SettingsTab::Commands;
+                    self.open_subview(SubView::Settings, tx);
+                    tx.focus_when_shown("lib-extra", false);
+                }
+            }
+            PanelAction::Transform(tr) => {
+                self.panel_open = false;
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    match tr.apply(text) {
+                        Ok(out) => self.copy_with_hud(&out, tr.hud_label(), tx),
+                        Err(err) => self.notice = Some(Notice::error(err)),
+                    }
                 }
             }
             PanelAction::PastePlainText => {
@@ -1273,8 +1550,33 @@ impl AppState {
                 self.copy_with_hud(&expanded, "Copied snippet", tx);
                 true
             }
-            Action::CopyCalculator { value, .. } => {
-                self.copy_with_hud(&value, "Copied result", tx);
+            Action::CopyCalculator {
+                ref expression,
+                ref value,
+                ..
+            } => {
+                let value = value.clone();
+                let _ = expression;
+                self.record_eval_row(&row);
+                match self.settings.evaluation.ctrl_enter_action {
+                    crate::eval::EvalCtrlEnter::Paste => {
+                        self.hide(tx);
+                        match self.host.paste_text(&value, 0) {
+                            Ok(()) => self.host.show_hud("Pasted", &value),
+                            Err(err) => {
+                                let _ = self.host.copy_text(&value);
+                                self.host.show_hud("Copied — couldn't paste here", &err);
+                            }
+                        }
+                    }
+                    crate::eval::EvalCtrlEnter::PutInSearchBar => {
+                        self.apply_query_prefix(&value, tx);
+                    }
+                }
+                true
+            }
+            Action::PasteEmoji { ch, .. } => {
+                self.copy_with_hud(&ch, "Copied emoji", tx);
                 true
             }
             _ => false,
@@ -1306,8 +1608,57 @@ impl AppState {
             Action::PasteClipboard { id, text } => {
                 self.paste_clipboard_item(&id, &text, 0, tx);
             }
-            Action::CopyCalculator { value, .. } => {
-                self.copy_with_hud(&value, "Copied result", tx);
+            Action::CopyCalculator {
+                expression, value, ..
+            } => {
+                if let Some(eval) = self
+                    .results
+                    .iter()
+                    .find(|r| r.id == row_id)
+                    .and_then(|r| r.eval.as_ref())
+                    && !eval.is_loading()
+                {
+                    if let Some((url, _)) = eval.external_url()
+                        && value.trim().is_empty()
+                    {
+                        let url = url.to_owned();
+                        self.hide(tx);
+                        if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                            self.reopen_with_error(format!("Could not open link: {err}"), tx);
+                        }
+                        return;
+                    }
+                    self.eval_history.record(eval, self.now);
+                    self.persist_eval_history();
+                } else if !value.trim().is_empty() {
+                    self.eval_history.record_raw(
+                        crate::eval::EvalModule::Math,
+                        &expression,
+                        &expression,
+                        &value,
+                        &value,
+                        self.now,
+                    );
+                    self.persist_eval_history();
+                }
+                if !value.trim().is_empty() {
+                    self.copy_with_hud(&value, "Copied result", tx);
+                }
+            }
+            Action::PasteEmoji { ch, name } => {
+                self.record_usage(&row_id);
+                match self.host.copy_text(&ch) {
+                    Ok(()) => {
+                        self.hide(tx);
+                        match self.host.paste_text(&ch, 0) {
+                            Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
+                            Err(err) => self.host.show_hud("Copied — couldn't paste here", &err),
+                        }
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not copy emoji: {err}")));
+                    }
+                }
             }
             Action::PasteSnippet { text, .. } => {
                 let (expanded, cursor_left) = self.expand_snippet(&text);
@@ -1338,6 +1689,9 @@ impl AppState {
                     self.reopen_with_error(format!("Could not open browser: {err}"), tx);
                 }
             }
+            Action::CompleteQuery { query } => {
+                self.apply_query_prefix(&query, tx);
+            }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
                 self.hide(tx);
@@ -1354,7 +1708,7 @@ impl AppState {
         }
     }
 
-    fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
+    pub fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
         match self.host.copy_text(text) {
             Ok(()) => {
                 self.hide(tx);
@@ -1539,6 +1893,21 @@ impl AppState {
             }
             BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
+            BuiltinAction::SwitchScope(scope) => {
+                self.query = TextEdit::new("");
+                self.query.focused = true;
+                self.set_scope(scope, tx);
+            }
+            BuiltinAction::System(sys) => {
+                if sys.destructive() {
+                    self.modal = Modal::ConfirmSystem(sys);
+                    self.panel_open = false;
+                    self.notice = None;
+                    tx.focus_when_shown("modal-cancel", true);
+                } else {
+                    self.execute_system_action(sys, tx);
+                }
+            }
             BuiltinAction::Quit => self.host.quit(),
         }
     }
@@ -1583,6 +1952,615 @@ impl AppState {
     }
 
     // ---- Sub-views ---------------------------------------------------------------------------
+
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        self.recording_hotkey = None;
+        self.notice = None;
+    }
+
+    pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
+        self.recording_hotkey = Some(target);
+        self.notice = Some(Notice::info(
+            "Press a key combination (e.g. Ctrl+Shift+V), or Esc to cancel",
+        ));
+        tx.focus("query", false);
+    }
+
+    pub fn cancel_recording_hotkey(&mut self) {
+        self.recording_hotkey = None;
+        self.notice = None;
+    }
+
+    pub fn clear_clipboard_hotkey(&mut self) {
+        self.recording_hotkey = None;
+        if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
+            self.notice = Some(Notice::error(err));
+            return;
+        }
+        self.settings.clipboard_hotkey.clear();
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        } else {
+            self.notice = Some(Notice::info("Clipboard hotkey disabled"));
+        }
+    }
+
+    fn apply_recorded_hotkey(&mut self, target: HotkeyTarget, chord: &str) {
+        let current = match target {
+            HotkeyTarget::Main => self.settings.hotkey.as_str(),
+            HotkeyTarget::Clipboard => self.settings.clipboard_hotkey.as_str(),
+        };
+        if current.eq_ignore_ascii_case(chord) {
+            self.recording_hotkey = None;
+            self.notice = None;
+            return;
+        }
+        if let Err(err) = self.host.set_hotkey(target, chord) {
+            self.notice = Some(Notice::error(format!("{err} — try another combination")));
+            return;
+        }
+        self.recording_hotkey = None;
+        let label = crate::config::hotkey_label(chord);
+        match target {
+            HotkeyTarget::Main => {
+                self.settings.hotkey = chord.to_owned();
+                self.hotkey = label.clone();
+            }
+            HotkeyTarget::Clipboard => {
+                self.settings.clipboard_hotkey = chord.to_owned();
+            }
+        }
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        } else {
+            let name = match target {
+                HotkeyTarget::Main => "Runekey",
+                HotkeyTarget::Clipboard => "Clipboard History",
+            };
+            self.notice = Some(Notice::success(format!(
+                "{name} hotkey updated to {label} (active now)"
+            )));
+        }
+    }
+
+    fn handle_hotkey_record_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some(target) = self.recording_hotkey else {
+            return false;
+        };
+        if ev.key == Key::Escape {
+            self.cancel_recording_hotkey();
+            return true;
+        }
+        let Some(chord) = shortcut_string_from_event(ev) else {
+            self.notice = Some(Notice::info(
+                "Hold a modifier (Alt, Ctrl, or Shift) with another key, or Esc to cancel",
+            ));
+            return true;
+        };
+        self.apply_recorded_hotkey(target, &chord);
+        true
+    }
+
+    pub fn toggle_settings(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::Settings) {
+            self.close_subview(tx);
+        } else {
+            self.settings_tab = SettingsTab::General;
+            self.open_subview(SubView::Settings, tx);
+        }
+    }
+
+    pub fn open_guide(&mut self, tx: &mut Tx) {
+        self.settings_tab = SettingsTab::Guide;
+        self.open_subview(SubView::Settings, tx);
+    }
+
+    /// Fill a section alias or converter example into the search box and jump to `All` scope.
+    pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
+        self.subview = None;
+        self.panel_open = false;
+        self.modal = Modal::None;
+        self.scope = Scope::All;
+        self.query = TextEdit::new(text);
+        self.query.focused = true;
+        self.selected = 0;
+        self.notice = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.maybe_schedule_live_eval();
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn set_currency_rates(&mut self, rates: crate::eval::CurrencyRates, notify: bool) {
+        self.currency = rates;
+        if notify {
+            self.notice = Some(Notice::success(if self.currency.crypto_live {
+                "Updated fiat & crypto rates"
+            } else {
+                "Updated fiat currency rates"
+            }));
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    pub fn force_refresh_currencies(&mut self) {
+        if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
+            let cache = dir.join("currency.json");
+            self.host.refresh_currency(cache, self.now, true);
+            self.notice = Some(Notice::info("Refreshing currency & crypto rates…"));
+        } else {
+            self.notice = Some(Notice::info("Currency cache path unavailable"));
+        }
+    }
+
+    pub fn record_eval_row(&mut self, row: &ResultRow) {
+        if let Some(eval) = &row.eval {
+            if !eval.is_loading() {
+                self.eval_history.record(eval, self.now);
+                self.persist_eval_history();
+            }
+        } else if let Action::CopyCalculator { expression, value } = &row.action {
+            self.eval_history.record_raw(
+                crate::eval::EvalModule::Math,
+                expression,
+                expression,
+                value,
+                value,
+                self.now,
+            );
+            self.persist_eval_history();
+        }
+    }
+
+    pub fn persist_eval_history(&self) {
+        if let Some(path) = &self.paths.eval_history {
+            let _ = crate::eval::history::save_file(path, &self.eval_history, self.now);
+        }
+    }
+
+    pub fn clear_eval_history(&mut self) {
+        self.eval_history.clear();
+        self.persist_eval_history();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.notice = Some(Notice::success("Cleared evaluation history"));
+    }
+
+    pub fn remove_eval_history(&mut self, raw_input: &str) {
+        self.eval_history.remove(raw_input);
+        self.persist_eval_history();
+        self.invalidate_snapshot();
+        self.recompute(false);
+    }
+
+    pub fn maybe_schedule_live_eval(&mut self) {
+        let q = self.query.text.clone();
+        self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
+        let generation = self.live_eval_generation;
+        if self.scope != Scope::All {
+            self.live_eval = None;
+            self.live_eval_intent = None;
+            if let Some(svc) = &self.live_eval_service {
+                svc.cancel(generation);
+            }
+            return;
+        }
+        if let Some(intent) = crate::eval::live::detect_intent(&q, &self.settings.evaluation) {
+            // If typing more letters of the same intent (e.g. `wea` -> `weat` -> `weather`), keep
+            // the existing loaded/loading card intact with zero flicker and no extra HTTP fetch.
+            if self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some() {
+                if let Some(cur) = &mut self.live_eval {
+                    cur.raw_input = q;
+                }
+                self.invalidate_snapshot();
+                return;
+            }
+            self.live_eval_intent = Some(intent.clone());
+            self.live_eval = Some(crate::eval::live::loading_placeholder(&q, &intent));
+            self.invalidate_snapshot();
+            if let Some(svc) = &self.live_eval_service {
+                svc.request(crate::eval::live::LiveRequest {
+                    generation,
+                    query: q,
+                    intent,
+                    default_location: self.settings.evaluation.default_location.clone(),
+                    locale: self.locale.clone(),
+                });
+            }
+        } else {
+            if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+                self.live_eval = None;
+                self.live_eval_intent = None;
+                self.invalidate_snapshot();
+            }
+            if let Some(svc) = &self.live_eval_service {
+                svc.cancel(generation);
+            }
+        }
+    }
+
+    pub fn finish_live_eval(
+        &mut self,
+        generation: u64,
+        query: String,
+        result: Result<crate::eval::EvaluationResult, String>,
+    ) {
+        if generation != self.live_eval_generation {
+            let still_same_intent =
+                crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation)
+                    .is_some_and(|cur| {
+                        crate::eval::live::detect_intent(&query, &self.settings.evaluation).as_ref()
+                            == Some(&cur)
+                    });
+            if !still_same_intent {
+                return;
+            }
+        }
+        match result {
+            Ok(mut eval_res) => {
+                eval_res.raw_input = self.query.text.clone();
+                self.live_eval = Some(eval_res);
+            }
+            Err(err) => {
+                self.live_eval = None;
+                self.live_eval_intent = None;
+                self.notice = Some(Notice::error(err));
+            }
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    pub fn toggle_eval_flag(&mut self, which: &str) {
+        let eval = &mut self.settings.evaluation;
+        match which {
+            "highlight" => eval.syntax_highlighting = !eval.syntax_highlighting,
+            "color" => eval.enable_color_conversion = !eval.enable_color_conversion,
+            "weather" => eval.enable_weather = !eval.enable_weather,
+            "travel" => eval.enable_travel_time = !eval.enable_travel_time,
+            "ctrl_enter" => {
+                eval.ctrl_enter_action = match eval.ctrl_enter_action {
+                    crate::eval::EvalCtrlEnter::Paste => crate::eval::EvalCtrlEnter::PutInSearchBar,
+                    crate::eval::EvalCtrlEnter::PutInSearchBar => crate::eval::EvalCtrlEnter::Paste,
+                };
+            }
+            _ => return,
+        }
+        self.persist_settings();
+        self.invalidate_snapshot();
+        self.recompute(false);
+    }
+
+    pub fn apply_eval_settings(&mut self) {
+        let rem_str = self.rem_base_draft.text.trim();
+        if let Ok(px) = rem_str.parse::<f64>()
+            && px.is_finite()
+            && (4.0..=128.0).contains(&px)
+        {
+            self.settings.evaluation.rem_base_px = px;
+        }
+        self.settings.evaluation.default_currency =
+            self.eval_currency_draft.text.trim().to_ascii_uppercase();
+        self.settings.evaluation.locale = self.eval_locale_draft.text.trim().to_owned();
+        self.settings.evaluation.default_time_zone = self.eval_tz_draft.text.trim().to_owned();
+        self.settings.evaluation.default_location = self.eval_location_draft.text.trim().to_owned();
+        self.locale = crate::eval::LocaleFormat::resolve(
+            &self.settings.evaluation.locale,
+            &self.settings.evaluation.default_currency,
+        );
+        self.persist_settings();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.notice = Some(Notice::success("Saved evaluation settings"));
+    }
+
+    pub fn toggle_startup(&mut self) {
+        let next = !self.host.startup_enabled();
+        match self.host.set_startup_enabled(next) {
+            Ok(()) => {
+                self.notice = Some(Notice::success(if next {
+                    "Runekey will start with Windows"
+                } else {
+                    "Removed Runekey from Windows startup"
+                }));
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
+    }
+
+    pub fn set_lib_mode(&mut self, mode: LibAddMode, tx: &mut Tx) {
+        self.lib_mode = mode;
+        self.lib_name = TextEdit::new("");
+        self.lib_target = TextEdit::new("");
+        self.lib_extra = TextEdit::new("");
+        self.notice = None;
+        if mode != LibAddMode::None {
+            tx.focus_when_shown(
+                if mode == LibAddMode::FileRoot {
+                    "lib-target"
+                } else {
+                    "lib-name"
+                },
+                false,
+            );
+        }
+    }
+
+    fn persist_library_catalog(&mut self) -> Result<(), String> {
+        let Some(path) = self.paths.commands.clone() else {
+            return Err("commands.toml path unavailable".to_owned());
+        };
+        crate::config::save_commands_file(&path, &self.catalog.commands, &self.catalog.snippets)?;
+        self.commands_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        Ok(())
+    }
+
+    pub fn submit_library_form(&mut self, tx: &mut Tx) {
+        let name = self.lib_name.text.trim().to_owned();
+        let target = self.lib_target.text.trim().to_owned();
+        let extra = self.lib_extra.text.trim().to_owned();
+        match self.lib_mode {
+            LibAddMode::None => {}
+            LibAddMode::Command => {
+                if name.is_empty() || target.is_empty() {
+                    self.notice = Some(Notice::error("Name and URL/path are required"));
+                    return;
+                }
+                let is_url = target.starts_with("http://") || target.starts_with("https://");
+                let launch = if is_url {
+                    LaunchTarget::Url(target)
+                } else {
+                    LaunchTarget::App {
+                        path: PathBuf::from(target),
+                        args: Vec::new(),
+                    }
+                };
+                let id = format!("cmd:{}", crate::catalog::slugify(&name));
+                self.catalog.commands.retain(|c| c.id != id);
+                self.catalog.commands.push(crate::model::CommandEntry {
+                    id,
+                    name: name.clone(),
+                    subtitle: extra,
+                    keywords: vec![name.to_ascii_lowercase()],
+                    target: launch,
+                    quicklink: None,
+                });
+                match self.persist_library_catalog() {
+                    Ok(()) => {
+                        self.set_lib_mode(LibAddMode::None, tx);
+                        self.notice = Some(Notice::success(format!("Added command “{name}”")));
+                    }
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                }
+            }
+            LibAddMode::Quicklink => {
+                if name.is_empty() || target.is_empty() || extra.is_empty() {
+                    self.notice = Some(Notice::error(
+                        "Name, keyword pattern, and URL/path are required",
+                    ));
+                    return;
+                }
+                let is_url = target.starts_with("http://") || target.starts_with("https://");
+                let launch = if is_url {
+                    LaunchTarget::Url(target.clone())
+                } else {
+                    LaunchTarget::App {
+                        path: PathBuf::from(&target),
+                        args: Vec::new(),
+                    }
+                };
+                let id = format!("cmd:{}", crate::catalog::slugify(&name));
+                self.catalog.commands.retain(|c| c.id != id);
+                self.catalog.commands.push(crate::model::CommandEntry {
+                    id,
+                    name: name.clone(),
+                    subtitle: extra.clone(),
+                    keywords: vec![
+                        extra
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                    ],
+                    target: launch,
+                    quicklink: Some(crate::model::Quicklink {
+                        pattern: extra,
+                        url_template: target,
+                    }),
+                });
+                match self.persist_library_catalog() {
+                    Ok(()) => {
+                        self.set_lib_mode(LibAddMode::None, tx);
+                        self.notice = Some(Notice::success(format!("Added quicklink “{name}”")));
+                    }
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                }
+            }
+            LibAddMode::Snippet => {
+                if name.is_empty() || target.is_empty() {
+                    self.notice = Some(Notice::error("Name and snippet text are required"));
+                    return;
+                }
+                let id = format!("snippet:{}", crate::catalog::slugify(&name));
+                self.catalog.snippets.retain(|s| s.id != id);
+                self.catalog.snippets.push(crate::model::SnippetEntry {
+                    id,
+                    name: name.clone(),
+                    keyword: (!extra.is_empty()).then_some(extra),
+                    text: target,
+                });
+                match self.persist_library_catalog() {
+                    Ok(()) => {
+                        self.set_lib_mode(LibAddMode::None, tx);
+                        self.notice = Some(Notice::success(format!("Saved snippet “{name}”")));
+                    }
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                }
+            }
+            LibAddMode::FileRoot => {
+                if target.is_empty() {
+                    self.notice = Some(Notice::error("Folder path is required"));
+                    return;
+                }
+                let path = PathBuf::from(&target);
+                if !path.is_dir() {
+                    self.notice = Some(Notice::error(format!("Folder does not exist: {target}")));
+                    return;
+                }
+                if !self
+                    .settings
+                    .file_search_roots
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(&target))
+                {
+                    self.settings.file_search_roots.push(target.clone());
+                }
+                if let Some(err) = self.persist_settings() {
+                    self.notice = Some(Notice::error(err));
+                    return;
+                }
+                self.files_loading = true;
+                let roots: Vec<PathBuf> = self
+                    .settings
+                    .file_search_roots
+                    .iter()
+                    .map(PathBuf::from)
+                    .collect();
+                self.host.refresh_files(roots);
+                self.set_lib_mode(LibAddMode::None, tx);
+                self.notice = Some(Notice::success(format!("Added folder {target}")));
+            }
+        }
+    }
+
+    pub fn remove_library_command(&mut self, id: &str) {
+        self.catalog.commands.retain(|c| c.id != id);
+        if let Err(err) = self.persist_library_catalog() {
+            self.notice = Some(Notice::error(err));
+        } else {
+            self.notice = Some(Notice::info("Removed command"));
+        }
+    }
+
+    pub fn remove_library_snippet(&mut self, id: &str) {
+        self.catalog.snippets.retain(|s| s.id != id);
+        if let Err(err) = self.persist_library_catalog() {
+            self.notice = Some(Notice::error(err));
+        } else {
+            self.notice = Some(Notice::info("Removed snippet"));
+        }
+    }
+
+    pub fn remove_file_root(&mut self, index: usize) {
+        if index >= self.settings.file_search_roots.len() {
+            return;
+        }
+        self.settings.file_search_roots.remove(index);
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+            return;
+        }
+        let roots: Vec<PathBuf> = self
+            .settings
+            .file_search_roots
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        if roots.is_empty() {
+            self.files.clear();
+            self.files_loading = false;
+        } else {
+            self.files_loading = true;
+            self.host.refresh_files(roots);
+        }
+        self.invalidate_snapshot();
+        self.notice = Some(Notice::info("Removed file search folder"));
+    }
+
+    pub fn toggle_include_noise(&mut self) {
+        self.settings.include_start_menu_noise = !self.settings.include_start_menu_noise;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+    }
+
+    pub fn toggle_web_fallback(&mut self) {
+        self.settings.web_fallback = !self.settings.web_fallback;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+    }
+
+    pub fn toggle_run_command_fallback(&mut self) {
+        self.settings.run_command_fallback = !self.settings.run_command_fallback;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+    }
+
+    pub fn remove_alias(&mut self, id: &str) {
+        if self.local.aliases.remove(id).is_some() {
+            self.persist_local();
+            self.invalidate_snapshot();
+            self.recompute(false);
+            self.notice = Some(Notice::info("Removed alias"));
+        }
+    }
+
+    pub fn managed_aliases(&self) -> Vec<(String, String, String)> {
+        self.local
+            .aliases
+            .iter()
+            .map(|(id, alias)| {
+                let label = self
+                    .catalog
+                    .apps
+                    .iter()
+                    .find(|a| &a.id == id)
+                    .map(|a| a.name.clone())
+                    .or_else(|| {
+                        self.catalog
+                            .commands
+                            .iter()
+                            .find(|c| &c.id == id)
+                            .map(|c| c.name.clone())
+                    })
+                    .or_else(|| {
+                        self.catalog
+                            .snippets
+                            .iter()
+                            .find(|sn| &sn.id == id)
+                            .map(|sn| sn.name.clone())
+                    })
+                    .unwrap_or_else(|| id.clone());
+                (id.clone(), alias.clone(), label)
+            })
+            .collect()
+    }
+
+    pub fn tray_open_settings(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.show(tx);
+        }
+        self.settings_tab = SettingsTab::General;
+        self.open_subview(SubView::Settings, tx);
+    }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
         self.panel_open = false;
@@ -1711,7 +2689,8 @@ impl AppState {
         tx.focus("query", false);
     }
 
-    /// Tray toggle: update the menu and state without opening the panel when it is hidden.
+    /// Tray toggle (kept for tests): update the menu and state without opening the panel.
+    #[cfg(test)]
     pub fn tray_toggle_clipboard(&mut self, tx: &mut Tx) {
         if self.visible {
             self.toggle_clipboard(tx);
@@ -1754,74 +2733,24 @@ impl AppState {
             copy.hotkey = self.hotkey.clone();
             copy
         };
+        to_save.hotkey = self.settings.hotkey.clone();
+        to_save.clipboard_hotkey = self.settings.clipboard_hotkey.clone();
         to_save.clipboard_history = !self.paused;
+        to_save.include_start_menu_noise = self.settings.include_start_menu_noise;
+        to_save.web_fallback = self.settings.web_fallback;
+        to_save.run_command_fallback = self.settings.run_command_fallback;
+        to_save.file_search_roots = self.settings.file_search_roots.clone();
         crate::config::save_settings(&path, &to_save).err()
     }
 
-    /// Tray "Clear clipboard history…": show the deck in Clipboard scope and open the confirmation.
+    /// Tray "Clear clipboard history…" (kept for tests).
+    #[cfg(test)]
     pub fn tray_clear_clipboard(&mut self, tx: &mut Tx) {
         if !self.visible {
             self.show(tx);
         }
         self.set_scope(Scope::Clipboard, tx);
         self.open_clear_modal(tx);
-    }
-
-    /// Tray "Edit commands.toml": open the file without a needless open/hide flicker when hidden.
-    pub fn tray_open_commands(&mut self, tx: &mut Tx) {
-        let Some(path) = self.paths.commands.clone() else {
-            self.show_with_notice(Notice::error("commands.toml location is unavailable"), tx);
-            return;
-        };
-        match self.host.open_in_editor(&path) {
-            Ok(()) => {
-                if self.visible {
-                    self.hide(tx);
-                }
-            }
-            Err(err) => {
-                self.show_with_notice(
-                    Notice::error(format!("Could not open commands.toml: {err}")),
-                    tx,
-                );
-            }
-        }
-    }
-
-    /// Tray "Open config folder".
-    pub fn tray_open_config_folder(&mut self, tx: &mut Tx) {
-        let Some(path) = self.paths.config_dir.clone() else {
-            self.show_with_notice(Notice::error("Config folder location is unavailable"), tx);
-            return;
-        };
-        match self.host.open_folder(&path) {
-            Ok(()) => {
-                if self.visible {
-                    self.hide(tx);
-                }
-            }
-            Err(err) => {
-                self.show_with_notice(
-                    Notice::error(format!("Could not open config folder: {err}")),
-                    tx,
-                );
-            }
-        }
-    }
-
-    /// Tray "Reload commands & apps": show feedback even when the deck was hidden.
-    pub fn tray_reload(&mut self, tx: &mut Tx) {
-        if !self.visible {
-            self.show(tx);
-        }
-        self.reload_catalog(tx);
-    }
-
-    fn show_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
-        if !self.visible {
-            self.show(tx);
-        }
-        self.notice = Some(notice);
     }
 
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {
@@ -1860,6 +2789,65 @@ impl AppState {
         }
         self.recompute(false);
         tx.focus("query", false);
+    }
+
+    pub fn confirm_system_action(&mut self, tx: &mut Tx) {
+        let Modal::ConfirmSystem(action) = self.modal.clone() else {
+            return;
+        };
+        self.modal = Modal::None;
+        self.execute_system_action(action, tx);
+    }
+
+    fn execute_system_action(&mut self, action: SystemAction, tx: &mut Tx) {
+        match self.host.run_system_action(action) {
+            Ok(msg) => {
+                self.hide(tx);
+                self.host.show_hud(&msg, "");
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+                tx.focus("query", false);
+            }
+        }
+    }
+
+    pub fn handle_alias_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::SetAlias { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_set_alias(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_set_alias(&mut self, tx: &mut Tx) {
+        let Modal::SetAlias { id, label } = self.modal.clone() else {
+            return;
+        };
+        let saved = self.local.set_alias(&id, &self.alias_draft.text);
+        self.persist_local();
+        self.modal = Modal::None;
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.notice = Some(match saved {
+            Some(alias) => Notice::success(format!("Alias “{alias}” set for {label}")),
+            None => Notice::info(format!("Cleared alias for {label}")),
+        });
+        tx.focus("query", false);
+    }
+
+    pub fn clear_alias(&mut self, tx: &mut Tx) {
+        self.alias_draft = TextEdit::new("");
+        self.confirm_set_alias(tx);
     }
 
     pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
@@ -2100,6 +3088,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -2118,6 +3107,9 @@ impl AppState {
 
     /// Key handler for the query input. Returns true when the key was consumed.
     pub fn handle_query_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.recording_hotkey.is_some() {
+            return self.handle_hotkey_record_key(ev);
+        }
         if self.modal.is_open() {
             return false;
         }
@@ -2173,8 +3165,16 @@ impl AppState {
                     self.move_selection(-1, tx);
                     return true;
                 }
+                't' if self.scope == Scope::Clipboard => {
+                    self.cycle_clip_filter(tx);
+                    return true;
+                }
                 ',' => {
-                    self.open_subview(SubView::Settings, tx);
+                    self.toggle_settings(tx);
+                    return true;
+                }
+                '/' | '?' => {
+                    self.open_guide(tx);
                     return true;
                 }
                 _ => {}
@@ -2231,6 +3231,62 @@ fn preview_line(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Convert a Rune `KeyEvent` into canonical lowercase shortcut syntax (e.g. `"ctrl+shift+v"`).
+/// Returns `None` for bare non-function keys without a modifier.
+fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
+    let key_name = match &ev.key {
+        Key::Text(t) => match t.as_str() {
+            " " => "space".to_owned(),
+            s if s.chars().count() == 1 => {
+                let ch = s.chars().next()?;
+                if ch.is_ascii_graphic() {
+                    ch.to_ascii_lowercase().to_string()
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        },
+        Key::Command(c) if c.is_ascii_graphic() => c.to_ascii_lowercase().to_string(),
+        Key::Function(n) => format!("f{n}"),
+        Key::Enter => "enter".to_owned(),
+        Key::Tab => "tab".to_owned(),
+        Key::Backspace => "backspace".to_owned(),
+        Key::Delete => "delete".to_owned(),
+        Key::Home => "home".to_owned(),
+        Key::End => "end".to_owned(),
+        Key::PageUp => "pageup".to_owned(),
+        Key::PageDown => "pagedown".to_owned(),
+        Key::Up => "up".to_owned(),
+        Key::Down => "down".to_owned(),
+        Key::Left => "left".to_owned(),
+        Key::Right => "right".to_owned(),
+        _ => return None,
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if ev.mods.ctrl {
+        parts.push("ctrl".to_owned());
+    }
+    if ev.mods.alt {
+        parts.push("alt".to_owned());
+    }
+    if ev.mods.shift {
+        parts.push("shift".to_owned());
+    }
+    if ev.mods.cmd {
+        parts.push("super".to_owned());
+    }
+    let has_mod = !parts.is_empty();
+    let is_fn = matches!(ev.key, Key::Function(_));
+    if !has_mod && !is_fn {
+        return None;
+    }
+    parts.push(key_name);
+    let chord = parts.join("+");
+    chord.parse::<rune::Shortcut>().ok()?;
+    Some(chord)
+}
+
 /// Detect `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and modified-text forms.
 fn ctrl_char(ev: &KeyEvent) -> Option<char> {
     if !(ev.mods.ctrl || ev.mods.cmd) || ev.mods.alt {
@@ -2267,6 +3323,9 @@ pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
 pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.visible {
         return false;
+    }
+    if s.recording_hotkey.is_some() {
+        return s.handle_hotkey_record_key(ev);
     }
     if ev.key == Key::Escape {
         s.handle_escape(tx);

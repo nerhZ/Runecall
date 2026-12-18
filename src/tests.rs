@@ -36,6 +36,7 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         settings: Settings::default(),
         local: LocalPrefs::default(),
         search_service: None,
+        live_eval_service: None,
         icons: HashMap::new(),
     });
     fixtures::apply_demo(&mut state);
@@ -1050,9 +1051,18 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.find("settings-button").is_some());
     assert!(rt.find("settings-view").is_some());
-    assert!(rt.find("settings-manage").is_some());
-    assert!(rt.find("settings-edit-commands").is_some());
+    assert!(rt.find("settings-tab-general").is_some());
+    assert!(rt.find("settings-tab-library").is_some());
+    assert!(rt.find("settings-tab-guide").is_some());
+    assert!(rt.find("settings-tab-aliases").is_some());
+    assert!(rt.find("settings-tab-diagnostics").is_some());
+    assert!(rt.find("hotkey-main").is_some());
+    assert!(rt.find("hotkey-clipboard").is_some());
+    assert!(rt.find("toggle-startup").is_some());
+    assert!(rt.find("toggle-clipboard").is_some());
+    assert!(rt.find("settings-reload").is_some());
     // No persistent app-count label in the main header, and no scope chip inside the input.
     assert!(rt.find("scope-chip").is_none());
     // Starting to type closes the subview and searches again.
@@ -1064,6 +1074,50 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("hidden-pinned-view").is_some());
     assert!(rt.find("hidden-pinned-back").is_some());
+}
+
+#[test]
+fn settings_records_and_clears_hotkeys_live() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+
+    rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Clipboard)
+    );
+    // Esc cancels recording without closing Settings.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+
+    // Record Ctrl+Shift+V for Clipboard History.
+    rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        ),
+    );
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+v");
+    assert_eq!(
+        host.hotkey_updates(),
+        vec![(crate::model::HotkeyTarget::Clipboard, "ctrl+shift+v".into())]
+    );
+
+    rt.update(|s, _| s.clear_clipboard_hotkey());
+    assert!(rt.state.settings.clipboard_hotkey.is_empty());
+    assert_eq!(
+        host.hotkey_updates().last(),
+        Some(&(crate::model::HotkeyTarget::Clipboard, String::new()))
+    );
 }
 
 #[test]

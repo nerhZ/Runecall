@@ -21,31 +21,57 @@ fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
 
-/// Programmatic 44×44 tray glyph: iris disc with a white command chevron.
+fn rounded_rect_sdf(px: f32, py: f32, half: f32, radius: f32) -> f32 {
+    let qx = (px - 22.0).abs() - (half - radius);
+    let qy = (py - 22.0).abs() - (half - radius);
+    let out = ((qx.max(0.0)).powi(2) + (qy.max(0.0)).powi(2)).sqrt();
+    out + qx.max(qy).min(0.0) - radius
+}
+
+/// Programmatic 44×44 tray glyph matching the `Carbon Quiet` / `Prompt + Dot` mark:
+/// matte carbon rounded tile, subtle charcoal rim, crisp white `>` chevron, and warm orange dot.
 pub fn tray_icon() -> TrayIcon {
     const SIZE: u32 = 44;
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let (bg, fg) = ([112u8, 118, 255], [255u8, 255, 255]);
+    let bg = [18u8, 19, 18]; // #121312
+    let border = [50u8, 53, 50]; // #323532
+    let chevron_fg = [240u8, 240, 236]; // #F0F0EC
+    let dot_fg = [235u8, 123, 62]; // #EB7B3E
+    let blend = |base: [u8; 3], top: [u8; 3], t: f32| -> [u8; 3] {
+        [
+            (base[0] as f32 + (top[0] as f32 - base[0] as f32) * t).round() as u8,
+            (base[1] as f32 + (top[1] as f32 - base[1] as f32) * t).round() as u8,
+            (base[2] as f32 + (top[2] as f32 - base[2] as f32) * t).round() as u8,
+        ]
+    };
     for y in 0..SIZE {
         for x in 0..SIZE {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let dist = ((px - 22.0).powi(2) + (py - 22.0).powi(2)).sqrt();
-            let coverage = (19.0 - dist + 0.5).clamp(0.0, 1.0);
+            let sdf = rounded_rect_sdf(px, py, 19.0, 7.5);
+            let coverage = (0.5 - sdf).clamp(0.0, 1.0);
             if coverage <= 0.0 {
                 continue;
             }
-            let chevron = segment_distance(px, py, 15.5, 26.5, 22.0, 17.0)
-                .min(segment_distance(px, py, 22.0, 17.0, 28.5, 26.5));
-            let mark = (1.8 - chevron + 0.5).clamp(0.0, 1.0);
-            let mut c = [0u8; 3];
-            for i in 0..3 {
-                c[i] = (bg[i] as f32 + (fg[i] as f32 - bg[i] as f32) * mark).round() as u8;
-            }
+            let mut color = bg;
+            let rim = (1.5 - sdf.abs()).clamp(0.0, 1.0) * 0.85;
+            color = blend(color, border, rim);
+
+            // Crisp white terminal chevron `>`.
+            let chevron = segment_distance(px, py, 14.0, 16.0, 24.0, 23.0)
+                .min(segment_distance(px, py, 24.0, 23.0, 14.0, 30.0));
+            let mark = (2.1 - chevron + 0.5).clamp(0.0, 1.0);
+            color = blend(color, chevron_fg, mark);
+
+            // Warm orange dot in the top-right corner (`lymbery.dev •`).
+            let dot_dist = ((px - 31.5).powi(2) + (py - 12.5).powi(2)).sqrt();
+            let dot = (3.4 - dot_dist + 0.5).clamp(0.0, 1.0);
+            color = blend(color, dot_fg, dot);
+
             let idx = ((y * SIZE + x) * 4) as usize;
             pixels[idx..idx + 4].copy_from_slice(&[
-                c[0],
-                c[1],
-                c[2],
+                color[0],
+                color[1],
+                color[2],
                 (coverage * 255.0).round() as u8,
             ]);
         }
@@ -53,17 +79,11 @@ pub fn tray_icon() -> TrayIcon {
     TrayIcon::rgba(SIZE, SIZE, pixels)
 }
 
-/// Tray menu; the clipboard item is a checkable "record" toggle.
-pub fn tray_menu(paused: bool) -> Vec<TrayItem> {
+/// Minimal tray menu: open the launcher, open Settings, or quit.
+pub fn tray_menu(_paused: bool) -> Vec<TrayItem> {
     vec![
         TrayItem::action("open", "Open Runekey"),
-        TrayItem::Separator,
-        TrayItem::check("toggle-clipboard", "Record clipboard history", !paused),
-        TrayItem::action("clear-clipboard", "Clear clipboard history…"),
-        TrayItem::Separator,
-        TrayItem::action("commands", "Edit commands.toml"),
-        TrayItem::action("config-folder", "Open config folder"),
-        TrayItem::action("reload", "Reload commands & apps"),
+        TrayItem::action("settings", "Settings"),
         TrayItem::Separator,
         TrayItem::action("quit", "Quit Runekey"),
     ]
@@ -90,20 +110,8 @@ pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Opt
                     }
                 });
             }
-            "toggle-clipboard" => {
-                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_toggle_clipboard(tx));
-            }
-            "clear-clipboard" => {
-                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_clear_clipboard(tx));
-            }
-            "commands" => {
-                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_commands(tx));
-            }
-            "config-folder" => {
-                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_config_folder(tx));
-            }
-            "reload" => {
-                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_reload(tx));
+            "settings" => {
+                tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_settings(tx));
             }
             "quit" => tray_app.quit(),
             _ => {}

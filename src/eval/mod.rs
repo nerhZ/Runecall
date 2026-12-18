@@ -1,0 +1,374 @@
+//! Unified Instant Evaluation Engine.
+//!
+//! Single entry point (`evaluate`) routing root-search queries across deterministic local modules
+//! (Math, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Color/WCAG) and optional keyless
+//! async live resolvers (Weather, Travel Time).
+
+pub mod color;
+pub mod currency;
+pub mod datetime;
+pub mod history;
+pub mod live;
+pub mod locale;
+pub mod math;
+pub mod predict;
+pub mod token;
+pub mod units;
+
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+
+pub use currency::CurrencyRates;
+pub use history::{EvalHistory, EvalHistoryEntry};
+pub use locale::LocaleFormat;
+pub use token::tokenize;
+
+/// Evaluation domain that produced a result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvalModule {
+    Math,
+    Unit,
+    Currency,
+    DateTime,
+    Color,
+    Weather,
+    Travel,
+}
+
+impl EvalModule {
+    pub const fn label(self) -> &'static str {
+        match self {
+            EvalModule::Math => "Math",
+            EvalModule::Unit => "Unit",
+            EvalModule::Currency => "Currency",
+            EvalModule::DateTime => "Date & Time",
+            EvalModule::Color => "Color",
+            EvalModule::Weather => "Weather",
+            EvalModule::Travel => "Travel Time",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            EvalModule::Math => "=",
+            EvalModule::Unit => "⇄",
+            EvalModule::Currency => "$",
+            EvalModule::DateTime => "◷",
+            EvalModule::Color => "●",
+            EvalModule::Weather => "☁",
+            EvalModule::Travel => "⇢",
+        }
+    }
+}
+
+/// What `Ctrl+Enter` does on an evaluation result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvalCtrlEnter {
+    #[default]
+    Paste,
+    PutInSearchBar,
+}
+
+/// User-facing evaluation engine settings (persisted under `[evaluation]` in `config.toml`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    pub syntax_highlighting: bool,
+    pub enable_color_conversion: bool,
+    pub enable_weather: bool,
+    pub enable_travel_time: bool,
+    pub rem_base_px: f64,
+    /// Empty = auto-detect from Windows user locale.
+    pub locale: String,
+    /// Empty = auto-detect from Windows user locale (e.g. `GBP`, `USD`).
+    pub default_currency: String,
+    /// Empty = auto-detect from system local timezone.
+    pub default_time_zone: String,
+    /// Empty = auto-detect via cached keyless IP geolocation for bare `weather`.
+    pub default_location: String,
+    pub ctrl_enter_action: EvalCtrlEnter,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            syntax_highlighting: true,
+            enable_color_conversion: true,
+            enable_weather: true,
+            enable_travel_time: true,
+            rem_base_px: 16.0,
+            locale: String::new(),
+            default_currency: String::new(),
+            default_time_zone: String::new(),
+            default_location: String::new(),
+            ctrl_enter_action: EvalCtrlEnter::Paste,
+        }
+    }
+}
+
+/// Token classification for live syntax highlighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenKind {
+    Number,
+    Operator,
+    Unit,
+    Currency,
+    Date,
+    Color,
+    Keyword,
+    Function,
+    Punctuation,
+    Text,
+}
+
+/// A UTF-8 byte range inside the source/expression string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvalToken {
+    pub start: usize,
+    pub end: usize,
+    pub kind: TokenKind,
+}
+
+/// WCAG 2.1 contrast compliance level.
+#[allow(clippy::upper_case_acronyms)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WcagGrade {
+    AAA,
+    AA,
+    AALarge,
+    Fail,
+}
+
+impl WcagGrade {
+    pub const fn badge(self) -> &'static str {
+        match self {
+            WcagGrade::AAA => "AAA",
+            WcagGrade::AA => "AA",
+            WcagGrade::AALarge => "AA Large",
+            WcagGrade::Fail => "Fail",
+        }
+    }
+}
+
+/// Structured visual metadata used by `eval_card` in `src/view.rs`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VisualMetadata {
+    ColorSwatch {
+        rgba: [u8; 4],
+        hex: String,
+        alts: Vec<String>,
+    },
+    Contrast {
+        fg: [u8; 4],
+        bg: [u8; 4],
+        ratio: f64,
+        grade: WcagGrade,
+    },
+    CurrencyStatus {
+        live: bool,
+        crypto_live: bool,
+        updated_at: u64,
+    },
+    Weather {
+        code: u16,
+        temp: f64,
+        unit: &'static str,
+        condition: String,
+        location: String,
+        high: f64,
+        low: f64,
+        wind: f64,
+        wind_unit: &'static str,
+    },
+    Travel {
+        origin: String,
+        destination: String,
+        duration_mins: f64,
+        distance_km: f64,
+    },
+    Loading {
+        label: String,
+    },
+}
+
+/// Actions exposed on an evaluation result card and its `Ctrl+K` action panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultAction {
+    Copy { value: String },
+    Paste { value: String },
+    PutInSearchBar { value: String },
+    SwapUnits { swapped_query: String },
+    RefreshCurrencies,
+    OpenExternal { url: String, label: String },
+    ShowHistory,
+}
+
+/// Normalized output returned by every evaluator (local or live).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluationResult {
+    pub id: String,
+    pub module: EvalModule,
+    pub raw_input: String,
+    pub normalized_expression: String,
+    pub formatted_output: String,
+    pub copy_value: String,
+    pub tokens: Vec<EvalToken>,
+    pub visual: Option<VisualMetadata>,
+    pub actions: Vec<ResultAction>,
+}
+
+impl EvaluationResult {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        module: EvalModule,
+        raw_input: impl Into<String>,
+        normalized_expression: impl Into<String>,
+        formatted_output: impl Into<String>,
+        copy_value: impl Into<String>,
+        visual: Option<VisualMetadata>,
+        mut extra_actions: Vec<ResultAction>,
+    ) -> Self {
+        let raw_input = raw_input.into();
+        let normalized_expression = normalized_expression.into();
+        let formatted_output = formatted_output.into();
+        let copy_value = copy_value.into();
+        let tokens = tokenize(&normalized_expression);
+        let mut actions = vec![
+            ResultAction::Copy {
+                value: copy_value.clone(),
+            },
+            ResultAction::Paste {
+                value: copy_value.clone(),
+            },
+            ResultAction::PutInSearchBar {
+                value: copy_value.clone(),
+            },
+        ];
+        actions.append(&mut extra_actions);
+        actions.push(ResultAction::ShowHistory);
+        Self {
+            id: format!("eval:{}:{raw_input}", module.label().to_ascii_lowercase()),
+            module,
+            raw_input,
+            normalized_expression,
+            formatted_output,
+            copy_value,
+            tokens,
+            visual,
+            actions,
+        }
+    }
+
+    pub fn swapped_query(&self) -> Option<&str> {
+        self.actions.iter().find_map(|a| match a {
+            ResultAction::SwapUnits { swapped_query } => Some(swapped_query.as_str()),
+            _ => None,
+        })
+    }
+
+    pub fn external_url(&self) -> Option<(&str, &str)> {
+        self.actions.iter().find_map(|a| match a {
+            ResultAction::OpenExternal { url, label } => Some((url.as_str(), label.as_str())),
+            _ => None,
+        })
+    }
+
+    pub fn can_refresh_currencies(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, ResultAction::RefreshCurrencies))
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self.visual, Some(VisualMetadata::Loading { .. }))
+    }
+}
+
+/// Borrowed context passed to synchronous evaluation.
+pub struct EngineContext<'a> {
+    pub config: &'a EngineConfig,
+    pub now_unix: u64,
+    pub currency: &'a CurrencyRates,
+    pub locale: &'a LocaleFormat,
+}
+
+impl<'a> EngineContext<'a> {
+    pub fn default_currency(&self) -> &str {
+        let cfg = self.config.default_currency.trim();
+        if cfg.len() == 3 && cfg.chars().all(|c| c.is_ascii_alphabetic()) {
+            cfg
+        } else {
+            &self.locale.currency_code
+        }
+    }
+
+    pub fn default_tz(&self) -> Option<Tz> {
+        let cfg = self.config.default_time_zone.trim();
+        if !cfg.is_empty()
+            && let Ok(tz) = cfg.parse::<Tz>()
+        {
+            return Some(tz);
+        }
+        None
+    }
+}
+
+/// Single synchronous entry point for root-search evaluation.
+///
+/// Runs deterministic local evaluators in priority order so higher-specificity syntax (colors,
+/// contrast, dates/time zones, currency/crypto, units/CSS/print) resolves before general math.
+/// Returns `None` when the input should fall back cleanly to normal app/command/file search.
+pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.starts_with('=') {
+        return None;
+    }
+
+    // 1. Colors & WCAG contrast.
+    if ctx.config.enable_color_conversion
+        && let Some(result) = color::evaluate(trimmed, ctx)
+    {
+        return Some(result);
+    }
+
+    // 2. Dates, times, time zones, countdowns, ISO 8601, durations & work schedules.
+    if let Some(result) = datetime::evaluate(trimmed, ctx) {
+        return Some(result);
+    }
+
+    // 3. Currency & crypto (including shorthand, minor units, compound rates, implicit local FX).
+    if let Some(result) = currency::evaluate(trimmed, ctx) {
+        return Some(result);
+    }
+
+    // 4. Units, CSS relative sizing, and print/PPI conversions.
+    if let Some(result) = units::evaluate(trimmed, ctx) {
+        return Some(result);
+    }
+
+    // 5. Math & natural-language expressions.
+    if let Some(result) = math::evaluate_auto(trimmed, ctx) {
+        return Some(result);
+    }
+
+    None
+}
+
+/// Explicit calculator mode for queries starting with `=`.
+pub fn evaluate_explicit_math(
+    query: &str,
+    ctx: &EngineContext<'_>,
+) -> Option<(&'static str, Result<EvaluationResult, String>)> {
+    let trimmed = query.trim_start();
+    let rest = trimmed.strip_prefix('=')?;
+    let expr = rest.trim();
+    if expr.is_empty() {
+        return Some((
+            "empty",
+            Err("Type an expression after =, for example =2+2".to_owned()),
+        ));
+    }
+    Some(("expr", math::evaluate_explicit(expr, ctx)))
+}

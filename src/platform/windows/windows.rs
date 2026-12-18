@@ -451,6 +451,166 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
     }
 }
 
+/// Snap, maximize, center, or move `hwnd` to another display using monitor work areas.
+pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Result<String, String> {
+    use crate::model::SystemAction;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+        MonitorFromWindow,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+
+    if hwnd_raw == 0 {
+        return Err("No target window found".to_owned());
+    }
+    let hwnd = hwnd_raw as HWND;
+    // SAFETY: validates window handle before operating on it.
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err("That window is no longer open".to_owned());
+    }
+    // SAFETY: restores minimized/maximized windows so SetWindowPos takes effect reliably.
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        let current_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if current_mon.is_null() || GetMonitorInfoW(current_mon, &mut info) == 0 {
+            return Err("Could not query active monitor".to_owned());
+        }
+
+        if action == SystemAction::MaximizeWindow {
+            ShowWindowAsync(hwnd, SW_MAXIMIZE);
+            let _ = SetForegroundWindow(hwnd);
+            return Ok("Maximized window".to_owned());
+        }
+
+        if matches!(
+            action,
+            SystemAction::NextDisplay | SystemAction::PreviousDisplay
+        ) {
+            unsafe extern "system" fn collect(
+                mon: HMONITOR,
+                _hdc: HDC,
+                _rect: *mut RECT,
+                data: LPARAM,
+            ) -> i32 {
+                // SAFETY: `data` points to a local Vec<HMONITOR> living across EnumDisplayMonitors.
+                unsafe {
+                    let list = &mut *(data as *mut Vec<HMONITOR>);
+                    list.push(mon);
+                }
+                1
+            }
+            let mut monitors: Vec<HMONITOR> = Vec::new();
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(collect),
+                (&mut monitors as *mut Vec<HMONITOR>) as LPARAM,
+            );
+            if monitors.len() < 2 {
+                return Err("Only one display detected".to_owned());
+            }
+            let idx = monitors.iter().position(|&m| m == current_mon).unwrap_or(0);
+            let target_idx = if action == SystemAction::NextDisplay {
+                (idx + 1) % monitors.len()
+            } else {
+                (idx + monitors.len() - 1) % monitors.len()
+            };
+            let mut target_info = info;
+            if GetMonitorInfoW(monitors[target_idx], &mut target_info) == 0 {
+                return Err("Could not query target monitor".to_owned());
+            }
+            ShowWindowAsync(hwnd, SW_RESTORE);
+            let w = target_info.rcWork;
+            let width = ((w.right - w.left) * 3) / 4;
+            let height = ((w.bottom - w.top) * 3) / 4;
+            let x = w.left + ((w.right - w.left) - width) / 2;
+            let y = w.top + ((w.bottom - w.top) - height) / 2;
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = SetForegroundWindow(hwnd);
+            return Ok(if action == SystemAction::NextDisplay {
+                "Moved to next display".to_owned()
+            } else {
+                "Moved to previous display".to_owned()
+            });
+        }
+
+        ShowWindowAsync(hwnd, SW_RESTORE);
+        let w = info.rcWork;
+        let full_w = w.right - w.left;
+        let full_h = w.bottom - w.top;
+        let (x, y, width, height, label) = match action {
+            SystemAction::SnapLeft => (w.left, w.top, full_w / 2, full_h, "Snapped left"),
+            SystemAction::SnapRight => (
+                w.left + full_w / 2,
+                w.top,
+                full_w - full_w / 2,
+                full_h,
+                "Snapped right",
+            ),
+            SystemAction::SnapTop => (w.left, w.top, full_w, full_h / 2, "Snapped top"),
+            SystemAction::SnapBottom => (
+                w.left,
+                w.top + full_h / 2,
+                full_w,
+                full_h - full_h / 2,
+                "Snapped bottom",
+            ),
+            SystemAction::CenterWindow => {
+                let cw = (full_w * 3) / 4;
+                let ch = (full_h * 3) / 4;
+                (
+                    w.left + (full_w - cw) / 2,
+                    w.top + (full_h - ch) / 2,
+                    cw,
+                    ch,
+                    "Centered window",
+                )
+            }
+            _ => return Err("Unsupported window action".to_owned()),
+        };
+        if SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            return Err("Could not move window".to_owned());
+        }
+        let _ = SetForegroundWindow(hwnd);
+        Ok(label.to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

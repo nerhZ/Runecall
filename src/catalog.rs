@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::model::AppEntry;
+use crate::model::{AppEntry, AppTier};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_APPS: usize = 4_000;
@@ -76,16 +76,15 @@ pub fn scan_start_menu() -> AppScan {
         keywords.sort();
         keywords.dedup();
         let source = format!("shell:AppsFolder\\{app_id}");
-        let mut entry = AppEntry {
+        let entry = AppEntry {
             id,
             name: name.clone(),
             path: PathBuf::from(&source),
             keywords,
-            noisy: is_noise_shortcut(&name, "lnk"),
+            tier: classify_shortcut(&name, "lnk", &[], None, ""),
             packaged_id: Some(app_id),
             icon_key: Some(source),
         };
-        entry.noisy = is_noise_shortcut(&entry.name, "lnk");
         scan.apps.push(entry);
     }
     scan.apps.sort_by(|a, b| {
@@ -209,22 +208,169 @@ const NOISE_NAME_TERMS: &[&str] = &[
     "read me",
     "manual",
     "documentation",
+    "module docs",
     "release notes",
     "license",
     "licence",
     "website",
     "homepage",
     "on the web",
+    "faqs",
+    "what is new",
+    "install additional tools",
+    "telemetry log",
+    "sample desktop apps",
+    "sample uwp apps",
+    "support center",
+    "debuggable package manager",
 ];
+
+const NOISE_TARGET_EXTENSIONS: &[&str] = &[
+    "chm", "htm", "html", "pdf", "txt", "md", "rtf", "doc", "docx", "hlp",
+];
+
+const NOISE_TARGET_FILES: &[&str] = &["hh.exe", "winhlp32.exe", "msiexec.exe"];
+
+const TOOL_FOLDERS: &[&str] = &[
+    "administrative tools",
+    "visual studio tools",
+    "windows kits",
+    "windows software development kit",
+    "windows performance toolkit",
+    "microsoft office tools",
+];
+
+const TOOL_NAME_TERMS: &[&str] = &[
+    "private browsing",
+    "command prompt for vs",
+    "developer command prompt",
+    "developer powershell",
+    "node.js command prompt",
+    "git cmd",
+    "powershell ise",
+    "tools for desktop apps",
+    "tools for uwp apps",
+    "odbc data sources",
+];
+
+const SHELL_WRAPPERS: &[&str] = &["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
+
+fn is_shell_wrapper(target: &Path, args: &str) -> bool {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let file = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !SHELL_WRAPPERS.contains(&file.as_str()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const WRAPPER_FLAGS: &[&str] = &[
+        "/k",
+        "/c",
+        "-k",
+        "-c",
+        "-command",
+        "-encodedcommand",
+        "-file",
+        "-noexit",
+    ];
+    const SCRIPT_EXTS: &[&str] = &[".bat", ".cmd", ".ps1", ".psm1"];
+    lower
+        .split_whitespace()
+        .any(|tok| WRAPPER_FLAGS.contains(&tok))
+        || SCRIPT_EXTS.iter().any(|ext| lower.contains(ext))
+}
+
+fn is_noise_target(target: &Path) -> bool {
+    if let Some(ext) = target.extension().and_then(|e| e.to_str())
+        && NOISE_TARGET_EXTENSIONS
+            .iter()
+            .any(|bad| ext.eq_ignore_ascii_case(bad))
+    {
+        return true;
+    }
+    let file = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    NOISE_TARGET_FILES.contains(&file.as_str())
+        || file.starts_with("unins")
+        || file.starts_with("uninstall")
+}
+
+/// Check if a resolved absolute target path is missing on disk.
+/// Skips targets containing unexpanded `%VAR%` environment placeholders.
+fn is_broken_target(target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if !target.is_absolute() {
+            return false;
+        }
+        let raw = target.to_string_lossy();
+        if raw.contains('%') {
+            return false;
+        }
+        !target.exists()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        false
+    }
+}
+
+/// Classify a Start Menu shortcut using name, extension, parent folder chain, resolved target,
+/// and shortcut arguments.
+pub fn classify_shortcut(
+    name: &str,
+    extension: &str,
+    folders: &[String],
+    target: Option<&Path>,
+    args: &str,
+) -> AppTier {
+    if extension.eq_ignore_ascii_case("url") {
+        return AppTier::Noise;
+    }
+    let lower = name.to_lowercase();
+    if NOISE_NAME_TERMS.iter().any(|term| lower.contains(term)) {
+        return AppTier::Noise;
+    }
+    if let Some(target) = target
+        && (is_noise_target(target) || is_broken_target(target))
+    {
+        return AppTier::Noise;
+    }
+    if folders.iter().any(|f| f.eq_ignore_ascii_case("startup")) {
+        return AppTier::Noise;
+    }
+    if TOOL_NAME_TERMS.iter().any(|term| lower.contains(term)) {
+        return AppTier::Tool;
+    }
+    if folders
+        .iter()
+        .any(|f| TOOL_FOLDERS.iter().any(|t| f.eq_ignore_ascii_case(t)))
+    {
+        return AppTier::Tool;
+    }
+    if let Some(target) = target
+        && is_shell_wrapper(target, args)
+    {
+        return AppTier::Tool;
+    }
+    AppTier::App
+}
 
 /// Start Menu noise (Help, Uninstall, ReadMe, Manual, URL-only bookmarks) is hidden from
 /// default results but stays indexed and searchable when the query explicitly asks for it.
+#[cfg(test)]
 pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
-    let lower = name.to_lowercase();
-    if extension.eq_ignore_ascii_case("url") {
-        return true;
-    }
-    NOISE_NAME_TERMS.iter().any(|term| lower.contains(term))
+    classify_shortcut(name, extension, &[], None, "") == AppTier::Noise
 }
 
 const NON_APP_NAMES: &[&str] = &[
@@ -320,13 +466,13 @@ fn shortcut_identity(
     path: &Path,
     extension: &str,
     folder_name_key: &str,
-) -> (String, Option<PathBuf>) {
+) -> (String, Option<PathBuf>, String) {
     if extension.eq_ignore_ascii_case("url")
         && let Ok(bytes) = fs::read(path)
     {
         let raw = decode_text_lossy(&bytes);
         if let Some(url) = parse_url_shortcut(&raw) {
-            return (format!("url:{url}"), None);
+            return (format!("url:{url}"), None, String::new());
         }
     }
     #[cfg(windows)]
@@ -336,12 +482,12 @@ fn shortcut_identity(
     {
         let key = crate::platform::windows::shortcut::canonical_path_key(&target);
         if args.is_empty() {
-            return (format!("target:{key}"), Some(target));
+            return (format!("target:{key}"), Some(target), args);
         }
         let norm_args = args.to_ascii_lowercase();
-        return (format!("target:{key}::{norm_args}"), Some(target));
+        return (format!("target:{key}::{norm_args}"), Some(target), args);
     }
-    (format!("name:{folder_name_key}"), None)
+    (format!("name:{folder_name_key}"), None, String::new())
 }
 
 /// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
@@ -421,7 +567,8 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     normalized_folder.join("/"),
                     name.to_ascii_lowercase()
                 );
-                let (key, resolved_target) = shortcut_identity(&path, &extension, &fallback_key);
+                let (key, resolved_target, resolved_args) =
+                    shortcut_identity(&path, &extension, &fallback_key);
                 if is_non_app_shortcut(&name, resolved_target.as_deref()) {
                     continue;
                 }
@@ -444,10 +591,16 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 keywords.sort();
                 keywords.dedup();
                 let mut entry = AppEntry::shortcut(id, name.clone(), path, keywords);
+                entry.tier = classify_shortcut(
+                    &name,
+                    &extension,
+                    &folders,
+                    resolved_target.as_deref(),
+                    &resolved_args,
+                );
                 if let Some(target) = resolved_target {
                     entry.icon_key = Some(target.to_string_lossy().into_owned());
                 }
-                entry.noisy = is_noise_shortcut(&name, &extension);
                 scan.apps.push(entry);
             }
             // Push children in reverse so the alphabetically first folder pops first.
@@ -679,13 +832,14 @@ mod tests {
         );
         let scan = scan_roots(&[root]);
         let find = |name: &str| scan.apps.iter().find(|a| a.name == name).unwrap();
-        assert!(!find("Discord").noisy);
-        assert!(find("Discord Help").noisy);
-        assert!(find("Uninstall Tool").noisy);
-        assert!(find("Project ReadMe").noisy);
-        assert!(find("User Manual").noisy);
-        assert!(
-            find("Rust Docs").noisy,
+        assert_eq!(find("Discord").tier, AppTier::App);
+        assert_eq!(find("Discord Help").tier, AppTier::Noise);
+        assert_eq!(find("Uninstall Tool").tier, AppTier::Noise);
+        assert_eq!(find("Project ReadMe").tier, AppTier::Noise);
+        assert_eq!(find("User Manual").tier, AppTier::Noise);
+        assert_eq!(
+            find("Rust Docs").tier,
+            AppTier::Noise,
             "URL-only shortcuts are noise by default"
         );
         assert!(
@@ -707,28 +861,177 @@ mod tests {
     }
 
     #[test]
+    fn classifies_tools_shells_folders_docs_and_private_browsing() {
+        let admin = vec!["Administrative Tools".to_owned()];
+        let vs_vc = vec![
+            "Visual Studio 2026".to_owned(),
+            "Visual Studio Tools".to_owned(),
+            "VC".to_owned(),
+        ];
+        let kits = vec![
+            "Windows Kits".to_owned(),
+            "Windows Performance Toolkit".to_owned(),
+        ];
+        let startup = vec!["Startup".to_owned()];
+
+        assert_eq!(
+            classify_shortcut("ODBC Data Sources (64-bit)", "lnk", &admin, None, ""),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut("Registry Editor", "lnk", &admin, None, ""),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut(
+                "x64 Native Tools Command Prompt for VS",
+                "lnk",
+                &vs_vc,
+                Some(Path::new(r"C:\Windows\System32\cmd.exe")),
+                "/k \"C:\\VS\\vcvars64.bat\""
+            ),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Custom Env Prompt",
+                "lnk",
+                &[],
+                Some(Path::new(r"C:\Windows\System32\cmd.exe")),
+                "/k setup.bat"
+            ),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Command Prompt",
+                "lnk",
+                &[],
+                Some(Path::new(r"C:\Windows\System32\cmd.exe")),
+                ""
+            ),
+            AppTier::App
+        );
+        assert_eq!(
+            classify_shortcut("GPUView", "lnk", &kits, None, ""),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut("Firefox Private Browsing", "lnk", &[], None, ""),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut("Zen Private Browsing", "lnk", &[], None, ""),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut("Python 3.13 Module Docs (64-bit)", "lnk", &[], None, ""),
+            AppTier::Noise
+        );
+        assert_eq!(
+            classify_shortcut("What is new in the latest version", "lnk", &[], None, ""),
+            AppTier::Noise
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Some Guide",
+                "lnk",
+                &[],
+                Some(Path::new(r"C:\Docs\guide.chm")),
+                ""
+            ),
+            AppTier::Noise
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Remove App",
+                "lnk",
+                &[],
+                Some(Path::new(r"C:\App\unins000.exe")),
+                ""
+            ),
+            AppTier::Noise
+        );
+        assert_eq!(
+            classify_shortcut("Tailscale", "lnk", &startup, None, ""),
+            AppTier::Noise
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Task Manager",
+                "lnk",
+                &["System Tools".to_owned()],
+                None,
+                ""
+            ),
+            AppTier::App
+        );
+        assert_eq!(
+            classify_shortcut("HWiNFO® 64", "lnk", &[], None, ""),
+            AppTier::App
+        );
+        assert_eq!(
+            classify_shortcut(
+                "PowerShell 7 (x64)",
+                "lnk",
+                &[],
+                Some(Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe")),
+                "-WorkingDirectory ~"
+            ),
+            AppTier::App
+        );
+        assert_eq!(
+            classify_shortcut(
+                "Dev PowerShell Wrapper",
+                "lnk",
+                &[],
+                Some(Path::new(
+                    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+                )),
+                "-NoExit -Command \"Import-Module Dev\""
+            ),
+            AppTier::Tool
+        );
+        assert_eq!(
+            classify_shortcut("Google Docs", "lnk", &[], None, ""),
+            AppTier::App
+        );
+    }
+
+    #[test]
     #[ignore = "diagnostic: dumps the live deduped Start Menu index with --nocapture"]
     fn debug_dump_start_menu_apps() {
         let scan = scan_start_menu();
         let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut app_count = 0usize;
+        let mut tool_count = 0usize;
+        let mut noise_count = 0usize;
         for app in &scan.apps {
             *counts.entry(app.name.to_ascii_lowercase()).or_default() += 1;
+            match app.tier {
+                AppTier::App => app_count += 1,
+                AppTier::Tool => tool_count += 1,
+                AppTier::Noise => noise_count += 1,
+            }
         }
         eprintln!(
-            "indexed apps: {}, issues: {}",
+            "indexed total: {} (apps: {}, tools: {}, noise: {}), issues: {}",
             scan.apps.len(),
+            app_count,
+            tool_count,
+            noise_count,
             scan.issues.len()
         );
-        for app in &scan.apps {
-            if app.name.to_ascii_lowercase().contains("antigravity")
-                || app.name.to_ascii_lowercase().contains("opencode")
-                || app.name.to_ascii_lowercase().contains("zen")
-            {
-                eprintln!(
-                    "  name={:?} id={:?} path={:?} icon={:?} packaged={:?}",
-                    app.name, app.id, app.path, app.icon_key, app.packaged_id
-                );
-            }
+        eprintln!("--- TOOLS ---");
+        for app in scan.apps.iter().filter(|a| a.tier == AppTier::Tool) {
+            eprintln!("  [TOOL]  {}", app.name);
+        }
+        eprintln!("--- APPS MATCHING '64' OR 'VS' OR 'PRIVATE' ---");
+        for app in scan.apps.iter().filter(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.contains("64") || l.contains(" vs") || l.contains("private")
+        }) {
+            eprintln!("  [{:?}] {} -> icon={:?}", app.tier, app.name, app.icon_key);
         }
         let dupes: Vec<_> = counts.iter().filter(|(_, count)| **count > 1).collect();
         eprintln!("duplicate display names: {dupes:?}");

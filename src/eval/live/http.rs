@@ -1,0 +1,36 @@
+//! Thin HTTP GET helper powered by built-in Windows `curl.exe` (zero extra crates).
+
+#[cfg(windows)]
+pub fn get_text(url: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let curl = crate::platform::windows::shell::system_binary(r"System32\curl.exe");
+    let output = Command::new(curl)
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "5",
+            "--fail",
+            "--header",
+            "User-Agent: Runekey/0.2 (Windows command overlay)",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|err| format!("curl failed: {err}"))?;
+    if !output.status.success() {
+        return Err(format!("Request failed ({})", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(not(windows))]
+pub fn get_text(_url: &str) -> Result<String, String> {
+    Err("Live network lookup is only configured on Windows".to_owned())
+}

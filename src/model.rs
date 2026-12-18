@@ -1,5 +1,6 @@
 //! Shared data types for the command overlay.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,7 @@ pub enum RowKind {
     Url,
     Window,
     Clipboard,
+    Emoji,
     Action,
     File,
     Fallback,
@@ -82,6 +84,7 @@ impl RowKind {
             RowKind::Command => "Command",
             RowKind::Quicklink => "Quicklink",
             RowKind::Snippet => "Snippet",
+            RowKind::Emoji => "Emoji",
             RowKind::Url => "Link",
             RowKind::Window => "Window",
             RowKind::Clipboard => "Clipboard",
@@ -102,6 +105,7 @@ impl RowKind {
             RowKind::Snippet => 5,
             RowKind::Window => 6,
             RowKind::Clipboard => 7,
+            RowKind::Emoji => 7,
             RowKind::Action => 8,
             RowKind::File => 9,
             RowKind::Fallback => 10,
@@ -138,6 +142,195 @@ impl Section {
             Section::Files => "Files",
             Section::Actions => "Runekey Commands",
             Section::Fallbacks => "Search & Run",
+        }
+    }
+
+    /// Short alias badge shown beside the section header and supported as `<alias> <query>`.
+    pub const fn alias(self) -> Option<&'static str> {
+        match self {
+            Section::OpenWindows => Some("win"),
+            Section::Clipboard => Some("cb"),
+            Section::Commands => Some("cmd"),
+            Section::Applications => Some("app"),
+            Section::Files => Some("f"),
+            Section::Actions => Some("sys"),
+            Section::Top | Section::Pinned | Section::Recent | Section::Fallbacks => None,
+        }
+    }
+}
+
+/// Type filter shown inside the Clipboard scope (`Ctrl+T` or clickable pills).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ClipFilter {
+    #[default]
+    All,
+    Text,
+    Url,
+    Color,
+    Image,
+}
+
+impl ClipFilter {
+    pub const ALL: [ClipFilter; 5] = [
+        ClipFilter::All,
+        ClipFilter::Text,
+        ClipFilter::Url,
+        ClipFilter::Color,
+        ClipFilter::Image,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ClipFilter::All => "All",
+            ClipFilter::Text => "Text",
+            ClipFilter::Url => "URL",
+            ClipFilter::Color => "Color",
+            ClipFilter::Image => "Image",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            ClipFilter::All => ClipFilter::Text,
+            ClipFilter::Text => ClipFilter::Url,
+            ClipFilter::Url => ClipFilter::Color,
+            ClipFilter::Color => ClipFilter::Image,
+            ClipFilter::Image => ClipFilter::All,
+        }
+    }
+
+    pub const fn matches(self, kind: ClipKind) -> bool {
+        match self {
+            ClipFilter::All => true,
+            ClipFilter::Text => matches!(kind, ClipKind::Text),
+            ClipFilter::Url => matches!(kind, ClipKind::Url),
+            ClipFilter::Color => matches!(kind, ClipKind::Color),
+            ClipFilter::Image => matches!(kind, ClipKind::Image),
+        }
+    }
+}
+
+/// Windows system commands executed through `UiHost::run_system_action`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemAction {
+    LockScreen,
+    Sleep,
+    Restart,
+    ShutDown,
+    EmptyRecycleBin,
+    ToggleDarkMode,
+    ToggleMute,
+    FlushDns,
+    CopyLocalIp,
+    DisplaySettings,
+    SoundSettings,
+    NetworkSettings,
+    BluetoothSettings,
+    WindowsUpdate,
+    SnapLeft,
+    SnapRight,
+    SnapTop,
+    SnapBottom,
+    MaximizeWindow,
+    CenterWindow,
+    NextDisplay,
+    PreviousDisplay,
+}
+
+impl SystemAction {
+    pub const fn title(self) -> &'static str {
+        match self {
+            SystemAction::LockScreen => "Lock Screen",
+            SystemAction::Sleep => "Sleep",
+            SystemAction::Restart => "Restart…",
+            SystemAction::ShutDown => "Shut Down…",
+            SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
+            SystemAction::ToggleDarkMode => "Toggle Dark / Light Mode",
+            SystemAction::ToggleMute => "Mute / Unmute Audio",
+            SystemAction::FlushDns => "Flush DNS Cache",
+            SystemAction::CopyLocalIp => "Copy Local IP Address",
+            SystemAction::DisplaySettings => "Display Settings",
+            SystemAction::SoundSettings => "Sound Settings",
+            SystemAction::NetworkSettings => "Network Settings",
+            SystemAction::BluetoothSettings => "Bluetooth Settings",
+            SystemAction::WindowsUpdate => "Windows Update",
+            SystemAction::SnapLeft => "Window: Left Half",
+            SystemAction::SnapRight => "Window: Right Half",
+            SystemAction::SnapTop => "Window: Top Half",
+            SystemAction::SnapBottom => "Window: Bottom Half",
+            SystemAction::MaximizeWindow => "Window: Maximize",
+            SystemAction::CenterWindow => "Window: Center",
+            SystemAction::NextDisplay => "Window: Move to Next Display",
+            SystemAction::PreviousDisplay => "Window: Move to Previous Display",
+        }
+    }
+
+    pub const fn is_window_snap(self) -> bool {
+        matches!(
+            self,
+            SystemAction::SnapLeft
+                | SystemAction::SnapRight
+                | SystemAction::SnapTop
+                | SystemAction::SnapBottom
+                | SystemAction::MaximizeWindow
+                | SystemAction::CenterWindow
+                | SystemAction::NextDisplay
+                | SystemAction::PreviousDisplay
+        )
+    }
+
+    pub const fn confirm_label(self) -> &'static str {
+        match self {
+            SystemAction::Restart => "Restart",
+            SystemAction::ShutDown => "Shut Down",
+            SystemAction::EmptyRecycleBin => "Empty Bin",
+            _ => "Confirm",
+        }
+    }
+
+    pub const fn confirm_body(self) -> &'static str {
+        match self {
+            SystemAction::Restart => "Restart Windows now? Unsaved work in open apps may be lost.",
+            SystemAction::ShutDown => {
+                "Shut down Windows now? Unsaved work in open apps may be lost."
+            }
+            SystemAction::EmptyRecycleBin => {
+                "Permanently delete all items in the Recycle Bin? This cannot be undone."
+            }
+            _ => "",
+        }
+    }
+
+    pub const fn destructive(self) -> bool {
+        matches!(
+            self,
+            SystemAction::Restart | SystemAction::ShutDown | SystemAction::EmptyRecycleBin
+        )
+    }
+
+    pub const fn verb(self) -> &'static str {
+        match self {
+            SystemAction::LockScreen => "Lock",
+            SystemAction::Sleep => "Sleep",
+            SystemAction::Restart => "Restart",
+            SystemAction::ShutDown => "Shut Down",
+            SystemAction::EmptyRecycleBin => "Empty",
+            SystemAction::ToggleDarkMode | SystemAction::ToggleMute => "Toggle",
+            SystemAction::FlushDns => "Flush",
+            SystemAction::CopyLocalIp => "Copy",
+            SystemAction::DisplaySettings
+            | SystemAction::SoundSettings
+            | SystemAction::NetworkSettings
+            | SystemAction::BluetoothSettings
+            | SystemAction::WindowsUpdate => "Open",
+            SystemAction::SnapLeft
+            | SystemAction::SnapRight
+            | SystemAction::SnapTop
+            | SystemAction::SnapBottom
+            | SystemAction::MaximizeWindow
+            | SystemAction::CenterWindow
+            | SystemAction::NextDisplay
+            | SystemAction::PreviousDisplay => "Snap",
         }
     }
 }
@@ -187,6 +380,8 @@ pub enum BuiltinAction {
     OpenConfigFolder,
     OpenSettings,
     ReloadCatalog,
+    SwitchScope(Scope),
+    System(SystemAction),
     Quit,
 }
 
@@ -200,6 +395,8 @@ impl BuiltinAction {
                 | BuiltinAction::OpenConfigFolder
                 | BuiltinAction::OpenSettings
                 | BuiltinAction::ReloadCatalog
+                | BuiltinAction::SwitchScope(_)
+                | BuiltinAction::System(_)
                 | BuiltinAction::Quit
         )
     }
@@ -231,6 +428,10 @@ pub enum Action {
         name: String,
         text: String,
     },
+    PasteEmoji {
+        ch: String,
+        name: String,
+    },
     OpenFile {
         path: PathBuf,
     },
@@ -239,6 +440,10 @@ pub enum Action {
     },
     RunCommand {
         command: String,
+    },
+    /// Fill an evaluation engine command template into the search bar without hiding.
+    CompleteQuery {
+        query: String,
     },
     Builtin(BuiltinAction),
 }
@@ -259,25 +464,30 @@ impl Action {
                 _ => "Open",
             },
             Action::FocusWindow { .. } => "Switch",
-            Action::PasteClipboard { .. } | Action::PasteSnippet { .. } => "Paste",
+            Action::PasteClipboard { .. }
+            | Action::PasteSnippet { .. }
+            | Action::PasteEmoji { .. } => "Paste",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
             Action::RunCommand { .. } => "Run",
+            Action::CompleteQuery { .. } => "Fill",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
+            Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
             Action::Builtin(BuiltinAction::Quit) => "Quit",
             Action::Builtin(_) => "Open",
         }
     }
 
     pub fn destructive(&self) -> bool {
-        matches!(
-            self,
-            Action::Builtin(BuiltinAction::ClearClipboard | BuiltinAction::Quit)
-        )
+        match self {
+            Action::Builtin(BuiltinAction::ClearClipboard | BuiltinAction::Quit) => true,
+            Action::Builtin(BuiltinAction::System(sys)) => sys.destructive(),
+            _ => false,
+        }
     }
 }
 
@@ -298,10 +508,14 @@ pub struct ResultRow {
     pub detail: Option<String>,
     /// True when the user pinned this row.
     pub pinned: bool,
+    /// Optional user-assigned or built-in alias badge displayed on the row.
+    pub alias: Option<String>,
     /// Display name of the owning application for window rows (used for icons).
     pub app: Option<String>,
     /// Optional icon cache key attached by the producer (e.g. resolved executable key for windows).
     pub icon_key: Option<String>,
+    /// Structured payload for rows produced by the unified evaluation engine.
+    pub eval: Option<Box<crate::eval::EvaluationResult>>,
 }
 
 impl ResultRow {
@@ -322,9 +536,21 @@ impl ResultRow {
             spans: Vec::new(),
             detail: None,
             pinned: false,
+            alias: None,
             app: None,
             icon_key: None,
+            eval: None,
         }
+    }
+
+    pub fn with_eval(mut self, eval: crate::eval::EvaluationResult) -> Self {
+        self.eval = Some(Box::new(eval));
+        self
+    }
+
+    pub fn with_alias(mut self, alias: Option<String>) -> Self {
+        self.alias = alias;
+        self
     }
 
     pub fn in_section(mut self, section: Section) -> Self {
@@ -359,6 +585,9 @@ impl ResultRow {
 
     /// Muted category label shown on the right of the row.
     pub fn category(&self) -> &'static str {
+        if matches!(self.action, Action::CompleteQuery { .. }) {
+            return "Eval";
+        }
         match self.kind {
             RowKind::Url => "Link",
             RowKind::Quicklink => "Quicklink",
@@ -369,10 +598,12 @@ impl ResultRow {
 }
 
 /// Keyboard availability and record controls in one small serialisable struct.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub hotkey: String,
+    /// Optional global shortcut that opens directly into Clipboard History (empty disables it).
+    pub clipboard_hotkey: String,
     pub clipboard_history: bool,
     /// Process names whose clipboard writes are never recorded (case-insensitive, with or without `.exe`).
     pub clipboard_denylist: Vec<String>,
@@ -384,20 +615,38 @@ pub struct Settings {
     pub web_fallback: bool,
     /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
     pub run_command_fallback: bool,
+    /// Unified evaluation engine settings (`[evaluation]`).
+    pub evaluation: crate::eval::EngineConfig,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: "alt+space".to_owned(),
+            clipboard_hotkey: String::new(),
             clipboard_history: true,
             clipboard_denylist: Vec::new(),
             include_start_menu_noise: false,
             file_search_roots: Vec::new(),
             web_fallback: true,
             run_command_fallback: false,
+            evaluation: crate::eval::EngineConfig::default(),
         }
     }
+}
+
+/// Classification tier for Start Menu shortcuts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppTier {
+    /// Genuine user-facing application shown in idle suggestions and normal searches.
+    #[default]
+    App,
+    /// Admin/dev/system tool or variant shortcut (e.g. VS Command Prompt, ODBC, Private Browsing).
+    /// Hidden by default and revealed when specifically searched.
+    Tool,
+    /// Maintenance, doc, uninstaller, URL bookmark, or broken shortcut.
+    /// Hidden unless the query asks for a noise term or `include_start_menu_noise = true`.
+    Noise,
 }
 
 /// Start Menu application discovered from a `.lnk` / `.url` shortcut or packaged app.
@@ -407,8 +656,8 @@ pub struct AppEntry {
     pub name: String,
     pub path: PathBuf,
     pub keywords: Vec<String>,
-    /// Noise shortcut (help, uninstall, readme, manual, URL-only junk) hidden by default.
-    pub noisy: bool,
+    /// Filtering tier separating genuine apps from niche tools and Start Menu noise.
+    pub tier: AppTier,
     /// `Some(app_id)` for packaged / UWP apps launched through `AppsFolder`.
     pub packaged_id: Option<String>,
     /// Optional key used to look up an extracted icon (normally the shortcut or executable path).
@@ -423,7 +672,7 @@ impl AppEntry {
             name,
             path,
             keywords,
-            noisy: false,
+            tier: AppTier::App,
             packaged_id: None,
             icon_key,
         }
@@ -747,7 +996,7 @@ impl ClipEntry {
 /// Classify text as a color, URL, or plain text for clipboard and search display.
 pub fn classify_text(text: &str) -> ClipKind {
     let trimmed = text.trim();
-    if is_hex_color(trimmed) || parse_rgb_literal(trimmed).is_some() {
+    if crate::eval::color::parse_any_color(trimmed).is_some() {
         return ClipKind::Color;
     }
     if is_http_url(trimmed) {
@@ -763,59 +1012,14 @@ pub fn is_http_url(text: &str) -> bool {
         && lower.len() > "https://".len()
 }
 
-/// Parse `#rgb`, `#rrggbb`, or `#rrggbbaa` into RGBA.
+/// Parse `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` into RGBA.
 pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
-    let hex = text.trim().strip_prefix('#')?;
-    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let byte = |s: &str| u8::from_str_radix(s, 16).ok();
-    match hex.len() {
-        3 => {
-            let r = byte(&hex[0..1])?;
-            let g = byte(&hex[1..2])?;
-            let b = byte(&hex[2..3])?;
-            Some([r * 17, g * 17, b * 17, 255])
-        }
-        6 => Some([byte(&hex[0..2])?, byte(&hex[2..4])?, byte(&hex[4..6])?, 255]),
-        8 => Some([
-            byte(&hex[0..2])?,
-            byte(&hex[2..4])?,
-            byte(&hex[4..6])?,
-            byte(&hex[6..8])?,
-        ]),
-        _ => None,
-    }
+    crate::eval::color::parse_hex_color(text)
 }
 
-/// Parse `rgb(r, g, b)` / `rgba(r, g, b, a)` with 0-255 channels.
+/// Parse `rgb(r, g, b)` / `rgba(r, g, b, a)` (legacy comma or modern space/slash).
 pub fn parse_rgb_literal(text: &str) -> Option<[u8; 4]> {
-    let lower = text.trim().to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("rgba(")
-        .or_else(|| lower.strip_prefix("rgb("))?
-        .strip_suffix(')')?;
-    let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
-    if parts.len() != 3 && parts.len() != 4 {
-        return None;
-    }
-    let channel = |s: &str| s.parse::<u8>().ok();
-    let r = channel(parts[0])?;
-    let g = channel(parts[1])?;
-    let b = channel(parts[2])?;
-    let a = if parts.len() == 4 {
-        match parts[3].parse::<f32>().ok()? {
-            v if (0.0..=1.0).contains(&v) => (v * 255.0).round() as u8,
-            _ => return None,
-        }
-    } else {
-        255
-    };
-    Some([r, g, b, a])
-}
-
-pub fn is_hex_color(text: &str) -> bool {
-    parse_hex_color(text).is_some()
+    crate::eval::color::parse_rgb_literal(text)
 }
 
 /// Compact age label for clipboard split-view rows: `now`, `5m`, `1h`, `2d`, `3w`, `4mo`, `1y`.
@@ -992,6 +1196,11 @@ pub enum Modal {
         pid: u32,
         name: String,
     },
+    ConfirmSystem(SystemAction),
+    SetAlias {
+        id: String,
+        label: String,
+    },
 }
 
 impl Modal {
@@ -1000,20 +1209,64 @@ impl Modal {
     }
 }
 
+/// Which global shortcut is being recorded or updated from Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotkeyTarget {
+    Main,
+    Clipboard,
+}
+
+/// Tabs inside the Settings sub-view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Evaluation,
+    Commands,
+    Guide,
+    Aliases,
+    Diagnostics,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::General,
+        SettingsTab::Evaluation,
+        SettingsTab::Commands,
+        SettingsTab::Guide,
+        SettingsTab::Aliases,
+        SettingsTab::Diagnostics,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            SettingsTab::General => "General",
+            SettingsTab::Evaluation => "Eval",
+            SettingsTab::Commands => "Library",
+            SettingsTab::Guide => "Guide",
+            SettingsTab::Aliases => "Aliases",
+            SettingsTab::Diagnostics => "Diagnostics",
+        }
+    }
+}
+
 /// Sub-views that replace the result list inside the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubView {
-    /// Index, clipboard, icon, hotkey and configuration diagnostics.
+    /// Tabbed settings, guide, aliases, and diagnostics.
     Settings,
     /// Manage pinned and hidden item ids.
     HiddenPinned,
+    /// 90-day searchable evaluation engine history.
+    EvalHistory,
 }
 
 impl SubView {
     pub const fn title(self) -> &'static str {
         match self {
-            SubView::Settings => "Settings & Diagnostics",
+            SubView::Settings => "Settings",
             SubView::HiddenPinned => "Hidden & Pinned",
+            SubView::EvalHistory => "Evaluation History",
         }
     }
 }
@@ -1028,8 +1281,17 @@ pub enum PanelAction {
     OpenInTerminal,
     CopyPath,
     PastePlainText,
+    SaveAsSnippet,
+    Transform(crate::transforms::TextTransform),
     CopyOnly,
+    PasteResult,
+    PutInSearchBar,
+    SwapUnits,
+    RefreshCurrencies,
+    OpenExternal,
+    ShowEvalHistory,
     TogglePin,
+    SetAlias,
     ToggleHidden,
     KillProcess,
     DeleteClipboard,
@@ -1037,21 +1299,30 @@ pub enum PanelAction {
 }
 
 impl PanelAction {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            PanelAction::Primary => "Open",
-            PanelAction::RunAsAdmin => "Run as Administrator",
-            PanelAction::OpenFileLocation => "Open File Location",
-            PanelAction::OpenFolder => "Open Folder",
-            PanelAction::OpenInTerminal => "Open in Terminal",
-            PanelAction::CopyPath => "Copy Path",
-            PanelAction::PastePlainText => "Paste as Plain Text",
-            PanelAction::CopyOnly => "Copy",
-            PanelAction::TogglePin => "Pin",
-            PanelAction::ToggleHidden => "Hide from Results",
-            PanelAction::KillProcess => "Kill Process…",
-            PanelAction::DeleteClipboard => "Delete Clipboard Item",
-            PanelAction::CopyImage => "Copy Image",
+            PanelAction::Primary => "Open".to_owned(),
+            PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
+            PanelAction::OpenFileLocation => "Open File Location".to_owned(),
+            PanelAction::OpenFolder => "Open Folder".to_owned(),
+            PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::CopyPath => "Copy Path".to_owned(),
+            PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
+            PanelAction::SaveAsSnippet => "Save as Snippet".to_owned(),
+            PanelAction::Transform(t) => t.label().to_owned(),
+            PanelAction::CopyOnly => "Copy".to_owned(),
+            PanelAction::PasteResult => "Paste Answer".to_owned(),
+            PanelAction::PutInSearchBar => "Put Answer in Search Bar".to_owned(),
+            PanelAction::SwapUnits => "Swap Units".to_owned(),
+            PanelAction::RefreshCurrencies => "Refresh Currencies".to_owned(),
+            PanelAction::OpenExternal => "Open in Browser / Maps".to_owned(),
+            PanelAction::ShowEvalHistory => "Show Evaluation History".to_owned(),
+            PanelAction::TogglePin => "Pin".to_owned(),
+            PanelAction::SetAlias => "Set Alias…".to_owned(),
+            PanelAction::ToggleHidden => "Hide from Results".to_owned(),
+            PanelAction::KillProcess => "Kill Process…".to_owned(),
+            PanelAction::DeleteClipboard => "Delete Clipboard Item".to_owned(),
+            PanelAction::CopyImage => "Copy Image".to_owned(),
         }
     }
 
@@ -1071,6 +1342,8 @@ pub struct LocalPrefs {
     pub version: u32,
     pub pinned: Vec<String>,
     pub hidden: Vec<String>,
+    /// Map of item ID -> short lowercase alias (e.g. `"app:visual-studio-code"` -> `"v"`).
+    pub aliases: BTreeMap<String, String>,
 }
 
 impl LocalPrefs {
@@ -1080,6 +1353,28 @@ impl LocalPrefs {
 
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)
+    }
+
+    pub fn alias_for(&self, id: &str) -> Option<&str> {
+        self.aliases.get(id).map(String::as_str)
+    }
+
+    /// Assign or clear an alias for `id`. Normalized to trimmed lowercase.
+    /// Ensures one alias maps to at most one item ID.
+    pub fn set_alias(&mut self, id: &str, raw_alias: &str) -> Option<String> {
+        let normalized = raw_alias
+            .trim()
+            .to_ascii_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("");
+        if normalized.is_empty() {
+            self.aliases.remove(id);
+            return None;
+        }
+        self.aliases.retain(|_, v| v != &normalized);
+        self.aliases.insert(id.to_owned(), normalized.clone());
+        Some(normalized)
     }
 
     /// Toggle a pin. Returns the new pinned state.

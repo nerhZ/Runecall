@@ -92,14 +92,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 
 // ---- Header & scope rail ---------------------------------------------------------------------
 
-fn scope_color(scope: Scope) -> Color {
-    match scope {
-        Scope::All => IRIS,
-        Scope::Windows => MINT,
-        Scope::Clipboard => AMBER,
-    }
-}
-
 fn scope_glyph(scope: Scope) -> &'static str {
     match scope {
         Scope::All => ">",
@@ -117,42 +109,39 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
     }
 }
 
-fn scope_gradient(scope: Scope) -> (Color, Color) {
-    match scope {
-        Scope::All => (IRIS, VIOLET),
-        Scope::Windows => (MINT, CYAN),
-        // Warm amber matched to the Clipboard tab accent.
-        Scope::Clipboard => (AMBER, theme::mix(AMBER, Color::WHITE, 0.30)),
-    }
-}
-
 fn brand_mark(s: &AppState) -> El {
-    let (start, end) = scope_gradient(s.scope);
+    let dot_color = match s.scope {
+        Scope::All => theme::ORANGE,
+        Scope::Windows => theme::GREEN,
+        Scope::Clipboard => theme::ORANGE_SOFT,
+    };
     el().key("brand")
-        .size(30.0, 30.0)
+        .size(32.0, 32.0)
         .radius(9.0)
-        .linear_gradient(
-            2.2,
-            [
-                (0.0, theme::alpha(start, 0.92)),
-                (1.0, theme::alpha(end, 0.88)),
-            ],
-        )
+        .fill(theme::SURFACE_RAISED)
+        .border(1.0, theme::TAB_ACTIVE_BORDER)
         .shadow(
             2.0,
-            9.0,
+            10.0,
             Color {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: 0.28,
+                a: 0.42,
             },
         )
         .center()
         .child(
             text(scope_glyph(s.scope))
-                .font(theme::style(15.0, 800.0))
-                .color(Color::WHITE),
+                .font(theme::style(15.5, 750.0))
+                .color(theme::INK),
+        )
+        .child(
+            // pin(left, top, right, bottom): top-right corner dot echoing `lymbery.dev •`.
+            el().pin(None, Some(5.0), Some(5.0), None)
+                .size(5.0, 5.0)
+                .radius(2.5)
+                .fill(dot_color),
         )
 }
 
@@ -166,15 +155,28 @@ fn header(s: &AppState) -> El {
     } else {
         None
     };
+    let use_highlight_overlay = s.settings.evaluation.syntax_highlighting
+        && !s.query.text.is_empty()
+        && s.query.text.is_ascii()
+        && s.query.text.len() <= 48
+        && !s.query.text.contains('\n')
+        && (s.results.first().is_some_and(|r| r.eval.is_some())
+            || s.query.text.trim_start().starts_with('=')
+            || crate::eval::live::detect_intent(&s.query.text, &s.settings.evaluation).is_some());
+
     let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
         .label(placeholder_for(s.scope))
         .single_line()
         .grow(1.0)
         .min_w(0.0)
-        .color(INK)
+        .color(if use_highlight_overlay {
+            Color::TRANSPARENT
+        } else {
+            INK
+        })
         .placeholder(placeholder_for(s.scope), MUTED)
-        .caret(IRIS_SOFT, theme::alpha(IRIS, 0.28))
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
         .on_input_key(on_query_key)
@@ -185,6 +187,72 @@ fn header(s: &AppState) -> El {
         input = input.active_descendant(key);
     }
 
+    let input_slot = if use_highlight_overlay {
+        let tokens = crate::eval::tokenize(&s.query.text);
+        let spans = eval_token_spans(&s.query.text, &tokens);
+        el().grow(1.0)
+            .min_w(0.0)
+            .h(28.0)
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center_y()
+                    .child(
+                        text(s.query.text.clone())
+                            .font(theme::style(19.0, 450.0))
+                            .color(INK)
+                            .spans(spans)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center_y()
+                    .child(input),
+            )
+    } else {
+        input
+    };
+
+    let settings_active = s.subview == Some(SubView::Settings);
+    let settings_btn = row()
+        .key("settings-button")
+        .role("button")
+        .label("Settings and guide (Ctrl+,)")
+        .size(32.0, 32.0)
+        .radius(9.0)
+        .center()
+        .fill(if settings_active {
+            theme::TAB_ACTIVE_FILL
+        } else {
+            theme::SURFACE_RAISED
+        })
+        .border(
+            1.0,
+            if settings_active {
+                theme::alpha(theme::PROMPT_GREEN, 0.52)
+            } else {
+                theme::SELECTION_BORDER
+            },
+        )
+        .hover_fill(if settings_active {
+            theme::TAB_ACTIVE_FILL
+        } else {
+            Color::WHITE.alpha(0.10)
+        })
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_settings(tx))
+        .child(
+            text("⚙")
+                .font(theme::style(18.0, 500.0))
+                .color(if settings_active {
+                    theme::GREEN_SOFT
+                } else {
+                    theme::mix(theme::KEYCAP_TEXT, theme::INK, 0.45)
+                }),
+        );
+
     row()
         .key("header")
         .w_full()
@@ -193,7 +261,8 @@ fn header(s: &AppState) -> El {
         .gap(12.0)
         .center_y()
         .child(brand_mark(s))
-        .child(input)
+        .child(input_slot)
+        .child(settings_btn)
 }
 
 fn scope_bar(s: &AppState) -> El {
@@ -253,14 +322,22 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         .radius(7.0)
         .center_y()
         .fill(if active {
-            theme::alpha(scope_color(scope), 0.18)
+            theme::TAB_ACTIVE_FILL
         } else {
             Color::TRANSPARENT
         })
+        .border(
+            1.0,
+            if active {
+                theme::TAB_ACTIVE_BORDER
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover_fill(if active {
-            theme::alpha(scope_color(scope), 0.24)
+            theme::TAB_ACTIVE_FILL
         } else {
-            Color::WHITE.alpha(0.055)
+            Color::WHITE.alpha(0.05)
         })
         .motion(Spring::new(0.18, 0.0))
         .preserve_focus_on_press(true)
@@ -274,11 +351,7 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         tab = tab.child(
             text(count.to_string())
                 .font(theme::style(10.5, 600.0))
-                .color(if active {
-                    theme::mix(scope_color(scope), Color::WHITE, 0.45)
-                } else {
-                    FAINT
-                }),
+                .color(if active { theme::KEYCAP_TEXT } else { FAINT }),
         );
     }
     tab
@@ -387,9 +460,17 @@ fn body(s: &AppState) -> El {
             .child(action_panel(s));
         return row_el;
     }
-    if s.scope == Scope::Clipboard && !s.results.is_empty() {
+    if s.scope == Scope::Clipboard {
+        let list_pane = col()
+            .w(SPLIT_LIST_WIDTH)
+            .h_full()
+            .child(clip_filter_bar(s))
+            .child(col().w_full().grow(1.0).min_h(0.0).child(results_area(s)));
+        if s.results.is_empty() {
+            return row_el.child(list_pane);
+        }
         row_el = row_el
-            .child(col().w(SPLIT_LIST_WIDTH).h_full().child(results_area(s)))
+            .child(list_pane)
             .child(el().w(1.0).h_full().fill(BORDER_FAINT))
             .child(clipboard_preview(s));
         return row_el;
@@ -491,6 +572,9 @@ fn list_scroll_metrics(s: &AppState) -> (f32, f32, f32) {
         .sum();
     let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
     let mut reserved = HEADER_HEIGHT + TABS_HEIGHT + FOOTER_HEIGHT + 2.0;
+    if s.scope == Scope::Clipboard {
+        reserved += 30.0;
+    }
     if !s.persistent_issues().is_empty() {
         reserved += 38.0;
     }
@@ -561,25 +645,228 @@ fn list_entry_el(s: &AppState, entry_index: usize) -> El {
     }
 }
 
+fn clip_filter_bar(s: &AppState) -> El {
+    let mut bar = row()
+        .key("clip-filter-bar")
+        .w_full()
+        .h(30.0)
+        .px(8.0)
+        .gap(3.0)
+        .center_y();
+    for filter in crate::model::ClipFilter::ALL {
+        let active = s.clip_filter == filter;
+        bar = bar.child(
+            row()
+                .key(format!("clip-filter-{}", filter.label().to_lowercase()))
+                .role("button")
+                .label(format!("Filter clipboard by {}", filter.label()))
+                .h(20.0)
+                .px(7.0)
+                .radius(5.0)
+                .center()
+                .fill(if active {
+                    theme::TAB_ACTIVE_FILL
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if active {
+                        theme::TAB_ACTIVE_BORDER
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if active {
+                    theme::TAB_ACTIVE_FILL
+                } else {
+                    Color::WHITE.alpha(0.05)
+                })
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_clip_filter(filter, tx))
+                .child(
+                    text(filter.label())
+                        .font(theme::style(10.0, if active { 650.0 } else { 500.0 }))
+                        .color(if active { INK } else { MUTED }),
+                ),
+        );
+    }
+    bar = bar
+        .child(el().grow(1.0))
+        .child(text("Ctrl+T").font(theme::style(9.0, 600.0)).color(FAINT));
+    col()
+        .w_full()
+        .child(bar)
+        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+}
+
 fn section_header(section: crate::model::Section) -> El {
-    row()
+    let mut header = row()
         .w_full()
         .h(SECTION_HEIGHT)
         .px(11.0)
+        .gap(5.0)
         .center_y()
         .role("heading")
         .label(section.label())
         .child(
+            text("$")
+                .font(theme::style(10.0, 700.0))
+                .color(theme::PROMPT_GREEN),
+        )
+        .child(
             text(section.label().to_uppercase())
                 .font(theme::style(9.5, 700.0))
                 .color(FAINT),
+        );
+    if let Some(alias) = section.alias() {
+        let prefix = format!("{alias} ");
+        header = header.child(
+            alias_badge(alias)
+                .role("button")
+                .label(format!("Filter to {} ({prefix})", section.label()))
+                .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.24))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(&prefix, tx)),
+        );
+    }
+    header
+}
+
+fn alias_badge(alias: &str) -> El {
+    row()
+        .h(14.0)
+        .px(4.5)
+        .radius(3.5)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.14))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.30))
+        .child(
+            text(alias.to_owned())
+                .font(theme::style(8.5, 680.0))
+                .color(theme::GREEN_SOFT),
         )
+}
+
+fn eval_token_color(kind: crate::eval::TokenKind) -> Color {
+    match kind {
+        crate::eval::TokenKind::Number => Color::WHITE,
+        crate::eval::TokenKind::Operator => theme::ORANGE_SOFT,
+        crate::eval::TokenKind::Unit => theme::GREEN_SOFT,
+        crate::eval::TokenKind::Currency => theme::GREEN,
+        crate::eval::TokenKind::Date => theme::ORANGE_SOFT,
+        crate::eval::TokenKind::Color => theme::GREEN_SOFT,
+        crate::eval::TokenKind::Function => theme::ORANGE,
+        crate::eval::TokenKind::Keyword => theme::KEYCAP_TEXT,
+        crate::eval::TokenKind::Punctuation => MUTED,
+        crate::eval::TokenKind::Text => INK,
+    }
+}
+
+fn eval_token_spans(content: &str, tokens: &[crate::eval::EvalToken]) -> Vec<Span> {
+    tokens
+        .iter()
+        .filter(|t| {
+            t.start < t.end
+                && t.end <= content.len()
+                && content.is_char_boundary(t.start)
+                && content.is_char_boundary(t.end)
+        })
+        .map(|t| Span::new(t.start, t.end).color(eval_token_color(t.kind)))
+        .collect()
+}
+
+fn srgba_to_color(rgba: [u8; 4]) -> Color {
+    Color::srgba_u8(rgba[0], rgba[1], rgba[2], rgba[3])
 }
 
 fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
+    let eval = row_data.eval.as_deref();
     let expression = row_data.subtitle.clone();
     let result = row_data.title.clone();
+    let module_label = eval
+        .map(|e| e.module.label().to_uppercase())
+        .unwrap_or_else(|| "EXPRESSION".to_owned());
+    let badge_el = match eval.and_then(|e| e.visual.as_ref()) {
+        Some(crate::eval::VisualMetadata::ColorSwatch { rgba, .. }) => el()
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .fill(srgba_to_color(*rgba))
+            .border(1.0, Color::WHITE.alpha(0.24)),
+        Some(crate::eval::VisualMetadata::Contrast { fg, bg, .. }) => el()
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .fill(srgba_to_color(*bg))
+            .border(1.0, Color::WHITE.alpha(0.22))
+            .center()
+            .child(
+                text("Aa")
+                    .font(theme::style(12.5, 720.0))
+                    .color(srgba_to_color(*fg)),
+            ),
+        _ => {
+            let glyph = eval.map(|e| e.module.badge()).unwrap_or("=");
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .fill(theme::alpha(theme::ORANGE, 0.12))
+                .border(1.0, theme::alpha(theme::ORANGE, 0.34))
+                .center()
+                .child(
+                    text(glyph)
+                        .font(theme::style(15.0, 760.0))
+                        .color(theme::ORANGE_SOFT),
+                )
+        }
+    };
+
+    let expr_spans = eval
+        .filter(|_| s.settings.evaluation.syntax_highlighting)
+        .map(|e| eval_token_spans(&expression, &e.tokens))
+        .unwrap_or_default();
+    let mut expr_text = text(expression.clone())
+        .font(theme::style(12.5, 520.0))
+        .color(if selected { INK } else { MUTED })
+        .truncate();
+    if !expr_spans.is_empty() {
+        expr_text = expr_text.spans(expr_spans);
+    }
+
+    let status_pill: Option<(&'static str, Color)> = match eval.and_then(|e| e.visual.as_ref()) {
+        Some(crate::eval::VisualMetadata::Contrast { grade, .. }) => match grade {
+            crate::eval::WcagGrade::AAA => Some(("AAA", theme::GREEN_SOFT)),
+            crate::eval::WcagGrade::AA => Some(("AA", theme::GREEN)),
+            crate::eval::WcagGrade::AALarge => Some(("AA LARGE", theme::ORANGE_SOFT)),
+            crate::eval::WcagGrade::Fail => Some(("FAIL", ROSE)),
+        },
+        Some(crate::eval::VisualMetadata::CurrencyStatus { live, .. }) => {
+            if *live {
+                Some(("LIVE", theme::GREEN_SOFT))
+            } else {
+                Some(("EST.", theme::ORANGE_SOFT))
+            }
+        }
+        Some(crate::eval::VisualMetadata::Loading { .. }) => Some(("LOADING", MUTED)),
+        _ => None,
+    };
+
+    let mut result_header = row()
+        .gap(6.0)
+        .center_y()
+        .child(text("RESULT").font(theme::style(9.0, 700.0)).color(FAINT));
+    if let Some((badge, col_tint)) = status_pill {
+        result_header = result_header.child(
+            row()
+                .h(14.0)
+                .px(4.5)
+                .radius(3.5)
+                .center()
+                .fill(theme::alpha(col_tint, 0.14))
+                .border(1.0, theme::alpha(col_tint, 0.34))
+                .child(text(badge).font(theme::style(8.0, 700.0)).color(col_tint)),
+        );
+    }
+
     row()
         .w_full()
         .h(CALC_CARD_HEIGHT)
@@ -591,37 +878,40 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .label(format!("{result} equals {expression}"))
         .a11y_selected(selected)
         .fill(if selected {
-            theme::alpha(IRIS, 0.19)
+            Color {
+                r: 0.008,
+                g: 0.007,
+                b: 0.006,
+                a: 1.0,
+            }
         } else {
-            theme::alpha(IRIS, 0.09)
+            Color {
+                r: 0.005,
+                g: 0.005,
+                b: 0.004,
+                a: 1.0,
+            }
         })
-        .border(1.0, theme::alpha(IRIS, if selected { 0.4 } else { 0.18 }))
-        .hover_fill(if selected {
-            theme::alpha(IRIS, 0.19)
-        } else {
-            theme::alpha(IRIS, 0.14)
+        .border(
+            1.0,
+            theme::alpha(theme::ORANGE, if selected { 0.36 } else { 0.18 }),
+        )
+        .hover_fill(Color {
+            r: 0.010,
+            g: 0.009,
+            b: 0.008,
+            a: 1.0,
         })
         .motion(Spring::new(0.18, 0.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
         .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
-            IRIS_SOFT
+            theme::ORANGE
         } else {
             Color::TRANSPARENT
         }))
-        .child(
-            el().size(28.0, 28.0)
-                .radius(8.0)
-                .fill(theme::alpha(IRIS, 0.20))
-                .border(1.0, theme::alpha(IRIS, 0.34))
-                .center()
-                .child(text("=").font(theme::style(15.0, 760.0)).color(theme::mix(
-                    IRIS_SOFT,
-                    Color::WHITE,
-                    0.35,
-                ))),
-        )
+        .child(badge_el)
         .child(
             col()
                 .grow(1.0)
@@ -629,32 +919,23 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                 .gap(1.0)
                 .justify_center()
                 .child(
-                    text("EXPRESSION")
+                    text(module_label)
                         .font(theme::style(9.0, 700.0))
                         .color(FAINT),
                 )
-                .child(
-                    text(expression)
-                        .font(theme::style(12.5, 520.0))
-                        .color(if selected { INK } else { MUTED })
-                        .truncate(),
-                ),
+                .child(expr_text),
         )
         .child(el().w(1.0).h(28.0).fill(BORDER_FAINT))
         .child(
             col()
-                .max_w(310.0)
+                .max_w(330.0)
                 .gap(1.0)
                 .justify_center()
-                .child(text("RESULT").font(theme::style(9.0, 700.0)).color(FAINT))
+                .child(result_header)
                 .child(
                     text(result.clone())
-                        .font(theme::style(20.0, 680.0))
-                        .color(if selected {
-                            Color::WHITE
-                        } else {
-                            theme::mix(IRIS_SOFT, Color::WHITE, 0.55)
-                        })
+                        .font(theme::style(19.0, 680.0))
+                        .color(if selected { Color::WHITE } else { theme::INK })
                         .truncate(),
                 ),
         )
@@ -663,7 +944,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
     let destructive = row_data.action.destructive();
-    let accent = if destructive { ROSE } else { IRIS_SOFT };
+    let accent = if destructive { ROSE } else { theme::ORANGE };
     let fill = if selected {
         if destructive {
             theme::alpha(ROSE, 0.14)
@@ -680,11 +961,11 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         MUTED
     };
     let highlight = if selected {
-        Color::WHITE
+        theme::ORANGE_SOFT
     } else if destructive {
         theme::mix(ROSE, Color::WHITE, 0.25)
     } else {
-        IRIS_SOFT
+        theme::ORANGE
     };
 
     let spans: Vec<Span> = row_data
@@ -723,7 +1004,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         if destructive {
             theme::mix(ROSE, Color::WHITE, 0.35)
         } else {
-            theme::mix(IRIS_SOFT, Color::WHITE, 0.35)
+            theme::KEYCAP_TEXT
         }
     } else {
         FAINT
@@ -753,6 +1034,18 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         ))
         .a11y_selected(selected)
         .fill(fill)
+        .border(
+            1.0,
+            if selected {
+                if destructive {
+                    theme::alpha(ROSE, 0.34)
+                } else {
+                    theme::SELECTION_BORDER
+                }
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover_fill(if selected {
             fill
         } else {
@@ -772,6 +1065,11 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     // In Clipboard scope every row shares the same category and the left pane is narrow, so
     // the category label is omitted there to give titles and inline metadata more room.
     if s.scope != Scope::Clipboard {
+        if !matches!(row_data.action, Action::CompleteQuery { .. })
+            && let Some(alias) = &row_data.alias
+        {
+            row_el = row_el.child(alias_badge(alias));
+        }
         row_el = row_el.child(
             text(row_data.category())
                 .font(theme::style(10.0, 560.0))
@@ -827,6 +1125,14 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         .label(format!("{title}, {age}"))
         .a11y_selected(selected)
         .fill(fill)
+        .border(
+            1.0,
+            if selected {
+                theme::SELECTION_BORDER
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover_fill(if selected {
             fill
         } else {
@@ -837,7 +1143,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
         .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
-            IRIS_SOFT
+            theme::ORANGE
         } else {
             Color::TRANSPARENT
         }))
@@ -990,6 +1296,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 _ => ("≡".into(), AMBER),
             }
         }
+        RowKind::Emoji => match &row_data.action {
+            Action::PasteEmoji { ch, .. } => (ch.clone(), theme::INK),
+            _ => ("☺".into(), theme::INK),
+        },
         RowKind::File => ("▤".into(), CYAN),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
@@ -1004,8 +1314,47 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
             Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), VIOLET),
+            Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::SwitchScope(_)) => (">".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::System(sys)) => {
+                let glyph = match sys {
+                    crate::model::SystemAction::LockScreen => "L",
+                    crate::model::SystemAction::Sleep => "Z",
+                    crate::model::SystemAction::Restart => "R",
+                    crate::model::SystemAction::ShutDown => "P",
+                    crate::model::SystemAction::EmptyRecycleBin => "-",
+                    crate::model::SystemAction::ToggleDarkMode => "◐",
+                    crate::model::SystemAction::ToggleMute => "M",
+                    crate::model::SystemAction::FlushDns => "D",
+                    crate::model::SystemAction::CopyLocalIp => "IP",
+                    crate::model::SystemAction::SnapLeft => "◧",
+                    crate::model::SystemAction::SnapRight => "◨",
+                    crate::model::SystemAction::SnapTop => "⬒",
+                    crate::model::SystemAction::SnapBottom => "⬓",
+                    crate::model::SystemAction::MaximizeWindow => "□",
+                    crate::model::SystemAction::CenterWindow => "▣",
+                    crate::model::SystemAction::NextDisplay => "⇥",
+                    crate::model::SystemAction::PreviousDisplay => "⇤",
+                    _ => "⚙",
+                };
+                (
+                    glyph.into(),
+                    if sys.destructive() {
+                        ROSE
+                    } else {
+                        theme::ORANGE_SOFT
+                    },
+                )
+            }
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
-            None => ("?".into(), IRIS_SOFT),
+            None => match &row_data.action {
+                Action::CompleteQuery { .. } => {
+                    let glyph = row_data.alias.clone().unwrap_or_else(|| "=".into());
+                    (glyph, theme::ORANGE_SOFT)
+                }
+                _ => ("?".into(), IRIS_SOFT),
+            },
         },
         RowKind::Fallback => ("?".into(), IRIS_SOFT),
     }
@@ -1061,7 +1410,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .child(
                     text(type_label)
                         .font(theme::style(9.5, 700.0))
-                        .color(FAINT)
+                        .color(theme::GREEN_SOFT)
                         .truncate()
                         .min_w(0.0)
                         .grow(1.0),
@@ -1232,8 +1581,24 @@ fn action_panel(s: &AppState) -> El {
         .h_full()
         .padding(12.0)
         .gap(4.0)
-        .fill(Color::BLACK.alpha(0.24))
-        .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT))
+        .fill(Color {
+            r: 0.002,
+            g: 0.0025,
+            b: 0.002,
+            a: 0.88,
+        })
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text("$")
+                        .font(theme::style(10.0, 700.0))
+                        .color(theme::PROMPT_GREEN),
+                )
+                .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT)),
+        )
         .child(
             text(selected_title)
                 .font(theme::style(13.0, 620.0))
@@ -1244,11 +1609,11 @@ fn action_panel(s: &AppState) -> El {
     for (index, action) in s.panel_actions.iter().copied().enumerate() {
         let selected = index == s.panel_selected;
         let destructive = action.destructive();
-        let accent = if destructive { ROSE } else { IRIS_SOFT };
+        let accent = if destructive { ROSE } else { theme::ORANGE };
         let label = s.panel_label(action);
         let fill = if selected {
             if destructive {
-                theme::alpha(ROSE, 0.16)
+                theme::alpha(ROSE, 0.14)
             } else {
                 theme::SELECTION_TINT
             }
@@ -1273,6 +1638,18 @@ fn action_panel(s: &AppState) -> El {
                 .radius(7.0)
                 .center_y()
                 .fill(fill)
+                .border(
+                    1.0,
+                    if selected {
+                        if destructive {
+                            theme::alpha(ROSE, 0.34)
+                        } else {
+                            theme::SELECTION_BORDER
+                        }
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
                 .hover_fill(if selected {
                     fill
                 } else {
@@ -1299,19 +1676,125 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
     match subview {
         SubView::Settings => settings_view(s),
         SubView::HiddenPinned => hidden_pinned_view(s),
+        SubView::EvalHistory => eval_history_view(s),
     }
+}
+
+fn eval_history_view(s: &AppState) -> El {
+    let mut list = col().w_full().gap(4.0);
+    if s.eval_history.entries.is_empty() {
+        list = list.child(
+            el().w_full().py(28.0).center().child(
+                text("No evaluation history yet. Try 52% of 900, 100 usd in gbp, or weather.")
+                    .font(theme::style(12.0, 460.0))
+                    .color(MUTED),
+            ),
+        );
+    } else {
+        for (idx, entry) in s.eval_history.entries.iter().enumerate() {
+            let raw = entry.raw_input.clone();
+            let raw_del = entry.raw_input.clone();
+            let copy_val = entry.copy_value.clone();
+            let age = crate::model::format_short_age(s.now.saturating_sub(entry.evaluated_at));
+            list = list.child(
+                row()
+                    .key(format!("eval-hist-{idx}"))
+                    .w_full()
+                    .min_h(36.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(Color::WHITE.alpha(0.025))
+                    .border(1.0, BORDER_FAINT)
+                    .hover_fill(Color::WHITE.alpha(0.06))
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.copy_with_hud(&copy_val, "Copied result", tx);
+                    })
+                    .child(
+                        el().size(22.0, 22.0)
+                            .radius(6.0)
+                            .fill(theme::alpha(theme::ORANGE, 0.12))
+                            .center()
+                            .child(
+                                text(entry.module.badge())
+                                    .font(theme::style(11.5, 700.0))
+                                    .color(theme::ORANGE_SOFT),
+                            ),
+                    )
+                    .child(
+                        text(entry.normalized_expression.clone())
+                            .font(theme::style(11.5, 480.0))
+                            .color(MUTED)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(
+                        text(entry.formatted_output.clone())
+                            .font(theme::style(12.0, 620.0))
+                            .color(INK),
+                    )
+                    .child(text(age).font(theme::style(10.0, 500.0)).color(FAINT))
+                    .child(
+                        small_button(format!("eval-hist-use-{idx}"), "Use", false).on_press(
+                            move |s: &mut AppState, tx: &mut Tx| {
+                                s.apply_query_prefix(&raw, tx);
+                            },
+                        ),
+                    )
+                    .child(
+                        small_button(format!("eval-hist-rm-{idx}"), "×", false).on_press(
+                            move |s: &mut AppState, _tx: &mut Tx| {
+                                s.remove_eval_history(&raw_del);
+                            },
+                        ),
+                    ),
+            );
+        }
+    }
+
+    let clear_btn = small_button("eval-hist-clear", "Clear All", false)
+        .on_press(|s: &mut AppState, _tx: &mut Tx| s.clear_eval_history());
+
+    col()
+        .key("eval-history-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .child(subview_title(
+            SubView::EvalHistory.title(),
+            "eval-hist-back",
+            Some(clear_btn),
+        ))
+        .child(
+            text("Stored locally for 90 days. Click a row to copy, or Use to re-run.")
+                .font(theme::style(10.5, 460.0))
+                .color(FAINT),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        )
 }
 
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
     let key = key.into();
     let label = label.into();
     let fill = if primary {
-        theme::alpha(IRIS, 0.22)
+        theme::alpha(theme::GREEN, 0.12)
     } else {
-        Color::WHITE.alpha(0.055)
+        Color::WHITE.alpha(0.045)
     };
     let border = if primary {
-        theme::alpha(IRIS, 0.42)
+        theme::alpha(theme::GREEN, 0.38)
     } else {
         BORDER_SOFT
     };
@@ -1378,19 +1861,1130 @@ fn stat_row(label: &str, value: String) -> El {
 }
 
 fn section_label(label: &str) -> El {
-    row().w_full().pt(6.0).pb(2.0).child(
-        text(label.to_uppercase())
-            .font(theme::style(9.5, 700.0))
-            .color(FAINT),
-    )
+    row()
+        .w_full()
+        .pt(6.0)
+        .pb(2.0)
+        .gap(5.0)
+        .center_y()
+        .child(
+            text("$")
+                .font(theme::style(10.0, 700.0))
+                .color(theme::PROMPT_GREEN),
+        )
+        .child(
+            text(label.to_uppercase())
+                .font(theme::style(9.5, 700.0))
+                .color(FAINT),
+        )
+}
+
+fn settings_toggle_row(
+    key: &'static str,
+    label: &'static str,
+    subtitle: &'static str,
+    enabled: bool,
+    on_press: fn(&mut AppState, &mut Tx),
+) -> El {
+    row()
+        .key(key)
+        .role("switch")
+        .label(format!("{label}, {}", if enabled { "on" } else { "off" }))
+        .w_full()
+        .min_h(35.0)
+        .px(10.0)
+        .py(4.0)
+        .gap(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(Color::WHITE.alpha(0.025))
+        .border(1.0, BORDER_FAINT)
+        .hover_fill(Color::WHITE.alpha(0.055))
+        .preserve_focus_on_press(true)
+        .on_press(on_press)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(label).font(theme::style(12.5, 560.0)).color(INK))
+                .child(
+                    text(subtitle)
+                        .font(theme::style(10.5, 450.0))
+                        .color(MUTED)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row()
+                .h(20.0)
+                .px(8.0)
+                .radius(5.0)
+                .center()
+                .fill(if enabled {
+                    theme::alpha(theme::PROMPT_GREEN, 0.16)
+                } else {
+                    theme::SURFACE_RAISED
+                })
+                .border(
+                    1.0,
+                    if enabled {
+                        theme::alpha(theme::PROMPT_GREEN, 0.42)
+                    } else {
+                        BORDER_SOFT
+                    },
+                )
+                .child(
+                    text(if enabled { "On" } else { "Off" })
+                        .font(theme::style(10.0, 660.0))
+                        .color(if enabled { theme::GREEN_SOFT } else { FAINT }),
+                ),
+        )
+}
+
+fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static str) -> El {
+    row()
+        .role("button")
+        .label(format!("Try {display}: {desc}"))
+        .w_full()
+        .min_h(28.0)
+        .px(8.0)
+        .py(4.0)
+        .gap(8.0)
+        .radius(6.0)
+        .center_y()
+        .fill(Color::WHITE.alpha(0.02))
+        .border(1.0, BORDER_FAINT)
+        .hover_fill(Color::WHITE.alpha(0.055))
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(prefix, tx))
+        .child(alias_badge(display))
+        .child(
+            text(desc)
+                .font(theme::style(11.5, 480.0))
+                .color(INK)
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(text("Try ↵").font(theme::style(9.5, 560.0)).color(FAINT))
+}
+
+fn guide_key_row(key: &'static str, desc: &'static str) -> El {
+    row()
+        .w_full()
+        .min_h(24.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            row()
+                .h(18.0)
+                .px(5.5)
+                .radius(4.0)
+                .center()
+                .fill(theme::SURFACE_RAISED)
+                .border(1.0, theme::SELECTION_BORDER)
+                .child(
+                    text(key)
+                        .font(theme::style(9.5, 650.0))
+                        .color(theme::KEYCAP_TEXT),
+                ),
+        )
+        .child(
+            text(desc)
+                .font(theme::style(11.0, 460.0))
+                .color(MUTED)
+                .truncate(),
+        )
 }
 
 fn settings_view(s: &AppState) -> El {
+    let mut tab_bar = row().role("tablist").gap(3.0).center_y();
+    for tab in crate::model::SettingsTab::ALL {
+        let active = s.settings_tab == tab;
+        tab_bar = tab_bar.child(
+            row()
+                .key(format!("settings-tab-{}", tab.label().to_lowercase()))
+                .role("tab")
+                .a11y_selected(active)
+                .h(26.0)
+                .px(10.0)
+                .radius(6.0)
+                .center()
+                .fill(if active {
+                    theme::TAB_ACTIVE_FILL
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if active {
+                        theme::TAB_ACTIVE_BORDER
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .hover_fill(if active {
+                    theme::TAB_ACTIVE_FILL
+                } else {
+                    Color::WHITE.alpha(0.05)
+                })
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
+                .child(
+                    text(tab.label())
+                        .font(theme::style(11.5, if active { 640.0 } else { 500.0 }))
+                        .color(if active { INK } else { MUTED }),
+                ),
+        );
+    }
+
+    let content = match s.settings_tab {
+        crate::model::SettingsTab::General => settings_general_tab(s),
+        crate::model::SettingsTab::Evaluation => settings_evaluation_tab(s),
+        crate::model::SettingsTab::Commands => settings_library_tab(s),
+        crate::model::SettingsTab::Guide => settings_guide_tab(),
+        crate::model::SettingsTab::Aliases => settings_aliases_tab(s),
+        crate::model::SettingsTab::Diagnostics => settings_diagnostics_tab(s),
+    };
+
+    col()
+        .key("settings-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .child(subview_title(
+            SubView::Settings.title(),
+            "settings-back",
+            Some(tab_bar),
+        ))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(4.0)
+                .scroll(ScrollSpec::default())
+                .child(content),
+        )
+}
+
+fn settings_hotkey_row(
+    s: &AppState,
+    key: &'static str,
+    target: crate::model::HotkeyTarget,
+    label: &'static str,
+    subtitle: &'static str,
+    current_chord: &str,
+    allow_clear: bool,
+) -> El {
+    let recording = s.recording_hotkey == Some(target);
+    let display = if recording {
+        "Press shortcut…".to_owned()
+    } else if current_chord.is_empty() {
+        "Off".to_owned()
+    } else {
+        crate::config::hotkey_label(current_chord)
+    };
+    let mut controls = row().gap(6.0).center_y();
+    if allow_clear && !current_chord.is_empty() && !recording {
+        controls = controls.child(
+            small_button(format!("{key}-clear"), "Clear", false)
+                .on_press(|s: &mut AppState, _tx: &mut Tx| s.clear_clipboard_hotkey()),
+        );
+    }
+    controls = controls.child(
+        row()
+            .key(format!("{key}-record"))
+            .role("button")
+            .label(if recording {
+                format!("Cancel recording {label} hotkey")
+            } else {
+                format!("Change {label} hotkey (currently {display})")
+            })
+            .h(26.0)
+            .px(10.0)
+            .radius(6.0)
+            .center()
+            .fill(if recording {
+                theme::alpha(theme::ORANGE, 0.16)
+            } else {
+                theme::SURFACE_RAISED
+            })
+            .border(
+                1.0,
+                if recording {
+                    theme::alpha(theme::ORANGE, 0.55)
+                } else {
+                    theme::SELECTION_BORDER
+                },
+            )
+            .hover_fill(if recording {
+                theme::alpha(theme::ORANGE, 0.24)
+            } else {
+                Color::WHITE.alpha(0.09)
+            })
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                if s.recording_hotkey == Some(target) {
+                    s.cancel_recording_hotkey();
+                } else {
+                    s.start_recording_hotkey(target, tx);
+                }
+            })
+            .child(
+                text(display)
+                    .font(theme::style(11.0, 620.0))
+                    .color(if recording {
+                        theme::ORANGE_SOFT
+                    } else if current_chord.is_empty() {
+                        FAINT
+                    } else {
+                        INK
+                    }),
+            ),
+    );
+
+    row()
+        .key(key)
+        .w_full()
+        .min_h(37.0)
+        .px(10.0)
+        .py(4.0)
+        .gap(10.0)
+        .radius(8.0)
+        .center_y()
+        .fill(Color::WHITE.alpha(0.025))
+        .border(
+            1.0,
+            if recording {
+                theme::alpha(theme::ORANGE, 0.36)
+            } else {
+                BORDER_FAINT
+            },
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(text(label).font(theme::style(12.5, 560.0)).color(INK))
+                .child(
+                    text(subtitle)
+                        .font(theme::style(10.5, 450.0))
+                        .color(MUTED)
+                        .wrap(),
+                ),
+        )
+        .child(controls)
+}
+
+fn settings_eval_field(
+    key: &'static str,
+    label: &'static str,
+    placeholder: impl Into<String>,
+    edit: &rune::TextEdit,
+    on_edit: impl Fn(&mut AppState) -> &mut rune::TextEdit + 'static,
+) -> El {
+    row()
+        .w_full()
+        .min_h(30.0)
+        .px(10.0)
+        .py(3.0)
+        .gap(10.0)
+        .radius(7.0)
+        .center_y()
+        .fill(Color::WHITE.alpha(0.025))
+        .border(1.0, BORDER_FAINT)
+        .child(
+            text(label)
+                .font(theme::style(11.5, 560.0))
+                .color(INK)
+                .w(150.0),
+        )
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .h(22.0)
+                .px(7.0)
+                .radius(5.0)
+                .center_y()
+                .fill(theme::SURFACE_RAISED)
+                .border(1.0, theme::SELECTION_BORDER)
+                .child(
+                    text_input(edit, theme::style(11.5, 460.0))
+                        .key(key)
+                        .single_line()
+                        .grow(1.0)
+                        .color(INK)
+                        .placeholder(placeholder, FAINT)
+                        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+                        .on_edit(on_edit),
+                ),
+        )
+}
+
+fn settings_evaluation_tab(s: &AppState) -> El {
+    let e = &s.settings.evaluation;
+    let ctrl_label = match e.ctrl_enter_action {
+        crate::eval::EvalCtrlEnter::Paste => "Paste into app",
+        crate::eval::EvalCtrlEnter::PutInSearchBar => "Put in search bar",
+    };
+    col()
+        .key("settings-evaluation")
+        .w_full()
+        .gap(5.0)
+        .child(settings_toggle_row(
+            "eval-opt-highlight",
+            "Syntax highlighting",
+            "Color tokens in the search bar and evaluation card",
+            e.syntax_highlighting,
+            |s, _| s.toggle_eval_flag("highlight"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-color",
+            "Colors & WCAG contrast",
+            "Parse hex, rgb, hsl, hwb, lab, lch, oklch and contrast queries",
+            e.enable_color_conversion,
+            |s, _| s.toggle_eval_flag("color"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-weather",
+            "Weather (Open-Meteo)",
+            "Keyless live weather; bare `weather` uses your location",
+            e.enable_weather,
+            |s, _| s.toggle_eval_flag("weather"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-travel",
+            "Travel time (OSRM)",
+            "Keyless driving ETA with Maps action",
+            e.enable_travel_time,
+            |s, _| s.toggle_eval_flag("travel"),
+        ))
+        .child(
+            row()
+                .w_full()
+                .min_h(34.0)
+                .px(10.0)
+                .py(4.0)
+                .gap(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(Color::WHITE.alpha(0.025))
+                .border(1.0, BORDER_FAINT)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(
+                            text("Ctrl+Enter action")
+                                .font(theme::style(12.0, 560.0))
+                                .color(INK),
+                        )
+                        .child(
+                            text("Default secondary action on evaluation results")
+                                .font(theme::style(10.5, 450.0))
+                                .color(MUTED),
+                        ),
+                )
+                .child(
+                    small_button("eval-opt-ctrl-enter", ctrl_label, false).on_press(
+                        |s: &mut AppState, _tx: &mut Tx| s.toggle_eval_flag("ctrl_enter"),
+                    ),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .pt(2.0)
+                .child(settings_eval_field(
+                    "eval-rem-base",
+                    "CSS rem base (px)",
+                    "16",
+                    &s.rem_base_draft,
+                    |s| &mut s.rem_base_draft,
+                ))
+                .child(settings_eval_field(
+                    "eval-currency",
+                    "Default currency",
+                    format!("Auto ({})", s.locale.currency_code),
+                    &s.eval_currency_draft,
+                    |s| &mut s.eval_currency_draft,
+                ))
+                .child(settings_eval_field(
+                    "eval-locale",
+                    "Locale override",
+                    format!("Auto ({})", s.locale.tag),
+                    &s.eval_locale_draft,
+                    |s| &mut s.eval_locale_draft,
+                ))
+                .child(settings_eval_field(
+                    "eval-tz",
+                    "Default time zone",
+                    "Auto (system time zone)",
+                    &s.eval_tz_draft,
+                    |s| &mut s.eval_tz_draft,
+                ))
+                .child(settings_eval_field(
+                    "eval-location",
+                    "Default weather city",
+                    "Auto (IP geolocation)",
+                    &s.eval_location_draft,
+                    |s| &mut s.eval_location_draft,
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .pt(2.0)
+                .child(
+                    small_button("eval-save", "Save Settings", true)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings()),
+                )
+                .child(
+                    small_button("eval-refresh-fx", "Refresh Rates Now", false)
+                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.force_refresh_currencies()),
+                )
+                .child(
+                    small_button("eval-open-history", "View History (90d)", false).on_press(
+                        |s: &mut AppState, tx: &mut Tx| {
+                            s.open_subview(SubView::EvalHistory, tx);
+                        },
+                    ),
+                ),
+        )
+}
+
+fn settings_general_tab(s: &AppState) -> El {
+    let reload_button = small_button("settings-reload", "Reload apps & commands", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx));
+
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .pt(4.0)
+        .flex_wrap()
+        .child(reload_button);
+    if !s.clipboard.is_empty() {
+        actions = actions.child(
+            small_button("settings-clear-clipboard", "Clear clipboard…", false)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.open_clear_modal(tx)),
+        );
+    }
+
+    col()
+        .w_full()
+        .gap(3.0)
+        .child(section_label("Hotkeys (click to rebind)"))
+        .child(settings_hotkey_row(
+            s,
+            "hotkey-main",
+            crate::model::HotkeyTarget::Main,
+            "Toggle Runekey",
+            "Global shortcut to summon or hide the launcher.",
+            &s.settings.hotkey,
+            false,
+        ))
+        .child(settings_hotkey_row(
+            s,
+            "hotkey-clipboard",
+            crate::model::HotkeyTarget::Clipboard,
+            "Clipboard History",
+            "Optional shortcut that opens straight into clipboard history.",
+            &s.settings.clipboard_hotkey,
+            true,
+        ))
+        .child(section_label("Toggles"))
+        .child(settings_toggle_row(
+            "toggle-startup",
+            "Start with Windows",
+            "Launch Runekey automatically in the tray when you sign in.",
+            s.host.startup_enabled(),
+            |s, _tx| s.toggle_startup(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-clipboard",
+            "Record clipboard history",
+            "Capture copied text, links, colors, and images locally.",
+            !s.paused,
+            |s, tx| s.toggle_clipboard(tx),
+        ))
+        .child(settings_toggle_row(
+            "toggle-noise",
+            "Include Start Menu tools & noise",
+            "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
+            s.settings.include_start_menu_noise,
+            |s, _tx| s.toggle_include_noise(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-web-fallback",
+            "Web search fallback",
+            "Offer a DuckDuckGo search row when local matches are weak.",
+            s.settings.web_fallback,
+            |s, _tx| s.toggle_web_fallback(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-run-fallback",
+            "Run command fallback",
+            "Offer a Run “…” row (executes only when explicitly selected).",
+            s.settings.run_command_fallback,
+            |s, _tx| s.toggle_run_command_fallback(),
+        ))
+        .child(section_label("Actions"))
+        .child(actions)
+}
+
+fn settings_guide_tab() -> El {
+    let left_keys = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(guide_key_row("Alt+Space", "Toggle Runekey"))
+        .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
+        .child(guide_key_row("Enter", "Open / Switch / Paste"))
+        .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
+        .child(guide_key_row("Ctrl+K", "Actions & Set Alias…"));
+    let right_keys = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(guide_key_row("Tab / Alt+1-3", "Switch scope"))
+        .child(guide_key_row("Ctrl+T", "Filter clipboard type"))
+        .child(guide_key_row("Ctrl+Del", "Delete clipboard item"))
+        .child(guide_key_row("Ctrl+,", "Open Settings"))
+        .child(guide_key_row("Ctrl+/ / Esc", "Guide / Back or hide"));
+
+    let mut examples = row().w_full().gap(6.0).flex_wrap().pt(2.0);
+    for (example, desc) in [
+        ("=2+2", "Explicit calc"),
+        ("10 km to mi", "Unit convert"),
+        ("100 usd to gbp", "Currency"),
+        ("#7c88ff to rgb", "Color convert"),
+        ("14:30 utc to jst", "Time zone"),
+        ("now to unix", "Timestamp"),
+    ] {
+        examples = examples.child(
+            row()
+                .role("button")
+                .label(format!("Try {example} ({desc})"))
+                .h(24.0)
+                .px(8.0)
+                .gap(5.0)
+                .radius(6.0)
+                .center_y()
+                .fill(Color::WHITE.alpha(0.03))
+                .border(1.0, BORDER_FAINT)
+                .hover_fill(Color::WHITE.alpha(0.07))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(example, tx))
+                .child(
+                    text(example)
+                        .font(theme::style(10.5, 620.0))
+                        .color(theme::ORANGE_SOFT),
+                )
+                .child(text(desc).font(theme::style(9.5, 480.0)).color(FAINT)),
+        );
+    }
+
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(section_label("Section aliases (click to try)"))
+        .child(guide_alias_row("cb ", "cb", "Search clipboard history"))
+        .child(guide_alias_row("win ", "win", "Switch open windows"))
+        .child(guide_alias_row("app ", "app", "Search applications only"))
+        .child(guide_alias_row(
+            "cmd ",
+            "cmd",
+            "Custom commands, quicklinks & snippets",
+        ))
+        .child(guide_alias_row("snip ", "snip", "Search snippets only"))
+        .child(guide_alias_row(
+            "sys ",
+            "sys",
+            "Windows system commands (lock, dark mode, mute…)",
+        ))
+        .child(guide_alias_row(
+            "em ",
+            "em",
+            "Search emojis & symbols (Enter pastes)",
+        ))
+        .child(guide_alias_row(
+            "calc ",
+            "calc",
+            "Browse recent calculator & converter history",
+        ))
+        .child(guide_alias_row(
+            "f ",
+            "f",
+            "Search indexed files (opt-in roots)",
+        ))
+        .child(section_label("Keyboard shortcuts"))
+        .child(row().w_full().gap(12.0).child(left_keys).child(right_keys))
+        .child(section_label("Calculator & converters"))
+        .child(examples)
+}
+
+fn lib_input_box(
+    key: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    edit: &rune::TextEdit,
+    accessor: fn(&mut AppState) -> &mut rune::TextEdit,
+) -> El {
+    let input = text_input(edit, theme::style(12.5, 480.0))
+        .key(key)
+        .label(label)
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder(placeholder, MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(accessor)
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx));
+    col()
+        .w_full()
+        .gap(3.0)
+        .child(text(label).font(theme::style(10.0, 620.0)).color(FAINT))
+        .child(
+            row()
+                .w_full()
+                .h(32.0)
+                .px(9.0)
+                .radius(7.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+}
+
+fn settings_library_tab(s: &AppState) -> El {
+    use crate::app::LibAddMode;
+
+    let add_bar = row().w_full().gap(6.0).flex_wrap().children([
+        small_button(
+            "lib-add-cmd",
+            "+ Command",
+            s.lib_mode == LibAddMode::Command,
+        )
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Command, tx)),
+        small_button(
+            "lib-add-quicklink",
+            "+ Quicklink",
+            s.lib_mode == LibAddMode::Quicklink,
+        )
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Quicklink, tx)),
+        small_button(
+            "lib-add-snippet",
+            "+ Snippet",
+            s.lib_mode == LibAddMode::Snippet,
+        )
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Snippet, tx)),
+        small_button(
+            "lib-add-root",
+            "+ Search Folder",
+            s.lib_mode == LibAddMode::FileRoot,
+        )
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx)),
+    ]);
+
+    let mut out = col().w_full().gap(6.0).child(add_bar);
+
+    if s.lib_mode != LibAddMode::None {
+        let mut form = col()
+            .key("lib-form")
+            .w_full()
+            .padding(10.0)
+            .gap(6.0)
+            .radius(9.0)
+            .fill(Color::WHITE.alpha(0.03))
+            .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.34));
+        match s.lib_mode {
+            LibAddMode::Command => {
+                form = form
+                    .child(lib_input_box(
+                        "lib-name",
+                        "Name",
+                        "e.g. Open GitHub",
+                        &s.lib_name,
+                        |s| &mut s.lib_name,
+                    ))
+                    .child(lib_input_box(
+                        "lib-target",
+                        "URL or Local Path",
+                        "https://github.com or C:/Tools/app.exe",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
+                    ))
+                    .child(lib_input_box(
+                        "lib-extra",
+                        "Subtitle (optional)",
+                        "Short description",
+                        &s.lib_extra,
+                        |s| &mut s.lib_extra,
+                    ));
+            }
+            LibAddMode::Quicklink => {
+                form = form
+                    .child(lib_input_box(
+                        "lib-name",
+                        "Name",
+                        "e.g. GitHub Search",
+                        &s.lib_name,
+                        |s| &mut s.lib_name,
+                    ))
+                    .child(lib_input_box(
+                        "lib-extra",
+                        "Keyword pattern",
+                        "gh {query}",
+                        &s.lib_extra,
+                        |s| &mut s.lib_extra,
+                    ))
+                    .child(lib_input_box(
+                        "lib-target",
+                        "URL or Path template ({query}, {clipboard})",
+                        "https://github.com/search?q={query}",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
+                    ));
+            }
+            LibAddMode::Snippet => {
+                form = form
+                    .child(lib_input_box(
+                        "lib-name",
+                        "Name",
+                        "e.g. Email sign-off",
+                        &s.lib_name,
+                        |s| &mut s.lib_name,
+                    ))
+                    .child(lib_input_box(
+                        "lib-extra",
+                        "Keyword (optional)",
+                        ";sig",
+                        &s.lib_extra,
+                        |s| &mut s.lib_extra,
+                    ))
+                    .child(lib_input_box(
+                        "lib-target",
+                        "Text ({date}, {time}, {clipboard}, {cursor})",
+                        "Best, Alex{cursor}",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
+                    ));
+            }
+            LibAddMode::FileRoot => {
+                form = form.child(lib_input_box(
+                    "lib-target",
+                    "Folder path to index for `f ` search",
+                    "C:/Users/you/Documents",
+                    &s.lib_target,
+                    |s| &mut s.lib_target,
+                ));
+            }
+            LibAddMode::None => {}
+        }
+        form =
+            form.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .pt(2.0)
+                    .child(el().grow(1.0))
+                    .child(small_button("lib-cancel", "Cancel", false).on_press(
+                        |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
+                    ))
+                    .child(
+                        small_button("lib-save", "Save", true)
+                            .on_press(|s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx)),
+                    ),
+            );
+        out = out.child(form);
+    }
+
+    let mut cmd_list = col().w_full().gap(4.0);
+    if s.catalog.commands.is_empty() {
+        cmd_list = cmd_list.child(
+            text("No custom commands or quicklinks yet.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED),
+        );
+    } else {
+        for (i, cmd) in s.catalog.commands.iter().enumerate() {
+            let id = cmd.id.clone();
+            let detail = cmd
+                .quicklink
+                .as_ref()
+                .map(|q| format!("{} → {}", q.pattern, q.url_template))
+                .unwrap_or_else(|| cmd.subtitle.clone());
+            cmd_list = cmd_list.child(
+                row()
+                    .key(format!("lib-cmd-{i}"))
+                    .w_full()
+                    .min_h(34.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(Color::WHITE.alpha(0.03))
+                    .border(1.0, BORDER_FAINT)
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text(cmd.name.clone())
+                                    .font(theme::style(12.0, 540.0))
+                                    .color(INK)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(detail)
+                                    .font(theme::style(10.0, 460.0))
+                                    .color(FAINT)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        small_button(format!("lib-cmd-rm-{i}"), "Remove", false).on_press(
+                            move |s: &mut AppState, _tx: &mut Tx| s.remove_library_command(&id),
+                        ),
+                    ),
+            );
+        }
+    }
+
+    let mut snip_list = col().w_full().gap(4.0);
+    if s.catalog.snippets.is_empty() {
+        snip_list = snip_list.child(
+            text("No snippets yet. Add one above or press Ctrl+K → Save as Snippet on any clipboard entry.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED)
+                .wrap(),
+        );
+    } else {
+        for (i, sn) in s.catalog.snippets.iter().enumerate() {
+            let id = sn.id.clone();
+            let mut title_row = row().gap(6.0).center_y().child(
+                text(sn.name.clone())
+                    .font(theme::style(12.0, 540.0))
+                    .color(INK)
+                    .truncate(),
+            );
+            if let Some(kw) = &sn.keyword {
+                title_row = title_row.child(alias_badge(kw));
+            }
+            snip_list = snip_list.child(
+                row()
+                    .key(format!("lib-snip-{i}"))
+                    .w_full()
+                    .min_h(34.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(Color::WHITE.alpha(0.03))
+                    .border(1.0, BORDER_FAINT)
+                    .child(
+                        col().grow(1.0).min_w(0.0).gap(1.0).child(title_row).child(
+                            text(sn.text.replace('\n', " "))
+                                .font(theme::style(10.0, 460.0))
+                                .color(FAINT)
+                                .truncate(),
+                        ),
+                    )
+                    .child(
+                        small_button(format!("lib-snip-rm-{i}"), "Remove", false).on_press(
+                            move |s: &mut AppState, _tx: &mut Tx| s.remove_library_snippet(&id),
+                        ),
+                    ),
+            );
+        }
+    }
+
+    let mut root_list = col().w_full().gap(4.0);
+    if s.settings.file_search_roots.is_empty() {
+        root_list = root_list.child(
+            text("No file search folders added. Add one to search files with `f `.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED),
+        );
+    } else {
+        for (i, root) in s.settings.file_search_roots.iter().enumerate() {
+            root_list = root_list.child(
+                row()
+                    .key(format!("lib-root-{i}"))
+                    .w_full()
+                    .min_h(32.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(Color::WHITE.alpha(0.03))
+                    .border(1.0, BORDER_FAINT)
+                    .child(
+                        text(root.clone())
+                            .font(theme::style(11.5, 480.0))
+                            .color(INK)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        small_button(format!("lib-root-rm-{i}"), "Remove", false)
+                            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.remove_file_root(i)),
+                    ),
+            );
+        }
+    }
+
+    out.child(section_label("Commands & quicklinks"))
+        .child(cmd_list)
+        .child(section_label("Snippets"))
+        .child(snip_list)
+        .child(section_label("File search folders"))
+        .child(root_list)
+}
+
+fn settings_aliases_tab(s: &AppState) -> El {
+    let aliases = s.managed_aliases();
+    let mut alias_list = col().w_full().gap(4.0);
+    if aliases.is_empty() {
+        alias_list = alias_list.child(
+            text("No custom aliases yet. Highlight any app, command, snippet, or built-in and press Ctrl+K → Set Alias…")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        );
+    } else {
+        for (index, (id, alias, label)) in aliases.into_iter().enumerate() {
+            alias_list = alias_list.child(
+                row()
+                    .key(format!("alias-row-{index}"))
+                    .w_full()
+                    .min_h(34.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(Color::WHITE.alpha(0.03))
+                    .border(1.0, BORDER_FAINT)
+                    .child(alias_badge(&alias))
+                    .child(
+                        text(label)
+                            .font(theme::style(12.0, 520.0))
+                            .color(INK)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(
+                        small_button(format!("alias-remove-{index}"), "Remove", false)
+                            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.remove_alias(&id)),
+                    ),
+            );
+        }
+    }
+
+    let items = s.managed_items();
+    let mut managed_list = col().w_full().gap(4.0);
+    if items.is_empty() {
+        managed_list = managed_list.child(
+            text("Nothing pinned or hidden yet. Press Ctrl+K on any row to Pin or Hide it.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        );
+    } else {
+        for (index, (id, label, pinned, hidden)) in items.iter().enumerate() {
+            let id_clone = id.clone();
+            let mut actions = row().gap(6.0).center_y();
+            if *pinned {
+                actions = actions.child(
+                    small_button(format!("manage-unpin-{index}"), "Unpin", false)
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| s.unpin_item(&id_clone, tx)),
+                );
+            }
+            if *hidden {
+                let id_clone = id.clone();
+                actions = actions.child(
+                    small_button(format!("manage-unhide-{index}"), "Unhide", true).on_press(
+                        move |s: &mut AppState, tx: &mut Tx| s.unhide_item(&id_clone, tx),
+                    ),
+                );
+            }
+            managed_list = managed_list.child(
+                row()
+                    .key(format!("managed-{index}"))
+                    .role("listitem")
+                    .w_full()
+                    .min_h(36.0)
+                    .px(10.0)
+                    .py(4.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .fill(Color::WHITE.alpha(0.03))
+                    .border(1.0, BORDER_FAINT)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text(label.clone())
+                                    .font(theme::style(12.0, 520.0))
+                                    .color(INK)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(format!(
+                                    "{}{}{}",
+                                    if *pinned { "Pinned" } else { "" },
+                                    if *pinned && *hidden { " · " } else { "" },
+                                    if *hidden { "Hidden" } else { "" }
+                                ))
+                                .font(theme::style(10.0, 550.0))
+                                .color(FAINT),
+                            ),
+                    )
+                    .child(actions),
+            );
+        }
+    }
+
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(section_label("Custom aliases"))
+        .child(alias_list)
+        .child(section_label("Pinned & hidden"))
+        .child(managed_list)
+}
+
+fn settings_diagnostics_tab(s: &AppState) -> El {
     let app_count = s.catalog.apps.len();
-    let maintenance = s.catalog.apps.iter().filter(|a| a.noisy).count();
+    let maintenance = s
+        .catalog
+        .apps
+        .iter()
+        .filter(|a| a.tier == crate::model::AppTier::Noise)
+        .count();
+    let tools = s
+        .catalog
+        .apps
+        .iter()
+        .filter(|a| a.tier == crate::model::AppTier::Tool)
+        .count();
     let command_count = s.catalog.commands.len();
     let snippet_count = s.catalog.snippets.len();
-    let hidden_pinned = s.managed_items().len();
     let images = s
         .clipboard
         .read()
@@ -1434,14 +3028,30 @@ fn settings_view(s: &AppState) -> El {
         )
     };
 
-    let manage_button = small_button(
-        "settings-manage",
-        format!("Hidden & Pinned ({hidden_pinned})"),
-        false,
-    )
-    .on_press(|s: &mut AppState, tx: &mut Tx| s.open_subview(SubView::HiddenPinned, tx));
-
-    let edit_commands = small_button("settings-edit-commands", "Edit commands.toml", true)
+    let issues = s.persistent_issues();
+    let mut view = col()
+        .w_full()
+        .gap(2.0)
+        .child(section_label("Index & runtime"))
+        .child(stat_row(
+            "Applications indexed",
+            format!("{app_count} ({tools} tools · {maintenance} noise filtered)"),
+        ))
+        .child(stat_row(
+            "Custom commands & quicklinks",
+            format!("{command_count} commands · {snippet_count} snippets"),
+        ))
+        .child(stat_row("Open windows", s.window_count.to_string()))
+        .child(stat_row(
+            "Clipboard history",
+            format!("{clipboard_count} entries · {images} {image_noun}"),
+        ))
+        .child(stat_row("File search", file_search))
+        .child(section_label("Locations"))
+        .child(stat_row("config.toml", config_path))
+        .child(stat_row("commands.toml", commands_path))
+        .child(stat_row("Data folder", data_path));
+    let edit_commands = small_button("settings-edit-commands", "Edit commands.toml", false)
         .on_press(|s: &mut AppState, tx: &mut Tx| {
             if let Some(path) = s.paths.commands.clone() {
                 match s.host.open_in_editor(&path) {
@@ -1468,7 +3078,7 @@ fn settings_view(s: &AppState) -> El {
             }
         },
     );
-    let open_folder = small_button("settings-open-folder", "Open config folder", false).on_press(
+    let open_folder = small_button("settings-open-folder", "Open folder", false).on_press(
         |s: &mut AppState, tx: &mut Tx| {
             if let Some(path) = s.paths.config_dir.clone() {
                 match s.host.open_folder(&path) {
@@ -1482,60 +3092,9 @@ fn settings_view(s: &AppState) -> El {
             }
         },
     );
-    let reload_button = small_button("settings-reload", "Reload commands & apps", false).on_press(
-        |s: &mut AppState, tx: &mut Tx| {
-            s.reload_catalog(tx);
-        },
-    );
 
-    let issues = s.persistent_issues();
-    let mut view = col()
-        .key("settings-view")
-        .w_full()
-        .h_full()
-        .padding(14.0)
-        .gap(2.0)
-        .scroll(ScrollSpec::default())
-        .child(subview_title(
-            SubView::Settings.title(),
-            "settings-back",
-            Some(manage_button),
-        ))
-        .child(section_label("Index & runtime"))
-        .child(stat_row("Hotkey", s.hotkey.clone()))
-        .child(stat_row(
-            "Applications indexed",
-            format!("{app_count} ({maintenance} noisy filtered by default)"),
-        ))
-        .child(stat_row(
-            "Custom commands & quicklinks",
-            format!("{command_count} commands · {snippet_count} snippets"),
-        ))
-        .child(stat_row("Open windows", s.window_count.to_string()))
-        .child(stat_row(
-            "Clipboard history",
-            format!("{clipboard_count} entries · {images} {image_noun}"),
-        ))
-        .child(stat_row("Pinned / hidden", hidden_pinned.to_string()))
-        .child(stat_row("File search", file_search))
-        .child(stat_row(
-            "Fallbacks",
-            format!(
-                "Web {} · Run command {}",
-                if s.settings.web_fallback { "on" } else { "off" },
-                if s.settings.run_command_fallback {
-                    "on"
-                } else {
-                    "off"
-                }
-            ),
-        ))
-        .child(section_label("Locations"))
-        .child(stat_row("config.toml", config_path))
-        .child(stat_row("commands.toml", commands_path))
-        .child(stat_row("Data folder", data_path));
     if !issues.is_empty() {
-        view = view.child(section_label("Diagnostics"));
+        view = view.child(section_label("Issues"));
         for issue in issues {
             view = view.child(
                 text(issue)
@@ -1545,12 +3104,11 @@ fn settings_view(s: &AppState) -> El {
             );
         }
     }
-    view.child(section_label("Actions")).child(
+    view.child(section_label("Advanced (local files)")).child(
         row().w_full().gap(8.0).pt(4.0).flex_wrap().children([
+            open_folder,
             edit_commands,
             edit_config,
-            open_folder,
-            reload_button,
         ]),
     )
 }
@@ -1790,12 +3348,12 @@ fn footer_hint(key: &str, label: &str) -> El {
                 .px(5.0)
                 .radius(4.0)
                 .center()
-                .fill(Color::WHITE.alpha(0.065))
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::SURFACE_RAISED)
+                .border(1.0, theme::SELECTION_BORDER)
                 .child(
                     text(key.to_owned())
                         .font(theme::style(9.5, 650.0))
-                        .color(MUTED),
+                        .color(theme::KEYCAP_TEXT),
                 ),
         )
         .child(
@@ -1810,6 +3368,7 @@ fn esc_label(s: &AppState) -> &'static str {
         crate::app::EscLayer::Modal => "Cancel",
         crate::app::EscLayer::ActionPanel => "Close panel",
         crate::app::EscLayer::SubView => "Back",
+        crate::app::EscLayer::ClipFilter => "All types",
         crate::app::EscLayer::Scope => "All scope",
         crate::app::EscLayer::Query => "Clear",
         crate::app::EscLayer::Hide => "Hide",
@@ -1846,13 +3405,13 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Tab", "Scope"))
             .child(footer_hint("Esc", esc_label(s)));
     }
-    if s.scope == Scope::Clipboard
-        && s.subview.is_none()
-        && !s.panel_open
-        && s.selected_row()
+    if s.scope == Scope::Clipboard && s.subview.is_none() && !s.panel_open {
+        hints = hints.child(footer_hint("Ctrl+T", "Filter"));
+        if s.selected_row()
             .is_some_and(|row| row.kind == RowKind::Clipboard)
-    {
-        hints = hints.child(footer_hint("Ctrl+Del", "Remove"));
+        {
+            hints = hints.child(footer_hint("Ctrl+Del", "Remove"));
+        }
     }
 
     let position = if s.results.is_empty() || s.subview.is_some() {
@@ -1872,7 +3431,7 @@ fn footer(s: &AppState) -> El {
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.16,
+            a: 0.34,
         })
         .child(hints)
         .child(el().grow(1.0))
@@ -1939,9 +3498,9 @@ fn confirm_dialog(
         .gap(12.0)
         .radius(16.0)
         .fill(Color {
-            r: 0.008,
-            g: 0.010,
-            b: 0.017,
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
             a: 0.985,
         })
         .border(1.0, BORDER_SOFT)
@@ -2037,5 +3596,132 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             "Kill process",
             |s, tx| s.confirm_kill_process(tx),
         )),
+        Modal::ConfirmSystem(action) => Some(confirm_dialog(
+            "system-dialog",
+            action.title(),
+            action.confirm_body(),
+            "modal-system-confirm",
+            action.confirm_label(),
+            |s, tx| s.confirm_system_action(tx),
+        )),
+        Modal::SetAlias { label, .. } => Some(alias_dialog(s, label)),
     }
+}
+
+fn alias_dialog(s: &AppState, item_label: &str) -> El {
+    let input = text_input(&s.alias_draft, theme::style(15.0, 500.0))
+        .key("alias-input")
+        .label(format!("Alias for {item_label}"))
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder("Short alias (e.g. v, term, cb)", MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.alias_draft)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_alias_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_set_alias(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let clear = dialog_button("alias-clear", "Clear", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.clear_alias(tx));
+    let save = row()
+        .key("alias-save")
+        .role("button")
+        .label("Save alias")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(Spring::new(0.18, 0.0))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_set_alias(tx))
+        .child(
+            text("Save")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("alias-dialog")
+        .role("dialog")
+        .label(format!("Set alias for {item_label}"))
+        .modal(true, |s: &mut AppState| s.dismiss_modal())
+        .w(376.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(8.0).center_y().child(alias_badge("alias")).child(
+                text(format!("Alias for {item_label}"))
+                    .font(theme::style(15.0, 640.0))
+                    .color(INK)
+                    .truncate(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .child(
+            text("Leave empty to remove the alias. Typing it in All jumps this item to the top.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(clear)
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
 }

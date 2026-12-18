@@ -10,15 +10,16 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{
-    Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Tx,
+    Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Shortcut,
+    ShortcutId, Tx,
 };
 
 use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
-use crate::model::{LaunchTarget, WindowEntry};
+use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{icons, input, shell, windows as win_windows};
+use crate::platform::windows::{icons, input, shell, system, windows as win_windows};
 use crate::platform::{ClipboardCommand, IconRequest, UiHost};
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -48,6 +49,8 @@ pub struct RealHost {
     hud_seq: Arc<std::sync::atomic::AtomicU64>,
     /// Foreground HWND captured immediately before the overlay is shown.
     previous_foreground: AtomicIsize,
+    main_shortcut_id: Mutex<Option<ShortcutId>>,
+    clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
 }
 
 impl RealHost {
@@ -100,6 +103,8 @@ impl RealHost {
             hud,
             hud_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             previous_foreground: AtomicIsize::new(0),
+            main_shortcut_id: Mutex::new(None),
+            clipboard_shortcut_id: Mutex::new(None),
         }
     }
 
@@ -470,5 +475,94 @@ impl UiHost for RealHost {
             self.file_scan_in_flight.store(false, Ordering::Release);
             eprintln!("runekey: could not start file indexer: {err}");
         }
+    }
+
+    fn run_system_action(&self, action: SystemAction) -> Result<String, String> {
+        if action.is_window_snap() {
+            let hwnd = self.previous_foreground.load(Ordering::Acquire);
+            return win_windows::snap_window(hwnd, action);
+        }
+        let result = system::run(action)?;
+        if action == SystemAction::CopyLocalIp {
+            self.copy_text(&result)?;
+            return Ok(format!("Copied {result}"));
+        }
+        Ok(result)
+    }
+
+    fn startup_enabled(&self) -> bool {
+        system::startup_enabled()
+    }
+
+    fn set_startup_enabled(&self, enabled: bool) -> Result<(), String> {
+        system::set_startup_enabled(enabled)
+    }
+
+    fn refresh_currency(&self, cache_path: PathBuf, now_unix: u64, force: bool) {
+        let existing = crate::eval::CurrencyRates::load_cache(&cache_path);
+        if !force && !existing.is_stale(now_unix) {
+            return;
+        }
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("runekey-currency".to_owned())
+            .spawn(move || match crate::eval::currency::fetch_live(now_unix) {
+                Ok(rates) => {
+                    let _ = rates.save_cache(&cache_path);
+                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.set_currency_rates(rates, force);
+                    });
+                }
+                Err(err) if force => {
+                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.notice = Some(crate::model::Notice::error(format!(
+                            "Could not refresh rates: {err}"
+                        )));
+                    });
+                }
+                Err(_) => {}
+            });
+    }
+
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
+        let slot = match target {
+            HotkeyTarget::Main => &self.main_shortcut_id,
+            HotkeyTarget::Clipboard => &self.clipboard_shortcut_id,
+        };
+        let trimmed = chord.trim();
+        if trimmed.is_empty() {
+            if target == HotkeyTarget::Main {
+                return Err("Main hotkey cannot be empty".to_owned());
+            }
+            if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = self.handle.unregister_shortcut(old_id);
+            }
+            return Ok(());
+        }
+        let shortcut = trimmed
+            .parse::<Shortcut>()
+            .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
+        shortcut
+            .require_modifier()
+            .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
+        let new_id = match target {
+            HotkeyTarget::Main => self
+                .handle
+                .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| s.toggle(tx)),
+            HotkeyTarget::Clipboard => self
+                .handle
+                .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                    s.toggle_clipboard_scope(tx)
+                }),
+        }
+        .map_err(|err| format!("Could not register {trimmed}: {err:?}"))?;
+        let old_id = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(new_id);
+        if let Some(old_id) = old_id {
+            let _ = self.handle.unregister_shortcut(old_id);
+        }
+        Ok(())
     }
 }

@@ -31,6 +31,7 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     prefs.hidden.dedup();
     // A hidden item cannot also be pinned.
     prefs.pinned.retain(|id| !prefs.hidden.contains(id));
+    prefs.aliases.retain(|_, v| !v.trim().is_empty());
     Ok(prefs)
 }
 
@@ -69,6 +70,7 @@ mod tests {
             version: 1,
             pinned: vec!["a".into(), "b".into(), "b".into()],
             hidden: vec!["b".into()],
+            aliases: Default::default(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();
