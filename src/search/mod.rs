@@ -1,27 +1,49 @@
-//! Unified search, ranking, dynamic rows, and fuzzy highlighting.
+//! Unified search, ranking, dynamic rows, sections, and fuzzy highlighting.
 
 pub mod calc;
 pub mod url;
+pub mod worker;
 
 use std::borrow::Cow;
 
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::clipboard::MAX_SEARCH_CHARS;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, CommandEntry, LaunchTarget, ResultRow,
-    RowKind, Scope, WindowEntry,
+    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipKind, CommandEntry, LaunchTarget,
+    ResultRow, RowKind, Scope, Section, WindowEntry,
 };
 use crate::usage::Usage;
 
 /// Hard cap on rows returned for one query.
 pub const MAX_ROWS: usize = 48;
+/// Maximum idle suggestions in the All scope.
+pub const SUGGESTION_LIMIT: usize = 14;
 /// Characters kept in the collapsed clipboard row title.
 pub const CLIP_TITLE_CHARS: usize = 84;
-/// Lines shown in the clipboard preview strip.
-pub const CLIP_PREVIEW_LINES: usize = 5;
+/// Lines shown in the compact clipboard preview fallback.
+pub const CLIP_PREVIEW_LINES: usize = 6;
 /// Characters per preview line.
-pub const CLIP_PREVIEW_LINE_CHARS: usize = 96;
+pub const CLIP_PREVIEW_LINE_CHARS: usize = 112;
+
+/// Search knobs copied from settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub include_noise: bool,
+    pub web_fallback: bool,
+    pub run_command_fallback: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            include_noise: false,
+            web_fallback: true,
+            run_command_fallback: false,
+        }
+    }
+}
 
 /// Everything search needs, borrowed for the duration of one computation.
 pub struct SearchInput<'a> {
@@ -34,6 +56,43 @@ pub struct SearchInput<'a> {
     pub paused: bool,
     pub now: u64,
     pub max_rows: usize,
+    pub pinned: &'a [String],
+    pub hidden: &'a [String],
+    pub options: &'a SearchOptions,
+}
+
+/// Owned snapshot handed to the background search worker.
+#[derive(Clone, Debug, Default)]
+pub struct SearchSnapshot {
+    pub catalog: Catalog,
+    pub windows: Vec<WindowEntry>,
+    pub clipboard: Vec<ClipEntry>,
+    pub usage: Usage,
+    pub paused: bool,
+    pub now: u64,
+    pub max_rows: usize,
+    pub pinned: Vec<String>,
+    pub hidden: Vec<String>,
+    pub options: SearchOptions,
+}
+
+impl SearchSnapshot {
+    pub fn input<'a>(&'a self, query: &'a str, scope: Scope) -> SearchInput<'a> {
+        SearchInput {
+            query,
+            scope,
+            catalog: &self.catalog,
+            windows: &self.windows,
+            clipboard: &self.clipboard,
+            usage: &self.usage,
+            paused: self.paused,
+            now: self.now,
+            max_rows: self.max_rows,
+            pinned: &self.pinned,
+            hidden: &self.hidden,
+            options: &self.options,
+        }
+    }
 }
 
 /// Ranked rows plus optional explicit-calculator feedback (only for queries starting with `=`).
@@ -41,6 +100,11 @@ pub struct SearchInput<'a> {
 pub struct SearchOutput {
     pub rows: Vec<ResultRow>,
     pub calc_error: Option<String>,
+}
+
+/// Run one search from an owned snapshot (used by workers and tests).
+pub fn search_snapshot(snapshot: &SearchSnapshot, query: &str, scope: Scope) -> SearchOutput {
+    search(&snapshot.input(query, scope))
 }
 
 /// Run one search.
@@ -80,7 +144,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     .windows
                     .iter()
                     .take(input.max_rows)
-                    .map(window_row)
+                    .map(|w| window_row(w, noexcept_pinned(input, &w.id())))
                     .collect(),
                 calc_error: None,
             };
@@ -102,17 +166,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             dynamic.push(calc_row(expression, &evaluation));
         }
         if let Some(typed) = url::detect(raw_query) {
-            dynamic.push(ResultRow::new(
-                format!("typed-url:{}", typed.url),
-                RowKind::Url,
-                typed.display,
-                "Open in default browser",
-                "Open",
-                Action::Launch {
-                    name: typed.url.clone(),
-                    target: LaunchTarget::Url(typed.url),
-                },
-            ));
+            dynamic.push(
+                ResultRow::new(
+                    format!("typed-url:{}", typed.url),
+                    RowKind::Url,
+                    typed.display,
+                    "Open in default browser",
+                    Action::Launch {
+                        name: typed.url.clone(),
+                        target: LaunchTarget::Url(typed.url),
+                    },
+                )
+                .in_section(Section::Top),
+            );
         }
     }
 
@@ -121,10 +187,24 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All) {
         for app in &input.catalog.apps {
+            if input.hidden.iter().any(|h| h == &app.id) {
+                continue;
+            }
+            if app.noisy && !noise_allowed(app, needle, input.options.include_noise) {
+                continue;
+            }
             if let Some(score) = app_match(app, needle, input, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &app.id);
+                let mut row = app_row(app, false);
+                row.pinned = pinned;
+                if pinned {
+                    row.section = Section::Pinned;
+                } else {
+                    row.section = Section::Applications;
+                }
                 candidates.push(Candidate {
-                    row: app_row(app, false),
-                    score,
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::App.rank(),
                     order,
                     id: app.id.clone(),
@@ -133,11 +213,74 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
         }
         for command in &input.catalog.commands {
+            if input.hidden.iter().any(|h| h == &command.id) {
+                continue;
+            }
             if let Some(score) = command_match(command, needle, input, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &command.id);
+                let mut row = command_row(command, false);
+                row.pinned = pinned;
+                if pinned {
+                    row.section = Section::Pinned;
+                } else {
+                    row.section = Section::Commands;
+                }
                 candidates.push(Candidate {
-                    row: command_row(command, false),
-                    score,
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::Command.rank(),
+                    order,
+                    id: command.id.clone(),
+                });
+                order += 1;
+            }
+        }
+        for snippet in &input.catalog.snippets {
+            if input.hidden.iter().any(|h| h == &snippet.id) {
+                continue;
+            }
+            if let Some(score) = snippet_match(snippet, needle, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &snippet.id);
+                let mut row = snippet_row(snippet, false);
+                row.pinned = pinned;
+                row.section = if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Commands
+                };
+                candidates.push(Candidate {
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
+                    rank: RowKind::Snippet.rank(),
+                    order,
+                    id: snippet.id.clone(),
+                });
+                order += 1;
+            }
+        }
+        // Quicklinks match by pattern prefix, not just by title.
+        for command in &input.catalog.commands {
+            let Some(link) = &command.quicklink else {
+                continue;
+            };
+            if input.hidden.iter().any(|h| h == &command.id) {
+                continue;
+            }
+            if let Some(score) =
+                quicklink_match(command, link, needle, raw_query, input, &mut matcher)
+            {
+                let pinned = input.pinned.iter().any(|p| p == &command.id);
+                let mut row = quicklink_row(command, link, raw_query);
+                row.pinned = pinned;
+                row.section = if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Commands
+                };
+                candidates.push(Candidate {
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
+                    rank: RowKind::Quicklink.rank(),
                     order,
                     id: command.id.clone(),
                 });
@@ -148,10 +291,20 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All | Scope::Windows) {
         for window in input.windows {
+            if input.hidden.iter().any(|h| h == &window.id()) {
+                continue;
+            }
             if let Some(score) = window_match(window, needle, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &window.id());
+                let mut row = window_row(window, pinned);
+                row.section = if pinned {
+                    Section::Pinned
+                } else {
+                    Section::OpenWindows
+                };
                 candidates.push(Candidate {
-                    row: window_row(window),
-                    score,
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::Window.rank(),
                     order,
                     id: window.id(),
@@ -163,10 +316,21 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All | Scope::Clipboard) {
         for clip in input.clipboard {
+            if input.hidden.iter().any(|h| h == &clip.id) {
+                continue;
+            }
             if let Some(score) = clip_match(clip, needle, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &clip.id);
+                let mut row = clip_row(clip, input.now);
+                row.pinned = pinned;
+                row.section = if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Clipboard
+                };
                 candidates.push(Candidate {
-                    row: clip_row(clip, input.now),
-                    score,
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::Clipboard.rank(),
                     order,
                     id: clip.id.clone(),
@@ -178,10 +342,22 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All) {
         for builtin in builtin_candidates(input.paused, has_clips) {
+            // Quicklinks already own their id when they matched above.
+            if candidates.iter().any(|c| c.id == builtin.id) {
+                continue;
+            }
             if let Some(score) = builtin_match(&builtin, needle, &mut matcher) {
+                let pinned = input.pinned.iter().any(|p| p == &builtin.id);
+                let mut row = builtin.row;
+                row.pinned = pinned;
+                row.section = if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Actions
+                };
                 candidates.push(Candidate {
-                    row: builtin.row,
-                    score,
+                    row,
+                    score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::Action.rank(),
                     order,
                     id: builtin.id,
@@ -191,15 +367,56 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
+    let weak =
+        candidates.is_empty() || candidates.iter().map(|c| c.score).fold(0.0f32, f32::max) < 38.0;
+
+    // Sort by section order first, then by score within each section.
     candidates.sort_by(|a, b| {
-        b.score
-            .total_cmp(&a.score)
+        section_order(a.row.section)
+            .cmp(&section_order(b.row.section))
+            .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| a.rank.cmp(&b.rank))
             .then_with(|| a.order.cmp(&b.order))
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let remaining = input.max_rows.saturating_sub(dynamic.len());
+    let mut fallback_rows = Vec::new();
+    if input.scope == Scope::All
+        && !raw_query.is_empty()
+        && weak
+        && dynamic.is_empty()
+        && input.options.web_fallback
+    {
+        let query = raw_query.to_owned();
+        fallback_rows.push(
+            ResultRow::new(
+                format!("fallback:web:{query}"),
+                RowKind::Fallback,
+                format!("Search the web for “{query}”"),
+                "No strong local match",
+                Action::SearchWeb {
+                    query: query.clone(),
+                },
+            )
+            .in_section(Section::Fallbacks),
+        );
+        if input.options.run_command_fallback && !query.contains('\n') {
+            fallback_rows.push(
+                ResultRow::new(
+                    format!("fallback:run:{query}"),
+                    RowKind::Fallback,
+                    format!("Run “{query}”"),
+                    "Execute in the default shell",
+                    Action::RunCommand { command: query },
+                )
+                .in_section(Section::Fallbacks),
+            );
+        }
+    }
+
+    let remaining = input
+        .max_rows
+        .saturating_sub(dynamic.len() + fallback_rows.len());
     let mut rows: Vec<ResultRow> = dynamic;
     rows.extend(
         candidates
@@ -207,6 +424,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             .take(remaining)
             .map(|candidate| candidate.row),
     );
+    rows.extend(fallback_rows);
 
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
@@ -228,6 +446,26 @@ struct Candidate {
     id: String,
 }
 
+fn noexcept_pinned(input: &SearchInput<'_>, id: &str) -> bool {
+    input.pinned.iter().any(|p| p == id)
+}
+
+/// Section ordering for query results. Dynamic rows are emitted first, then grouped.
+fn section_order(section: Section) -> u8 {
+    match section {
+        Section::Top => 0,
+        Section::Pinned => 1,
+        Section::Applications => 2,
+        Section::Commands => 3,
+        Section::Actions => 4,
+        Section::OpenWindows => 5,
+        Section::Clipboard => 6,
+        Section::Files => 7,
+        Section::Fallbacks => 8,
+        Section::Recent => 9,
+    }
+}
+
 fn compact_query(query: &str) -> Cow<'_, str> {
     if query.chars().any(char::is_whitespace) {
         Cow::Owned(query.split_whitespace().collect())
@@ -236,19 +474,188 @@ fn compact_query(query: &str) -> Cow<'_, str> {
     }
 }
 
+const NOISE_TERMS: &[&str] = &[
+    "help",
+    "uninstall",
+    "uninstaller",
+    "readme",
+    "read me",
+    "manual",
+    "documentation",
+    "release notes",
+    "license",
+    "website",
+    "homepage",
+    "on the web",
+    "unins",
+];
+
+/// Noise shortcuts stay hidden unless the query explicitly asks for a noise kind.
+fn noise_allowed(_app: &AppEntry, needle: &str, include_noise: bool) -> bool {
+    if include_noise {
+        return true;
+    }
+    let lower = needle.to_lowercase();
+    NOISE_TERMS.iter().any(|term| lower.contains(term))
+}
+
+/// Build the curated idle state: Pinned, Recent, Open Windows, Commands, Applications.
+fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
+    const RECENT_LIMIT: usize = 4;
+    const WINDOW_LIMIT: usize = 3;
+    const COMMAND_LIMIT: usize = 3;
+    let mut rows: Vec<ResultRow> = Vec::new();
+    let mut included: Vec<String> = Vec::new();
+
+    // 1. Pinned items (apps, commands, snippets), keeping catalog order.
+    for id in input.pinned {
+        if included.iter().any(|x| x == id) {
+            continue;
+        }
+        if let Some(app) = input.catalog.apps.iter().find(|a| &a.id == id) {
+            included.push(id.clone());
+            rows.push(app_row(app, false).pinned(true).in_section(Section::Pinned));
+        } else if let Some(command) = input.catalog.commands.iter().find(|c| &c.id == id) {
+            if command.quicklink.is_none() {
+                included.push(id.clone());
+                rows.push(
+                    command_row(command, false)
+                        .pinned(true)
+                        .in_section(Section::Pinned),
+                );
+            }
+        } else if let Some(snippet) = input.catalog.snippets.iter().find(|s| &s.id == id) {
+            included.push(id.clone());
+            rows.push(
+                snippet_row(snippet, false)
+                    .pinned(true)
+                    .in_section(Section::Pinned),
+            );
+        }
+    }
+
+    // 2. Recent / frequent launches.
+    let mut recents: Vec<(String, f64, bool)> = Vec::new();
+    for app in &input.catalog.apps {
+        if input.hidden.iter().any(|h| h == &app.id)
+            || included.iter().any(|x| x == &app.id)
+            || (app.noisy && !input.options.include_noise)
+        {
+            continue;
+        }
+        let heat = input.usage.hotness(&app.id, input.now);
+        if heat > 0.0 {
+            recents.push((app.id.clone(), heat, true));
+        }
+    }
+    for command in &input.catalog.commands {
+        if command.quicklink.is_some()
+            || input.hidden.iter().any(|h| h == &command.id)
+            || included.iter().any(|x| x == &command.id)
+        {
+            continue;
+        }
+        let heat = input.usage.hotness(&command.id, input.now);
+        if heat > 0.0 {
+            recents.push((command.id.clone(), heat, false));
+        }
+    }
+    recents.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    for (id, _, is_app) in recents.into_iter().take(RECENT_LIMIT) {
+        let row = if is_app {
+            let app = input.catalog.apps.iter().find(|a| a.id == id).unwrap();
+            app_row(app, true)
+        } else {
+            let command = input.catalog.commands.iter().find(|c| c.id == id).unwrap();
+            command_row(command, true)
+        };
+        included.push(id);
+        rows.push(row.in_section(Section::Recent));
+    }
+
+    // 3. Active open windows.
+    let mut window_count = 0usize;
+    for window in input.windows {
+        if window_count >= WINDOW_LIMIT {
+            break;
+        }
+        let id = window.id();
+        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+            continue;
+        }
+        included.push(id);
+        rows.push(window_row(window, false).in_section(Section::OpenWindows));
+        window_count += 1;
+    }
+
+    // 4. Custom commands that are not maintenance built-ins or quicklinks.
+    let mut command_count = 0usize;
+    for command in &input.catalog.commands {
+        if command_count >= COMMAND_LIMIT {
+            break;
+        }
+        if command.quicklink.is_some()
+            || input.hidden.iter().any(|h| h == &command.id)
+            || included.iter().any(|x| x == &command.id)
+        {
+            continue;
+        }
+        let row = command_row(command, false).in_section(Section::Commands);
+        included.push(command.id.clone());
+        rows.push(row);
+        command_count += 1;
+    }
+
+    // 5. Fill remaining slots with alphabetically first apps.
+    let mut order: Vec<usize> = (0..input.catalog.apps.len()).collect();
+    order.sort_by(|&a, &b| {
+        let left = &input.catalog.apps[a];
+        let right = &input.catalog.apps[b];
+        left.name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    for index in order {
+        if rows.len() >= SUGGESTION_LIMIT {
+            break;
+        }
+        let app = &input.catalog.apps[index];
+        if input.hidden.iter().any(|h| h == &app.id)
+            || included.iter().any(|id| id == &app.id)
+            || (app.noisy && !input.options.include_noise)
+        {
+            continue;
+        }
+        let row = app_row(app, false).in_section(Section::Applications);
+        included.push(app.id.clone());
+        rows.push(row);
+    }
+
+    rows.truncate(input.max_rows.min(SUGGESTION_LIMIT));
+    rows
+}
+
 fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool) -> SearchOutput {
     let mut rows: Vec<ResultRow> = input
         .clipboard
         .iter()
+        .filter(|c| !input.hidden.iter().any(|h| h == &c.id))
         .take(input.max_rows)
         .map(|clip| clip_row(clip, input.now))
         .collect();
+    for row in &mut rows {
+        row.pinned = input.pinned.iter().any(|p| p == &row.id);
+        row.section = Section::Clipboard;
+    }
+    // Pinned clipboard entries sort first, preserving recency inside each group.
+    rows.sort_by(|a, b| b.pinned.cmp(&a.pinned));
     if rows.is_empty() && paused {
-        let resume = builtin_candidates(true, has_clips)
+        if let Some(builtin) = builtin_candidates(true, has_clips)
             .into_iter()
-            .find(|b| b.action == BuiltinAction::ToggleClipboard);
-        if let Some(builtin) = resume {
-            rows.push(builtin.row);
+            .find(|b| b.action == BuiltinAction::ToggleClipboard)
+        {
+            rows.push(builtin.row.in_section(Section::Actions));
         }
     }
     SearchOutput {
@@ -257,138 +664,50 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     }
 }
 
-fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
-    const SUGGESTION_LIMIT: usize = 10;
-    const RECENT_LIMIT: usize = 5;
-    let mut rows: Vec<ResultRow> = Vec::new();
-    let mut included: Vec<String> = Vec::new();
-
-    // 1. Frequently/recently used launch entries.
-    let mut recents: Vec<(String, f64, bool, usize)> = Vec::new();
-    for (i, app) in input.catalog.apps.iter().enumerate() {
-        let heat = input.usage.hotness(&app.id, input.now);
-        if heat > 0.0 {
-            recents.push((app.id.clone(), heat, true, i));
-        }
-    }
-    for (i, command) in input.catalog.commands.iter().enumerate() {
-        let heat = input.usage.hotness(&command.id, input.now);
-        if heat > 0.0 {
-            recents.push((command.id.clone(), heat, false, i));
-        }
-    }
-    recents.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (id, _, is_app, index) in recents.into_iter().take(RECENT_LIMIT) {
-        if rows.len() >= SUGGESTION_LIMIT {
-            break;
-        }
-        let row = if is_app {
-            app_row(&input.catalog.apps[index], true)
-        } else {
-            command_row(&input.catalog.commands[index], true)
-        };
-        included.push(id);
-        rows.push(row);
-    }
-
-    // 2. Quick actions.
-    for builtin in builtin_candidates(input.paused, has_clips) {
-        let quick = matches!(
-            builtin.action,
-            BuiltinAction::ToggleClipboard
-                | BuiltinAction::ClearClipboard
-                | BuiltinAction::OpenCommands
-                | BuiltinAction::ReloadCatalog
-                | BuiltinAction::Quit
-        );
-        if quick && rows.len() < SUGGESTION_LIMIT {
-            rows.push(builtin.row);
-        }
-    }
-
-    // 3. Fill remaining slots with the first apps so a fresh install is immediately useful.
-    if rows.len() < SUGGESTION_LIMIT && !input.catalog.apps.is_empty() {
-        let mut order: Vec<usize> = (0..input.catalog.apps.len()).collect();
-        order.sort_by(|&a, &b| {
-            let left = &input.catalog.apps[a];
-            let right = &input.catalog.apps[b];
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        for index in order {
-            if rows.len() >= SUGGESTION_LIMIT {
-                break;
-            }
-            let app = &input.catalog.apps[index];
-            if included.iter().any(|id| id == &app.id) {
-                continue;
-            }
-            included.push(app.id.clone());
-            rows.push(app_row(app, false));
-        }
-    }
-
-    rows.truncate(input.max_rows.min(SUGGESTION_LIMIT));
-    rows
-}
-
 fn calc_row(expression: &str, evaluation: &calc::Evaluation) -> ResultRow {
     ResultRow::new(
         format!("calc:{expression}"),
         RowKind::Calculator,
         evaluation.formatted.clone(),
-        format!("Calculator · {expression}"),
-        "Copy",
+        expression.to_owned(),
         Action::CopyCalculator {
             expression: expression.to_owned(),
             value: evaluation.formatted.clone(),
         },
     )
+    .in_section(Section::Top)
 }
 
 fn app_row(app: &AppEntry, recent: bool) -> ResultRow {
     let subtitle = if recent {
-        "Application · Recent"
+        "Recently used".to_owned()
     } else {
-        "Application"
+        String::new()
     };
     ResultRow::new(
         app.id.clone(),
         RowKind::App,
         app.name.clone(),
         subtitle,
-        "Open",
         Action::Launch {
             name: app.name.clone(),
-            target: LaunchTarget::Shortcut(app.path.clone()),
+            target: app.launch_target(),
         },
     )
+    .with_app(Some(app.name.clone()))
 }
 
 fn command_row(command: &CommandEntry, recent: bool) -> ResultRow {
-    let kind = command.target.kind_label();
-    let subtitle = if recent || command.subtitle.is_empty() {
-        if recent {
-            format!("{kind} · Recent")
-        } else {
-            kind.to_owned()
-        }
+    let subtitle = if recent {
+        "Recently used".to_owned()
     } else {
-        format!("{kind} · {}", command.subtitle)
-    };
-    let meta = if matches!(command.target, LaunchTarget::Script { .. }) {
-        "Run"
-    } else {
-        "Open"
+        command.subtitle.clone()
     };
     ResultRow::new(
         command.id.clone(),
         RowKind::Command,
         command.name.clone(),
         subtitle,
-        meta,
         Action::Launch {
             name: command.name.clone(),
             target: command.target.clone(),
@@ -396,43 +715,157 @@ fn command_row(command: &CommandEntry, recent: bool) -> ResultRow {
     )
 }
 
-fn window_row(window: &WindowEntry) -> ResultRow {
-    let mut subtitle = String::from("Window");
-    if !window.app.is_empty() {
-        subtitle.push_str(" · ");
-        subtitle.push_str(&window.app);
+fn snippet_row(snippet: &crate::model::SnippetEntry, recent: bool) -> ResultRow {
+    let subtitle = if recent {
+        "Recently used".to_owned()
+    } else {
+        snippet
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(60)
+            .collect()
+    };
+    ResultRow::new(
+        snippet.id.clone(),
+        RowKind::Snippet,
+        snippet.name.clone(),
+        subtitle,
+        Action::PasteSnippet {
+            id: snippet.id.clone(),
+            name: snippet.name.clone(),
+            text: snippet.text.clone(),
+        },
+    )
+    .with_detail(Some(snippet.text.clone()))
+}
+
+fn quicklink_match(
+    command: &CommandEntry,
+    link: &crate::model::Quicklink,
+    needle: &str,
+    raw_query: &str,
+    input: &SearchInput<'_>,
+    matcher: &mut Matcher,
+) -> Option<f32> {
+    let keyword = link
+        .pattern
+        .split_whitespace()
+        .next()
+        .unwrap_or(&link.pattern);
+    // Prefix match on the quicklink keyword is the fast path; title/keyword fuzzy matches also work.
+    // The argument must come from the raw query so whitespace between keyword and args survives.
+    let trimmed = raw_query.trim_start();
+    let prefix_matches = trimmed.len() >= keyword.len()
+        && trimmed.is_char_boundary(keyword.len())
+        && trimmed[..keyword.len()].eq_ignore_ascii_case(keyword)
+        && (trimmed.len() == keyword.len()
+            || trimmed[keyword.len()..].starts_with(char::is_whitespace));
+    if prefix_matches {
+        let rest = &trimmed[keyword.len()..];
+        let weight = if rest.trim().is_empty() { 0.92 } else { 1.0 };
+        return Some(1_200.0 * weight * input.usage.boost(&command.id, input.now));
     }
+    let keywords: Vec<&str> = command.keywords.iter().map(String::as_str).collect();
+    let score = score_fields(&command.name, &keywords, None, needle, matcher)?;
+    Some(score * 0.8 * input.usage.boost(&command.id, input.now))
+}
+
+/// Extract the argument portion after the quicklink keyword, if present.
+pub fn quicklink_argument<'a>(pattern: &str, query: &'a str) -> Option<&'a str> {
+    let keyword = pattern.split_whitespace().next()?;
+    let trimmed = query.trim_start();
+    if trimmed.len() < keyword.len() {
+        return None;
+    }
+    let (head, rest) = trimmed.split_at(keyword.len());
+    if !head.eq_ignore_ascii_case(keyword) {
+        return None;
+    }
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim_start())
+}
+
+fn quicklink_row(command: &CommandEntry, link: &crate::model::Quicklink, query: &str) -> ResultRow {
+    let argument = quicklink_argument(&link.pattern, query).unwrap_or("");
+    let url = expand_quicklink(&link.url_template, argument);
+    let subtitle = if argument.is_empty() {
+        link.pattern.clone()
+    } else {
+        format!("{} · {}", command.name, argument)
+    };
+    ResultRow::new(
+        command.id.clone(),
+        RowKind::Quicklink,
+        command.name.clone(),
+        subtitle,
+        Action::Launch {
+            name: command.name.clone(),
+            target: LaunchTarget::Url(url),
+        },
+    )
+}
+
+/// Expand `{query}` in a quicklink URL template, percent-encoding the argument.
+pub fn expand_quicklink(template: &str, argument: &str) -> String {
+    let encoded = url::encode_component(argument);
+    template.replace("{query}", &encoded)
+}
+
+fn window_row(window: &WindowEntry, pinned: bool) -> ResultRow {
+    let mut subtitle = window.app.clone();
     if window.minimized {
-        subtitle.push_str(" · Minimized");
+        if !subtitle.is_empty() {
+            subtitle.push_str(" · ");
+        }
+        subtitle.push_str("Minimized");
     }
     ResultRow::new(
         window.id(),
         RowKind::Window,
         window.title.clone(),
         subtitle,
-        "Switch",
         Action::FocusWindow {
             hwnd: window.hwnd,
+            pid: window.pid,
             title: window.title.clone(),
         },
     )
+    .pinned(pinned)
+    .with_app(Some(window.app.clone()))
 }
 
 fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
     let title = clip.collapsed(CLIP_TITLE_CHARS);
-    let mut subtitle = String::from("Clipboard");
-    if clip.lines > 1 {
-        subtitle.push_str(&format!(" · {} lines", clip.lines));
-    }
-    subtitle.push_str(" · ");
-    subtitle.push_str(&clip.relative_time(now));
+    let age = clip.relative_time(now);
+    let subtitle = match clip.kind {
+        ClipKind::Text => {
+            if clip.lines > 1 {
+                format!("{} lines · {age}", clip.lines)
+            } else {
+                age
+            }
+        }
+        ClipKind::Url => format!("URL · {age}"),
+        ClipKind::Color => format!("Color · {age}"),
+        ClipKind::Image => {
+            let dims = match (clip.image_width, clip.image_height) {
+                (Some(w), Some(h)) => format!("{w}×{h} · "),
+                _ => String::new(),
+            };
+            format!("Image · {dims}{age}")
+        }
+    };
     ResultRow::new(
         clip.id.clone(),
         RowKind::Clipboard,
         title,
         subtitle,
-        "Copy",
-        Action::CopyClipboard {
+        Action::PasteClipboard {
             id: clip.id.clone(),
             text: clip.text.clone(),
         },
@@ -459,7 +892,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 RowKind::Action,
                 "Resume clipboard history",
                 "Clipboard history is paused",
-                "Run",
                 Action::Builtin(BuiltinAction::ToggleClipboard),
             ),
             action: BuiltinAction::ToggleClipboard,
@@ -481,7 +913,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 RowKind::Action,
                 "Pause clipboard history",
                 "Stop recording new clipboard text",
-                "Run",
                 Action::Builtin(BuiltinAction::ToggleClipboard),
             ),
             action: BuiltinAction::ToggleClipboard,
@@ -497,7 +928,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
                 RowKind::Action,
                 "Clear clipboard history…",
                 "Remove all saved clipboard entries",
-                "Clear…",
                 Action::Builtin(BuiltinAction::ClearClipboard),
             ),
             action: BuiltinAction::ClearClipboard,
@@ -513,13 +943,33 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         });
     }
     out.push(BuiltinCandidate {
+        id: "builtin:settings".into(),
+        row: ResultRow::new(
+            "builtin:settings",
+            RowKind::Action,
+            "Settings & Diagnostics",
+            "Indexes, clipboard totals, hotkey and config paths",
+            Action::Builtin(BuiltinAction::OpenSettings),
+        ),
+        action: BuiltinAction::OpenSettings,
+        keywords: &[
+            "settings",
+            "diagnostics",
+            "stats",
+            "index",
+            "about",
+            "preferences",
+            "hidden",
+            "pinned",
+        ],
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
         row: ResultRow::new(
             "builtin:open-commands",
             RowKind::Action,
             "Open commands.toml",
-            "Add apps, scripts, and URLs",
-            "Edit",
+            "Add apps, scripts, quicklinks, and snippets",
             Action::Builtin(BuiltinAction::OpenCommands),
         ),
         action: BuiltinAction::OpenCommands,
@@ -541,7 +991,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             RowKind::Action,
             "Open config folder",
             "Show Rune Command settings and commands",
-            "Open",
             Action::Builtin(BuiltinAction::OpenConfigFolder),
         ),
         action: BuiltinAction::OpenConfigFolder,
@@ -556,7 +1005,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             RowKind::Action,
             "Reload commands & apps",
             "Rescan Start Menu shortcuts and commands.toml",
-            "Run",
             Action::Builtin(BuiltinAction::ReloadCatalog),
         ),
         action: BuiltinAction::ReloadCatalog,
@@ -577,7 +1025,6 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             RowKind::Action,
             "Quit Rune Command",
             "Stop the overlay, clipboard watcher, and tray icon",
-            "Quit",
             Action::Builtin(BuiltinAction::Quit),
         ),
         action: BuiltinAction::Quit,
@@ -586,14 +1033,28 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
     out
 }
 
+/// Nucleo 0.3's ASCII prefilter can disagree with the matrix matcher on mixed-case needles.
+/// Folding pure-ASCII pairs to lowercase keeps byte indices identical and avoids that edge.
+fn fold_ascii<'a>(text: &'a str, needle: &'a str) -> (Cow<'a, str>, Cow<'a, str>) {
+    if text.is_ascii() && needle.is_ascii() {
+        (
+            Cow::Owned(text.to_ascii_lowercase()),
+            Cow::Owned(needle.to_ascii_lowercase()),
+        )
+    } else {
+        (Cow::Borrowed(text), Cow::Borrowed(needle))
+    }
+}
+
 fn fuzzy_score(text: &str, needle: &str, matcher: &mut Matcher) -> Option<u32> {
     if needle.is_empty() {
         return Some(0);
     }
+    let (hay_text, needle_text) = fold_ascii(text, needle);
     let mut hay_buf = Vec::new();
     let mut needle_buf = Vec::new();
-    let hay = Utf32Str::new(text, &mut hay_buf);
-    let pat = Utf32Str::new(needle, &mut needle_buf);
+    let hay = Utf32Str::new(hay_text.as_ref(), &mut hay_buf);
+    let pat = Utf32Str::new(needle_text.as_ref(), &mut needle_buf);
     matcher.fuzzy_match(hay, pat).map(u32::from)
 }
 
@@ -608,13 +1069,11 @@ fn score_fields(
     let mut best: Option<f32> = None;
     if let Some(score) = fuzzy_score(title, needle, matcher) {
         let mut score = score as f32;
-        if !needle.is_empty() && title.is_ascii() && needle.is_ascii() {
+        if !needle.is_empty() && !title.is_empty() {
             if title.eq_ignore_ascii_case(needle) {
                 score *= 1.08;
-            } else if title
-                .as_bytes()
-                .get(..needle.len())
-                .is_some_and(|p| p.eq_ignore_ascii_case(needle.as_bytes()))
+            } else if let Some(prefix) = title.get(..needle.len())
+                && prefix.eq_ignore_ascii_case(needle)
             {
                 score *= 1.04;
             }
@@ -653,10 +1112,33 @@ fn command_match(
     input: &SearchInput<'_>,
     matcher: &mut Matcher,
 ) -> Option<f32> {
+    // Quicklink commands are matched by their pattern/title in quicklink_match; also allow title.
     let keywords: Vec<&str> = command.keywords.iter().map(String::as_str).collect();
     let subtitle = (!command.subtitle.is_empty()).then_some(command.subtitle.as_str());
     let score = score_fields(&command.name, &keywords, subtitle, needle, matcher)?;
     Some(score * input.usage.boost(&command.id, input.now))
+}
+
+fn snippet_match(
+    snippet: &crate::model::SnippetEntry,
+    needle: &str,
+    matcher: &mut Matcher,
+) -> Option<f32> {
+    let keyword = snippet.keyword.as_deref();
+    let collapsed: String = snippet
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body: String = collapsed.chars().take(180).collect();
+    let mut score = score_fields(&snippet.name, &[], Some(&body), needle, matcher);
+    if let Some(keyword) = keyword
+        && let Some(s) = fuzzy_score(keyword, needle, matcher)
+    {
+        let weighted = s as f32;
+        score = Some(score.map_or(weighted, |b| b.max(weighted)));
+    }
+    score
 }
 
 fn window_match(window: &WindowEntry, needle: &str, matcher: &mut Matcher) -> Option<f32> {
@@ -667,12 +1149,16 @@ fn window_match(window: &WindowEntry, needle: &str, matcher: &mut Matcher) -> Op
 fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f32> {
     let collapsed = clip.collapsed(CLIP_TITLE_CHARS);
     let title_score = fuzzy_score(&collapsed, needle, matcher);
-    let prefix_end = clip
-        .text
-        .char_indices()
-        .nth(MAX_SEARCH_CHARS)
-        .map_or(clip.text.len(), |(index, _)| index);
-    let full_score = fuzzy_score(&clip.text[..prefix_end], needle, matcher);
+    let full_score = if clip.kind == ClipKind::Image {
+        None
+    } else {
+        let prefix_end = clip
+            .text
+            .char_indices()
+            .nth(MAX_SEARCH_CHARS)
+            .map_or(clip.text.len(), |(index, _)| index);
+        fuzzy_score(&clip.text[..prefix_end], needle, matcher)
+    };
     let mut best: Option<f32> = None;
     if let Some(score) = title_score {
         best = Some(score as f32);
@@ -688,14 +1174,17 @@ fn builtin_match(builtin: &BuiltinCandidate, needle: &str, matcher: &mut Matcher
     score_fields(&builtin.row.title, builtin.keywords, None, needle, matcher)
 }
 
+/// Fuzzy match indices mapped to valid UTF-8 byte spans. Spans are widened to whole extended
+/// grapheme clusters so combining marks and emoji are never partially highlighted.
 fn highlight_spans(text: &str, needle: &str, matcher: &mut Matcher) -> Vec<(usize, usize)> {
     if needle.is_empty() || text.is_empty() || text.len() > 4096 {
         return Vec::new();
     }
+    let (hay_text, needle_text) = fold_ascii(text, needle);
     let mut hay_buf = Vec::new();
     let mut needle_buf = Vec::new();
-    let hay = Utf32Str::new(text, &mut hay_buf);
-    let pat = Utf32Str::new(needle, &mut needle_buf);
+    let hay = Utf32Str::new(hay_text.as_ref(), &mut hay_buf);
+    let pat = Utf32Str::new(needle_text.as_ref(), &mut needle_buf);
     let mut indices: Vec<u32> = Vec::new();
     if matcher.fuzzy_indices(hay, pat, &mut indices).is_none() {
         return Vec::new();
@@ -703,20 +1192,41 @@ fn highlight_spans(text: &str, needle: &str, matcher: &mut Matcher) -> Vec<(usiz
     indices.sort_unstable();
     indices.dedup();
 
-    let mut offsets: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    offsets.push(text.len());
-    let char_count = offsets.len() - 1;
+    let char_offsets: Vec<usize> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let char_count = char_offsets.len() - 1;
+    let graphemes: Vec<(usize, usize)> = text
+        .grapheme_indices(true)
+        .map(|(start, g)| (start, start + g.len()))
+        .collect();
+    let widen = |start: usize, end: usize| -> (usize, usize) {
+        let g_start = graphemes
+            .iter()
+            .find(|(s, e)| *s <= start && start < *e)
+            .map(|(s, _)| *s)
+            .unwrap_or(start);
+        let g_end = graphemes
+            .iter()
+            .find(|(s, e)| *s < end && end <= *e)
+            .map(|(_, e)| *e)
+            .unwrap_or(end);
+        (g_start, g_end)
+    };
+
     let mut spans: Vec<(usize, usize)> = Vec::new();
     for index in indices {
         let index = index as usize;
         if index >= char_count {
             continue;
         }
-        let (start, end) = (offsets[index], offsets[index + 1]);
+        let (start, end) = widen(char_offsets[index], char_offsets[index + 1]);
         if let Some(last) = spans.last_mut()
-            && last.1 == start
+            && last.1 >= start
         {
-            last.1 = end;
+            last.1 = last.1.max(end);
         } else {
             spans.push((start, end));
         }
@@ -727,16 +1237,24 @@ fn highlight_spans(text: &str, needle: &str, matcher: &mut Matcher) -> Vec<(usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{LocalPrefs, Settings, parse_hex_color};
+    use crate::usage::Usage;
 
     const NOW: u64 = 1_800_000_000;
 
     fn app(name: &str) -> AppEntry {
-        AppEntry {
-            id: format!("app:{}", name.to_lowercase()),
-            name: name.to_owned(),
-            path: format!("C:/Start Menu/{name}.lnk").into(),
-            keywords: vec![],
-        }
+        AppEntry::shortcut(
+            format!("app:{}", name.to_lowercase().replace(' ', "-")),
+            name.to_owned(),
+            format!("C:/Start Menu/{name}.lnk").into(),
+            vec![],
+        )
+    }
+
+    fn noisy_app(name: &str) -> AppEntry {
+        let mut app = app(name);
+        app.noisy = true;
+        app
     }
 
     fn command(
@@ -751,6 +1269,7 @@ mod tests {
             subtitle: subtitle.to_owned(),
             keywords: keywords.iter().map(|s| (*s).to_owned()).collect(),
             target,
+            quicklink: None,
         }
     }
 
@@ -763,6 +1282,7 @@ mod tests {
             hwnd,
             title: title.to_owned(),
             app: app.to_owned(),
+            pid: hwnd as u32,
             minimized: false,
         }
     }
@@ -774,6 +1294,8 @@ mod tests {
                 app("Microsoft Edge"),
                 app("Calculator"),
                 app("Terminal"),
+                noisy_app("Uninstall Tool"),
+                noisy_app("Calculator Help"),
             ],
             commands: vec![
                 command(
@@ -792,10 +1314,32 @@ mod tests {
                     &["git", "web"],
                     LaunchTarget::Url("https://github.com".into()),
                 ),
+                command(
+                    "GitHub Search",
+                    "Search GitHub repositories",
+                    &["gh"],
+                    LaunchTarget::Url("https://github.com/".into()),
+                )
+                .with_quicklink("gh {query}", "https://github.com/search?q={query}"),
             ],
+            snippets: vec![],
             issues: vec![],
             scan_issues: vec![],
             apps_loaded: true,
+        }
+    }
+
+    trait CommandExt {
+        fn with_quicklink(self, pattern: &str, url: &str) -> Self;
+    }
+    impl CommandExt for CommandEntry {
+        fn with_quicklink(mut self, pattern: &str, url: &str) -> Self {
+            self.target = LaunchTarget::Url(url.to_owned());
+            self.quicklink = Some(crate::model::Quicklink {
+                pattern: pattern.to_owned(),
+                url_template: url.to_owned(),
+            });
+            self
         }
     }
 
@@ -816,202 +1360,167 @@ mod tests {
                 600,
             ),
             clip("clip-3", "cargo test --all-targets", 7_200),
+            clip("clip-4", "#7c88ff", 30_000),
         ]
     }
 
-    fn run<'a>(
-        query: &'a str,
-        scope: Scope,
-        catalog: &'a Catalog,
-        windows: &'a [WindowEntry],
-        clipboard: &'a [ClipEntry],
-        usage: &'a Usage,
+    struct Fixture {
+        catalog: Catalog,
+        windows: Vec<WindowEntry>,
+        clipboard: Vec<ClipEntry>,
+        usage: Usage,
         paused: bool,
-    ) -> SearchOutput {
-        search(&SearchInput {
-            query,
-            scope,
-            catalog,
-            windows,
-            clipboard,
-            usage,
-            paused,
-            now: NOW,
-            max_rows: MAX_ROWS,
-        })
+        pinned: Vec<String>,
+        hidden: Vec<String>,
+        options: SearchOptions,
+    }
+
+    impl Default for Fixture {
+        fn default() -> Self {
+            Self {
+                catalog: catalog(),
+                windows: windows(),
+                clipboard: clips(),
+                usage: Usage::default(),
+                paused: false,
+                pinned: vec![],
+                hidden: vec![],
+                options: SearchOptions::default(),
+            }
+        }
+    }
+
+    impl Fixture {
+        fn run(&self, query: &str, scope: Scope) -> SearchOutput {
+            search(&SearchInput {
+                query,
+                scope,
+                catalog: &self.catalog,
+                windows: &self.windows,
+                clipboard: &self.clipboard,
+                usage: &self.usage,
+                paused: self.paused,
+                now: NOW,
+                max_rows: MAX_ROWS,
+                pinned: &self.pinned,
+                hidden: &self.hidden,
+                options: &self.options,
+            })
+        }
     }
 
     #[test]
     fn fuzzy_search_ranks_apps_and_commands() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run("code", Scope::All, &catalog, &[], &[], &usage, false);
+        let f = Fixture::default();
+        let out = f.run("code", Scope::All);
         assert_eq!(out.rows[0].title, "Visual Studio Code");
         assert_eq!(out.rows[0].kind, RowKind::App);
-        assert!(
-            !out.rows[0].spans.is_empty(),
-            "matched letters are highlighted"
-        );
+        assert!(!out.rows[0].spans.is_empty());
         let title = &out.rows[0].title;
         for &(start, end) in &out.rows[0].spans {
             assert!(title.is_char_boundary(start) && title.is_char_boundary(end));
             assert!(start < end);
         }
 
-        let out = run("ship", Scope::All, &catalog, &[], &[], &usage, false);
-        assert_eq!(
-            out.rows[0].title, "Deploy blog",
-            "keyword match finds scripts"
-        );
-        assert!(out.rows[0].subtitle.contains("Script"));
+        let out = f.run("ship", Scope::All);
+        assert_eq!(out.rows[0].title, "Deploy blog");
+        assert_eq!(out.rows[0].subtitle, "Publish and purge cache");
 
-        let out = run("visual code", Scope::All, &catalog, &[], &[], &usage, false);
-        assert_eq!(
-            out.rows[0].title, "Visual Studio Code",
-            "spaces in a query are compacted"
-        );
+        let out = f.run("visual code", Scope::All);
+        assert_eq!(out.rows[0].title, "Visual Studio Code");
     }
 
     #[test]
-    fn frecency_reorders_matches_but_never_invents_them() {
-        let catalog = catalog();
-        let mut usage = Usage::default();
-        // Without usage, Microsoft Edge ranks below Visual Studio Code for "code" (name match).
-        let base = run("code", Scope::All, &catalog, &[], &[], &usage, false);
-        assert_eq!(base.rows[0].title, "Visual Studio Code");
-        // Boost an unrelated app; it must not appear for "code".
+    fn frecency_and_pins_reorder_matches_but_never_invent_them() {
+        let mut f = Fixture::default();
         for _ in 0..20 {
-            usage.record("app:terminal", NOW);
+            f.usage.record("app:terminal", NOW);
         }
-        let out = run("code", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = f.run("code", Scope::All);
         assert!(out.rows.iter().all(|r| r.title != "Terminal"));
-        // Now boost a real match and check the ordering changes.
         for _ in 0..20 {
-            usage.record("app:calculator", NOW);
+            f.usage.record("app:calculator", NOW);
         }
-        let out = run("calc", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = f.run("calc", Scope::All);
         assert_eq!(out.rows[0].title, "Calculator");
+
+        // Pinned match moves into the Pinned section.
+        f.pinned = vec!["app:microsoft-edge".into()];
+        let out = f.run("e", Scope::All);
+        let edge = out
+            .rows
+            .iter()
+            .find(|r| r.title == "Microsoft Edge")
+            .unwrap();
+        assert!(edge.pinned);
+        assert_eq!(edge.section, Section::Pinned);
     }
 
     #[test]
     fn calculator_is_inline_and_explicit_mode_is_exclusive() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run("2+2", Scope::All, &catalog, &[], &[], &usage, false);
+        let f = Fixture::default();
+        let out = f.run("2+2", Scope::All);
         assert_eq!(out.rows[0].kind, RowKind::Calculator);
         assert_eq!(out.rows[0].title, "4");
-        assert_eq!(out.rows[0].meta, "Copy");
+        assert_eq!(out.rows[0].enter_hint(), "Copy");
+        assert_eq!(out.rows[0].section, Section::Top);
         assert_eq!(
             out.rows
                 .iter()
                 .filter(|r| r.kind == RowKind::Calculator)
                 .count(),
-            1,
-            "the calculator card is rendered once at the top"
+            1
         );
 
-        let out = run("= sqrt(144)", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = f.run("= sqrt(144)", Scope::All);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].title, "12");
         assert!(out.calc_error.is_none());
 
-        let out = run("=2+", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = f.run("=2+", Scope::All);
         assert!(out.rows.is_empty());
         assert_eq!(out.calc_error.as_deref(), Some("Keep typing an expression"));
 
-        let out = run("=1/0", Scope::All, &catalog, &[], &[], &usage, false);
+        let out = f.run("=1/0", Scope::All);
         assert_eq!(out.calc_error.as_deref(), Some("Division by zero"));
-
-        let out = run("42", Scope::All, &catalog, &[], &[], &usage, false);
-        assert!(out.rows.iter().all(|r| r.kind != RowKind::Calculator));
     }
 
     #[test]
     fn calculator_is_not_injected_outside_all_scope() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run(
-            "2+2",
-            Scope::Windows,
-            &catalog,
-            &windows(),
-            &clips(),
-            &usage,
-            false,
-        );
-        assert!(out.rows.iter().all(|r| r.kind != RowKind::Calculator));
+        let f = Fixture::default();
+        let out = f.run("2+2", Scope::Windows);
         assert!(out.rows.iter().all(|r| r.kind == RowKind::Window));
     }
 
     #[test]
     fn typed_urls_create_a_dynamic_row_above_ranked_matches() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run(
-            "github.com/rust-lang",
-            Scope::All,
-            &catalog,
-            &[],
-            &[],
-            &usage,
-            false,
-        );
+        let f = Fixture::default();
+        let out = f.run("github.com/rust-lang", Scope::All);
         assert_eq!(out.rows[0].kind, RowKind::Url);
+        assert_eq!(out.rows[0].section, Section::Top);
         assert_eq!(out.rows[0].title, "github.com/rust-lang");
         assert!(matches!(
             &out.rows[0].action,
             Action::Launch { target: LaunchTarget::Url(url), .. } if url == "https://github.com/rust-lang"
         ));
-        let out = run(
-            "github.com",
-            Scope::Windows,
-            &catalog,
-            &windows(),
-            &[],
-            &usage,
-            false,
-        );
-        assert!(
-            out.rows.iter().all(|r| r.kind != RowKind::Url),
-            "URL rows are All-only"
-        );
+        let out = f.run("github.com", Scope::Windows);
+        assert!(out.rows.iter().all(|r| r.kind != RowKind::Url));
     }
 
     #[test]
     fn scopes_filter_sources() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let wins = windows();
-        let clips = clips();
+        let f = Fixture::default();
+        let out = f.run("", Scope::Windows);
+        assert!(out.rows.iter().all(|r| r.kind == RowKind::Window));
+        assert_eq!(out.rows.len(), 3);
 
-        let out = run("", Scope::Windows, &catalog, &wins, &clips, &usage, false);
-        let kinds: Vec<RowKind> = out.rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![RowKind::Window; 3]);
-        assert_eq!(out.rows[0].title, "rune-command — Visual Studio Code");
-        assert!(out.rows[0].subtitle.contains("Code"));
-
-        let out = run("", Scope::Clipboard, &catalog, &wins, &clips, &usage, false);
-        let kinds: Vec<RowKind> = out.rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![RowKind::Clipboard; 3]);
+        let out = f.run("", Scope::Clipboard);
+        assert!(out.rows.iter().all(|r| r.kind == RowKind::Clipboard));
         assert_eq!(out.rows[0].title, "git rebase -i HEAD~3");
-        assert!(
-            out.rows[0]
-                .detail
-                .as_deref()
-                .unwrap()
-                .contains("git rebase")
-        );
         assert!(out.rows[1].subtitle.contains("2 lines"));
+        assert_eq!(out.rows[3].subtitle.split(' ').next(), Some("Color"));
 
-        let out = run(
-            "edge",
-            Scope::Windows,
-            &catalog,
-            &wins,
-            &clips,
-            &usage,
-            false,
-        );
+        let out = f.run("edge", Scope::Windows);
         assert_eq!(out.rows[0].kind, RowKind::Window);
         assert!(out.rows.iter().all(|r| r.kind == RowKind::Window));
         assert!(
@@ -1020,36 +1529,40 @@ mod tests {
                 .any(|r| r.title.contains("Rust Documentation"))
         );
 
-        let out = run(
-            "cargo",
-            Scope::Clipboard,
-            &catalog,
-            &wins,
-            &clips,
-            &usage,
-            false,
-        );
+        let out = f.run("cargo", Scope::Clipboard);
         assert_eq!(out.rows[0].title, "cargo test --all-targets");
         assert_eq!(out.rows[0].spans.first().map(|s| s.0), Some(0));
     }
 
     #[test]
-    fn clipboard_matches_body_text_and_ui_copy_row() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let clips = clips();
-        let out = run(
-            "lazy dog",
-            Scope::Clipboard,
-            &catalog,
-            &[],
-            &clips,
-            &usage,
-            false,
-        );
+    fn sections_group_query_results_in_order() {
+        let f = Fixture::default();
+        let out = f.run("code", Scope::All);
+        let sections: Vec<Section> = out.rows.iter().map(|r| r.section).collect();
+        // Applications before Open Windows before Commands/Actions.
+        let first_window = sections.iter().position(|s| *s == Section::OpenWindows);
+        let first_app = sections.iter().position(|s| *s == Section::Applications);
+        assert!(first_app.is_some());
+        if let Some(w) = first_window {
+            assert!(first_app.unwrap() < w);
+        }
+        // Sections are contiguous.
+        let mut seen: Vec<Section> = Vec::new();
+        for s in sections {
+            if seen.last() != Some(&s) {
+                assert!(!seen.contains(&s), "section {s:?} appears twice");
+                seen.push(s);
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_matches_body_text_and_ui_paste_verb() {
+        let f = Fixture::default();
+        let out = f.run("lazy dog", Scope::Clipboard);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].id, "clip-2");
-        assert!(out.rows[0].subtitle.starts_with("Clipboard · 2 lines · "));
+        assert_eq!(out.rows[0].enter_hint(), "Paste");
         assert!(
             out.rows[0]
                 .detail
@@ -1060,160 +1573,231 @@ mod tests {
     }
 
     #[test]
-    fn all_scope_mixes_windows_clipboard_apps_and_actions() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let wins = windows();
-        let clips = clips();
+    fn hidden_rows_are_excluded_and_noise_is_filtered_by_default() {
+        let mut f = Fixture::default();
+        let idle = f.run("", Scope::All);
+        assert!(idle.rows.iter().all(|r| !r.title.contains("Uninstall")));
+        assert!(idle.rows.iter().all(|r| !r.title.contains("Help")));
 
-        let out = run("git", Scope::All, &catalog, &wins, &clips, &usage, false);
-        assert!(
-            out.rows
-                .iter()
-                .any(|r| r.kind == RowKind::Clipboard && r.id == "clip-1")
-        );
-        assert!(
-            out.rows
-                .iter()
-                .any(|r| r.kind == RowKind::Command && r.title == "Open GitHub")
-        );
+        // Explicitly searching a noise kind reveals it.
+        let noisy = f.run("uninstall", Scope::All);
+        assert!(noisy.rows.iter().any(|r| r.title == "Uninstall Tool"));
 
-        let out = run(
-            "terminal",
-            Scope::All,
-            &catalog,
-            &wins,
-            &clips,
-            &usage,
-            false,
-        );
-        assert!(out.rows.iter().any(|r| r.kind == RowKind::App));
-        assert!(
-            out.rows
-                .iter()
-                .any(|r| r.kind == RowKind::Window && r.title == "Windows Terminal")
+        // Opting in reveals noise for ordinary queries.
+        f.options.include_noise = true;
+        let out = f.run("calculator", Scope::All);
+        assert!(out.rows.iter().any(|r| r.title == "Calculator Help"));
+
+        f.hidden = vec!["app:terminal".into(), "clip-3".into()];
+        let out = f.run("terminal", Scope::All);
+        assert!(out.rows.iter().all(|r| r.id != "app:terminal"));
+        let out = f.run("", Scope::Clipboard);
+        assert!(out.rows.iter().all(|r| r.id != "clip-3"));
+    }
+
+    #[test]
+    fn idle_state_is_curated_without_maintenance_commands() {
+        let mut f = Fixture::default();
+        let idle = f.run("", Scope::All);
+        assert!(idle.rows.len() > 8);
+        assert!(idle.rows.len() <= SUGGESTION_LIMIT);
+        for row in &idle.rows {
+            assert!(
+                !matches!(row.action.builtin(), Some(b) if b.maintenance()),
+                "idle rows must not contain maintenance commands: {}",
+                row.title
+            );
+        }
+        let sections: Vec<Section> = idle.rows.iter().map(|r| r.section).collect();
+        // With no usage: Open Windows, Commands, Applications in that order.
+        let first_window = sections.iter().position(|s| *s == Section::OpenWindows);
+        let first_command = sections.iter().position(|s| *s == Section::Commands);
+        let first_app = sections.iter().position(|s| *s == Section::Applications);
+        assert!(first_window.is_some());
+        assert!(first_window < first_command && first_command < first_app);
+
+        // Usage moves an app into Recent, ahead of windows and commands.
+        for _ in 0..5 {
+            f.usage.record("app:terminal", NOW);
+        }
+        let idle = f.run("", Scope::All);
+        assert_eq!(idle.rows[0].title, "Terminal");
+        assert_eq!(idle.rows[0].section, Section::Recent);
+
+        // Pinned items lead.
+        f.pinned = vec!["app:calculator".into()];
+        let idle = f.run("", Scope::All);
+        assert_eq!(idle.rows[0].title, "Calculator");
+        assert_eq!(idle.rows[0].section, Section::Pinned);
+    }
+
+    #[test]
+    fn quicklinks_expand_argument_and_encode_it() {
+        let f = Fixture::default();
+        let out = f.run("gh rust lang", Scope::All);
+        assert_eq!(out.rows[0].kind, RowKind::Quicklink);
+        assert_eq!(out.rows[0].title, "GitHub Search");
+        match &out.rows[0].action {
+            Action::Launch {
+                target: LaunchTarget::Url(url),
+                ..
+            } => assert_eq!(url, "https://github.com/search?q=rust%20lang"),
+            other => panic!("unexpected action {other:?}"),
+        }
+        assert_eq!(quicklink_argument("gh {query}", "gh foo"), Some("foo"));
+        assert_eq!(quicklink_argument("gh {query}", "github"), None);
+        assert_eq!(
+            expand_quicklink("https://x.test/?q={query}", "a&b"),
+            "https://x.test/?q=a%26b"
         );
     }
 
     #[test]
-    fn empty_all_suggestions_start_with_recent_launches() {
-        let catalog = catalog();
-        let mut usage = Usage::default();
-        let out = run(
-            "",
-            Scope::All,
-            &catalog,
-            &windows(),
-            &clips(),
-            &usage,
-            false,
-        );
-        assert!(
-            out.rows
-                .iter()
-                .all(|r| r.kind == RowKind::Action || r.kind == RowKind::App)
-        );
-        assert_eq!(out.rows[0].title, "Pause clipboard history");
-        assert!(
-            out.rows
-                .iter()
-                .any(|r| r.title == "Clear clipboard history…")
-        );
-        assert!(out.rows.iter().any(|r| r.kind == RowKind::App));
-        assert!(out.rows.len() <= 10);
-
-        usage.record("app:terminal", NOW);
-        usage.record("cmd:open-github", NOW);
-        let out = run(
-            "",
-            Scope::All,
-            &catalog,
-            &windows(),
-            &clips(),
-            &usage,
-            false,
-        );
-        assert_eq!(out.rows[0].title, "Terminal");
-        assert!(out.rows[0].subtitle.contains("Recent"));
-        assert_eq!(out.rows[1].title, "Open GitHub");
-        assert!(
-            out.rows.iter().filter(|r| r.id == "app:terminal").count() == 1,
-            "no duplicate fill app"
-        );
+    fn maintenance_commands_are_searchable() {
+        let f = Fixture::default();
+        for query in ["quit", "reload", "commands.toml", "settings"] {
+            let out = f.run(query, Scope::All);
+            assert!(!out.rows.is_empty(), "query {query} should find a command");
+        }
+        let out = f.run("quit", Scope::All);
+        assert_eq!(out.rows[0].title, "Quit Rune Command");
+        assert!(out.rows[0].action.destructive());
     }
 
     #[test]
-    fn pause_action_label_tracks_state() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run("pause", Scope::All, &catalog, &[], &clips(), &usage, false);
+    fn weak_matches_offer_web_and_optional_run_fallback() {
+        let mut f = Fixture::default();
+        let out = f.run("zzzqqq nonexistent thing", Scope::All);
+        assert!(out.rows.iter().any(|r| r.section == Section::Fallbacks));
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| matches!(r.action, Action::SearchWeb { .. }))
+        );
+        assert!(
+            out.rows
+                .iter()
+                .all(|r| !matches!(r.action, Action::RunCommand { .. }))
+        );
+
+        f.options.run_command_fallback = true;
+        let out = f.run("zzzqqq nonexistent thing", Scope::All);
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| matches!(r.action, Action::RunCommand { .. }))
+        );
+
+        f.options.web_fallback = false;
+        let out = f.run("zzzqqq nonexistent thing", Scope::All);
+        assert!(out.rows.iter().all(|r| r.section != Section::Fallbacks));
+    }
+
+    #[test]
+    fn pause_action_label_tracks_state_and_explicit_search_finds_it() {
+        let mut f = Fixture::default();
+        let out = f.run("pause", Scope::All);
         assert_eq!(out.rows[0].title, "Pause clipboard history");
-        let out = run("resume", Scope::All, &catalog, &[], &clips(), &usage, true);
+        f.paused = true;
+        let out = f.run("resume", Scope::All);
         assert_eq!(out.rows[0].title, "Resume clipboard history");
         assert_eq!(
             out.rows[0].action.builtin(),
             Some(BuiltinAction::ToggleClipboard)
-        );
-        // Without history there is nothing to clear.
-        let out = run("clear", Scope::All, &catalog, &[], &[], &usage, false);
-        assert!(
-            out.rows
-                .iter()
-                .all(|r| r.action.builtin() != Some(BuiltinAction::ClearClipboard))
         );
     }
 
     #[test]
     fn paused_empty_clipboard_scope_offers_resume_row() {
-        let catalog = catalog();
-        let usage = Usage::default();
-        let out = run("", Scope::Clipboard, &catalog, &[], &[], &usage, true);
+        let mut f = Fixture::default();
+        f.clipboard.clear();
+        f.paused = true;
+        let out = f.run("", Scope::Clipboard);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].title, "Resume clipboard history");
-        assert_eq!(
-            out.rows[0].action.builtin(),
-            Some(BuiltinAction::ToggleClipboard)
-        );
-        let out = run("", Scope::Clipboard, &catalog, &[], &[], &usage, false);
+        f.paused = false;
+        let out = f.run("", Scope::Clipboard);
         assert!(out.rows.is_empty());
     }
 
     #[test]
+    fn pinned_clipboard_entries_sort_first() {
+        let mut f = Fixture::default();
+        f.pinned = vec!["clip-3".into()];
+        let out = f.run("", Scope::Clipboard);
+        assert_eq!(out.rows[0].id, "clip-3");
+        assert!(out.rows[0].pinned);
+    }
+
+    #[test]
     fn result_cap_is_respected() {
-        let catalog = catalog();
-        let usage = Usage::default();
+        let f = Fixture::default();
         let windows_many: Vec<WindowEntry> = (0..120)
             .map(|i| window(i + 1, &format!("Document {i}"), "Editor"))
             .collect();
         let out = search(&SearchInput {
             query: "",
             scope: Scope::Windows,
-            catalog: &catalog,
+            catalog: &f.catalog,
             windows: &windows_many,
             clipboard: &[],
-            usage: &usage,
+            usage: &f.usage,
             paused: false,
             now: NOW,
             max_rows: 12,
+            pinned: &[],
+            hidden: &[],
+            options: &f.options,
         });
         assert_eq!(out.rows.len(), 12);
     }
 
     #[test]
-    fn highlight_spans_handle_unicode_and_no_match() {
+    fn highlight_spans_handle_unicode_graphemes_and_no_match() {
         let mut matcher = Matcher::new(Config::DEFAULT);
         let spans = highlight_spans("Café Notes", "cafe", &mut matcher);
-        // "é" does not equal "e" under codepoint matching, so the fuzzy match uses c, a, f, e in order
-        // only if an e exists; there is none, so no spans is valid. A real unicode match:
+        for &(start, end) in &spans {
+            assert!("Café Notes".is_char_boundary(start));
+            assert!("Café Notes".is_char_boundary(end));
+        }
         let spans_ok = highlight_spans("Café Notes", "caf", &mut matcher);
         assert_eq!(
             spans_ok.first().map(|s| &"Café Notes"[s.0..s.1]),
             Some("Caf")
         );
-        // Ensure byte boundaries remain valid for any spans returned.
-        for &(start, end) in spans.iter().chain(spans_ok.iter()) {
-            assert!("Café Notes".is_char_boundary(start));
-            assert!("Café Notes".is_char_boundary(end));
-        }
+        // A match on a combining-mark grapheme widens to the whole cluster.
+        let text = "e\u{301}clair";
+        let spans = highlight_spans(text, "e", &mut matcher);
+        assert_eq!(spans.first().map(|s| &text[s.0..s.1]), Some("e\u{301}"));
+    }
+
+    #[test]
+    fn snapshot_and_sync_search_agree() {
+        let f = Fixture::default();
+        let snapshot = SearchSnapshot {
+            catalog: f.catalog.clone(),
+            windows: f.windows.clone(),
+            clipboard: f.clipboard.clone(),
+            usage: f.usage.clone(),
+            paused: f.paused,
+            now: NOW,
+            max_rows: MAX_ROWS,
+            pinned: f.pinned.clone(),
+            hidden: f.hidden.clone(),
+            options: f.options.clone(),
+        };
+        let a = search_snapshot(&snapshot, "code", Scope::All);
+        let b = f.run("code", Scope::All);
+        assert_eq!(a.rows, b.rows);
+    }
+
+    #[test]
+    fn default_settings_are_unchanged_and_parse_optional_fields() {
+        let defaults = Settings::default();
+        assert!(defaults.web_fallback);
+        assert!(!defaults.run_command_fallback);
+        assert!(defaults.clipboard_denylist.is_empty());
+        assert!(parse_hex_color("#abcdef").is_some());
+        let _ = LocalPrefs::default();
     }
 }

@@ -19,6 +19,7 @@ use crate::model::LaunchTarget;
 
 /// Prevents a console window from flashing for detached console programs/scripts.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
@@ -61,13 +62,76 @@ pub fn shell_open(value: &OsStr) -> Result<(), String> {
     }
 }
 
-fn open_path(path: &Path) -> Result<(), String> {
+pub fn open_url(url: &str) -> Result<(), String> {
+    // A URL is passed as a single wide string; no shell command line is constructed.
+    shell_open(OsStr::new(url)).map_err(|err| format!("{url}: {err}"))
+}
+
+/// Open a file or document through the shell association.
+pub fn open_path(path: &Path) -> Result<(), String> {
     shell_open(path.as_os_str()).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-fn open_url(url: &str) -> Result<(), String> {
-    // A URL is passed as a single wide string; no shell command line is constructed.
-    shell_open(OsStr::new(url)).map_err(|err| format!("{url}: {err}"))
+fn shell_execute_verb(
+    verb: &str,
+    file: &OsStr,
+    params: Option<&str>,
+    dir: Option<&Path>,
+) -> Result<(), String> {
+    let verb_w = wide(OsStr::new(verb));
+    let file_w = wide(file);
+    let params_w = params.map(|p| wide(OsStr::new(p)));
+    let dir_w = dir.map(|d| wide(d.as_os_str()));
+    // SAFETY: all pointers are NUL-terminated UTF-16 buffers that outlive the call, or null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb_w.as_ptr(),
+            file_w.as_ptr(),
+            params_w.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            dir_w.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("{} (error {code})", shell_error_name(code)))
+    }
+}
+
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c.is_whitespace() || c == '"') {
+        return arg.to_owned();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| quote_arg(a))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn spawn_detached(program: &OsStr, args: &[String], cwd: Option<&Path>) -> Result<(), String> {
@@ -93,6 +157,9 @@ fn spawn_detached(program: &OsStr, args: &[String], cwd: Option<&Path>) -> Resul
 pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
     match target {
         LaunchTarget::Shortcut(path) => open_path(path),
+        LaunchTarget::PackagedApp { app_id, .. } => {
+            open_url(&format!("shell:AppsFolder\\{app_id}"))
+        }
         LaunchTarget::Url(url) => open_url(url),
         LaunchTarget::App { path, args } if args.is_empty() => open_path(path),
         LaunchTarget::App { path, args } => spawn_detached(path.as_os_str(), args, None),
@@ -103,6 +170,78 @@ pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
             spawn_detached(OsStr::new(program), args, cwd.as_deref())
         }
     }
+}
+
+/// Launch a target elevated through the UAC prompt (`ShellExecuteW("runas", ...)`).
+/// The user cancelling the prompt is reported as a normal, non-fatal error.
+pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
+    match target {
+        LaunchTarget::Shortcut(path) | LaunchTarget::App { path, .. } => {
+            let params = match target {
+                LaunchTarget::App { args, .. } => {
+                    let joined = join_args(args);
+                    (!joined.is_empty()).then_some(joined)
+                }
+                _ => None,
+            };
+            shell_execute_verb("runas", path.as_os_str(), params.as_deref(), None)
+        }
+        LaunchTarget::PackagedApp { app_id, .. } => shell_execute_verb(
+            "runas",
+            OsStr::new(&format!("shell:AppsFolder\\{app_id}")),
+            None,
+            None,
+        ),
+        LaunchTarget::Script { program, args, cwd } => {
+            let joined = join_args(args);
+            let params = (!joined.is_empty()).then_some(joined);
+            shell_execute_verb(
+                "runas",
+                OsStr::new(program),
+                params.as_deref(),
+                cwd.as_deref(),
+            )
+        }
+        LaunchTarget::Url(_) => Err("URLs cannot be opened as administrator".to_owned()),
+    }
+}
+
+/// Show a file in File Explorer, selecting it when possible.
+pub fn reveal_path(path: &Path) -> Result<(), String> {
+    let target = if path.is_dir() {
+        path.to_path_buf()
+    } else if path.exists() {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        let child = Command::new("explorer.exe")
+            .arg(arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("could not start Explorer: {err}"))?;
+        drop(child);
+        return Ok(());
+    } else {
+        return Err(format!("{} no longer exists", path.display()));
+    };
+    open_folder(&target)
+}
+
+/// Open a console rooted at `dir` in a new window.
+pub fn open_terminal(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    let child = Command::new("cmd.exe")
+        .arg("/K")
+        .arg("title Rune Command Terminal")
+        .current_dir(dir)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map_err(|err| format!("could not open terminal: {err}"))?;
+    drop(child);
+    Ok(())
 }
 
 /// Open `commands.toml` in the registered editor, falling back to Notepad when there is no file

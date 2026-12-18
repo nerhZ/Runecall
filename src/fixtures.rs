@@ -2,20 +2,29 @@
 
 use std::sync::atomic::Ordering;
 
+use rune::Pixels;
+
 use crate::app::AppState;
 use crate::model::{
-    AppEntry, Catalog, ClipEntry, CommandEntry, LaunchTarget, Modal, Scope, WindowEntry,
+    AppEntry, Catalog, ClipEntry, CommandEntry, LaunchTarget, LocalPrefs, Modal, Quicklink,
+    RowKind, Scope, SnippetEntry, SubView, WindowEntry,
 };
 use crate::usage::Usage;
 
 pub const NOW: u64 = 1_800_000_000;
 
 pub fn demo_catalog() -> Catalog {
-    let app = |name: &str, file: &str, keywords: &[&str]| AppEntry {
-        id: format!("app:{}", slug(name)),
-        name: name.to_owned(),
-        path: format!("C:/ProgramData/Microsoft/Windows/Start Menu/Programs/{file}").into(),
-        keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
+    let app = |name: &str, file: &str, keywords: &[&str]| {
+        let mut entry = AppEntry::shortcut(
+            format!("app:{}", slug(name)),
+            name.to_owned(),
+            format!("C:/ProgramData/Microsoft/Windows/Start Menu/Programs/{file}").into(),
+            keywords.iter().map(|k| (*k).to_owned()).collect(),
+        );
+        entry.icon_key = Some(format!(
+            "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/{file}"
+        ));
+        entry
     };
     let command =
         |name: &str, subtitle: &str, keywords: &[&str], target: LaunchTarget| CommandEntry {
@@ -24,25 +33,43 @@ pub fn demo_catalog() -> Catalog {
             subtitle: subtitle.to_owned(),
             keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
             target,
+            quicklink: None,
         };
+    let mut noisy = app("Uninstall Helper", "Uninstall Helper.lnk", &["uninstall"]);
+    noisy.noisy = true;
+    let mut quicklink = command(
+        "GitHub Search",
+        "Search repositories on GitHub",
+        &["gh", "git", "search"],
+        LaunchTarget::Url("https://github.com/search?q={query}".into()),
+    );
+    quicklink.quicklink = Some(Quicklink {
+        pattern: "gh {query}".into(),
+        url_template: "https://github.com/search?q={query}".into(),
+    });
     Catalog {
         apps: vec![
             app(
                 "Visual Studio Code",
                 "Visual Studio Code.lnk",
-                &["editor", "ide", "vscode"],
+                &["editor", "ide", "vscode", "code"],
             ),
-            app("Microsoft Edge", "Microsoft Edge.lnk", &["browser", "web"]),
+            app(
+                "Microsoft Edge",
+                "Microsoft Edge.lnk",
+                &["browser", "web", "edge"],
+            ),
             app(
                 "Windows Terminal",
                 "Windows Terminal.lnk",
-                &["shell", "console", "powershell"],
+                &["shell", "console", "powershell", "terminal"],
             ),
-            app("Calculator", "Calculator.lnk", &["math"]),
+            app("Calculator", "Calculator.lnk", &["math", "calc"]),
             app("File Explorer", "File Explorer.lnk", &["files", "folders"]),
             app("Notepad", "Notepad.lnk", &["notes", "text"]),
             app("Spotify", "Spotify.lnk", &["music"]),
             app("Figma", "Figma.lnk", &["design"]),
+            noisy,
         ],
         commands: vec![
             command(
@@ -71,6 +98,7 @@ pub fn demo_catalog() -> Catalog {
                 &["rust", "reference", "documentation"],
                 LaunchTarget::Url("https://doc.rust-lang.org/std/".into()),
             ),
+            quicklink,
             command(
                 "Projects folder",
                 "Open C:/dev",
@@ -80,6 +108,27 @@ pub fn demo_catalog() -> Catalog {
                     args: vec![],
                 },
             ),
+        ],
+        snippets: vec![
+            SnippetEntry {
+                id: "snippet:todays-date".into(),
+                name: "Today's date".into(),
+                keyword: Some(";date".into()),
+                text: "{date}".into(),
+            },
+            SnippetEntry {
+                id: "snippet:email-sign-off".into(),
+                name: "Email sign-off".into(),
+                keyword: Some(";sig".into()),
+                text: "Best,\nAlex{cursor}".into(),
+            },
+            SnippetEntry {
+                id: "snippet:meeting-notes".into(),
+                name: "Meeting notes".into(),
+                keyword: Some(";notes".into()),
+                text: "## Meeting notes — {date}\n\nAttendees:\n- \n\nAction items:\n- {cursor}"
+                    .into(),
+            },
         ],
         issues: Vec::new(),
         scan_issues: Vec::new(),
@@ -109,30 +158,35 @@ pub fn demo_windows() -> Vec<WindowEntry> {
             hwnd: 0x10a4,
             title: "rune-command — Visual Studio Code".into(),
             app: "Code".into(),
+            pid: 4200,
             minimized: false,
         },
         WindowEntry {
             hwnd: 0x20b8,
             title: "Rust Documentation — Microsoft Edge".into(),
             app: "Edge".into(),
+            pid: 4312,
             minimized: false,
         },
         WindowEntry {
             hwnd: 0x30cc,
             title: "Windows Terminal".into(),
             app: "Windows Terminal".into(),
+            pid: 4424,
             minimized: false,
         },
         WindowEntry {
             hwnd: 0x40e0,
             title: "Release notes — Notepad".into(),
             app: "Notepad".into(),
+            pid: 4536,
             minimized: true,
         },
         WindowEntry {
             hwnd: 0x50f2,
             title: "OpenCode".into(),
             app: "OpenCode".into(),
+            pid: 4648,
             minimized: false,
         },
     ]
@@ -155,17 +209,45 @@ pub fn demo_clips() -> Vec<ClipEntry> {
             "https://github.com/anomalyco/rune".into(),
             NOW - 47 * 60,
         ),
-        ClipEntry::from_text(
-            "clip-demo-4".into(),
-            "fn main() {\n    println!(\"hello from the clipboard\");\n}".into(),
-            NOW - 5 * 3600,
-        ),
+        ClipEntry::from_text("clip-demo-4".into(), "#7C88FF".into(), NOW - 5 * 3600),
         ClipEntry::from_text(
             "clip-demo-5".into(),
+            "fn main() {\n    println!(\"hello from the clipboard\");\n}".into(),
+            NOW - 6 * 3600,
+        ),
+        ClipEntry::from_image(
+            "clip-demo-image".into(),
+            "img-demo.png".into(),
+            96,
+            64,
+            NOW - 8 * 3600,
+        ),
+        ClipEntry::from_text(
+            "clip-demo-6".into(),
             "Remember to pick up oat milk and lemons on the way home.".into(),
             NOW - 26 * 3600,
         ),
     ]
+}
+
+/// Synthetic preview pixels for the demo image clip so headless snapshots show the image layout.
+pub fn demo_image_pixels() -> Pixels {
+    let (w, h) = (96u32, 64u32);
+    let mut data = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let fy = y as f32 / h as f32;
+            let r = (60.0 + 120.0 * fx) as u8;
+            let g = (80.0 + 60.0 * fy) as u8;
+            let b = (230.0 - 40.0 * fx) as u8;
+            let d = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt();
+            let a = if d < 0.22 { 255 } else { 255 };
+            let i = ((y * w + x) * 4) as usize;
+            data[i..i + 4].copy_from_slice(&[r, g, b, a]);
+        }
+    }
+    Pixels::from_rgba(w, h, data)
 }
 
 pub fn demo_usage() -> Usage {
@@ -191,16 +273,26 @@ pub fn apply_demo(state: &mut AppState) {
     state.windows = demo_windows();
     state.clipboard.replace_all(demo_clips());
     state.usage = demo_usage();
+    state.local = LocalPrefs::default();
     state.paused = false;
     state.paused_signal.store(false, Ordering::SeqCst);
     state.modal = Modal::None;
     state.notice = None;
+    state.panel_open = false;
+    state.panel_selected = 0;
+    state.panel_actions.clear();
+    state.subview = None;
+    state.completion = None;
+    state
+        .icons
+        .insert("clipimage:clip-demo-image".to_owned(), demo_image_pixels());
     state.query = rune::TextEdit::new("");
     state.query.focused = true;
     state.scope = Scope::All;
     state.selected = 0;
     state.apps_loading = false;
-    state.recompute(true);
+    state.invalidate_snapshot();
+    state.set_query_text("");
 }
 
 /// Prime demo data but arm the overlay hidden, matching the real app's startup state. Headless
@@ -253,13 +345,67 @@ pub fn scene_clipboard_search(state: &mut AppState) {
     state.set_query_text("fox");
 }
 
-/// Multi-line clipboard entry selected so the preview strip shows wrapped lines.
+/// Multi-line clipboard entry selected so the split preview shows wrapped text.
 pub fn scene_clipboard_preview(state: &mut AppState) {
     apply_demo(state);
     state.scope = Scope::Clipboard;
     state.set_query_text("");
     state.selected = 1;
-    state.recompute(false);
+    state.refresh_overlays();
+}
+
+pub fn scene_clipboard_color(state: &mut AppState) {
+    apply_demo(state);
+    state.scope = Scope::Clipboard;
+    state.set_query_text("");
+    if let Some(index) = state.results.iter().position(|r| r.id == "clip-demo-4") {
+        state.selected = index;
+    }
+    state.refresh_overlays();
+}
+
+pub fn scene_clipboard_image(state: &mut AppState) {
+    apply_demo(state);
+    state.scope = Scope::Clipboard;
+    state.set_query_text("");
+    if let Some(index) = state.results.iter().position(|r| r.id == "clip-demo-image") {
+        state.selected = index;
+    }
+    state.refresh_overlays();
+}
+
+pub fn scene_action_panel(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("terminal");
+    if let Some(index) = state.results.iter().position(|r| r.kind == RowKind::Window) {
+        state.selected = index;
+    }
+    state.refresh_overlays();
+    state.panel_open = true;
+    state.panel_selected = 0;
+    state.refresh_overlays();
+}
+
+pub fn scene_settings(state: &mut AppState) {
+    apply_demo(state);
+    state.local.pinned = vec!["app:visual-studio-code".into()];
+    state.local.hidden = vec!["app:spotify".into()];
+    state.refresh_overlays();
+    state.subview = Some(SubView::Settings);
+    state.refresh_overlays();
+}
+
+pub fn scene_hidden_pinned(state: &mut AppState) {
+    apply_demo(state);
+    state.local.pinned = vec![
+        "app:visual-studio-code".into(),
+        "clip-demo-1".into(),
+        "snippet:todays-date".into(),
+    ];
+    state.local.hidden = vec!["app:spotify".into(), "win:50f2".into()];
+    state.refresh_overlays();
+    state.subview = Some(SubView::HiddenPinned);
+    state.refresh_overlays();
 }
 
 pub fn scene_paused(state: &mut AppState) {
@@ -285,10 +431,9 @@ pub fn scene_calc_error(state: &mut AppState) {
 pub fn scene_issues(state: &mut AppState) {
     apply_demo(state);
     state.catalog.issues = vec![
-        "commands.toml: command #2 (\"Deploy blog\"): script.cwd does not exist: C:/dev/blog"
+        "commands.toml: command #2 (\"Deploy blog\"): script.cwd is not a directory: C:/dev/blog"
             .into(),
-        "commands.toml: command #4 (\"Old link\"): action.url must start with http:// or https://"
-            .into(),
+        "commands.toml: command #4 (\"Old link\"): url must start with http:// or https://".into(),
     ];
     state.startup_warning = Some(
         "Could not register Alt+Space: Conflict. Use the tray icon or edit config.toml.".into(),
@@ -303,11 +448,20 @@ pub fn scene_confirm(state: &mut AppState) {
     state.modal = Modal::ClearClipboard;
 }
 
+pub fn scene_kill_confirm(state: &mut AppState) {
+    apply_demo(state);
+    state.scope = Scope::Windows;
+    state.set_query_text("");
+    state.selected = 2;
+    state.refresh_overlays();
+    state.modal = Modal::KillProcess {
+        pid: 4424,
+        name: "Windows Terminal".into(),
+    };
+}
+
 pub fn scene_error_notice(state: &mut AppState) {
     apply_demo(state);
-    state.notice = Some(crate::model::Notice::error(
-        "Could not launch: The system cannot find the file specified. (os error 2)",
-    ));
     state.set_query_text("deploy");
     state.notice = Some(crate::model::Notice::error(
         "Could not launch: The system cannot find the file specified. (os error 2)",
@@ -325,10 +479,16 @@ pub const SCENES: &[Scene] = &[
     ("clipboard", scene_clipboard),
     ("clipboard-search", scene_clipboard_search),
     ("clipboard-preview", scene_clipboard_preview),
+    ("clipboard-color", scene_clipboard_color),
+    ("clipboard-image", scene_clipboard_image),
+    ("action-panel", scene_action_panel),
+    ("settings", scene_settings),
+    ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),
     ("empty", scene_empty),
     ("calc-error", scene_calc_error),
     ("issues", scene_issues),
     ("confirm", scene_confirm),
+    ("kill-confirm", scene_kill_confirm),
     ("error-notice", scene_error_notice),
 ];

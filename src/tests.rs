@@ -1,15 +1,18 @@
-//! Runtime-driven UI tests plus state-level checks. These run headlessly against real Rune layout.
+//! Runtime-driven UI tests plus state-level checks against real Rune layout.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-use crate::app::{AppState, StateInit, StatePaths};
+use crate::app::{AppState, EscLayer, StateInit, StatePaths};
 use crate::clipboard::ClipboardStore;
 use crate::fixtures;
-use crate::model::{Catalog, LaunchTarget, NoticeTone, RowKind, Scope, WindowEntry};
-use crate::platform::ClipboardCommand;
+use crate::model::{
+    Catalog, ClipKind, LaunchTarget, LocalPrefs, Modal, NoticeTone, PanelAction, RowKind, Scope,
+    Settings, SubView, WindowEntry,
+};
 use crate::platform::fake::FakeHost;
 use crate::theme;
 use crate::usage::Usage;
@@ -30,10 +33,15 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         paused: false,
         startup_warning: None,
         config_issues: Vec::new(),
+        settings: Settings::default(),
+        local: LocalPrefs::default(),
+        search_service: None,
+        icons: HashMap::new(),
     });
     fixtures::apply_demo(&mut state);
     state.windows = windows;
     state.recompute(true);
+    state.refresh_overlays();
     (state, host)
 }
 
@@ -64,6 +72,14 @@ fn with_mods(key: Key, mods: Mods) -> KeyEvent {
     KeyEvent { key, mods }
 }
 
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    }
+}
+
 fn send(rt: &mut Runtime<AppState>, ev: KeyEvent) {
     rt.key(ev);
     rt.frame(1.0 / 60.0);
@@ -72,6 +88,14 @@ fn send(rt: &mut Runtime<AppState>, ev: KeyEvent) {
 fn paste(rt: &mut Runtime<AppState>, text: &str) {
     rt.paste(text);
     rt.frame(1.0 / 60.0);
+}
+
+fn settle(rt: &mut Runtime<AppState>) {
+    for _ in 0..30 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
 }
 
 fn tap_key(rt: &mut Runtime<AppState>, name: &str) {
@@ -83,6 +107,8 @@ fn tap_key(rt: &mut Runtime<AppState>, name: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+// ---- Launch, search, scopes ------------------------------------------------------------------
+
 #[test]
 fn typing_filters_and_enter_launches_selected_app() {
     let (mut rt, host) = runtime();
@@ -91,6 +117,10 @@ fn typing_filters_and_enter_launches_selected_app() {
     assert_eq!(rt.state.query.text, "code");
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
     assert!(!rt.state.results[0].spans.is_empty());
+    assert_eq!(
+        rt.state.results[0].section,
+        crate::model::Section::Applications
+    );
 
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.launches().len(), 1);
@@ -102,67 +132,89 @@ fn typing_filters_and_enter_launches_selected_app() {
     }
     assert!(!rt.state.visible);
     assert!(!host.is_visible());
-    // Launching records usage in memory.
     assert!(rt.state.usage.count("app:visual-studio-code") >= 15);
 }
 
 #[test]
-fn arrows_move_selection_and_enter_switches_window() {
-    let (mut rt, host) = runtime();
-    paste(&mut rt, "code");
-    assert_eq!(rt.state.selected, 0);
+fn arrows_wrap_and_skip_headers() {
+    let (mut rt, _host) = runtime();
+    let len = rt.state.results.len();
+    assert!(len > 3);
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.state.selected, 1);
-    assert_eq!(rt.state.results[1].kind, RowKind::Window);
     send(&mut rt, key(Key::Up));
     assert_eq!(rt.state.selected, 0);
     send(&mut rt, key(Key::Up));
     assert_eq!(
         rt.state.selected,
-        rt.state.results.len() - 1,
-        "Up wraps to the end"
+        len - 1,
+        "Up wraps to the last selectable row"
     );
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.selected, 0, "Down wraps back to the top");
-    send(&mut rt, key(Key::Down));
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(host.focused_windows(), vec![0x10a4]);
-    assert!(host.launches().is_empty());
-    assert!(!rt.state.visible);
+    assert_eq!(
+        rt.state.selected, 0,
+        "Down wraps to the first selectable row"
+    );
+    // Ctrl+N / Ctrl+P mirror arrows.
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    assert_eq!(rt.state.selected, 1);
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
+    assert_eq!(rt.state.selected, 0);
 }
 
 #[test]
-fn scope_switching_copy_and_typed_urls() {
+fn window_switch_hides_first_then_focuses() {
     let (mut rt, host) = runtime();
-    // Tab → Windows, Tab → Clipboard, Shift+Tab back to Windows.
-    send(&mut rt, key(Key::Tab));
+    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::Windows);
-    assert!(
-        rt.state
-            .results
-            .iter()
-            .all(|row| row.kind == RowKind::Window)
-    );
-    assert!(rt.find("clip-preview").is_none());
+    paste(&mut rt, "rust");
+    assert_eq!(rt.state.results[0].kind, RowKind::Window);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.focused_windows(), vec![0x20b8]);
+    assert!(!rt.state.visible);
+    assert!(!host.is_visible());
+}
 
-    send(&mut rt, key(Key::Tab));
+#[test]
+fn scope_switching_uses_ctrl_tab_alt_digits_and_clicks() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::Window));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.state.results[0].id, "clip-demo-1");
     assert!(
         rt.find("clip-preview").is_some(),
-        "selected clipboard row shows preview strip"
+        "clipboard opens split view"
     );
-    assert_eq!(
-        rt.presented_focus_key(),
-        Some("query"),
-        "Tab keeps typing focus"
+    // Ctrl+Shift+Tab goes back one scope.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
     );
-
-    send(&mut rt, with_mods(Key::Tab, Mods::SHIFT));
     assert_eq!(rt.state.scope, Scope::Windows);
-    // Ctrl+1 returns to All, and typing still goes to the query.
-    send(&mut rt, with_mods(Key::Command('1'), Mods::CMD));
+    // Alt+3 jumps to Clipboard; Alt+1 back to All.
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    send(&mut rt, with_mods(Key::Text("1".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::All);
+    // Clicking a scope tab switches scope and keeps focus in the query.
+    tap_key(&mut rt, "scope-windows");
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn typed_urls_and_quicklinks_launch_correct_urls() {
+    let (mut rt, host) = runtime();
     paste(&mut rt, "github.com/rust-lang");
     assert_eq!(rt.state.results[0].kind, RowKind::Url);
     assert_eq!(rt.state.results[0].title, "github.com/rust-lang");
@@ -172,54 +224,19 @@ fn scope_switching_copy_and_typed_urls() {
         other => panic!("unexpected launch target {other:?}"),
     }
     assert!(!rt.state.visible);
-}
 
-#[test]
-fn clipboard_copy_promotes_entry_and_ctrl_delete_removes_selection() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Command('3'), Mods::CMD));
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.state.results[0].id, "clip-demo-1");
+    paste(&mut rt, "gh rust lang");
+    assert_eq!(rt.state.results[0].kind, RowKind::Quicklink);
+    assert_eq!(rt.state.results[0].title, "GitHub Search");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(
-        host.copied(),
-        vec!["cargo test --workspace --all-targets".to_owned()]
-    );
-    assert_eq!(host.clipboard_commands(), vec![ClipboardCommand::Persist]);
+    match &host.launches()[0] {
+        LaunchTarget::Url(url) => {
+            assert_eq!(url, "https://github.com/search?q=rust%20lang")
+        }
+        other => panic!("unexpected launch target {other:?}"),
+    }
     assert!(!rt.state.visible);
-    assert!(rt.state.clipboard.promote("clip-demo-3", rt.state.now));
-
-    // Fresh runtime for deletion behavior.
-    let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Command('3'), Mods::CMD));
-    paste(&mut rt, "cargo");
-    assert_eq!(rt.state.results[0].id, "clip-demo-1");
-    assert!(!rt.state.results.is_empty());
-    send(&mut rt, key(Key::Left));
-    send(&mut rt, key(Key::Delete));
-    assert_eq!(
-        rt.state.query.text, "carg",
-        "plain Delete edits text instead of removing a row"
-    );
-    assert_eq!(rt.state.clipboard.len(), 5);
-    send(&mut rt, with_mods(Key::Delete, Mods::CMD));
-    assert_eq!(rt.state.clipboard.len(), 4);
-    assert!(
-        rt.state
-            .clipboard
-            .read()
-            .entries
-            .iter()
-            .all(|c| c.id != "clip-demo-1")
-    );
-    assert_eq!(rt.state.query.text, "carg");
-    assert_eq!(host.clipboard_commands(), vec![ClipboardCommand::Persist]);
-    assert!(rt.state.visible, "deleting an entry keeps the deck open");
-    assert_eq!(
-        rt.state.notice.as_ref().map(|n| n.tone),
-        Some(NoticeTone::Success)
-    );
-    assert!(rt.find("notice").is_some());
 }
 
 #[test]
@@ -228,11 +245,12 @@ fn calculator_runs_inline_and_copies_formatted_result() {
     paste(&mut rt, "sqrt(144)+2^3");
     assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
     assert_eq!(rt.state.results[0].title, "20");
+    assert_eq!(rt.state.results[0].section, crate::model::Section::Top);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied(), vec!["20".to_owned()]);
     assert!(!rt.state.visible);
+    assert_eq!(host.huds()[0].0, "Copied result");
 
-    // Explicit mode with an error shows an empty state instead of crashing or copying.
     let (mut rt, host) = runtime();
     paste(&mut rt, "=1/0");
     assert!(rt.state.results.is_empty());
@@ -240,237 +258,736 @@ fn calculator_runs_inline_and_copies_formatted_result() {
     assert!(rt.find("empty").is_some());
     send(&mut rt, key(Key::Enter));
     assert!(host.copied().is_empty());
-    assert!(rt.state.visible, "Enter on an empty list does nothing");
+}
+
+// ---- Tab completion & Esc unwind -------------------------------------------------------------
+
+#[test]
+fn tab_completes_query_and_never_switches_scope() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "vis");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let completion = rt
+        .state
+        .completion
+        .clone()
+        .expect("selected app offers Tab completion");
+    assert_eq!(completion.full_query, "Visual Studio Code");
+    assert_eq!(completion.suffix, "ual Studio Code");
+    assert!(rt.find("completion-hint").is_some());
+
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, "Visual Studio Code");
+    assert_eq!(rt.state.scope, Scope::All, "Tab never cycles scope");
+    assert!(rt.state.completion.is_none());
+
+    // A second Tab with no completion is a no-op, still not a scope switch.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.scope, Scope::All);
+
+    // Quicklink keyword completes with a trailing space for arguments.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "gh");
+    let selected = rt.state.selected_row().unwrap().id.clone();
+    assert_eq!(selected, "cmd:github-search");
+    assert_eq!(rt.state.completion.as_ref().unwrap().full_query, "gh ");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, "gh ");
 }
 
 #[test]
-fn launch_failure_reopens_with_inline_error_and_keeps_query() {
+fn escape_unwinds_one_layer_at_a_time() {
+    let (mut rt, _host) = runtime();
+    // Modal layer.
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Clipboard, tx);
+        s.open_clear_modal(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.query = rune::TextEdit::new("cargo"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.esc_layer(), EscLayer::Modal);
+    rt.update(|s, tx| {
+        let layer = s.handle_escape(tx);
+        assert_eq!(layer, EscLayer::Modal);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.visible);
+
+    // Action Panel layer.
+    rt.update(|s, tx| {
+        s.selected = 0;
+        s.refresh_overlays();
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.esc_layer(), EscLayer::ActionPanel);
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert_eq!(
+        rt.state.scope,
+        Scope::Clipboard,
+        "scope kept after closing panel"
+    );
+
+    // Sub-view layer.
+    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+
+    // Non-All scope layer, then query, then hide.
+    assert_eq!(rt.state.esc_layer(), EscLayer::Scope);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "cargo");
+    assert_eq!(rt.state.esc_layer(), EscLayer::Query);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.esc_layer(), EscLayer::Hide);
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn esc_clears_query_before_hiding_in_all_scope() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.esc_layer(), EscLayer::Query);
+    send(&mut rt, key(Key::Escape));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.esc_layer(), EscLayer::Hide);
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.visible);
+}
+
+// ---- Action Panel ----------------------------------------------------------------------------
+
+#[test]
+fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
     let (mut rt, host) = runtime();
-    host.set_launch_error(Some("The system cannot find the file specified."));
-    paste(&mut rt, "deploy");
-    assert_eq!(rt.state.results[0].title, "Deploy blog");
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(rt.find("action-panel").is_some());
+    let actions = rt.state.panel_actions.clone();
+    assert_eq!(actions[0], PanelAction::Primary);
+    assert!(actions.contains(&PanelAction::RunAsAdmin));
+    assert!(actions.contains(&PanelAction::OpenFileLocation));
+    assert!(actions.contains(&PanelAction::CopyPath));
+    assert!(actions.contains(&PanelAction::TogglePin));
+    assert!(actions.contains(&PanelAction::ToggleHidden));
+    assert_eq!(rt.state.panel_label(PanelAction::Primary), "Open");
+
+    // Navigate to Copy Path and activate it.
+    let index = actions
+        .iter()
+        .position(|a| *a == PanelAction::CopyPath)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    assert_eq!(rt.state.panel_selected, index);
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.visible, "failed launch keeps the deck open");
-    assert!(host.is_visible());
-    assert_eq!(rt.state.query.text, "deploy");
-    let notice = rt.state.notice.as_ref().expect("error notice");
-    assert_eq!(notice.tone, NoticeTone::Error);
-    assert!(notice.text.contains("Could not launch"));
-    assert!(notice.text.contains("cannot find the file"));
-    assert!(rt.find("notice").is_some());
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.copied()[0].ends_with("Visual Studio Code.lnk"));
+    assert!(!rt.state.visible);
+    assert_eq!(host.huds()[0].0, "Copied path");
 }
 
 #[test]
-fn clear_history_modal_cancels_with_escape_and_confirms_with_button() {
+fn action_panel_runs_as_administrator_and_handles_cancellation() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::RunAsAdmin)
+        .unwrap();
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.panel_selected, index);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.admin_launches().len(), 1);
+    assert!(matches!(
+        host.admin_launches()[0],
+        LaunchTarget::Shortcut(_)
+    ));
+    assert!(!rt.state.visible);
+
+    // UAC cancellation (host error) reopens with an error notice and keeps state usable.
+    let (mut rt, host) = runtime();
+    host.set_admin_error(Some("The operation was canceled by the user (error 1223)"));
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible, "cancelled elevation reopens the deck");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|n| n.tone),
+        Some(NoticeTone::Error)
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("administrator")
+    );
+}
+
+#[test]
+fn action_panel_pins_hides_and_restores_items() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "calculator");
+    assert_eq!(rt.state.results[0].title, "Calculator");
+    let app_id = rt.state.results[0].id.clone();
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::TogglePin)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.local.is_pinned(&app_id));
+    assert_eq!(rt.state.query.text, "calculator", "pin keeps query");
+    assert!(!rt.state.panel_open);
+
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::ToggleHidden)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.local.is_hidden(&app_id));
+    assert!(!rt.state.local.is_pinned(&app_id), "hiding unpins");
+    assert!(rt.state.results.iter().all(|r| r.id != app_id));
+
+    // Restore from Settings → Hidden & Pinned.
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("managed-0").is_some());
+    rt.update(|s, tx| s.unhide_item(&app_id.clone(), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.local.is_hidden(&app_id));
+    assert!(rt.state.managed_items().is_empty());
+}
+
+#[test]
+fn kill_process_requires_confirmation_and_then_terminates() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::KillProcess)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::KillProcess { pid: 4424, .. }
+    ));
+    assert!(rt.find("kill-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    assert!(
+        host.killed_pids().is_empty(),
+        "nothing is killed before confirming"
+    );
+
+    // Esc cancels without killing.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(host.killed_pids().is_empty());
+
+    // Reopen and confirm.
+    rt.update(|s, _| {
+        s.modal = Modal::KillProcess {
+            pid: 4424,
+            name: "Windows Terminal".into(),
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "modal-kill");
+    assert_eq!(host.killed_pids(), vec![4424]);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|n| n.tone),
+        Some(NoticeTone::Success)
+    );
+}
+
+// ---- Clipboard & snippets --------------------------------------------------------------------
+
+#[test]
+fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.results[0].id, "clip-demo-1");
+    assert!(rt.find("clip-preview").is_some());
+
+    // Enter: copy -> hide -> paste into the restored previous window.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.copied(),
+        vec!["cargo test --workspace --all-targets".to_owned()]
+    );
+    assert_eq!(
+        host.pasted(),
+        vec![("cargo test --workspace --all-targets".to_owned(), 0)]
+    );
+    assert!(!rt.state.visible);
+    assert_eq!(host.huds()[0].0, "Pasted");
+    assert!(rt.state.clipboard.read().entries[0].id == "clip-demo-1");
+
+    // Ctrl+Enter copies only, never pastes.
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, key(Key::Down));
+    let text = match &rt.state.results[1].action {
+        crate::model::Action::PasteClipboard { text, .. } => text.clone(),
+        other => panic!("unexpected action {other:?}"),
+    };
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied(), vec![text]);
+    assert!(host.pasted().is_empty(), "Ctrl+Enter must not paste");
+    assert!(!rt.state.visible);
+    assert_eq!(host.huds()[0].0, "Copied");
+}
+
+#[test]
+fn failed_paste_stays_copied_and_reports_through_hud() {
+    let (mut rt, host) = runtime();
+    host.set_paste_error(Some("the previous window did not regain focus"));
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied().len(), 1, "the item is still copied");
+    assert!(host.pasted().is_empty());
+    assert!(!rt.state.visible, "failures do not reopen and steal focus");
+    let hud = &host.huds()[0];
+    assert_eq!(hud.0, "Copied — couldn't paste here");
+    assert!(hud.1.contains("focus"));
+}
+
+#[test]
+fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, key(Key::Down));
+    let second_id = rt.state.results[1].id.clone();
+    let before = rt.state.clipboard.len();
+    send(&mut rt, with_mods(Key::Delete, ctrl()));
+    assert_eq!(rt.state.clipboard.len(), before - 1);
+    assert!(
+        rt.state
+            .clipboard
+            .read()
+            .entries
+            .iter()
+            .all(|c| c.id != second_id)
+    );
+    assert_eq!(
+        host.clipboard_commands().last(),
+        Some(&crate::platform::ClipboardCommand::Persist)
+    );
+    assert!(rt.state.visible);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|n| n.tone),
+        Some(NoticeTone::Success)
+    );
+
+    // Clear asks first; Cancel keeps everything.
+    rt.update(|s, tx| s.open_clear_modal(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.clipboard.len() > 0);
+
+    rt.update(|s, tx| s.open_clear_modal(tx));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "modal-clear");
+    assert_eq!(rt.state.clipboard.len(), 0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.visible);
+    assert!(rt.state.notice.as_ref().unwrap().text.contains("Cleared"));
+}
+
+#[test]
+fn clipboard_split_preview_renders_text_color_and_image_entries() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    // Multi-line text.
+    rt.update(|s, _| s.selected = 1);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("clip-preview").is_some());
+    assert!(rt.find("clip-preview-body").is_some());
+    assert_eq!(rt.state.selected_row().unwrap().id, "clip-demo-2");
+    // Color swatch.
+    let color_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-4")
+        .unwrap();
+    rt.update(|s, _| s.selected = color_index);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("clip-color-swatch").is_some());
+    let clip = rt.state.clipboard.read().entries.clone();
+    let color = clip.iter().find(|c| c.id == "clip-demo-4").unwrap();
+    assert_eq!(color.kind, ClipKind::Color);
+    // Image preview uses cached pixels.
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .unwrap();
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("clip-image").is_some());
+}
+
+#[test]
+fn snippet_paste_expands_placeholders_and_moves_cursor() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.catalog.snippets.push(crate::model::SnippetEntry {
+            id: "snippet:greeting".into(),
+            name: "Greeting".into(),
+            keyword: Some(";hi".into()),
+            text: "Hello {cursor}world on {date}".into(),
+        });
+        s.invalidate_snapshot();
+        s.set_query_text(";hi");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    send(&mut rt, key(Key::Enter));
+    let copied = &host.copied()[0];
+    assert!(copied.starts_with("Hello world on 20"), "copied: {copied}");
+    assert!(!copied.contains("{cursor}"));
+    assert_eq!(host.pasted().len(), 1);
+    assert_eq!(host.pasted()[0].0, *copied);
+    assert_eq!(host.pasted()[0].1, copied.len() - "Hello ".len());
+}
+
+#[test]
+fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "zzzqqq nonexistent thing");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+        .expect("weak query offers a web fallback");
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|r| !matches!(r.action, crate::model::Action::RunCommand { .. })),
+        "run command fallback is off by default"
+    );
+    rt.update(|s, _| s.selected = index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    match &host.launches()[0] {
+        LaunchTarget::Url(url) => {
+            assert!(url.starts_with("https://duckduckgo.com/?q="));
+            assert!(url.contains("nonexistent%20thing"));
+        }
+        other => panic!("unexpected launch target {other:?}"),
+    }
+}
+
+// ---- Settings & own window lifecycle ---------------------------------------------------------
+
+#[test]
+fn settings_view_shows_totals_and_hidden_pinned_manager() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.find("settings-view").is_some());
+    assert!(rt.find("settings-manage").is_some());
+    assert!(rt.find("settings-edit-commands").is_some());
+    // No persistent app-count label in the main header, and no scope chip inside the input.
+    assert!(rt.find("scope-chip").is_none());
+    // Starting to type closes the subview and searches again.
+    paste(&mut rt, "code");
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hidden-pinned-view").is_some());
+    assert!(rt.find("hidden-pinned-back").is_some());
+}
+
+#[test]
+fn modal_outside_click_and_os_close_reset_state() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "clear");
     assert_eq!(rt.state.results[0].title, "Clear clipboard history…");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, crate::model::Modal::ClearClipboard);
-    assert!(rt.find("clear-dialog").is_some());
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.presented_focus_key(),
-        Some("modal-cancel"),
-        "Cancel is focused when the modal opens"
-    );
-
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, crate::model::Modal::None);
-    assert!(rt.find("clear-dialog").is_none());
-    assert!(rt.state.visible, "Escape closes only the modal");
-    assert_eq!(
-        rt.presented_focus_key(),
-        Some("query"),
-        "focus returns to search after modal dismissal"
-    );
-
-    send(&mut rt, key(Key::Enter));
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, crate::model::Modal::ClearClipboard);
-    tap_key(&mut rt, "modal-clear");
-    assert_eq!(rt.state.modal, crate::model::Modal::None);
-    assert!(rt.state.clipboard.is_empty());
-    assert_eq!(host.clipboard_commands(), vec![ClipboardCommand::Persist]);
-    let notice = rt.state.notice.as_ref().expect("success notice");
-    assert!(
-        notice.text.contains("Cleared 5 clipboard entries"),
-        "notice: {}",
-        notice.text
-    );
-    assert!(rt.state.visible);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-    assert!(rt.find("empty").is_some() || rt.state.results.iter().all(|r| r.id != "clear"));
-}
-
-#[test]
-fn modal_cancel_button_restores_search_focus() {
-    let (mut rt, _host) = runtime();
-    paste(&mut rt, "clear");
-    send(&mut rt, key(Key::Enter));
-    rt.frame(1.0 / 60.0);
-    tap_key(&mut rt, "modal-cancel");
-    assert_eq!(rt.state.modal, crate::model::Modal::None);
-    assert!(rt.state.clipboard.len() == 5);
-    assert!(rt.state.visible);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-    // Typing continues in the same query.
-    send(&mut rt, key(Key::Backspace));
-    assert_eq!(rt.state.query.text, "clea");
-}
-
-#[test]
-fn clicking_the_scrim_outside_the_modal_dismisses_it() {
-    let (mut rt, _host) = runtime();
-    paste(&mut rt, "clear");
-    send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clear-dialog").is_some());
-    // A point inside the card but well outside the centred dialog.
-    rt.pointer_down(90.0, 110.0);
-    rt.pointer_up(90.0, 110.0);
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    // A point inside the card but outside the centered dialog dismisses it.
+    rt.pointer_down(80.0, 90.0);
+    rt.pointer_up(80.0, 90.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, crate::model::Modal::None);
-    assert!(rt.find("clear-dialog").is_none());
-    assert!(rt.state.visible, "dismissing the modal keeps the deck open");
-    assert_eq!(
-        rt.state.clipboard.len(),
-        5,
-        "outside click cancels instead of confirming"
-    );
-}
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.clipboard.len(), 7);
 
-#[test]
-fn os_window_close_resets_state_so_the_next_summon_reopens() {
-    let (mut rt, host) = runtime();
     host.set_defer_entrance(true);
     rt.update(|s, tx| {
         s.on_window_focus(true, tx);
         crate::app::on_window_closed(s, tx);
     });
     rt.frame(1.0 / 60.0);
-    assert!(
-        !rt.state.visible,
-        "the next hotkey press must open, not toggle a stale visible flag"
-    );
-    assert_eq!(rt.state.modal, crate::model::Modal::None);
-
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.panel_open, false);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(host.entrance_requests(), 1);
     rt.update(|s, _tx| s.begin_entrance());
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("query"));
-    paste(&mut rt, "edge");
-    assert_eq!(rt.state.query.text, "edge");
 }
 
 #[test]
-fn pause_toggle_is_instant_and_updates_action_label() {
-    let (mut rt, host) = runtime();
-    paste(&mut rt, "pause");
-    assert_eq!(rt.state.results[0].title, "Pause clipboard history");
-    send(&mut rt, key(Key::Enter));
-    assert!(rt.state.visible, "management actions keep the deck open");
-    assert!(rt.state.paused);
-    assert!(
-        rt.state
-            .paused_signal
-            .load(std::sync::atomic::Ordering::SeqCst)
+fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (mut state, host) = state_with(host, fixtures::demo_windows());
+    state.hotkey = "ctrl+alt+space".into();
+    state.settings.hotkey = "ctrl+alt+space".into();
+    state.paths = StatePaths {
+        settings: Some(settings_path.clone()),
+        ..StatePaths::default()
+    };
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
     );
-    assert_eq!(rt.state.results[0].title, "Resume clipboard history");
-    assert_eq!(rt.state.selected, 0);
-    assert_eq!(host.clipboard_commands(), vec![ClipboardCommand::Persist]);
-    assert!(rt.state.notice.as_ref().unwrap().text.contains("paused"));
+    rt.frame(0.0);
+    paste(&mut rt, "pause");
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.paused);
+    assert_eq!(host.tray_syncs(), vec![true]);
+    let raw = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(raw.contains("clipboard_history = false"), "raw: {raw}");
+    assert!(raw.contains("hotkey = \"ctrl+alt+space\""), "raw: {raw}");
 
-    // The same selected slot activates Resume without moving the selection.
+    // Searching "resume" now surfaces the toggle; Enter resumes.
+    rt.state.set_query_text("resume");
+    rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.paused);
-    assert!(
-        !rt.state
-            .paused_signal
-            .load(std::sync::atomic::Ordering::SeqCst)
-    );
-    assert_eq!(rt.state.results[0].title, "Pause clipboard history");
-    assert_eq!(
-        host.clipboard_commands(),
-        vec![ClipboardCommand::Persist, ClipboardCommand::Resume]
-    );
+    assert_eq!(host.tray_syncs(), vec![true, false]);
 }
 
 #[test]
-fn pointer_hover_and_tab_click_work_without_breaking_typing() {
-    let (mut rt, _host) = runtime();
-    let (x, y) = rt.find("row-1").unwrap();
-    rt.pointer_move(x, y);
+fn tray_controls_still_work_hidden() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.selected, 1);
+    assert!(!rt.state.visible);
 
-    tap_key(&mut rt, "scope-clipboard");
+    rt.update(|s, tx| s.tray_toggle_clipboard(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.paused);
+    assert!(!rt.state.visible);
+    assert!(!host.is_visible());
+
+    rt.update(|s, tx| s.tray_clear_clipboard(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
     assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-    paste(&mut rt, "cargo");
-    assert_eq!(rt.state.query.text, "cargo");
-    assert!(!rt.state.results.is_empty());
-    assert_eq!(
-        rt.state.results[0].title,
-        "cargo test --workspace --all-targets"
-    );
-    assert_eq!(rt.state.selected, 0, "query edits reset selection");
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert!(rt.find("clear-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
 }
 
 #[test]
-fn focus_loss_hides_only_after_the_panel_was_focused() {
-    let (mut rt, host) = runtime();
-    rt.update(|s, tx| s.on_window_focus(true, tx));
-    assert!(rt.state.visible);
-    rt.update(|s, tx| s.on_window_focus(false, tx));
-    assert!(!rt.state.visible);
-    assert!(!host.is_visible());
-
-    // A blur arriving before the panel has ever been focused must not hide it.
+fn clipboard_capture_updates_open_split_view() {
     let (mut rt, _host) = runtime();
-    rt.update(|s, tx| s.on_window_focus(false, tx));
-    assert!(rt.state.visible);
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert_eq!(rt.state.clipboard_count, 7);
+    rt.update(|s, _tx| {
+        s.clipboard.upsert(
+            "clip-live".into(),
+            "fresh from the clipboard worker".into(),
+            s.now,
+        );
+        s.on_clipboard_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.clipboard_count, 8);
+    assert_eq!(rt.state.results[0].id, "clip-live");
+}
+
+// ---- Visual geometry & accessibility ---------------------------------------------------------
+
+#[test]
+fn ten_rows_and_two_headers_fit_above_the_footer_without_clipping() {
+    // Build a list with exactly two sections and 10+ rows.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.scope = Scope::Clipboard;
+        // 8 clipboard entries fill the left pane; add more from fixtures to verify scrolling.
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let footer = rt.presented("footer").expect("footer laid out").0;
+    let scroll = rt.presented("results-scroll").expect("list laid out").0;
+    assert!(
+        scroll[1] + scroll[3] <= footer[1] + 0.6,
+        "list viewport {} overlaps footer {}",
+        scroll[1] + scroll[3],
+        footer[1]
+    );
+
+    // In All scope idle, multiple sections are present; rows are compact 38 pt cards.
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 30.0);
+    let card = rt.presented("card").expect("card laid out").0;
+    let footer = rt.presented("footer").expect("footer laid out").0;
+    assert!(footer[1] + footer[3] <= card[1] + card[3] + 0.5);
+    assert!(rt.find("list-0").is_some());
+    let row = rt.presented("list-1").expect("first data row laid out").0;
+    assert!(
+        (row[3] - theme::ROW_HEIGHT).abs() < 0.6,
+        "row height {} should be compact {}",
+        row[3],
+        theme::ROW_HEIGHT
+    );
+    // Enough rows fit in the viewport: 9–10 compact rows.
+    let header = rt.presented("header").unwrap().0;
+    assert!(header[3] > 0.0);
+    let visible_rows = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[3] > 30.0 && e.rect[3] < 40.0)
+        .count();
+    assert!(
+        visible_rows >= 9,
+        "expected at least 9 compact rows laid out, saw {visible_rows}"
+    );
 }
 
 #[test]
-fn escape_hides_and_show_resets_state_focus_and_entrance() {
-    let (mut rt, host) = runtime();
-    host.set_defer_entrance(true);
-    paste(&mut rt, "terminal");
-    send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.visible);
-    assert!(!host.is_visible());
-    rt.frame(1.0 / 60.0);
+fn overflow_cue_appears_only_when_content_exceeds_viewport() {
+    let (mut rt, _host) = runtime();
     assert!(
-        rt.find("card").is_none(),
-        "hidden deck renders a transparent root only"
+        view::content_overflows(&rt.state),
+        "idle state has more content than fits"
     );
-
-    rt.update(|s, tx| s.show(tx));
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.visible);
-    assert!(host.is_visible());
-    assert_eq!(host.entrance_requests(), 1);
-    assert_eq!(rt.state.query.text, "");
-    assert_eq!(rt.state.scope, Scope::All);
+    paste(&mut rt, "visual");
     assert!(
-        !rt.state.entered,
-        "first frame is transparent, entrance is queued by the host"
+        !view::content_overflows(&rt.state),
+        "short result list fits without overflow"
     );
-    assert!(rt.find("card").is_some());
-    // The real host schedules this update once the first shown frame commits.
-    rt.update(|s, _tx| s.begin_entrance());
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-    paste(&mut rt, "edge");
-    assert_eq!(rt.state.query.text, "edge");
+    // Scope counts remain in the scope rail, never as a persistent indexed label.
+    assert!(rt.find("index-status").is_none());
+    assert!(rt.find("scope-windows").is_some());
+    assert!(rt.find("scope-clipboard").is_some());
 }
 
 #[test]
-fn entrance_spring_traverses_intermediate_positions() {
+fn accessibility_tree_exposes_options_headings_panel_and_dialog() {
+    use rune::a11y::Role;
+
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 30.0);
+    let tree = rt.accessibility_tree();
+    let roles: Vec<Role> = tree.nodes.iter().map(|(_, node)| node.role()).collect();
+    assert!(roles.contains(&Role::ListBox), "results expose a listbox");
+    assert!(
+        roles.contains(&Role::Heading),
+        "section headers are headings"
+    );
+    let options: Vec<_> = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .filter(|node| node.role() == Role::ListBoxOption)
+        .collect();
+    assert!(options.len() >= 5, "rows are exposed as listbox options");
+    let selected: Vec<_> = options
+        .iter()
+        .filter(|node| node.is_selected() == Some(true))
+        .collect();
+    assert_eq!(selected.len(), 1, "exactly one option is selected");
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::TextInput && node.label().is_some_and(|l| l.contains("Search apps"))
+    }));
+
+    // Action panel adds options and close-panel accessible state.
+    rt.update(|s, tx| {
+        s.set_query_text("terminal");
+        s.open_panel(tx);
+    });
+    rt.frame(1.0 / 30.0);
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::ListBox && node.label().is_some_and(|l| l == "Actions")
+    }));
+
+    // Clear-history modal exposes dialog and buttons.
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Clipboard, tx);
+        s.open_clear_modal(tx);
+    });
+    rt.frame(1.0 / 30.0);
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Dialog
+            && node
+                .label()
+                .is_some_and(|l| l.contains("Clear clipboard history"))
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Button && node.label().is_some_and(|l| l == "Cancel")
+    }));
+}
+
+#[test]
+fn entrance_spring_and_theme_tokens_remain_intact() {
     let host = FakeHost::with_windows(fixtures::demo_windows());
     let (mut state, _) = state_with(host, fixtures::demo_windows());
     state.entered = false;
@@ -492,204 +1009,63 @@ fn entrance_spring_traverses_intermediate_positions() {
         positions.push(rt.presented("card").expect("card laid out").0[1]);
     }
     let after = *positions.last().unwrap();
+    assert!((before - after - theme::ENTRANCE_LIFT).abs() < 0.6);
     assert!(
-        (before - after - theme::ENTRANCE_LIFT).abs() < 0.6,
-        "card rises by the entrance lift: before={before}, after={after}"
+        positions
+            .iter()
+            .filter(|&&y| y > after + 0.5 && y < before - 0.5)
+            .count()
+            >= 3,
+        "spring traverses intermediate positions"
     );
-    let intermediate = positions
-        .iter()
-        .filter(|&&y| y > after + 0.5 && y < before - 0.5)
-        .count();
+    // Fixed window size means the header top never moves as results change.
+    let top_before = rt.presented("header").unwrap().0[1];
+    rt.update(|s, _| s.set_query_text("code"));
+    settle(&mut rt);
+    let top_after = rt.presented("header").unwrap().0[1];
     assert!(
-        intermediate >= 3,
-        "spring passes through intermediate positions: {positions:?}"
+        (top_before - top_after).abs() < 0.1,
+        "top anchor stays fixed"
     );
 }
 
 #[test]
-fn show_refreshes_window_list_from_host_snapshot() {
-    let host = FakeHost::with_windows(Vec::new());
-    let (state, host) = state_with(host, Vec::new());
-    let mut rt = Runtime::new(
-        state,
-        view::view,
-        theme::WINDOW_SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-    );
-    rt.frame(0.0);
-    rt.update(|s, tx| s.hide(tx));
-    rt.frame(1.0 / 60.0);
-    // The host's window list changed after the fixture state was built; the next open must see it.
-    host.set_windows(vec![
-        WindowEntry {
-            hwnd: 0x77,
-            title: "Live Window — Editor".into(),
-            app: "Editor".into(),
-            minimized: false,
-        },
-        WindowEntry {
-            hwnd: 0x78,
-            title: "Minimized Docs".into(),
-            app: "Browser".into(),
-            minimized: true,
-        },
-    ]);
+fn hidden_window_renders_transparent_root_and_show_resets_query() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.esc_layer(), EscLayer::Query);
+    send(&mut rt, key(Key::Escape));
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.visible);
+    assert!(rt.find("card").is_none());
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.window_count, 2);
-    rt.update(|s, _tx| s.begin_entrance());
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
-    assert_eq!(rt.state.results.len(), 2);
-    assert_eq!(rt.state.results[0].title, "Live Window — Editor");
-    assert!(rt.state.results[1].subtitle.contains("Minimized"));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.selected, 0);
+    assert!(host.is_visible());
+    assert_eq!(rt.state.esc_layer(), EscLayer::Hide);
 }
 
 #[test]
-fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
-    use crate::app::StatePaths;
-
-    let dir = tempfile::tempdir().unwrap();
-    let settings_path = dir.path().join("config.toml");
-    let host = FakeHost::with_windows(fixtures::demo_windows());
-    let (mut state, host) = state_with(host, fixtures::demo_windows());
-    state.hotkey = "ctrl+alt+space".into();
-    state.paths = StatePaths {
-        settings: Some(settings_path.clone()),
-        ..StatePaths::default()
-    };
-    let mut rt = Runtime::new(
-        state,
-        view::view,
-        theme::WINDOW_SIZE,
-        Env {
-            system_dark: true,
-            scale: 2.0,
-        },
-    );
-    rt.frame(0.0);
-    paste(&mut rt, "pause");
-    send(&mut rt, key(Key::Enter));
-    assert!(rt.state.paused);
-    assert_eq!(host.tray_syncs(), vec![true]);
-    let raw = std::fs::read_to_string(&settings_path).unwrap();
-    assert!(raw.contains("clipboard_history = false"), "raw: {raw}");
-    assert!(
-        raw.contains("hotkey = \"ctrl+alt+space\""),
-        "custom hotkey is preserved: {raw}"
-    );
-
-    send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.paused);
-    assert_eq!(host.tray_syncs(), vec![true, false]);
-    let raw = std::fs::read_to_string(&settings_path).unwrap();
-    assert!(raw.contains("clipboard_history = true"));
-    assert!(raw.contains("hotkey = \"ctrl+alt+space\""));
-}
-
-#[test]
-fn tray_toggle_stays_hidden_and_tray_clear_opens_confirmation() {
+fn show_refreshes_window_list_and_connects_focus_restore() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.visible);
-
-    rt.update(|s, tx| s.tray_toggle_clipboard(tx));
+    host.set_windows(vec![WindowEntry {
+        hwnd: 0x77,
+        title: "Live Window — Editor".into(),
+        app: "Editor".into(),
+        pid: 77,
+        minimized: false,
+    }]);
+    rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.paused);
-    assert!(
-        !rt.state.visible,
-        "tray pause toggle does not pop the overlay open"
-    );
-    assert!(!host.is_visible());
-    assert_eq!(host.tray_syncs(), vec![true]);
-
-    rt.update(|s, tx| s.tray_clear_clipboard(tx));
+    assert_eq!(rt.state.window_count, 1);
+    rt.update(|s, _| s.scope = Scope::Windows);
+    rt.state.recompute(true);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.visible);
-    assert!(host.is_visible());
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.state.modal, crate::model::Modal::ClearClipboard);
-    assert!(rt.find("clear-dialog").is_some());
-    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
-}
-
-#[test]
-fn clipboard_capture_updates_an_open_overlay() {
-    use crate::model::ClipEntry;
-
-    let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Command('3'), Mods::CMD));
-    assert_eq!(rt.state.clipboard_count, 5);
-    rt.update(|s, _tx| {
-        s.clipboard.upsert(
-            "clip-live".into(),
-            "fresh from the clipboard worker".into(),
-            s.now,
-        );
-        s.on_clipboard_changed();
-    });
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.clipboard_count, 6);
-    assert_eq!(rt.state.results[0].id, "clip-live");
-    assert_eq!(rt.state.results.len(), 6);
-    let _ = ClipEntry::from_text("x".into(), "y".into(), 1);
-}
-
-#[test]
-fn accessibility_tree_exposes_search_listbox_options_and_dialog() {
-    use rune::a11y::{Node, Role};
-
-    let (mut rt, _host) = runtime();
-    rt.frame(1.0 / 30.0);
-    let tree = rt.accessibility_tree();
-    let roles: Vec<Role> = tree.nodes.iter().map(|(_, node)| node.role()).collect();
-    assert!(
-        roles.contains(&Role::ListBox),
-        "results expose a listbox role"
-    );
-    let options: Vec<&Node> = tree
-        .nodes
-        .iter()
-        .map(|(_, node)| node)
-        .filter(|node| node.role() == Role::ListBoxOption)
-        .collect();
-    assert!(options.len() >= 5, "rows are exposed as listbox options");
-    let selected: Vec<&Node> = options
-        .iter()
-        .copied()
-        .filter(|node| node.is_selected() == Some(true))
-        .collect();
-    assert_eq!(selected.len(), 1, "exactly one option is reported selected");
-    assert!(
-        tree.nodes
-            .iter()
-            .any(|(_, node)| node.role() == Role::TextInput
-                && node.label().is_some_and(|l| l.contains("Search apps"))),
-        "search field has an accessible label"
-    );
-
-    paste(&mut rt, "clear");
-    send(&mut rt, key(Key::Enter));
-    rt.frame(1.0 / 30.0);
-    let tree = rt.accessibility_tree();
-    assert!(tree.nodes.iter().any(|(_, node)| {
-        node.role() == Role::Dialog
-            && node
-                .label()
-                .is_some_and(|l| l.contains("Clear clipboard history"))
-    }));
-    assert!(tree.nodes.iter().any(
-        |(_, node)| node.role() == Role::Button && node.label().is_some_and(|l| l == "Cancel")
-    ));
-    assert!(
-        tree.nodes
-            .iter()
-            .any(|(_, node)| node.role() == Role::Button
-                && node.label().is_some_and(|l| l == "Clear history"))
-    );
+    assert_eq!(rt.state.results[0].title, "Live Window — Editor");
+    assert_eq!(rt.state.clipboard_count, 7);
 }

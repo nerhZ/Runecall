@@ -9,6 +9,20 @@ pub struct TypedUrl {
     pub display: String,
 }
 
+/// Percent-encode a query argument for URL templates (RFC 3986 unreserved characters pass).
+pub fn encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 const MAX_INPUT_CHARS: usize = 2048;
 
 /// Detect an explicit `http(s)://` URL or a bare domain such as `github.com/rust-lang`.

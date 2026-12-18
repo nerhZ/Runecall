@@ -55,6 +55,31 @@ pub fn scan_start_menu() -> AppScan {
     scan_roots(&start_menu_roots())
 }
 
+const NOISE_NAME_TERMS: &[&str] = &[
+    "help",
+    "uninstall",
+    "readme",
+    "read me",
+    "manual",
+    "documentation",
+    "release notes",
+    "license",
+    "licence",
+    "website",
+    "homepage",
+    "on the web",
+];
+
+/// Start Menu noise (Help, Uninstall, ReadMe, Manual, URL-only bookmarks) is hidden from
+/// default results but stays indexed and searchable when the query explicitly asks for it.
+pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
+    let lower = name.to_lowercase();
+    if extension.eq_ignore_ascii_case("url") {
+        return true;
+    }
+    NOISE_NAME_TERMS.iter().any(|term| lower.contains(term))
+}
+
 /// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
 pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     let mut scan = AppScan::default();
@@ -107,15 +132,19 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 let extension = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .to_owned();
                 if !extension.eq_ignore_ascii_case("lnk") && !extension.eq_ignore_ascii_case("url")
                 {
                     continue;
                 }
-                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                let Some(name) = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.trim().to_owned())
+                else {
                     continue;
                 };
-                let name = stem.trim();
                 if name.is_empty() || name.starts_with('.') {
                     continue;
                 }
@@ -138,20 +167,17 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     );
                     break 'roots;
                 }
-                let id = unique_app_id(name, &mut seen_ids);
+                let id = unique_app_id(&name, &mut seen_ids);
                 let mut keywords: Vec<String> = Vec::new();
                 for folder in &folders {
                     push_keywords(&mut keywords, folder);
                 }
-                push_keywords(&mut keywords, name);
+                push_keywords(&mut keywords, &name);
                 keywords.sort();
                 keywords.dedup();
-                scan.apps.push(AppEntry {
-                    id,
-                    name: name.to_owned(),
-                    path,
-                    keywords,
-                });
+                let mut entry = AppEntry::shortcut(id, name.clone(), path, keywords);
+                entry.noisy = is_noise_shortcut(&name, &extension);
+                scan.apps.push(entry);
             }
             // Push children in reverse so the alphabetically first folder pops first.
             for (child, folder) in child_dirs.into_iter().rev() {
@@ -307,6 +333,48 @@ mod tests {
         let scan = scan_roots(&[dir.path().join("does-not-exist")]);
         assert!(scan.apps.is_empty());
         assert!(scan.issues.is_empty());
+    }
+
+    #[test]
+    fn noise_shortcuts_are_flagged_but_still_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        write(&root.join("Discord.lnk"), "");
+        write(&root.join("Discord Help.lnk"), "");
+        write(&root.join("Uninstall Tool.lnk"), "");
+        write(&root.join("Project ReadMe.lnk"), "");
+        write(&root.join("User Manual.lnk"), "");
+        write(
+            &root.join("Rust Docs.url"),
+            "[InternetShortcut]\nURL=https://doc.rust-lang.org/\n",
+        );
+        let scan = scan_roots(&[root]);
+        let find = |name: &str| scan.apps.iter().find(|a| a.name == name).unwrap();
+        assert!(!find("Discord").noisy);
+        assert!(find("Discord Help").noisy);
+        assert!(find("Uninstall Tool").noisy);
+        assert!(find("Project ReadMe").noisy);
+        assert!(find("User Manual").noisy);
+        assert!(
+            find("Rust Docs").noisy,
+            "URL-only shortcuts are noise by default"
+        );
+        assert!(
+            scan.apps.iter().any(|a| a
+                .path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("url"))),
+            "URL shortcuts stay indexed for explicit searches"
+        );
+    }
+
+    #[test]
+    fn noise_terms_are_case_insensitive() {
+        assert!(is_noise_shortcut("APP HELP", "lnk"));
+        assert!(is_noise_shortcut("README first", "lnk"));
+        assert!(is_noise_shortcut("Helpful Notes", "lnk"));
+        assert!(is_noise_shortcut("Anything", "URL"));
+        assert!(!is_noise_shortcut("Calculator", "lnk"));
     }
 
     #[test]

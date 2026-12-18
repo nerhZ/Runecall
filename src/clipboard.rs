@@ -1,8 +1,9 @@
 //! Clipboard history storage and retention policy.
 //!
-//! The worker in `platform::real` captures clipboard text; this module owns the in-memory list,
-//! deduplication, caps, and atomic JSON persistence. All text stays on the local machine.
+//! The native worker captures clipboard text and images; this module owns the in-memory list,
+//! deduplication, caps, typed entries, and atomic JSON persistence. All data stays local.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -11,9 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::ClipEntry;
+use crate::model::{ClipEntry, classify_text};
 
-/// Most recent entries retained on disk.
+/// Most recent non-pinned entries retained on disk.
 pub const MAX_ENTRIES: usize = 200;
 /// Entries older than this are dropped the next time the list is written or loaded.
 pub const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
@@ -22,12 +23,12 @@ pub const MAX_CLIP_CHARS: usize = 16_000;
 /// Only this prefix of an entry is searched (the full text is still copied and previewed).
 pub const MAX_SEARCH_CHARS: usize = 4_000;
 
-const FILE_VERSION: u32 = 1;
+const FILE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpsertOutcome {
     Added(String),
-    /// Identical text was already stored; the existing entry moved to the top.
+    /// Identical content was already stored; the existing entry moved to the top.
     Deduped(String),
     SkippedEmpty,
     SkippedTooLarge,
@@ -78,10 +79,16 @@ impl ClipboardStore {
         self.write().entries = entries;
     }
 
-    /// Apply the age and count limits. Entries are kept newest-first.
+    /// Apply the age and count limits. Pinned entries are exempt. Entries are newest-first.
     pub fn prune(&self, now: u64) {
         let mut data = self.write();
         prune_entries(&mut data.entries, now);
+    }
+
+    /// Prune with pinned IDs exempt from age and count trimming.
+    pub fn prune_with_pins(&self, now: u64, pinned: &[String]) {
+        let mut data = self.write();
+        prune_entries_with_pins(&mut data.entries, now, pinned);
     }
 
     pub fn clear(&self) -> usize {
@@ -103,7 +110,7 @@ impl ClipboardStore {
         }
     }
 
-    /// Insert a clip at the top. Identical text is deduplicated by moving the existing entry up.
+    /// Insert a text clip at the top. Identical text is deduplicated by moving the existing entry up.
     pub fn upsert(&self, id: String, text: String, copied_at: u64) -> UpsertOutcome {
         if text.trim().is_empty() {
             return UpsertOutcome::SkippedEmpty;
@@ -118,12 +125,42 @@ impl ClipboardStore {
             entry.copied_at = copied_at;
             entry.lines = text.lines().count().max(1) as u32;
             entry.chars = chars;
+            entry.kind = classify_text(&text);
             let existing_id = entry.id.clone();
             data.entries.insert(0, entry);
             prune_entries(&mut data.entries, copied_at);
             UpsertOutcome::Deduped(existing_id)
         } else {
             let entry = ClipEntry::from_text(id.clone(), text, copied_at);
+            data.entries.insert(0, entry);
+            prune_entries(&mut data.entries, copied_at);
+            UpsertOutcome::Added(id)
+        }
+    }
+
+    /// Insert a captured image clip. Dedupes by the content-addressed image file name.
+    pub fn upsert_image(
+        &self,
+        id: String,
+        image_file: String,
+        width: u32,
+        height: u32,
+        copied_at: u64,
+    ) -> UpsertOutcome {
+        let mut data = self.write();
+        if let Some(index) = data
+            .entries
+            .iter()
+            .position(|entry| entry.is_image() && entry.image_file.as_deref() == Some(&image_file))
+        {
+            let mut entry = data.entries.remove(index);
+            entry.copied_at = copied_at;
+            let existing_id = entry.id.clone();
+            data.entries.insert(0, entry);
+            prune_entries(&mut data.entries, copied_at);
+            UpsertOutcome::Deduped(existing_id)
+        } else {
+            let entry = ClipEntry::from_image(id.clone(), image_file, width, height, copied_at);
             data.entries.insert(0, entry);
             prune_entries(&mut data.entries, copied_at);
             UpsertOutcome::Added(id)
@@ -146,12 +183,27 @@ impl ClipboardStore {
 }
 
 pub fn prune_entries(entries: &mut Vec<ClipEntry>, now: u64) {
+    prune_entries_with_pins(entries, now, &[]);
+}
+
+/// Prune non-pinned entries by age/size/count. Pinned entries always survive regardless of age
+/// or the 200-entry cap.
+pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &[String]) {
+    let is_pinned = |entry: &ClipEntry| pinned.iter().any(|p| p == &entry.id);
+    let mut kept_non_pinned = 0usize;
     entries.retain(|entry| {
-        entry.chars <= MAX_CLIP_CHARS
-            && !entry.text.trim().is_empty()
-            && now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS
+        if is_pinned(entry) {
+            return true;
+        }
+        let valid = (entry.is_image()
+            || (entry.chars <= MAX_CLIP_CHARS && !entry.text.trim().is_empty()))
+            && now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS;
+        if !valid || kept_non_pinned >= MAX_ENTRIES {
+            return false;
+        }
+        kept_non_pinned += 1;
+        true
     });
-    entries.truncate(MAX_ENTRIES);
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -166,8 +218,8 @@ fn default_version() -> u32 {
     FILE_VERSION
 }
 
-/// Load history from disk. A missing file is an empty history; corrupt JSON is an error and
-/// leaves the existing file untouched.
+/// Load history from disk. Version 1 text-only files migrate transparently to typed entries.
+/// A missing file is an empty history; corrupt JSON is an error and leaves the file untouched.
 pub fn load_file(path: &Path, now: u64) -> Result<Vec<ClipEntry>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -183,17 +235,28 @@ pub fn load_file(path: &Path, now: u64) -> Result<Vec<ClipEntry>, String> {
             file.version
         ));
     }
-    // Recompute derived metadata defensively.
+    // Recompute derived metadata defensively and migrate text kinds.
     for entry in &mut file.entries {
-        entry.lines = entry.text.lines().count().max(1) as u32;
-        entry.chars = entry.text.chars().count();
+        if entry.is_image() {
+            entry.lines = 0;
+            entry.chars = 0;
+        } else {
+            // Older files have no `kind`; recompute from content so URLs/colors become typed.
+            entry.kind = if entry.image_file.is_some() {
+                entry.kind
+            } else {
+                classify_text(&entry.text)
+            };
+            entry.lines = entry.text.lines().count().max(1) as u32;
+            entry.chars = entry.text.chars().count();
+        }
     }
     prune_entries(&mut file.entries, now);
     Ok(file.entries)
 }
 
-/// Atomically write history as pretty JSON. The temporary file lives beside the target so the
-/// final rename stays on the same volume.
+/// Atomically write typed history as pretty JSON. Temporary files stay beside the target so the
+/// final rename remains on the same volume.
 pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -220,9 +283,44 @@ pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
     Ok(())
 }
 
+/// Folder holding content-addressed clipboard image PNGs next to `clipboard.json`.
+pub fn images_dir_for(clipboard_path: &Path) -> std::path::PathBuf {
+    clipboard_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("clipboard-images")
+}
+
+/// Delete image files under `images_dir` that no entry references. Only files named `img-*.png`
+/// are touched, so unrelated files are never removed.
+pub fn cleanup_orphan_images(images_dir: &Path, entries: &[ClipEntry]) -> Result<usize, String> {
+    let referenced: HashSet<&str> = entries
+        .iter()
+        .filter_map(|e| e.image_file.as_deref())
+        .collect();
+    let read = match fs::read_dir(images_dir) {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(format!("Could not read {}: {err}", images_dir.display())),
+    };
+    let mut removed = 0usize;
+    for entry in read.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("img-") && name.ends_with(".png")) {
+            continue;
+        }
+        if !referenced.contains(name.as_ref()) && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ClipKind;
 
     fn clip(id: &str, text: &str, at: u64) -> ClipEntry {
         ClipEntry::from_text(id.to_owned(), text.to_owned(), at)
@@ -283,6 +381,25 @@ mod tests {
     }
 
     #[test]
+    fn pinned_entries_are_exempt_from_age_and_count_trimming() {
+        let now = 1_000_000_000u64;
+        let mut entries: Vec<ClipEntry> = (0..(MAX_ENTRIES + 5))
+            .map(|i| clip(&format!("id{i}"), &format!("text {i}"), now - i as u64))
+            .collect();
+        entries.push(clip("pinned-old", "keep me", now - MAX_AGE_SECS - 50));
+        entries.push(clip("pinned-new", "keep me too", now - MAX_AGE_SECS - 10));
+        let pinned = vec!["pinned-old".to_owned(), "pinned-new".to_owned()];
+        prune_entries_with_pins(&mut entries, now, &pinned);
+        assert!(entries.iter().any(|e| e.id == "pinned-old"));
+        assert!(entries.iter().any(|e| e.id == "pinned-new"));
+        let non_pinned = entries.iter().filter(|e| !pinned.contains(&e.id)).count();
+        assert_eq!(
+            non_pinned, MAX_ENTRIES,
+            "pins do not consume the non-pinned cap"
+        );
+    }
+
+    #[test]
     fn remove_promote_clear() {
         let store = ClipboardStore::new(Vec::new());
         store.upsert("a".into(), "alpha".into(), 100);
@@ -299,19 +416,45 @@ mod tests {
     }
 
     #[test]
+    fn typed_text_entries_are_classified_and_images_upsert_dedupe() {
+        let store = ClipboardStore::new(Vec::new());
+        store.upsert("url".into(), "https://example.com".into(), 100);
+        store.upsert("color".into(), "#ff8800".into(), 100);
+        assert_eq!(store.read().entries[0].kind, ClipKind::Color);
+        assert_eq!(store.read().entries[1].kind, ClipKind::Url);
+
+        assert_eq!(
+            store.upsert_image("img1".into(), "img-abc.png".into(), 640, 480, 110),
+            UpsertOutcome::Added("img1".into())
+        );
+        assert_eq!(
+            store.upsert_image("img2".into(), "img-abc.png".into(), 640, 480, 120),
+            UpsertOutcome::Deduped("img1".into())
+        );
+        let entries = store.read();
+        assert_eq!(entries.entries[0].kind, ClipKind::Image);
+        assert_eq!(entries.entries[0].id, "img1");
+        assert_eq!(entries.entries[0].copied_at, 120);
+        assert_eq!(entries.entries.len(), 3);
+    }
+
+    #[test]
     fn persist_roundtrip_and_corrupt_file_handling() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join("clipboard.json");
         let now = 2_000_000_000u64;
         assert_eq!(load_file(&path, now).unwrap(), Vec::<ClipEntry>::new());
         let entries = vec![
+            ClipEntry::from_image("img".into(), "img-a.png".into(), 10, 20, now - 5),
             clip("b", "second", now - 20),
             clip("a", "first\nline", now - 10),
         ];
         save_file(&path, &entries).unwrap();
         let loaded = load_file(&path, now).unwrap();
         assert_eq!(loaded, entries);
-        assert!(loaded[1].text.contains('\n'));
+        assert!(loaded[2].text.contains('\n'));
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"version\": 2"));
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
@@ -323,6 +466,50 @@ mod tests {
         let err = load_file(&path, now).unwrap_err();
         assert!(err.contains("Could not parse"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn version_one_file_migrates_to_typed_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.json");
+        let now = 2_000_000_000u64;
+        let v1 = format!(
+            r#"{{"version":1,"entries":[{{"id":"a","text":"https://example.com","copied_at":{},"lines":1,"chars":19}},{{"id":"b","text":"plain","copied_at":{},"lines":1,"chars":5}}]}}"#,
+            now - 5,
+            now - 10
+        );
+        fs::write(&path, v1).unwrap();
+        let loaded = load_file(&path, now).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].kind, ClipKind::Url);
+        assert_eq!(loaded[1].kind, ClipKind::Text);
+        // Saving writes the new schema.
+        save_file(&path, &loaded).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"version\": 2"));
+        assert!(raw.contains("\"kind\": \"url\""));
+    }
+
+    #[test]
+    fn orphan_image_cleanup_only_removes_unreferenced_img_pngs() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("clipboard-images");
+        fs::create_dir_all(&images).unwrap();
+        fs::write(images.join("img-keep.png"), b"k").unwrap();
+        fs::write(images.join("img-gone.png"), b"g").unwrap();
+        fs::write(images.join("notes.txt"), b"n").unwrap();
+        let entries = vec![ClipEntry::from_image(
+            "i".into(),
+            "img-keep.png".into(),
+            1,
+            1,
+            1,
+        )];
+        let removed = cleanup_orphan_images(&images, &entries).unwrap();
+        assert_eq!(removed, 1);
+        assert!(images.join("img-keep.png").exists());
+        assert!(images.join("notes.txt").exists());
+        assert!(!images.join("img-gone.png").exists());
     }
 
     #[test]

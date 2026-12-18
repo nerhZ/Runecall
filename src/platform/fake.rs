@@ -1,7 +1,7 @@
 //! In-memory host for deterministic state and Rune runtime tests.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rune::Tx;
@@ -15,16 +15,27 @@ struct FakeHostInner {
     entrance_requests: Cell<u32>,
     quit_requested: Cell<bool>,
     launches: RefCell<Vec<LaunchTarget>>,
+    admin_launches: RefCell<Vec<LaunchTarget>>,
     copied: RefCell<Vec<String>>,
+    pasted: RefCell<Vec<(String, usize)>>,
     focused_windows: RefCell<Vec<isize>>,
+    killed_pids: RefCell<Vec<u32>>,
+    revealed_paths: RefCell<Vec<String>>,
+    opened_terminals: RefCell<Vec<String>>,
+    opened_paths: RefCell<Vec<String>>,
+    copied_images: RefCell<Vec<String>>,
+    huds: RefCell<Vec<(String, String)>>,
     clipboard_commands: RefCell<Vec<ClipboardCommand>>,
     tray_syncs: RefCell<Vec<bool>>,
     opened_editors: RefCell<Vec<String>>,
     opened_folders: RefCell<Vec<String>>,
     windows: RefCell<Vec<WindowEntry>>,
     launch_error: RefCell<Option<String>>,
+    admin_error: RefCell<Option<String>>,
     copy_error: RefCell<Option<String>>,
+    paste_error: RefCell<Option<String>>,
     focus_error: RefCell<Option<String>>,
+    kill_error: RefCell<Option<String>>,
     editor_error: RefCell<Option<String>>,
     folder_error: RefCell<Option<String>>,
     refresh_apps_calls: Cell<u32>,
@@ -62,12 +73,24 @@ impl FakeHost {
         *self.inner.launch_error.borrow_mut() = message.map(str::to_owned);
     }
 
+    pub fn set_admin_error(&self, message: Option<&str>) {
+        *self.inner.admin_error.borrow_mut() = message.map(str::to_owned);
+    }
+
     pub fn set_copy_error(&self, message: Option<&str>) {
         *self.inner.copy_error.borrow_mut() = message.map(str::to_owned);
     }
 
+    pub fn set_paste_error(&self, message: Option<&str>) {
+        *self.inner.paste_error.borrow_mut() = message.map(str::to_owned);
+    }
+
     pub fn set_focus_error(&self, message: Option<&str>) {
         *self.inner.focus_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn set_kill_error(&self, message: Option<&str>) {
+        *self.inner.kill_error.borrow_mut() = message.map(str::to_owned);
     }
 
     pub fn set_editor_error(&self, message: Option<&str>) {
@@ -94,12 +117,44 @@ impl FakeHost {
         self.inner.launches.borrow().clone()
     }
 
+    pub fn admin_launches(&self) -> Vec<LaunchTarget> {
+        self.inner.admin_launches.borrow().clone()
+    }
+
     pub fn copied(&self) -> Vec<String> {
         self.inner.copied.borrow().clone()
     }
 
+    pub fn pasted(&self) -> Vec<(String, usize)> {
+        self.inner.pasted.borrow().clone()
+    }
+
     pub fn focused_windows(&self) -> Vec<isize> {
         self.inner.focused_windows.borrow().clone()
+    }
+
+    pub fn killed_pids(&self) -> Vec<u32> {
+        self.inner.killed_pids.borrow().clone()
+    }
+
+    pub fn revealed_paths(&self) -> Vec<String> {
+        self.inner.revealed_paths.borrow().clone()
+    }
+
+    pub fn opened_terminals(&self) -> Vec<String> {
+        self.inner.opened_terminals.borrow().clone()
+    }
+
+    pub fn opened_paths(&self) -> Vec<String> {
+        self.inner.opened_paths.borrow().clone()
+    }
+
+    pub fn copied_images(&self) -> Vec<String> {
+        self.inner.copied_images.borrow().clone()
+    }
+
+    pub fn huds(&self) -> Vec<(String, String)> {
+        self.inner.huds.borrow().clone()
     }
 
     pub fn clipboard_commands(&self) -> Vec<ClipboardCommand> {
@@ -150,6 +205,25 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
+    fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String> {
+        if let Some(message) = self.inner.admin_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.admin_launches.borrow_mut().push(target.clone());
+        Ok(())
+    }
+
+    fn open_path(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.launch_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .opened_paths
+            .borrow_mut()
+            .push(path.display().to_string());
+        Ok(())
+    }
+
     fn focus_window(&self, hwnd: isize) -> Result<(), String> {
         if let Some(message) = self.inner.focus_error.borrow().as_ref() {
             return Err(message.clone());
@@ -164,6 +238,65 @@ impl UiHost for FakeHost {
         }
         self.inner.copied.borrow_mut().push(text.to_owned());
         Ok(())
+    }
+
+    fn paste_text(&self, text: &str, cursor_left: usize) -> Result<(), String> {
+        if let Some(message) = self.inner.paste_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .pasted
+            .borrow_mut()
+            .push((text.to_owned(), cursor_left));
+        Ok(())
+    }
+
+    fn reveal_path(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.folder_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .revealed_paths
+            .borrow_mut()
+            .push(path.display().to_string());
+        Ok(())
+    }
+
+    fn open_terminal(&self, dir: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.folder_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .opened_terminals
+            .borrow_mut()
+            .push(dir.display().to_string());
+        Ok(())
+    }
+
+    fn kill_process(&self, pid: u32) -> Result<(), String> {
+        if let Some(message) = self.inner.kill_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.killed_pids.borrow_mut().push(pid);
+        Ok(())
+    }
+
+    fn copy_image(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.copy_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .copied_images
+            .borrow_mut()
+            .push(path.display().to_string());
+        Ok(())
+    }
+
+    fn show_hud(&self, title: &str, body: &str) {
+        self.inner
+            .huds
+            .borrow_mut()
+            .push((title.to_owned(), body.to_owned()));
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {
@@ -205,4 +338,13 @@ impl UiHost for FakeHost {
             .refresh_apps_calls
             .set(self.inner.refresh_apps_calls.get() + 1);
     }
+}
+
+/// Convenience for building a launch target in tests.
+pub fn url_target(url: &str) -> LaunchTarget {
+    LaunchTarget::Url(url.to_owned())
+}
+
+pub fn _path_buf(path: &str) -> PathBuf {
+    PathBuf::from(path)
 }

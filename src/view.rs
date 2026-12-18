@@ -1,70 +1,30 @@
-//! Pure Rune view: search header, scope rail, result rows, clipboard preview, footer, and modal.
+//! Pure Rune view: compact command deck with scope rail, virtualized rows, split clipboard
+//! preview, Action Panel, settings sub-views, modal, and footer.
+
+use std::borrow::Cow;
 
 use rune::{
-    Color, Cx, El, Key, KeyEvent, ScrollSpec, Span, Spring, SystemMaterial, Tx, col, el, row, text,
-    text_input,
+    Color, Cx, El, GrowthSpec, KeyEvent, ScrollSpec, Span, Spring, SurfaceFit, SystemMaterial, Tx,
+    col, el, row, text, text_input,
 };
 
-use crate::app::AppState;
+use crate::app::{AppState, ListEntry};
 use crate::model::{
-    Action, BuiltinAction, LaunchTarget, Modal, NoticeTone, ResultRow, RowKind, Scope,
+    Action, BuiltinAction, ClipEntry, ClipKind, LaunchTarget, Modal, NoticeTone, ResultRow,
+    RowKind, Scope, SubView,
 };
 use crate::theme::{
     self, AMBER, BORDER_FAINT, BORDER_SOFT, CARD_RADIUS, CARD_TINT, CYAN, ENTRANCE_FADE,
-    ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, INK, INSET_TINT, IRIS,
-    IRIS_SOFT, MINT, MUTED, PANEL_INSET, ROSE, ROW_GAP, ROW_HEIGHT, TABS_HEIGHT, VIOLET,
+    ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE, INK, INSET_TINT,
+    IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT, SECTION_HEIGHT,
+    SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
 };
 
 pub const QUERY_KEY: &str = "query";
 
 /// Input handler installed on the search field.
 pub fn on_query_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if let Some(scope) = scope_shortcut(ev) {
-        s.set_scope(scope, tx);
-        return true;
-    }
-    match &ev.key {
-        Key::Up => {
-            s.move_selection(-1, tx);
-            true
-        }
-        Key::Down => {
-            s.move_selection(1, tx);
-            true
-        }
-        Key::PageUp => {
-            s.move_selection(-6, tx);
-            true
-        }
-        Key::PageDown => {
-            s.move_selection(6, tx);
-            true
-        }
-        Key::Tab => {
-            s.cycle_scope(ev.mods.shift, tx);
-            true
-        }
-        Key::Delete if ev.mods.cmd || ev.mods.ctrl => s.delete_selected_clip(tx),
-        Key::Escape => {
-            s.hide(tx);
-            true
-        }
-        _ => false,
-    }
-}
-
-fn scope_shortcut(ev: &KeyEvent) -> Option<Scope> {
-    let ch = match &ev.key {
-        Key::Command(c) => *c,
-        Key::Text(t) if ev.mods.cmd || ev.mods.ctrl => t.chars().next()?,
-        _ => return None,
-    };
-    match ch {
-        '1' => Some(Scope::All),
-        '2' => Some(Scope::Windows),
-        '3' => Some(Scope::Clipboard),
-        _ => None,
-    }
+    s.handle_query_key(ev, tx)
 }
 
 /// Root view function passed to `AppSpec`.
@@ -83,10 +43,10 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .radius(CARD_RADIUS)
         .clip_rounded(CARD_RADIUS)
         .child(header(s))
-        .child(tabs(s))
+        .child(scope_bar(s))
         .child(el().h(1.0).w_full().fill(BORDER_FAINT))
         .children(issue_banners(s))
-        .child(results_area(s))
+        .child(body(s))
         .children(notice_strip(s))
         .child(el().h(1.0).w_full().fill(BORDER_FAINT))
         .child(footer(s));
@@ -122,34 +82,13 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .h_full()
         .padding(PANEL_INSET)
         .child(card);
-    if s.modal == Modal::ClearClipboard {
-        root = root.child(clear_modal(s));
+    if let Some(modal) = modal_overlay(s) {
+        root = root.child(modal);
     }
     root
 }
 
-fn brand_mark() -> El {
-    el().key("brand")
-        .size(32.0, 32.0)
-        .radius(10.0)
-        .linear_gradient(2.2, [(0.0, IRIS), (1.0, VIOLET)])
-        .shadow(
-            2.0,
-            10.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.28,
-            },
-        )
-        .center()
-        .child(
-            text(">")
-                .font(theme::style(17.0, 800.0))
-                .color(Color::WHITE),
-        )
-}
+// ---- Header & scope rail ---------------------------------------------------------------------
 
 fn scope_color(scope: Scope) -> Color {
     match scope {
@@ -159,180 +98,203 @@ fn scope_color(scope: Scope) -> Color {
     }
 }
 
-fn scope_chip(s: &AppState) -> El {
-    let dot = el().size(6.0, 6.0).radius(3.0).fill(scope_color(s.scope));
-    row()
-        .key("scope-chip")
-        .h(26.0)
-        .px(9.0)
-        .gap(6.0)
-        .radius(8.0)
-        .center_y()
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_FAINT)
-        .child(dot)
+fn scope_glyph(scope: Scope) -> &'static str {
+    match scope {
+        Scope::All => ">",
+        Scope::Windows => "▣",
+        Scope::Clipboard => "≡",
+    }
+}
+
+fn brand_mark(s: &AppState) -> El {
+    let (start, end) = match s.scope {
+        Scope::All => (IRIS, VIOLET),
+        Scope::Windows => (MINT, CYAN),
+        Scope::Clipboard => (AMBER, IRIS),
+    };
+    el().key("brand")
+        .size(30.0, 30.0)
+        .radius(9.0)
+        .linear_gradient(
+            2.2,
+            [
+                (0.0, theme::alpha(start, 0.92)),
+                (1.0, theme::alpha(end, 0.88)),
+            ],
+        )
+        .shadow(
+            2.0,
+            9.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.28,
+            },
+        )
+        .center()
         .child(
-            text(s.scope.label())
-                .font(theme::style(11.5, 600.0))
-                .color(MUTED),
+            text(scope_glyph(s.scope))
+                .font(theme::style(15.0, 800.0))
+                .color(Color::WHITE),
         )
 }
 
+fn completion_chip(s: &AppState) -> Option<El> {
+    let completion = s.completion.as_ref()?;
+    let suffix = completion.suffix.trim();
+    let shown = if suffix.is_empty() {
+        format!("{} ↵", completion.full_query)
+    } else {
+        format!("{}{}", completion.full_query, completion.suffix)
+    };
+    Some(
+        row()
+            .key("completion-hint")
+            .h(24.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(7.0)
+            .center_y()
+            .fill(Color::WHITE.alpha(0.05))
+            .border(1.0, BORDER_FAINT)
+            .child(text("Tab").font(theme::style(10.0, 700.0)).color(IRIS_SOFT))
+            .child(
+                text(shown)
+                    .font(theme::style(11.0, 500.0))
+                    .color(MUTED)
+                    .max_w(150.0)
+                    .truncate(),
+            ),
+    )
+}
+
 fn header(s: &AppState) -> El {
-    let active_key = s
-        .results
-        .get(s.selected)
-        .map(|_| format!("row-{}", s.selected));
-    let mut input = text_input(&s.query, theme::style(20.0, 450.0))
+    let active_key = if s.modal == Modal::None && s.selected_row().is_some() {
+        Some(s.anchor_key(s.selected))
+    } else {
+        None
+    };
+    let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
-        .label("Search apps, commands, windows, clipboard history, and calculations")
+        .label("Search apps, windows, clipboard, or calculate")
         .single_line()
         .grow(1.0)
         .min_w(0.0)
         .color(INK)
-        .placeholder("Search apps, windows, clipboard, or type 2+2…", MUTED)
+        .placeholder("Search apps, windows, clipboard, or calculate...", MUTED)
         .caret(IRIS_SOFT, theme::alpha(IRIS, 0.28))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
         .on_input_key(on_query_key)
-        .on_submit(|s: &mut AppState, tx: &mut Tx| s.activate_selected(tx));
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit(tx));
     if s.modal == Modal::None
         && let Some(key) = active_key
     {
         input = input.active_descendant(key);
     }
 
-    row()
+    let mut header_row = row()
         .key("header")
         .w_full()
         .h(HEADER_HEIGHT)
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .child(brand_mark())
-        .child(input)
-        .child(scope_chip(s))
+        .child(brand_mark(s))
+        .child(input);
+    if let Some(chip) = completion_chip(s) {
+        header_row = header_row.child(chip);
+    }
+    header_row
 }
 
-fn tabs(s: &AppState) -> El {
-    let rail = row()
-        .key("scope-rail")
-        .padding(3.0)
-        .gap(2.0)
-        .radius(12.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.22,
-        })
-        .border(1.0, BORDER_FAINT)
-        .children(Scope::ALL.into_iter().map(|scope| scope_tab(s, scope)));
-
-    row()
+fn scope_bar(s: &AppState) -> El {
+    let mut tabs = row().gap(2.0).center_y();
+    for scope in Scope::ALL {
+        tabs = tabs.child(scope_tab(s, scope));
+    }
+    let status = if s.apps_loading {
+        Some(("Indexing apps…", IRIS_SOFT))
+    } else if s.scope == Scope::Clipboard && s.paused {
+        Some(("Paused · recording off", AMBER))
+    } else {
+        None
+    };
+    let mut bar = row()
         .key("tabs")
         .w_full()
         .h(TABS_HEIGHT)
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .child(rail)
-        .child(el().grow(1.0))
-        .child(
-            text(scope_summary(s))
-                .font(theme::style(11.5, 500.0))
-                .color(FAINT),
-        )
+        .child(tabs)
+        .child(el().grow(1.0));
+    if let Some((label, color)) = status {
+        bar = bar.child(
+            row()
+                .key("index-status")
+                .gap(6.0)
+                .center_y()
+                .child(el().size(5.0, 5.0).radius(2.5).fill(color))
+                .child(text(label).font(theme::style(11.0, 550.0)).color(color)),
+        );
+    }
+    bar
 }
 
 fn scope_tab(s: &AppState, scope: Scope) -> El {
     let active = s.scope == scope;
     let count = match scope {
-        Scope::All => s.results.len(),
+        Scope::All => 0,
         Scope::Windows => s.window_count,
         Scope::Clipboard => s.clipboard_count,
     };
     let show_count = scope != Scope::All && count > 0;
-    let fill = if active {
-        theme::alpha(IRIS, 0.26)
-    } else {
-        Color::TRANSPARENT
-    };
-    let border = if active {
-        theme::alpha(IRIS, 0.5)
-    } else {
-        Color::TRANSPARENT
-    };
     let label_color = if active { Color::WHITE } else { MUTED };
-    let tab = row()
+    let mut tab = row()
         .key(format!("scope-{}", scope.key()))
         .role("tab")
         .label(format!("{} scope", scope.label()))
         .a11y_selected(active)
-        .h(28.0)
-        .px(11.0)
+        .h(26.0)
+        .px(10.0)
         .gap(6.0)
-        .radius(9.0)
+        .radius(7.0)
         .center_y()
-        .fill(fill)
-        .border(1.0, border)
-        .hover_fill(if active {
-            theme::alpha(IRIS, 0.32)
+        .fill(if active {
+            theme::alpha(scope_color(scope), 0.18)
         } else {
-            Color::WHITE.alpha(0.06)
+            Color::TRANSPARENT
         })
-        .motion(Spring::new(0.2, 0.0))
+        .hover_fill(if active {
+            theme::alpha(scope_color(scope), 0.24)
+        } else {
+            Color::WHITE.alpha(0.055)
+        })
+        .motion(Spring::new(0.18, 0.0))
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_scope(scope, tx))
         .child(
             text(scope.label())
-                .font(theme::style(12.5, if active { 650.0 } else { 500.0 }))
+                .font(theme::style(12.0, if active { 650.0 } else { 500.0 }))
                 .color(label_color),
         );
     if show_count {
-        tab.child(
+        tab = tab.child(
             text(count.to_string())
-                .font(theme::style(11.0, 600.0))
-                .color(if active { IRIS_SOFT } else { FAINT }),
-        )
-    } else {
-        tab
+                .font(theme::style(10.5, 600.0))
+                .color(if active {
+                    theme::mix(scope_color(scope), Color::WHITE, 0.45)
+                } else {
+                    FAINT
+                }),
+        );
     }
+    tab
 }
 
-fn scope_summary(s: &AppState) -> String {
-    match s.scope {
-        Scope::All => {
-            if s.apps_loading {
-                "Indexing apps…".to_owned()
-            } else if !s.catalog.apps.is_empty() {
-                format!("{} apps indexed", s.catalog.apps.len())
-            } else {
-                String::new()
-            }
-        }
-        Scope::Windows => {
-            if s.window_count == 0 {
-                String::new()
-            } else {
-                format!("{} open", s.window_count)
-            }
-        }
-        Scope::Clipboard => {
-            if s.paused {
-                if s.clipboard_count > 0 {
-                    format!("Paused · {} saved", s.clipboard_count)
-                } else {
-                    "Paused".to_owned()
-                }
-            } else if s.clipboard_count > 0 {
-                format!("{} saved", s.clipboard_count)
-            } else {
-                String::new()
-            }
-        }
-    }
-}
+// ---- Banners & notices -----------------------------------------------------------------------
 
 fn issue_banners(s: &AppState) -> Vec<El> {
     let issues = s.persistent_issues();
@@ -342,9 +304,9 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     let first = &issues[0];
     let extra = issues.len().saturating_sub(1);
     let message = if extra > 0 {
-        format!("{first}  (+{extra} more)")
+        format!("{first}  (+{extra} more · Ctrl+, for diagnostics)")
     } else {
-        first.clone()
+        format!("{first}  · Ctrl+, for diagnostics")
     };
     vec![
         row()
@@ -352,17 +314,18 @@ fn issue_banners(s: &AppState) -> Vec<El> {
             .role("alert")
             .label(message.clone())
             .mx(10.0)
-            .mt(8.0)
-            .px(12.0)
-            .py(8.0)
+            .mt(6.0)
+            .px(11.0)
+            .py(6.0)
             .gap(8.0)
-            .radius(10.0)
-            .fill(theme::alpha(AMBER, 0.13))
-            .border(1.0, theme::alpha(AMBER, 0.3))
+            .radius(8.0)
+            .fill(theme::alpha(AMBER, 0.12))
+            .border(1.0, theme::alpha(AMBER, 0.28))
+            .center_y()
             .child(el().size(6.0, 6.0).radius(3.0).fill(AMBER))
             .child(
                 text(message)
-                    .font(theme::style(12.0, 500.0))
+                    .font(theme::style(11.5, 500.0))
                     .color(Color {
                         r: 1.0,
                         g: 0.79,
@@ -380,10 +343,10 @@ fn notice_strip(s: &AppState) -> Option<El> {
     let (fg, bg, border) = match notice.tone {
         NoticeTone::Info => (
             IRIS_SOFT,
-            theme::alpha(IRIS, 0.14),
-            theme::alpha(IRIS, 0.32),
+            theme::alpha(IRIS, 0.13),
+            theme::alpha(IRIS, 0.28),
         ),
-        NoticeTone::Success => (MINT, theme::alpha(MINT, 0.11), theme::alpha(MINT, 0.28)),
+        NoticeTone::Success => (MINT, theme::alpha(MINT, 0.10), theme::alpha(MINT, 0.26)),
         NoticeTone::Error => (
             Color {
                 r: 1.0,
@@ -391,8 +354,8 @@ fn notice_strip(s: &AppState) -> Option<El> {
                 b: 0.67,
                 a: 1.0,
             },
-            theme::alpha(ROSE, 0.15),
-            theme::alpha(ROSE, 0.34),
+            theme::alpha(ROSE, 0.14),
+            theme::alpha(ROSE, 0.32),
         ),
     };
     Some(
@@ -402,16 +365,17 @@ fn notice_strip(s: &AppState) -> Option<El> {
             .label(notice.text.clone())
             .mx(10.0)
             .mb(6.0)
-            .px(12.0)
-            .py(7.0)
+            .px(11.0)
+            .py(6.0)
             .gap(8.0)
-            .radius(9.0)
+            .radius(8.0)
             .fill(bg)
             .border(1.0, border)
+            .center_y()
             .child(el().size(6.0, 6.0).radius(3.0).fill(fg))
             .child(
                 text(notice.text.clone())
-                    .font(theme::style(12.0, 550.0))
+                    .font(theme::style(11.5, 550.0))
                     .color(fg)
                     .wrap()
                     .grow(1.0),
@@ -419,25 +383,60 @@ fn notice_strip(s: &AppState) -> Option<El> {
     )
 }
 
+// ---- Body & panes ----------------------------------------------------------------------------
+
+fn body(s: &AppState) -> El {
+    let mut row_el = row().key("body").w_full().grow(1.0).min_h(0.0);
+    if let Some(subview) = s.subview {
+        return row_el.child(subview_body(s, subview)).key("body");
+    }
+    if s.panel_open {
+        row_el = row_el
+            .child(col().grow(1.0).min_w(0.0).h_full().child(main_pane(s)))
+            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(action_panel(s));
+        return row_el;
+    }
+    if s.scope == Scope::Clipboard && !s.results.is_empty() {
+        row_el = row_el
+            .child(col().w(SPLIT_LIST_WIDTH).h_full().child(results_area(s)))
+            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(clipboard_preview(s));
+        return row_el;
+    }
+    row_el.child(main_pane(s))
+}
+
+fn main_pane(s: &AppState) -> El {
+    if s.results.is_empty() {
+        empty_state(s)
+    } else {
+        results_area(s)
+    }
+}
+
 fn results_area(s: &AppState) -> El {
     if s.results.is_empty() {
         return empty_state(s);
     }
-
+    let count = s.entries.len();
     let list = col()
-        .key("results")
+        .key("results-list")
+        .w_full()
         .role("listbox")
         .label(format!("{} results", s.results.len()))
-        .w_full()
-        .gap(ROW_GAP)
-        .children(
-            s.results
-                .iter()
-                .enumerate()
-                .map(|(index, row)| result_row(s, index, row)),
-        );
-
-    let scroll = col()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            count,
+            ROW_HEIGHT,
+            |_s: &AppState, i| Cow::Owned(format!("list-{i}")),
+            |s: &AppState, i| list_entry_el(s, i),
+        )
+        .virtual_row_heights(|s: &AppState, i| match s.entries.get(i) {
+            Some(ListEntry::Header { .. }) => SECTION_HEIGHT,
+            _ => ROW_HEIGHT,
+        });
+    let mut scroll = col()
         .key("results-scroll")
         .w_full()
         .grow(1.0)
@@ -446,27 +445,922 @@ fn results_area(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(4.0)
         .child(list);
-
-    let mut area = col()
+    if content_overflows(s) {
+        scroll = scroll.mask_fade_y(0.0, 0.055);
+    }
+    col()
         .key("results-area")
         .w_full()
+        .h_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(scroll);
-
-    let selected_is_clip = s
-        .selected_row()
-        .is_some_and(|row| row.kind == RowKind::Clipboard);
-    if selected_is_clip && let Some(detail) = s.selected_row().and_then(|row| row.detail.as_deref())
-    {
-        area = area.child(clipboard_preview(detail));
-    }
-    area
+        .child(scroll)
 }
+
+/// Height heuristic used only to decide whether the bottom fade mask is needed. Scrolling still
+/// works without it; the mask is an overflow cue.
+pub fn content_overflows(s: &AppState) -> bool {
+    let content: f32 = s
+        .entries
+        .iter()
+        .map(|entry| match entry {
+            ListEntry::Header { .. } => SECTION_HEIGHT,
+            ListEntry::Row(_) => ROW_HEIGHT,
+        })
+        .sum();
+    let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
+    let mut reserved = HEADER_HEIGHT + TABS_HEIGHT + FOOTER_HEIGHT + 2.0;
+    if !s.persistent_issues().is_empty() {
+        reserved += 40.0;
+    }
+    if s.notice.is_some() {
+        reserved += 36.0;
+    }
+    // list viewport padding (12 pt) + a little breathing room.
+    let viewport = (card_h - reserved - 12.0).max(0.0);
+    content > viewport + 0.5
+}
+
+fn list_entry_el(s: &AppState, entry_index: usize) -> El {
+    match s.entries.get(entry_index) {
+        Some(ListEntry::Header { section }) => section_header(*section),
+        Some(ListEntry::Row(row_index)) => match s.results.get(*row_index) {
+            Some(result) => result_row(s, *row_index, result),
+            None => el().h(ROW_HEIGHT),
+        },
+        None => el().h(0.0),
+    }
+}
+
+fn section_header(section: crate::model::Section) -> El {
+    row()
+        .w_full()
+        .h(SECTION_HEIGHT)
+        .px(11.0)
+        .center_y()
+        .role("heading")
+        .label(section.label())
+        .child(
+            text(section.label().to_uppercase())
+                .font(theme::style(9.5, 700.0))
+                .color(FAINT),
+        )
+}
+
+fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
+    let selected = index == s.selected;
+    let destructive = row_data.action.destructive();
+    let accent = if destructive { ROSE } else { IRIS_SOFT };
+    let fill = if selected {
+        if destructive {
+            theme::alpha(ROSE, 0.14)
+        } else {
+            theme::SELECTION_TINT
+        }
+    } else {
+        Color::TRANSPARENT
+    };
+    let title_color = if selected { Color::WHITE } else { INK };
+    let subtitle_color = if selected {
+        theme::alpha(Color::WHITE, 0.62)
+    } else {
+        MUTED
+    };
+    let highlight = if selected {
+        Color::WHITE
+    } else if destructive {
+        theme::mix(ROSE, Color::WHITE, 0.25)
+    } else {
+        IRIS_SOFT
+    };
+
+    let spans: Vec<Span> = row_data
+        .spans
+        .iter()
+        .filter(|&&(start, end)| {
+            start < end
+                && end <= row_data.title.len()
+                && row_data.title.is_char_boundary(start)
+                && row_data.title.is_char_boundary(end)
+        })
+        .map(|&(start, end)| Span::new(start, end).color(highlight))
+        .collect();
+
+    let mut title = text(row_data.title.clone())
+        .font(theme::style(13.5, if selected { 560.0 } else { 500.0 }))
+        .color(title_color)
+        .truncate()
+        .min_w(0.0);
+    if !spans.is_empty() {
+        title = title.spans(spans);
+    }
+
+    let mut label_row = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(title);
+    if !row_data.subtitle.is_empty() {
+        label_row = label_row.child(
+            text(row_data.subtitle.clone())
+                .font(theme::style(11.0, 450.0))
+                .color(subtitle_color)
+                .truncate()
+                .min_w(0.0),
+        );
+    }
+
+    let category_color = if selected {
+        if destructive {
+            theme::mix(ROSE, Color::WHITE, 0.35)
+        } else {
+            theme::mix(IRIS_SOFT, Color::WHITE, 0.35)
+        }
+    } else {
+        FAINT
+    };
+
+    let mut row_el = row()
+        .w_full()
+        .h(ROW_HEIGHT)
+        .px(9.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .role("option")
+        .label(format!(
+            "{}{}{}",
+            row_data.title,
+            if row_data.subtitle.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", row_data.subtitle)
+            },
+            if s.scope == Scope::Clipboard {
+                String::new()
+            } else {
+                format!(", {}", row_data.category())
+            }
+        ))
+        .a11y_selected(selected)
+        .fill(fill)
+        .hover_fill(if selected {
+            fill
+        } else {
+            Color::WHITE.alpha(0.05)
+        })
+        .motion(Spring::new(0.16, 0.0))
+        .preserve_focus_on_press(true)
+        .on_hover(move |s: &mut AppState| s.hover_index(index))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
+            accent
+        } else {
+            Color::TRANSPARENT
+        }))
+        .child(row_icon(s, row_data, selected))
+        .child(label_row);
+    // In Clipboard scope every row shares the same category and the left pane is narrow, so
+    // the category label is omitted there to give titles and inline metadata more room.
+    if s.scope != Scope::Clipboard {
+        row_el = row_el.child(
+            text(row_data.category())
+                .font(theme::style(10.0, 560.0))
+                .color(category_color),
+        );
+    }
+    row_el
+}
+
+fn find_clip<'a>(s: &'a AppState, id: &str) -> Option<ClipEntry> {
+    s.clipboard
+        .read()
+        .entries
+        .iter()
+        .find(|clip| clip.id == id)
+        .cloned()
+}
+
+fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
+    match &row_data.action {
+        Action::PasteClipboard { id, .. } | Action::CopyClipboard { id, .. } => find_clip(s, id),
+        _ => None,
+    }
+}
+
+fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pixels> {
+    if row_data.kind == RowKind::Clipboard
+        && let Some(clip) = row_clip(s, row_data)
+        && clip.kind == ClipKind::Image
+        && let Some(px) = s.icons.get(&format!("clipimage:{}", clip.id))
+    {
+        return Some(px);
+    }
+    s.icons.get(&row_data.id).or_else(|| {
+        row_data
+            .app
+            .as_ref()
+            .and_then(|app| s.icons.get(&format!("appname:{app}")))
+    })
+}
+
+fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
+    if let Some(pixels) = row_pixels(s, row_data) {
+        return el()
+            .size(ICON_SIZE, ICON_SIZE)
+            .radius(6.0)
+            .clip_rounded(6.0)
+            .pixels_fit(pixels, SurfaceFit::Fit);
+    }
+    if row_data.kind == RowKind::Clipboard
+        && let Some(clip) = row_clip(s, row_data)
+        && clip.kind == ClipKind::Color
+        && let Some(rgb) = color_rgb(&clip.text)
+    {
+        return el()
+            .size(ICON_SIZE, ICON_SIZE)
+            .radius(6.0)
+            .fill(theme::from_srgb8([rgb[0], rgb[1], rgb[2]]))
+            .border(1.0, Color::WHITE.alpha(0.28));
+    }
+    let (glyph, color) = icon_glyph(row_data);
+    // Destructive rows stay neutral until selected; only the focused row gets a red accent.
+    let fg = if row_data.action.destructive() && !selected {
+        MUTED
+    } else if selected {
+        theme::mix(color, Color::WHITE, 0.35)
+    } else {
+        theme::mix(color, MUTED, 0.35)
+    };
+    el().size(ICON_SIZE, ICON_SIZE)
+        .radius(6.0)
+        .fill(Color::WHITE.alpha(if selected { 0.085 } else { 0.045 }))
+        .border(1.0, BORDER_FAINT)
+        .center()
+        .child(text(glyph).font(theme::style(11.5, 700.0)).color(fg))
+}
+
+fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
+    match row_data.kind {
+        RowKind::Calculator => ("=".into(), IRIS_SOFT),
+        RowKind::App => (
+            theme::monogram(&row_data.title),
+            theme::tile_color(&row_data.id),
+        ),
+        RowKind::Quicklink => ("↗".into(), CYAN),
+        RowKind::Snippet => ("{ }".into(), MINT),
+        RowKind::Command => match &row_data.action {
+            Action::Launch {
+                target: LaunchTarget::Script { .. },
+                ..
+            } => (">_".into(), MINT),
+            Action::Launch {
+                target: LaunchTarget::Url(_),
+                ..
+            } => ("↗".into(), CYAN),
+            _ => (
+                theme::monogram(&row_data.title),
+                theme::tile_color(&row_data.id),
+            ),
+        },
+        RowKind::Url => ("↗".into(), CYAN),
+        RowKind::Window => (
+            theme::monogram(row_data.app.as_deref().unwrap_or(&row_data.title)),
+            theme::tile_color(row_data.app.as_deref().unwrap_or(&row_data.title)),
+        ),
+        RowKind::Clipboard => {
+            let clip_kind = match &row_data.action {
+                Action::PasteClipboard { text, .. } => {
+                    if text.starts_with("Image · ") {
+                        ClipKind::Image
+                    } else {
+                        ClipKind::Text
+                    }
+                }
+                _ => ClipKind::Text,
+            };
+            match clip_kind {
+                ClipKind::Image => ("▧".into(), CYAN),
+                _ => ("≡".into(), AMBER),
+            }
+        }
+        RowKind::File => ("▤".into(), CYAN),
+        RowKind::Action => match row_data.action.builtin() {
+            Some(BuiltinAction::ToggleClipboard) => {
+                if row_data.title.starts_with("Resume") {
+                    (">".into(), MINT)
+                } else {
+                    ("II".into(), AMBER)
+                }
+            }
+            Some(BuiltinAction::ClearClipboard) => ("-".into(), ROSE),
+            Some(BuiltinAction::OpenCommands) => ("{ }".into(), IRIS_SOFT),
+            Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
+            Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
+            Some(BuiltinAction::ReloadCatalog) => ("R".into(), VIOLET),
+            Some(BuiltinAction::Quit) => ("x".into(), ROSE),
+            None => ("?".into(), IRIS_SOFT),
+        },
+        RowKind::Fallback => ("?".into(), IRIS_SOFT),
+    }
+}
+
+// ---- Clipboard split preview -----------------------------------------------------------------
+
+fn clipboard_preview(s: &AppState) -> El {
+    let Some(row_data) = s.selected_row() else {
+        return el().grow(1.0);
+    };
+    let Some(clip) = row_clip(s, row_data) else {
+        return col()
+            .key("clip-preview")
+            .role("region")
+            .label("Clipboard preview")
+            .grow(1.0)
+            .h_full()
+            .min_w(0.0)
+            .padding(18.0)
+            .gap(8.0)
+            .fill(INSET_TINT)
+            .child(
+                text("No preview")
+                    .font(theme::style(13.0, 600.0))
+                    .color(MUTED),
+            )
+            .child(
+                text("Select a clipboard entry to preview its full contents.")
+                    .font(theme::style(11.5, 450.0))
+                    .color(FAINT)
+                    .wrap(),
+            );
+    };
+
+    let age = clip.relative_time(s.now);
+    let type_label = format!("{} · {}", clip.kind.label().to_uppercase(), age);
+    let mut pane = col()
+        .key("clip-preview")
+        .role("region")
+        .label(format!("Clipboard preview: {}", clip.kind.label()))
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(9.0)
+        .fill(INSET_TINT)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(type_label)
+                        .font(theme::style(9.5, 700.0))
+                        .color(FAINT)
+                        .grow(1.0),
+                )
+                .child(
+                    text(if s.local.is_pinned(&clip.id) {
+                        "PINNED"
+                    } else {
+                        ""
+                    })
+                    .font(theme::style(9.0, 700.0))
+                    .color(IRIS_SOFT),
+                ),
+        );
+
+    match clip.kind {
+        ClipKind::Text | ClipKind::Url => {
+            pane = pane
+                .child(
+                    text(match clip.kind {
+                        ClipKind::Url => "Link",
+                        _ => "Text",
+                    })
+                    .font(theme::style(14.0, 650.0))
+                    .color(INK),
+                )
+                .child(
+                    col()
+                        .key("clip-preview-body")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .padding(11.0)
+                        .radius(9.0)
+                        .fill(Color::BLACK.alpha(0.22))
+                        .border(1.0, BORDER_FAINT)
+                        .scroll(ScrollSpec::default())
+                        .child(
+                            text(clip.text.clone())
+                                .font(theme::style(12.0, 450.0).lh(18.0))
+                                .color(theme::alpha(INK, 0.9))
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    text(format!(
+                        "{} lines · {} characters · {}",
+                        clip.lines,
+                        clip.chars,
+                        if clip.kind == ClipKind::Url {
+                            "Enter pastes the link"
+                        } else {
+                            "Enter pastes · Ctrl+Enter copies"
+                        }
+                    ))
+                    .font(theme::style(10.5, 500.0))
+                    .color(FAINT),
+                );
+        }
+        ClipKind::Color => {
+            let rgb = color_rgb(&clip.text).unwrap_or([0, 0, 0, 255]);
+            let swatch = theme::from_srgb8([rgb[0], rgb[1], rgb[2]]);
+            let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+            let rgb_text = format!("rgb({}, {}, {})", rgb[0], rgb[1], rgb[2]);
+            pane = pane
+                .child(
+                    el().key("clip-color-swatch")
+                        .w_full()
+                        .h(112.0)
+                        .radius(11.0)
+                        .fill(swatch)
+                        .border(1.0, Color::WHITE.alpha(0.24)),
+                )
+                .child(text(hex).font(theme::style(19.0, 700.0)).color(INK))
+                .child(text(rgb_text).font(theme::style(12.0, 500.0)).color(MUTED))
+                .child(
+                    text("Enter pastes the original text · Ctrl+Enter copies")
+                        .font(theme::style(10.5, 500.0))
+                        .color(FAINT)
+                        .wrap(),
+                );
+        }
+        ClipKind::Image => {
+            let dims = match (clip.image_width, clip.image_height) {
+                (Some(w), Some(h)) => format!("{w} × {h} px"),
+                _ => "Image".to_owned(),
+            };
+            let key = format!("clipimage:{}", clip.id);
+            let thumb = if let Some(pixels) = s.icons.get(&key) {
+                el().key("clip-image")
+                    .w_full()
+                    .h(230.0)
+                    .radius(10.0)
+                    .clip_rounded(10.0)
+                    .fill(Color::BLACK.alpha(0.28))
+                    .pixels_fit(pixels, SurfaceFit::Fit)
+            } else {
+                col()
+                    .key("clip-image-placeholder")
+                    .w_full()
+                    .h(180.0)
+                    .radius(10.0)
+                    .fill(Color::BLACK.alpha(0.28))
+                    .border(1.0, BORDER_FAINT)
+                    .center()
+                    .gap(6.0)
+                    .child(text("▧").font(theme::style(26.0, 600.0)).color(CYAN))
+                    .child(
+                        text("Image preview")
+                            .font(theme::style(11.5, 500.0))
+                            .color(MUTED),
+                    )
+            };
+            pane = pane
+                .child(thumb)
+                .child(text(dims).font(theme::style(17.0, 650.0)).color(INK))
+                .child(
+                    text(format!("PNG · {} · stored {age}", clip.id))
+                        .font(theme::style(10.5, 500.0))
+                        .color(MUTED),
+                )
+                .child(
+                    text("Enter pastes the image · Ctrl+Enter copies the image")
+                        .font(theme::style(10.5, 500.0))
+                        .color(FAINT)
+                        .wrap(),
+                );
+        }
+    }
+    pane
+}
+
+fn color_rgb(text: &str) -> Option<[u8; 4]> {
+    crate::model::parse_hex_color(text).or_else(|| crate::model::parse_rgb_literal(text))
+}
+
+// ---- Action Panel ----------------------------------------------------------------------------
+
+fn action_panel(s: &AppState) -> El {
+    let selected_title = s
+        .selected_row()
+        .map(|r| r.title.clone())
+        .unwrap_or_default();
+    let mut panel = col()
+        .key("action-panel")
+        .role("listbox")
+        .label("Actions")
+        .w(PANEL_WIDTH)
+        .h_full()
+        .padding(12.0)
+        .gap(4.0)
+        .fill(Color::BLACK.alpha(0.24))
+        .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT))
+        .child(
+            text(selected_title)
+                .font(theme::style(13.0, 620.0))
+                .color(INK)
+                .truncate(),
+        )
+        .child(el().h(4.0));
+    for (index, action) in s.panel_actions.iter().copied().enumerate() {
+        let selected = index == s.panel_selected;
+        let destructive = action.destructive();
+        let accent = if destructive { ROSE } else { IRIS_SOFT };
+        let label = s.panel_label(action);
+        let fill = if selected {
+            if destructive {
+                theme::alpha(ROSE, 0.16)
+            } else {
+                theme::SELECTION_TINT
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+        let fg = if selected {
+            Color::WHITE
+        } else {
+            theme::alpha(INK, 0.88)
+        };
+        panel = panel.child(
+            row()
+                .key(format!("panel-{index}"))
+                .role("option")
+                .label(label.clone())
+                .a11y_selected(selected)
+                .w_full()
+                .h(31.0)
+                .px(9.0)
+                .gap(8.0)
+                .radius(7.0)
+                .center_y()
+                .fill(fill)
+                .hover_fill(if selected {
+                    fill
+                } else {
+                    Color::WHITE.alpha(0.055)
+                })
+                .motion(Spring::new(0.16, 0.0))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
+                .child(el().w(2.0).h(14.0).radius(1.0).fill(if selected {
+                    accent
+                } else {
+                    Color::TRANSPARENT
+                }))
+                .child(text(label).font(theme::style(12.0, 520.0)).color(fg)),
+        );
+    }
+    panel
+}
+
+// ---- Sub-views -------------------------------------------------------------------------------
+
+fn subview_body(s: &AppState, subview: SubView) -> El {
+    match subview {
+        SubView::Settings => settings_view(s),
+        SubView::HiddenPinned => hidden_pinned_view(s),
+    }
+}
+
+fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
+    let key = key.into();
+    let label = label.into();
+    let fill = if primary {
+        theme::alpha(IRIS, 0.22)
+    } else {
+        Color::WHITE.alpha(0.055)
+    };
+    let border = if primary {
+        theme::alpha(IRIS, 0.42)
+    } else {
+        BORDER_SOFT
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(29.0)
+        .px(11.0)
+        .radius(7.0)
+        .center()
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(if primary {
+            theme::alpha(IRIS, 0.3)
+        } else {
+            Color::WHITE.alpha(0.11)
+        })
+        .motion(Spring::new(0.18, 0.0))
+        .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
+}
+
+fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
+    let mut title_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(title.to_owned())
+                .font(theme::style(16.0, 680.0))
+                .color(INK),
+        )
+        .child(el().grow(1.0));
+    if let Some(extra) = extra {
+        title_row = title_row.child(extra);
+    }
+    title_row.child(small_button(back_key, "Back", false).on_press(
+        |s: &mut AppState, tx: &mut Tx| {
+            s.close_subview(tx);
+        },
+    ))
+}
+
+fn stat_row(label: &str, value: String) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .h(26.0)
+        .center_y()
+        .child(
+            text(label.to_owned())
+                .font(theme::style(11.5, 500.0))
+                .color(MUTED),
+        )
+        .child(el().grow(1.0))
+        .child(
+            text(value)
+                .font(theme::style(11.5, 550.0))
+                .color(INK)
+                .max_w(430.0)
+                .truncate(),
+        )
+}
+
+fn section_label(label: &str) -> El {
+    row().w_full().pt(6.0).pb(2.0).child(
+        text(label.to_uppercase())
+            .font(theme::style(9.5, 700.0))
+            .color(FAINT),
+    )
+}
+
+fn settings_view(s: &AppState) -> El {
+    let app_count = s.catalog.apps.len();
+    let maintenance = s.catalog.apps.iter().filter(|a| a.noisy).count();
+    let command_count = s.catalog.commands.len();
+    let snippet_count = s.catalog.snippets.len();
+    let hidden_pinned = s.managed_items().len();
+    let images = s
+        .clipboard
+        .read()
+        .entries
+        .iter()
+        .filter(|c| c.kind == ClipKind::Image)
+        .count();
+    let image_noun = if images == 1 { "image" } else { "images" };
+    let clipboard_count = s.clipboard.len();
+    let config_path = s
+        .paths
+        .settings
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
+    let commands_path = s
+        .paths
+        .commands
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
+    let data_path = s
+        .paths
+        .config_dir
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
+    let file_search = if s.settings.file_search_roots.is_empty() {
+        "Off (opt-in)".to_owned()
+    } else {
+        format!("{} root(s)", s.settings.file_search_roots.len())
+    };
+
+    let manage_button = small_button(
+        "settings-manage",
+        format!("Hidden & Pinned ({hidden_pinned})"),
+        false,
+    )
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.open_subview(SubView::HiddenPinned, tx));
+
+    let edit_commands = small_button("settings-edit-commands", "Edit commands.toml", true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            if let Some(path) = s.paths.commands.clone() {
+                match s.host.open_in_editor(&path) {
+                    Ok(()) => s.hide(tx),
+                    Err(err) => {
+                        s.notice = Some(crate::model::Notice::error(format!(
+                            "Could not open commands.toml: {err}"
+                        )))
+                    }
+                }
+            }
+        });
+    let edit_config = small_button("settings-edit-config", "Edit config.toml", false).on_press(
+        |s: &mut AppState, tx: &mut Tx| {
+            if let Some(path) = s.paths.settings.clone() {
+                match s.host.open_in_editor(&path) {
+                    Ok(()) => s.hide(tx),
+                    Err(err) => {
+                        s.notice = Some(crate::model::Notice::error(format!(
+                            "Could not open config.toml: {err}"
+                        )))
+                    }
+                }
+            }
+        },
+    );
+    let open_folder = small_button("settings-open-folder", "Open config folder", false).on_press(
+        |s: &mut AppState, tx: &mut Tx| {
+            if let Some(path) = s.paths.config_dir.clone() {
+                match s.host.open_folder(&path) {
+                    Ok(()) => s.hide(tx),
+                    Err(err) => {
+                        s.notice = Some(crate::model::Notice::error(format!(
+                            "Could not open config folder: {err}"
+                        )))
+                    }
+                }
+            }
+        },
+    );
+    let reload_button = small_button("settings-reload", "Reload commands & apps", false).on_press(
+        |s: &mut AppState, tx: &mut Tx| {
+            s.reload_catalog(tx);
+            s.open_subview(SubView::Settings, tx);
+        },
+    );
+
+    col()
+        .key("settings-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .child(subview_title(
+            SubView::Settings.title(),
+            "settings-back",
+            Some(manage_button),
+        ))
+        .child(section_label("Index & runtime"))
+        .child(stat_row("Hotkey", s.hotkey.clone()))
+        .child(stat_row(
+            "Applications indexed",
+            format!("{app_count} ({maintenance} noisy filtered by default)"),
+        ))
+        .child(stat_row(
+            "Custom commands & quicklinks",
+            format!("{command_count} commands · {snippet_count} snippets"),
+        ))
+        .child(stat_row("Open windows", s.window_count.to_string()))
+        .child(stat_row(
+            "Clipboard history",
+            format!("{clipboard_count} entries · {images} {image_noun}"),
+        ))
+        .child(stat_row("Pinned / hidden", hidden_pinned.to_string()))
+        .child(stat_row("File search", file_search))
+        .child(stat_row(
+            "Fallbacks",
+            format!(
+                "Web {} · Run command {}",
+                if s.settings.web_fallback { "on" } else { "off" },
+                if s.settings.run_command_fallback {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
+        ))
+        .child(section_label("Locations"))
+        .child(stat_row("config.toml", config_path))
+        .child(stat_row("commands.toml", commands_path))
+        .child(stat_row("Data folder", data_path))
+        .child(section_label("Actions"))
+        .child(row().w_full().gap(8.0).pt(4.0).flex_wrap().children([
+            edit_commands,
+            edit_config,
+            open_folder,
+            reload_button,
+        ]))
+}
+
+fn hidden_pinned_view(s: &AppState) -> El {
+    let items = s.managed_items();
+    let mut list = col().w_full().gap(4.0);
+    if items.is_empty() {
+        list = list
+            .child(
+                text("Nothing pinned or hidden yet")
+                    .font(theme::style(13.0, 600.0))
+                    .color(INK)
+                    .pt(12.0),
+            )
+            .child(
+                text("Press Ctrl+K on any result to Pin or Hide it from results. Pinned clipboard entries stay exempt from retention limits.")
+                    .font(theme::style(11.5, 450.0))
+                    .color(MUTED)
+                    .wrap()
+                    .max_w(520.0),
+            );
+    }
+    for (index, (id, label, pinned, hidden)) in items.iter().enumerate() {
+        let id_clone = id.clone();
+        let mut actions = row().gap(6.0).center_y();
+        if *pinned {
+            actions = actions.child(
+                small_button(format!("manage-unpin-{index}"), "Unpin", false)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| s.unpin_item(&id_clone, tx)),
+            );
+        }
+        if *hidden {
+            let id_clone = id.clone();
+            actions = actions.child(
+                small_button(format!("manage-unhide-{index}"), "Unhide", true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| s.unhide_item(&id_clone, tx)),
+            );
+        }
+        list = list.child(
+            row()
+                .key(format!("managed-{index}"))
+                .role("listitem")
+                .w_full()
+                .min_h(38.0)
+                .px(10.0)
+                .py(5.0)
+                .gap(8.0)
+                .radius(8.0)
+                .fill(Color::WHITE.alpha(0.035))
+                .border(1.0, BORDER_FAINT)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(label.clone())
+                                .font(theme::style(12.5, 520.0))
+                                .color(INK)
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!(
+                                "{}{}{}",
+                                if *pinned { "Pinned" } else { "" },
+                                if *pinned && *hidden { " · " } else { "" },
+                                if *hidden { "Hidden" } else { "" }
+                            ))
+                            .font(theme::style(10.0, 550.0))
+                            .color(FAINT),
+                        ),
+                )
+                .child(actions),
+        );
+    }
+
+    col()
+        .key("hidden-pinned-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(6.0)
+        .scroll(ScrollSpec::default())
+        .child(subview_title(
+            SubView::HiddenPinned.title(),
+            "hidden-pinned-back",
+            None,
+        ))
+        .child(
+            text("Hidden items are excluded from results; pinned items sort first. Restore anything here.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(list)
+}
+
+// ---- Empty state -----------------------------------------------------------------------------
 
 fn empty_state(s: &AppState) -> El {
     let query = s.query.text.trim();
-    let (icon, title, subtitle) = if let Some(error) = &s.calc_error {
+    let (glyph, title, subtitle) = if let Some(error) = &s.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
     } else if !query.is_empty() {
         (
@@ -517,7 +1411,8 @@ fn empty_state(s: &AppState) -> El {
                     (
                         "C",
                         "Nothing copied yet".to_owned(),
-                        "Copy text in any app and it will appear here.".to_owned(),
+                        "Copy text, a color, a link, or an image in any app and it will appear here."
+                            .to_owned(),
                     )
                 }
             }
@@ -527,309 +1422,31 @@ fn empty_state(s: &AppState) -> El {
     col()
         .key("empty")
         .w_full()
+        .h_full()
         .grow(1.0)
         .px(34.0)
         .gap(8.0)
         .center()
         .child(
-            el().size(46.0, 46.0)
-                .radius(14.0)
+            el().size(42.0, 42.0)
+                .radius(12.0)
                 .fill(INSET_TINT)
                 .border(1.0, BORDER_SOFT)
                 .center()
-                .child(text(icon).font(theme::style(18.0, 700.0)).color(IRIS_SOFT)),
+                .child(text(glyph).font(theme::style(17.0, 700.0)).color(IRIS_SOFT)),
         )
-        .child(text(title).font(theme::style(17.0, 650.0)).color(INK))
+        .child(text(title).font(theme::style(16.0, 650.0)).color(INK))
         .child(
             text(subtitle)
-                .font(theme::style(12.5, 450.0))
+                .font(theme::style(12.0, 450.0))
                 .color(MUTED)
                 .wrap()
-                .max_w(430.0)
+                .max_w(420.0)
                 .align(rune::Align::Center),
         )
 }
 
-fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
-    let selected = index == s.selected;
-    let fill = if selected {
-        theme::alpha(IRIS, 0.18)
-    } else {
-        Color::TRANSPARENT
-    };
-    let border = if selected {
-        theme::alpha(IRIS, 0.4)
-    } else {
-        Color::TRANSPARENT
-    };
-    let title_color = if selected { Color::WHITE } else { INK };
-    let subtitle_color = if selected {
-        Color {
-            r: 0.68,
-            g: 0.72,
-            b: 0.9,
-            a: 1.0,
-        }
-    } else {
-        MUTED
-    };
-    let highlight = if selected { Color::WHITE } else { IRIS_SOFT };
-    let meta_fill = if selected {
-        theme::alpha(IRIS, 0.24)
-    } else {
-        Color::WHITE.alpha(0.06)
-    };
-    let meta_border = if selected {
-        theme::alpha(IRIS, 0.45)
-    } else {
-        BORDER_FAINT
-    };
-    let meta_color = if selected { Color::WHITE } else { MUTED };
-
-    let spans: Vec<Span> = row_data
-        .spans
-        .iter()
-        .filter(|&&(start, end)| {
-            start < end
-                && end <= row_data.title.len()
-                && row_data.title.is_char_boundary(start)
-                && row_data.title.is_char_boundary(end)
-        })
-        .map(|&(start, end)| Span::new(start, end).color(highlight))
-        .collect();
-
-    let mut title = text(row_data.title.clone())
-        .font(theme::style(14.5, 500.0))
-        .color(title_color)
-        .truncate();
-    if !spans.is_empty() {
-        title = title.spans(spans);
-    }
-
-    row()
-        .key(format!("row-{index}"))
-        .role("option")
-        .a11y_selected(selected)
-        .w_full()
-        .h(ROW_HEIGHT)
-        .px(10.0)
-        .gap(10.0)
-        .radius(10.0)
-        .center_y()
-        .fill(fill)
-        .border(1.0, border)
-        .hover_fill(if selected {
-            fill
-        } else {
-            Color::WHITE.alpha(0.045)
-        })
-        .motion(Spring::new(0.16, 0.0))
-        .preserve_focus_on_press(true)
-        .on_hover(move |s: &mut AppState| s.hover_index(index))
-        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
-        .child(icon_tile(row_data))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
-                .justify_center()
-                .child(title)
-                .child(
-                    text(row_data.subtitle.clone())
-                        .font(theme::style(12.0, 450.0))
-                        .color(subtitle_color)
-                        .truncate(),
-                ),
-        )
-        .child(
-            row()
-                .h(22.0)
-                .px(8.0)
-                .radius(6.0)
-                .center()
-                .fill(meta_fill)
-                .border(1.0, meta_border)
-                .child(
-                    text(row_data.meta.clone())
-                        .font(theme::style(10.5, 600.0))
-                        .color(meta_color),
-                ),
-        )
-}
-
-struct IconSpec {
-    glyph: String,
-    base: Color,
-    size: f32,
-    weight: f32,
-}
-
-fn window_app_label(row: &ResultRow) -> &str {
-    row.subtitle
-        .strip_prefix("Window · ")
-        .unwrap_or(&row.title)
-        .split(" · ")
-        .next()
-        .unwrap_or(&row.title)
-}
-
-fn icon_spec(row: &ResultRow) -> IconSpec {
-    match row.kind {
-        RowKind::Calculator => IconSpec {
-            glyph: "=".into(),
-            base: IRIS,
-            size: 15.0,
-            weight: 750.0,
-        },
-        RowKind::App => IconSpec {
-            glyph: theme::monogram(&row.title),
-            base: theme::tile_color(&row.id),
-            size: 12.5,
-            weight: 720.0,
-        },
-        RowKind::Command => {
-            let (glyph, base, size) = match row.action {
-                Action::Launch {
-                    target: LaunchTarget::Script { .. },
-                    ..
-                } => (">_".to_owned(), MINT, 11.5),
-                Action::Launch {
-                    target: LaunchTarget::Url(_),
-                    ..
-                } => ("↗".to_owned(), CYAN, 14.0),
-                _ => (
-                    theme::monogram(&row.title),
-                    theme::tile_color(&row.id),
-                    12.5,
-                ),
-            };
-            IconSpec {
-                glyph,
-                base,
-                size,
-                weight: 720.0,
-            }
-        }
-        RowKind::Url => IconSpec {
-            glyph: "↗".into(),
-            base: CYAN,
-            size: 14.0,
-            weight: 720.0,
-        },
-        RowKind::Window => {
-            let app = window_app_label(row);
-            IconSpec {
-                glyph: theme::monogram(app),
-                base: theme::tile_color(app),
-                size: 12.5,
-                weight: 720.0,
-            }
-        }
-        RowKind::Clipboard => IconSpec {
-            glyph: "≡".into(),
-            base: theme::tile_color(&row.id),
-            size: 15.0,
-            weight: 650.0,
-        },
-        RowKind::Action => match row.action.builtin() {
-            Some(BuiltinAction::ToggleClipboard) => {
-                let paused = row.title.starts_with("Resume");
-                IconSpec {
-                    glyph: if paused { ">".into() } else { "II".into() },
-                    base: if paused { MINT } else { AMBER },
-                    size: if paused { 13.0 } else { 10.0 },
-                    weight: 760.0,
-                }
-            }
-            Some(BuiltinAction::ClearClipboard) => IconSpec {
-                glyph: "-".into(),
-                base: ROSE,
-                size: 16.0,
-                weight: 760.0,
-            },
-            Some(BuiltinAction::OpenCommands) => IconSpec {
-                glyph: "{ }".into(),
-                base: IRIS,
-                size: 10.5,
-                weight: 720.0,
-            },
-            Some(BuiltinAction::OpenConfigFolder) => IconSpec {
-                glyph: "[ ]".into(),
-                base: CYAN,
-                size: 10.5,
-                weight: 700.0,
-            },
-            Some(BuiltinAction::ReloadCatalog) => IconSpec {
-                glyph: "R".into(),
-                base: VIOLET,
-                size: 12.5,
-                weight: 740.0,
-            },
-            Some(BuiltinAction::Quit) => IconSpec {
-                glyph: "x".into(),
-                base: ROSE,
-                size: 13.5,
-                weight: 720.0,
-            },
-            None => IconSpec {
-                glyph: "?".into(),
-                base: IRIS,
-                size: 13.0,
-                weight: 720.0,
-            },
-        },
-    }
-}
-
-fn icon_tile(row: &ResultRow) -> El {
-    let spec = icon_spec(row);
-    let fg = theme::mix(spec.base, Color::WHITE, 0.42);
-    let bg = theme::alpha(spec.base, 0.2);
-    let border = theme::alpha(spec.base, 0.38);
-    el().size(28.0, 28.0)
-        .radius(8.0)
-        .fill(bg)
-        .border(1.0, border)
-        .center()
-        .child(
-            text(spec.glyph)
-                .font(theme::style(spec.size, spec.weight))
-                .color(fg),
-        )
-}
-
-fn clipboard_preview(detail: &str) -> El {
-    col()
-        .key("clip-preview")
-        .mx(10.0)
-        .mb(8.0)
-        .px(13.0)
-        .py(9.0)
-        .gap(5.0)
-        .radius(11.0)
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_SOFT)
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(text("PREVIEW").font(theme::style(9.5, 700.0)).color(FAINT))
-                .child(el().grow(1.0))
-                .child(
-                    text("Clipboard text")
-                        .font(theme::style(10.5, 500.0))
-                        .color(FAINT),
-                ),
-        )
-        .child(
-            text(detail.to_owned())
-                .font(theme::style(12.5, 450.0))
-                .color(theme::alpha(INK, 0.9))
-                .wrap(),
-        )
-}
+// ---- Footer ----------------------------------------------------------------------------------
 
 fn footer_hint(key: &str, label: &str) -> El {
     row()
@@ -837,43 +1454,73 @@ fn footer_hint(key: &str, label: &str) -> El {
         .center_y()
         .child(
             row()
-                .h(19.0)
+                .h(18.0)
                 .px(5.0)
-                .radius(5.0)
+                .radius(4.0)
                 .center()
-                .fill(Color::WHITE.alpha(0.07))
+                .fill(Color::WHITE.alpha(0.065))
                 .border(1.0, BORDER_FAINT)
                 .child(
                     text(key.to_owned())
-                        .font(theme::style(10.0, 650.0))
+                        .font(theme::style(9.5, 650.0))
                         .color(MUTED),
                 ),
         )
         .child(
             text(label.to_owned())
-                .font(theme::style(11.0, 500.0))
+                .font(theme::style(10.5, 500.0))
                 .color(MUTED),
         )
 }
 
-fn footer(s: &AppState) -> El {
-    let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
-    let show_delete = s.scope == Scope::Clipboard
-        && s.selected_row()
-            .is_some_and(|row| row.kind == RowKind::Clipboard);
+fn esc_label(s: &AppState) -> &'static str {
+    match s.esc_layer() {
+        crate::app::EscLayer::Modal => "Cancel",
+        crate::app::EscLayer::ActionPanel => "Close panel",
+        crate::app::EscLayer::SubView => "Back",
+        crate::app::EscLayer::Scope => "All scope",
+        crate::app::EscLayer::Query => "Clear",
+        crate::app::EscLayer::Hide => "Hide",
+        crate::app::EscLayer::None => "",
+    }
+}
 
-    let mut hints = row().gap(12.0).center_y();
-    hints = hints
-        .child(footer_hint("↑↓", "Navigate"))
-        .child(footer_hint("Enter", enter_label));
-    if show_delete {
+fn footer(s: &AppState) -> El {
+    let mut hints = row().gap(10.0).center_y();
+    if s.panel_open {
+        hints = hints
+            .child(footer_hint("↑↓", "Select"))
+            .child(footer_hint("Enter", "Run action"))
+            .child(footer_hint("Ctrl+K", "Close panel"));
+    } else if s.subview.is_some() {
+        hints = hints
+            .child(footer_hint("Esc", "Back"))
+            .child(footer_hint("Click", "Activate"));
+    } else {
+        let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
+        hints = hints
+            .child(footer_hint("↑↓", "Navigate"))
+            .child(footer_hint("Enter", enter_label));
+        if s.selected_row().is_some() {
+            hints = hints.child(footer_hint("Ctrl+K", "Actions"));
+        }
+        if s.completion.is_some() {
+            hints = hints.child(footer_hint("Tab", "Complete"));
+        }
+        hints = hints
+            .child(footer_hint("Ctrl+Tab", "Scope"))
+            .child(footer_hint("Esc", esc_label(s)));
+    }
+    if s.scope == Scope::Clipboard
+        && s.subview.is_none()
+        && !s.panel_open
+        && s.selected_row()
+            .is_some_and(|row| row.kind == RowKind::Clipboard)
+    {
         hints = hints.child(footer_hint("Ctrl+Del", "Remove"));
     }
-    hints = hints
-        .child(footer_hint("Tab", "Scope"))
-        .child(footer_hint("Esc", "Close"));
 
-    let position = if s.results.is_empty() {
+    let position = if s.results.is_empty() || s.subview.is_some() {
         String::new()
     } else {
         format!("{} / {}", s.selected + 1, s.results.len())
@@ -894,8 +1541,10 @@ fn footer(s: &AppState) -> El {
         })
         .child(hints)
         .child(el().grow(1.0))
-        .child(text(position).font(theme::style(11.0, 600.0)).color(FAINT))
+        .child(text(position).font(theme::style(10.5, 600.0)).color(FAINT))
 }
+
+// ---- Modal -----------------------------------------------------------------------------------
 
 fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
     let fill = if primary {
@@ -933,22 +1582,24 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         )
 }
 
-fn clear_modal(s: &AppState) -> El {
-    let count = s.clipboard_count;
-    let noun = if count == 1 { "entry" } else { "entries" };
-    let body = format!("Remove all {count} saved clipboard {noun}? This cannot be undone.");
+fn confirm_dialog(
+    key: &'static str,
+    title: &str,
+    body: &str,
+    confirm_key: &'static str,
+    confirm_label: &'static str,
+    on_confirm: fn(&mut AppState, &mut Tx),
+) -> El {
     let cancel = dialog_button("modal-cancel", "Cancel", false)
         .autofocus()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
-    let confirm = dialog_button("modal-clear", "Clear history", true)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_clear_clipboard(tx));
-
+    let confirm = dialog_button(confirm_key, confirm_label, true).on_press(on_confirm);
     let dialog = col()
-        .key("clear-dialog")
+        .key(key)
         .role("dialog")
-        .label("Clear clipboard history")
+        .label(title.to_owned())
         .modal(true, |s: &mut AppState| s.dismiss_modal())
-        .w(372.0)
+        .w(376.0)
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
@@ -986,13 +1637,13 @@ fn clear_modal(s: &AppState) -> El {
                         ))),
                 )
                 .child(
-                    text("Clear clipboard history?")
+                    text(title.to_owned())
                         .font(theme::style(17.0, 650.0))
                         .color(INK),
                 ),
         )
         .child(
-            text(body)
+            text(body.to_owned())
                 .font(theme::style(13.0, 450.0))
                 .color(MUTED)
                 .wrap(),
@@ -1019,4 +1670,32 @@ fn clear_modal(s: &AppState) -> El {
         })
         .center()
         .child(dialog)
+}
+
+fn modal_overlay(s: &AppState) -> Option<El> {
+    match &s.modal {
+        Modal::None => None,
+        Modal::ClearClipboard => {
+            let count = s.clipboard_count;
+            let noun = if count == 1 { "entry" } else { "entries" };
+            Some(confirm_dialog(
+                "clear-dialog",
+                "Clear clipboard history?",
+                &format!("Remove all {count} saved clipboard {noun}? This cannot be undone."),
+                "modal-clear",
+                "Clear history",
+                |s, tx| s.confirm_clear_clipboard(tx),
+            ))
+        }
+        Modal::KillProcess { pid, name } => Some(confirm_dialog(
+            "kill-dialog",
+            "Kill process?",
+            &format!(
+                "Terminate {name} (PID {pid})? Unsaved work in that window may be lost. Protected or elevated processes cannot be terminated."
+            ),
+            "modal-kill",
+            "Kill process",
+            |s, tx| s.confirm_kill_process(tx),
+        )),
+    }
 }

@@ -25,7 +25,7 @@ pub enum ClipboardCommand {
 }
 
 pub trait UiHost {
-    /// Show (place, activate, focus query) or hide the retained Rune window.
+    /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
     /// Schedule the spring entrance once the first shown frame has committed.
     ///
@@ -34,8 +34,25 @@ pub trait UiHost {
     fn queue_entrance(&self) -> bool;
     fn quit(&self);
     fn launch(&self, target: &LaunchTarget) -> Result<(), String>;
+    /// Launch elevated through the shell (`runas`).
+    fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String>;
+    /// Open a file or document through the Windows shell association.
+    fn open_path(&self, path: &Path) -> Result<(), String>;
     fn focus_window(&self, hwnd: isize) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
+    /// Restore the foreground window captured before the overlay appeared, verify it, then
+    /// synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars.
+    fn paste_text(&self, text: &str, cursor_left: usize) -> Result<(), String>;
+    /// Show a file in Explorer (selecting it when possible).
+    fn reveal_path(&self, path: &Path) -> Result<(), String>;
+    /// Open a terminal rooted at `dir`.
+    fn open_terminal(&self, dir: &Path) -> Result<(), String>;
+    /// Terminate a process started by the selected window.
+    fn kill_process(&self, pid: u32) -> Result<(), String>;
+    /// Copy a PNG clipboard image back to the Windows clipboard.
+    fn copy_image(&self, path: &Path) -> Result<(), String>;
+    /// Small non-activating feedback toast after the overlay hides.
+    fn show_hud(&self, title: &str, body: &str);
     fn open_in_editor(&self, path: &Path) -> Result<(), String>;
     fn open_folder(&self, path: &Path) -> Result<(), String>;
     fn clipboard_command(&self, command: ClipboardCommand);

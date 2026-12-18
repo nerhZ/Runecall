@@ -221,6 +221,14 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Write a PNG image back to the clipboard as a DIB. Implemented with the typed clipboard stage.
+pub fn copy_image_file(path: &std::path::Path) -> Result<(), String> {
+    Err(format!(
+        "image clipboard copy is not available for {} yet",
+        path.display()
+    ))
+}
+
 pub fn sequence_number() -> u32 {
     // SAFETY: pure query.
     unsafe { GetClipboardSequenceNumber() }

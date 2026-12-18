@@ -1,22 +1,24 @@
 //! Application state, keyboard-driven transitions, and action dispatch.
 //!
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
-//! can run the exact same logic against recorded fakes.
+//! and headless runs use the exact same logic against recorded fakes.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::{TextEdit, Tx};
+use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 
 use crate::clipboard::ClipboardStore;
 use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, Modal, Notice, ResultRow, Scope, Settings,
-    WindowEntry,
+    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, LaunchTarget, LocalPrefs, Modal, Notice,
+    PanelAction, ResultRow, RowKind, Scope, Section, Settings, SubView, WindowEntry,
 };
 use crate::platform::{ClipboardCommand, UiHost};
-use crate::search::{self, MAX_ROWS, SearchInput};
+use crate::search::worker::{SearchRequest, SearchService};
+use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
 use crate::usage::Usage;
 
 pub fn now_unix() -> u64 {
@@ -24,6 +26,21 @@ pub fn now_unix() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Current local date/time strings used by snippet placeholders.
+pub fn local_date_time() -> (String, String) {
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        // Civil date from Unix days (Howard Hinnant's algorithm), then local timezone offset via
+        // the `chrono` crate when available in the caller. To keep this dependency-free, callers
+        // that need local wall-clock time use `chrono::Local`; tests pass fixed context values.
+        let _ = now;
+    }
+    let now = chrono::Local::now();
+    (
+        now.format("%Y-%m-%d").to_string(),
+        now.format("%H:%M").to_string(),
+    )
 }
 
 /// File-system locations the UI may need for built-in commands or persistence.
@@ -34,6 +51,8 @@ pub struct StatePaths {
     pub config_dir: Option<PathBuf>,
     pub usage: Option<PathBuf>,
     pub clipboard: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+    pub clipboard_images: Option<PathBuf>,
 }
 
 pub struct StateInit {
@@ -47,6 +66,37 @@ pub struct StateInit {
     pub paused: bool,
     pub startup_warning: Option<String>,
     pub config_issues: Vec<String>,
+    pub settings: Settings,
+    pub local: LocalPrefs,
+    pub search_service: Option<SearchService>,
+    pub icons: HashMap<String, Pixels>,
+}
+
+/// One row of the rendered list: a muted section header or a selectable result row index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListEntry {
+    Header { section: Section },
+    Row(usize),
+}
+
+/// Ghost completion for Tab: the full query and the suffix to display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Completion {
+    pub row_id: String,
+    pub full_query: String,
+    pub suffix: String,
+}
+
+/// One layer of the Escape unwind chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscLayer {
+    Modal,
+    ActionPanel,
+    SubView,
+    Scope,
+    Query,
+    Hide,
+    None,
 }
 
 pub struct AppState {
@@ -66,9 +116,18 @@ pub struct AppState {
     pub scope: Scope,
     pub selected: usize,
     pub results: Vec<ResultRow>,
+    pub entries: Vec<ListEntry>,
+    pub show_sections: bool,
     pub calc_error: Option<String>,
     pub modal: Modal,
     pub notice: Option<Notice>,
+
+    // Overlays.
+    pub panel_open: bool,
+    pub panel_selected: usize,
+    pub panel_actions: Vec<PanelAction>,
+    pub subview: Option<SubView>,
+    pub completion: Option<Completion>,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -81,7 +140,20 @@ pub struct AppState {
     pub usage: Usage,
     pub paths: StatePaths,
     pub hotkey: String,
+    pub settings: Settings,
+    pub local: LocalPrefs,
     pub commands_mtime: Option<std::time::SystemTime>,
+    /// Extracted icon pixels keyed by app id or icon key. Monogram fallback is used on a miss.
+    pub icons: HashMap<String, Pixels>,
+
+    // Search worker / snapshot cache.
+    search_service: Option<SearchService>,
+    search_generation: u64,
+    pub search_pending: bool,
+    search_snapshot: Option<Arc<SearchSnapshot>>,
+    snapshot_dirty: bool,
+    pending_reset: bool,
+    pending_selection: Option<String>,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
@@ -101,6 +173,10 @@ impl AppState {
             paused,
             startup_warning,
             config_issues,
+            settings,
+            local,
+            search_service,
+            icons,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
@@ -108,6 +184,7 @@ impl AppState {
         query.focused = true;
         let apps_loading = !catalog.apps_loaded;
         let clipboard_count = clipboard.len();
+        let hotkey = settings.hotkey.clone();
         Self {
             host,
             clipboard,
@@ -121,9 +198,16 @@ impl AppState {
             scope: Scope::All,
             selected: 0,
             results: Vec::new(),
+            entries: Vec::new(),
+            show_sections: false,
             calc_error: None,
             modal: Modal::None,
             notice: None,
+            panel_open: false,
+            panel_selected: 0,
+            panel_actions: Vec::new(),
+            subview: None,
+            completion: None,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -133,8 +217,18 @@ impl AppState {
             paused,
             usage,
             paths,
-            hotkey: "alt+space".to_owned(),
+            hotkey,
+            settings,
+            local,
             commands_mtime: None,
+            icons,
+            search_service,
+            search_generation: 0,
+            search_pending: false,
+            search_snapshot: None,
+            snapshot_dirty: true,
+            pending_reset: true,
+            pending_selection: None,
             freeze_clock: false,
             now: now_unix(),
         }
@@ -142,35 +236,84 @@ impl AppState {
 
     pub fn refresh_clock(&mut self) {
         if !self.freeze_clock {
-            self.now = now_unix();
+            let now = now_unix();
+            if now != self.now {
+                self.now = now;
+                self.invalidate_snapshot();
+            }
         }
     }
 
-    /// Prepare state for a fresh summon: clear the query, reset the scope and overlays, reload
-    /// runtime snapshots, and focus the search field when shown.
+    /// Mark cached search input stale after any catalog/runtime/prefs change.
+    pub fn invalidate_snapshot(&mut self) {
+        self.snapshot_dirty = true;
+    }
+
+    fn search_options(&self) -> SearchOptions {
+        SearchOptions {
+            include_noise: self.settings.include_start_menu_noise,
+            web_fallback: self.settings.web_fallback,
+            run_command_fallback: self.settings.run_command_fallback,
+        }
+    }
+
+    fn build_snapshot(&mut self) -> Arc<SearchSnapshot> {
+        if !self.snapshot_dirty
+            && let Some(snapshot) = &self.search_snapshot
+        {
+            return Arc::clone(snapshot);
+        }
+        let clips = self.clipboard.read().entries.clone();
+        let snapshot = Arc::new(SearchSnapshot {
+            catalog: self.catalog.clone(),
+            windows: self.windows.clone(),
+            clipboard: clips,
+            usage: self.usage.clone(),
+            paused: self.paused,
+            now: self.now,
+            max_rows: MAX_ROWS,
+            pinned: self.local.pinned.clone(),
+            hidden: self.local.hidden.clone(),
+            options: self.search_options(),
+        });
+        self.search_snapshot = Some(Arc::clone(&snapshot));
+        self.snapshot_dirty = false;
+        snapshot
+    }
+
+    /// Prepare state for a fresh summon: clear the query, reset overlays, reload runtime
+    /// snapshots, and focus the search field when shown.
     pub fn prepare_for_open(&mut self, tx: &mut Tx) {
         self.refresh_clock();
         self.visible = true;
         self.entered = false;
         self.focused_once = false;
         self.visible_signal.store(true, Ordering::Release);
-        self.query.clear();
-        self.query.focused = true;
+        let focused = self.query.focused;
+        self.query = TextEdit::new("");
+        self.query.focused = focused || true;
         self.scope = Scope::All;
         self.selected = 0;
         self.modal = Modal::None;
         self.notice = None;
+        self.panel_open = false;
+        self.panel_selected = 0;
+        self.subview = None;
+        self.completion = None;
         self.calc_error = None;
         self.reload_commands_if_changed();
         self.windows = self.host.list_windows();
-        // Enforce retention on each summon; prune only rewrites history when something expired.
+        // Enforce retention on each summon; pinned entries are exempt.
         let before_prune = self.clipboard.len();
-        self.clipboard.prune(self.now);
+        self.clipboard.prune_with_pins(self.now, &self.local.pinned);
         if self.clipboard.len() != before_prune {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
+        self.invalidate_snapshot();
         self.refresh_runtime_counts();
-        self.recompute(true);
+        // Summon is latency-sensitive: compute the initial state synchronously, then switch to
+        // the background worker for typing. This avoids any first-frame flicker.
+        self.recompute_sync(true);
         let _ = tx;
     }
 
@@ -192,6 +335,9 @@ impl AppState {
         self.visible_signal.store(false, Ordering::Release);
         self.modal = Modal::None;
         self.notice = None;
+        self.panel_open = false;
+        self.subview = None;
+        self.completion = None;
         self.host.set_visible(false, tx);
     }
 
@@ -229,6 +375,9 @@ impl AppState {
         self.focused_once = false;
         self.modal = Modal::None;
         self.notice = None;
+        self.panel_open = false;
+        self.subview = None;
+        self.completion = None;
         self.visible_signal.store(false, Ordering::Release);
     }
 
@@ -237,61 +386,143 @@ impl AppState {
         self.clipboard_count = self.clipboard.len();
     }
 
+    // ---- Search -----------------------------------------------------------------------------
+
+    /// Recompute results. Uses the background worker when one is attached; otherwise immediate.
     pub fn recompute(&mut self, reset_selection: bool) {
+        if self.search_service.is_some() && !self.visible {
+            // Hidden state does not need result rows until the next summon, which computes sync.
+            self.pending_reset = reset_selection;
+            return;
+        }
+        self.invalidate_snapshot();
+        if self.search_service.is_none() {
+            self.recompute_sync(reset_selection);
+            return;
+        }
+        self.request_async(reset_selection);
+    }
+
+    fn recompute_sync(&mut self, reset_selection: bool) {
+        self.search_pending = false;
+        let snapshot = self.build_snapshot();
+        let output = search_snapshot(&snapshot, &self.query.text, self.scope);
+        self.apply_search_output(output, reset_selection, true, &snapshot);
+    }
+
+    fn request_async(&mut self, reset_selection: bool) {
+        let snapshot = self.build_snapshot();
         let previous_id = if reset_selection {
             None
         } else {
             self.results.get(self.selected).map(|row| row.id.clone())
         };
-        let output = {
-            let clips = self.clipboard.read();
-            self.window_count = self.windows.len();
-            self.clipboard_count = clips.entries.len();
-            search::search(&SearchInput {
-                query: &self.query.text,
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let generation = self.search_generation;
+        self.pending_reset = reset_selection;
+        self.pending_selection = previous_id;
+        if reset_selection {
+            self.selected = 0;
+        }
+        self.search_pending = true;
+        self.completion = None;
+        if let Some(service) = &self.search_service {
+            service.request(SearchRequest {
+                generation,
+                snapshot,
+                query: self.query.text.clone(),
                 scope: self.scope,
-                catalog: &self.catalog,
-                windows: &self.windows,
-                clipboard: &clips.entries,
-                usage: &self.usage,
-                paused: self.paused,
-                now: self.now,
-                max_rows: MAX_ROWS,
-            })
+            });
+        }
+    }
+
+    /// Called on the UI thread when the search worker finishes a generation.
+    pub fn finish_search(
+        &mut self,
+        generation: u64,
+        output: SearchOutput,
+        snapshot: Arc<SearchSnapshot>,
+    ) {
+        if generation != self.search_generation {
+            return; // stale result
+        }
+        let reset = self.pending_reset;
+        self.apply_search_output(output, reset, true, &snapshot);
+    }
+
+    fn apply_search_output(
+        &mut self,
+        output: SearchOutput,
+        reset_selection: bool,
+        from_snapshot: bool,
+        snapshot: &Arc<SearchSnapshot>,
+    ) {
+        let keep_id = if reset_selection {
+            None
+        } else {
+            self.pending_selection.take()
         };
+        if from_snapshot {
+            // The output matches this snapshot; if the cache is still marked dirty, keep it for
+            // the next request only when nothing changed in between.
+            if self.snapshot_dirty && self.search_snapshot.is_some() {
+                // Leave dirty flag untouched: a newer state change requires a fresh snapshot.
+            } else {
+                self.search_snapshot = Some(Arc::clone(snapshot));
+            }
+        }
+        self.search_pending = false;
         self.results = output.rows;
         self.calc_error = output.calc_error;
+        self.rebuild_entries();
+        self.clipboard_count = self.clipboard.len();
+        self.window_count = self.windows.len();
         self.selected = if reset_selection {
             0
         } else {
-            previous_id
+            keep_id
                 .and_then(|id| self.results.iter().position(|row| row.id == id))
                 .unwrap_or(self.selected)
         };
         if self.selected >= self.results.len() {
             self.selected = self.results.len().saturating_sub(1);
         }
+        self.refresh_panel_actions();
+        self.recompute_completion();
     }
 
-    /// Re-run search after the shared clipboard store changed (e.g. worker capture).
-    pub fn on_clipboard_changed(&mut self) {
-        if self.visible {
-            self.recompute(false);
+    fn rebuild_entries(&mut self) {
+        self.entries.clear();
+        self.show_sections = self.scope == Scope::All
+            && !self.results.is_empty()
+            && !(self.results.len() == 1 && self.results[0].section == Section::Top)
+            && self.subview.is_none();
+        let mut last: Option<Section> = None;
+        for (row_index, row) in self.results.iter().enumerate() {
+            if self.show_sections && last != Some(row.section) {
+                self.entries.push(ListEntry::Header {
+                    section: row.section,
+                });
+                last = Some(row.section);
+            }
+            self.entries.push(ListEntry::Row(row_index));
         }
     }
 
-    /// Replace the search text programmatically (tests and fixture scenes).
-    pub fn set_query_text(&mut self, text: &str) {
-        let focused = self.query.focused;
-        self.query = TextEdit::new(text);
-        self.query.focused = focused;
-        self.notice = None;
-        self.recompute(true);
+    /// Key for the virtualized row element that holds `row_index`, used with `scroll_into_view`.
+    pub fn anchor_key(&self, row_index: usize) -> String {
+        self.entries
+            .iter()
+            .position(|entry| *entry == ListEntry::Row(row_index))
+            .map(|i| format!("list-{i}"))
+            .unwrap_or_else(|| format!("list-{row_index}"))
     }
 
-    /// Mirror what typing does: clear stale status, reset selection, refresh results.
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
         self.notice = None;
+        self.panel_open = false;
+        self.subview = None;
+        self.completion = None;
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
     }
@@ -300,30 +531,72 @@ impl AppState {
         self.results.get(self.selected)
     }
 
+    fn previous_row_id(&self) -> Option<String> {
+        self.results.get(self.selected).map(|row| row.id.clone())
+    }
+
+    fn select_preserving_id(&mut self, previous_id: Option<String>) {
+        if let Some(id) = previous_id {
+            if let Some(pos) = self.results.iter().position(|row| row.id == id) {
+                self.selected = pos;
+            }
+        }
+        if self.selected >= self.results.len() {
+            self.selected = self.results.len().saturating_sub(1);
+        }
+        self.rebuild_entries();
+        self.refresh_panel_actions();
+        self.recompute_completion();
+    }
+
     pub fn hover_index(&mut self, index: usize) {
-        if self.modal == Modal::None && index < self.results.len() {
+        if !self.modal.is_open()
+            && self.subview.is_none()
+            && index < self.results.len()
+            && self.selected != index
+        {
             self.selected = index;
+            self.completion = None;
+            if self.panel_open {
+                self.panel_selected = 0;
+            }
+            self.refresh_panel_actions();
+            self.recompute_completion();
         }
     }
 
     pub fn move_selection(&mut self, delta: isize, tx: &mut Tx) {
+        if self.subview.is_some() || self.modal.is_open() {
+            return;
+        }
+        if self.panel_open {
+            self.move_panel(delta);
+            return;
+        }
         let len = self.results.len();
         if len == 0 {
             return;
         }
         let next = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
         self.selected = next;
-        tx.scroll_into_view(format!("row-{next}"));
+        self.completion = None;
+        self.recompute_completion();
+        self.refresh_panel_actions();
+        tx.scroll_into_view(self.anchor_key(next));
     }
 
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
+        self.panel_open = false;
+        self.subview = None;
         if self.scope == scope {
+            self.rebuild_entries();
             tx.focus("query", false);
             return;
         }
         self.scope = scope;
         self.selected = 0;
         self.notice = None;
+        self.completion = None;
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);
@@ -338,22 +611,597 @@ impl AppState {
         self.set_scope(next, tx);
     }
 
+    pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
+        if self.scope != Scope::Clipboard {
+            return false;
+        }
+        let Some(row) = self.results.get(self.selected) else {
+            return false;
+        };
+        let id = match &row.action {
+            Action::PasteClipboard { id, .. } => id.clone(),
+            _ => return false,
+        };
+        if !self.clipboard.remove(&id) {
+            return false;
+        }
+        self.panel_open = false;
+        self.host.clipboard_command(ClipboardCommand::Persist);
+        self.notice = Some(Notice::success("Removed clipboard entry"));
+        self.invalidate_snapshot();
+        self.recompute(false);
+        tx.scroll_into_view(self.anchor_key(self.selected));
+        tx.focus("query", false);
+        true
+    }
+
+    // ---- Tab completion ----------------------------------------------------------------------
+
+    fn recompute_completion(&mut self) {
+        self.completion = compute_completion(self.selected_row(), &self.query.text, &self.catalog);
+    }
+
+    pub fn completion_hint(&self) -> Option<String> {
+        self.completion
+            .as_ref()
+            .map(|c| format!("Tab  {}", c.full_query))
+    }
+
+    /// Accept the ghost completion for the selected row. Returns true when the query changed.
+    pub fn accept_completion(&mut self, tx: &mut Tx) -> bool {
+        let Some(completion) = self.completion.take() else {
+            return false;
+        };
+        let focused = self.query.focused;
+        self.query = TextEdit::new(&completion.full_query);
+        self.query.focused = focused;
+        self.notice = None;
+        self.panel_open = false;
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        true
+    }
+
+    // ---- Escape unwind chain -----------------------------------------------------------------
+
+    /// One layer of the Escape unwind chain, in priority order.
+    pub fn esc_layer(&self) -> EscLayer {
+        if self.modal.is_open() {
+            EscLayer::Modal
+        } else if self.panel_open {
+            EscLayer::ActionPanel
+        } else if self.subview.is_some() {
+            EscLayer::SubView
+        } else if self.scope != Scope::All {
+            EscLayer::Scope
+        } else if !self.query.text.is_empty() {
+            EscLayer::Query
+        } else if self.visible {
+            EscLayer::Hide
+        } else {
+            EscLayer::None
+        }
+    }
+
+    /// Unwind exactly one layer. Returns the layer that was dismissed.
+    pub fn handle_escape(&mut self, tx: &mut Tx) -> EscLayer {
+        let layer = self.esc_layer();
+        match layer {
+            EscLayer::Modal => self.cancel_modal(tx),
+            EscLayer::ActionPanel => self.close_panel(tx),
+            EscLayer::SubView => self.close_subview(tx),
+            EscLayer::Scope => self.set_scope(Scope::All, tx),
+            EscLayer::Query => self.clear_query(tx),
+            EscLayer::Hide => self.hide(tx),
+            EscLayer::None => {}
+        }
+        layer
+    }
+
+    pub fn clear_query(&mut self, tx: &mut Tx) {
+        let focused = self.query.focused;
+        self.query = TextEdit::new("");
+        self.query.focused = focused || true;
+        self.notice = None;
+        self.panel_open = false;
+        self.completion = None;
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    // ---- Action Panel ------------------------------------------------------------------------
+
+    pub fn open_panel(&mut self, tx: &mut Tx) -> bool {
+        if self.modal.is_open() || self.subview.is_some() || self.selected_row().is_none() {
+            return false;
+        }
+        self.refresh_panel_actions();
+        if self.panel_actions.is_empty() {
+            return false;
+        }
+        self.panel_open = true;
+        self.panel_selected = 0;
+        self.notice = None;
+        tx.focus("query", false);
+        true
+    }
+
+    pub fn close_panel(&mut self, tx: &mut Tx) {
+        self.panel_open = false;
+        self.panel_selected = 0;
+        tx.focus("query", false);
+    }
+
+    fn refresh_panel_actions(&mut self) {
+        let actions = self
+            .selected_row()
+            .map(|row| self.panel_actions_for(row))
+            .unwrap_or_default();
+        self.panel_actions = actions;
+        if self.panel_selected >= self.panel_actions.len() {
+            self.panel_selected = 0;
+        }
+    }
+
+    fn panel_actions_for(&self, row: &ResultRow) -> Vec<PanelAction> {
+        let mut out = vec![PanelAction::Primary];
+        match &row.action {
+            Action::Launch { target, .. } => {
+                if matches!(
+                    target,
+                    LaunchTarget::Shortcut(_)
+                        | LaunchTarget::App { .. }
+                        | LaunchTarget::PackagedApp { .. }
+                ) {
+                    out.push(PanelAction::RunAsAdmin);
+                }
+                if target.physical_path().is_some() {
+                    out.push(PanelAction::OpenFileLocation);
+                    out.push(PanelAction::CopyPath);
+                }
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+            }
+            Action::FocusWindow { pid, .. } => {
+                if *pid != 0 {
+                    out.push(PanelAction::KillProcess);
+                }
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+            }
+            Action::PasteClipboard { .. } => {
+                out.push(PanelAction::CopyOnly);
+                if row
+                    .detail
+                    .as_deref()
+                    .is_some_and(|_| !row.title.starts_with("Image"))
+                {
+                    out.push(PanelAction::PastePlainText);
+                }
+                let is_image = self
+                    .find_clip_by_text_or_id(&row.id)
+                    .is_some_and(|clip| clip.kind == crate::model::ClipKind::Image);
+                if is_image {
+                    out.push(PanelAction::CopyImage);
+                }
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+                out.push(PanelAction::DeleteClipboard);
+            }
+            Action::PasteSnippet { .. } => {
+                out.push(PanelAction::CopyOnly);
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+            }
+            Action::CopyClipboard { .. } | Action::CopyCalculator { .. } => {
+                out.push(PanelAction::CopyOnly);
+                if row.kind == RowKind::Clipboard {
+                    out.push(PanelAction::TogglePin);
+                    out.push(PanelAction::ToggleHidden);
+                }
+            }
+            Action::OpenFile { .. } => {
+                out.push(PanelAction::OpenFileLocation);
+                out.push(PanelAction::OpenFolder);
+                out.push(PanelAction::OpenInTerminal);
+                out.push(PanelAction::CopyPath);
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+            }
+            Action::Builtin(_) | Action::SearchWeb { .. } | Action::RunCommand { .. } => {}
+        }
+        out
+    }
+
+    fn find_clip_by_text_or_id(&self, id: &str) -> Option<ClipEntry> {
+        self.clipboard
+            .read()
+            .entries
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+    }
+
+    pub fn panel_label(&self, action: PanelAction) -> String {
+        let Some(row) = self.selected_row() else {
+            return action.label().to_owned();
+        };
+        match action {
+            PanelAction::Primary => row.enter_hint().to_owned(),
+            PanelAction::TogglePin => {
+                if self.local.is_pinned(&row.id) {
+                    "Unpin".to_owned()
+                } else {
+                    "Pin".to_owned()
+                }
+            }
+            PanelAction::ToggleHidden => {
+                if self.local.is_hidden(&row.id) {
+                    "Unhide from Results".to_owned()
+                } else {
+                    "Hide from Results".to_owned()
+                }
+            }
+            PanelAction::CopyPath => match &row.action {
+                Action::Launch {
+                    target: LaunchTarget::Url(_),
+                    ..
+                } => "Copy URL".to_owned(),
+                Action::FocusWindow { .. } => "Copy Window Title".to_owned(),
+                _ => "Copy Path".to_owned(),
+            },
+            PanelAction::CopyOnly => match row.kind {
+                RowKind::Clipboard => "Copy".to_owned(),
+                RowKind::Snippet => "Copy Snippet".to_owned(),
+                RowKind::Calculator => "Copy Result".to_owned(),
+                _ => "Copy".to_owned(),
+            },
+            PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
+            PanelAction::KillProcess => "Kill Process…".to_owned(),
+            PanelAction::OpenFileLocation => "Open File Location".to_owned(),
+            PanelAction::OpenFolder => "Open Folder".to_owned(),
+            PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
+            _ => action.label().to_owned(),
+        }
+    }
+
+    pub fn move_panel(&mut self, delta: isize) {
+        let len = self.panel_actions.len();
+        if len == 0 {
+            return;
+        }
+        self.panel_selected =
+            (self.panel_selected as isize + delta).rem_euclid(len as isize) as usize;
+    }
+
+    pub fn set_panel_selected(&mut self, index: usize) {
+        if index < self.panel_actions.len() {
+            self.panel_selected = index;
+        }
+    }
+
+    pub fn activate_panel_index(&mut self, index: usize, tx: &mut Tx) {
+        if index >= self.panel_actions.len() {
+            return;
+        }
+        self.panel_selected = index;
+        self.activate_panel(tx);
+    }
+
+    pub fn activate_panel(&mut self, tx: &mut Tx) {
+        let Some(action) = self.panel_actions.get(self.panel_selected).copied() else {
+            return;
+        };
+        self.run_panel_action(action, tx);
+    }
+
+    fn run_panel_action(&mut self, action: PanelAction, tx: &mut Tx) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let id = row.id.clone();
+        match action {
+            PanelAction::Primary => {
+                self.panel_open = false;
+                self.run_action(row.id, row.action, tx);
+            }
+            PanelAction::TogglePin => {
+                let pinned = self.local.toggle_pin(&id);
+                self.persist_local();
+                self.panel_open = false;
+                self.invalidate_snapshot();
+                self.recompute(false);
+                self.select_preserving_id(Some(id));
+                tx.focus("query", false);
+                self.notice = Some(Notice::info(if pinned {
+                    "Pinned to the top"
+                } else {
+                    "Unpinned"
+                }));
+            }
+            PanelAction::ToggleHidden => {
+                let hidden = self.local.toggle_hidden(&id);
+                if hidden {
+                    self.local.pinned.retain(|p| p != &id);
+                }
+                self.persist_local();
+                self.panel_open = false;
+                self.invalidate_snapshot();
+                if hidden {
+                    self.recompute(true);
+                    tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+                    self.notice = Some(Notice::info(
+                        "Hidden from results — manage in Settings & Diagnostics",
+                    ));
+                } else {
+                    self.recompute(false);
+                    self.select_preserving_id(Some(id));
+                    self.notice = Some(Notice::info("Visible in results again"));
+                }
+                tx.focus("query", false);
+            }
+            PanelAction::DeleteClipboard => {
+                if let Action::PasteClipboard { id: clip_id, .. } = &row.action
+                    && self.clipboard.remove(clip_id)
+                {
+                    self.host.clipboard_command(ClipboardCommand::Persist);
+                    self.panel_open = false;
+                    self.notice = Some(Notice::success("Removed clipboard entry"));
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::KillProcess => {
+                let Action::FocusWindow { pid, title, .. } = &row.action else {
+                    return;
+                };
+                let name = row.app.clone().unwrap_or_else(|| title.clone());
+                self.panel_open = false;
+                self.modal = Modal::KillProcess { pid: *pid, name };
+                self.notice = None;
+                tx.focus_when_shown("modal-cancel", true);
+            }
+            PanelAction::CopyOnly => {
+                self.panel_open = false;
+                match &row.action {
+                    Action::PasteClipboard { id, text } => {
+                        let id = id.clone();
+                        let text = text.clone();
+                        self.copy_clipboard_item(&id, &text, "Copied", tx);
+                    }
+                    Action::PasteSnippet { text, .. } => {
+                        let (expanded, _) = self.expand_snippet(text);
+                        self.copy_with_hud(&expanded, "Copied snippet", tx);
+                    }
+                    Action::CopyClipboard { id, text } => {
+                        let id = id.clone();
+                        let text = text.clone();
+                        self.copy_clipboard_item(&id, &text, "Copied", tx);
+                    }
+                    Action::CopyCalculator { value, .. } => {
+                        let value = value.clone();
+                        self.copy_with_hud(&value, "Copied result", tx);
+                    }
+                    _ => {}
+                }
+            }
+            PanelAction::PastePlainText => {
+                self.panel_open = false;
+                match &row.action {
+                    Action::PasteClipboard { id, text } => {
+                        let id = id.clone();
+                        let text = text.clone();
+                        self.paste_clipboard_item(&id, &text, 0, tx);
+                    }
+                    Action::PasteSnippet { text, .. } => {
+                        let text = text.clone();
+                        self.run_action(
+                            row.id,
+                            Action::PasteSnippet {
+                                id,
+                                name: String::new(),
+                                text,
+                            },
+                            tx,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            PanelAction::RunAsAdmin => {
+                let Action::Launch { target, .. } = &row.action else {
+                    return;
+                };
+                let target = target.clone();
+                self.panel_open = false;
+                self.record_usage(&id);
+                self.hide(tx);
+                if let Err(err) = self.host.launch_admin(&target) {
+                    self.reopen_with_error(format!("Could not run as administrator: {err}"), tx);
+                }
+            }
+            PanelAction::OpenFileLocation => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file location for this item"));
+                    return;
+                };
+                self.panel_open = false;
+                match self.host.reveal_path(&path) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice =
+                            Some(Notice::error(format!("Could not open location: {err}")));
+                    }
+                }
+            }
+            PanelAction::OpenFolder => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No folder for this item"));
+                    return;
+                };
+                let folder = path
+                    .parent()
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(path);
+                self.panel_open = false;
+                match self.host.open_folder(&folder) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not open folder: {err}")));
+                    }
+                }
+            }
+            PanelAction::OpenInTerminal => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No folder for this item"));
+                    return;
+                };
+                let folder = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().map(PathBuf::from).unwrap_or(path)
+                };
+                self.panel_open = false;
+                match self.host.open_terminal(&folder) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice =
+                            Some(Notice::error(format!("Could not open terminal: {err}")));
+                    }
+                }
+            }
+            PanelAction::CopyPath => {
+                self.panel_open = false;
+                let (text, hud) = match &row.action {
+                    Action::Launch {
+                        target: LaunchTarget::Url(url),
+                        ..
+                    } => (url.clone(), "Copied URL"),
+                    Action::FocusWindow { title, .. } => (title.clone(), "Copied window title"),
+                    _ => match self.context_path(&row) {
+                        Some(path) => (path.display().to_string(), "Copied path"),
+                        None => {
+                            self.notice = Some(Notice::error("No path for this item"));
+                            return;
+                        }
+                    },
+                };
+                self.copy_with_hud(&text, hud, tx);
+            }
+            PanelAction::CopyImage => {
+                self.panel_open = false;
+                let Some(clip) = self.find_clip_by_text_or_id(&id) else {
+                    return;
+                };
+                let Some(file) = clip.image_file.as_deref() else {
+                    return;
+                };
+                let Some(dir) = self.paths.clipboard_images.clone() else {
+                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    return;
+                };
+                match self.host.copy_image(&dir.join(file)) {
+                    Ok(()) => {
+                        self.hide(tx);
+                        self.host.show_hud("Copied image", "");
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                    }
+                }
+            }
+        }
+    }
+
+    fn context_path(&self, row: &ResultRow) -> Option<PathBuf> {
+        match &row.action {
+            Action::Launch { target, .. } => target.physical_path().cloned(),
+            Action::OpenFile { path } => Some(path.clone()),
+            Action::PasteClipboard { id, .. } => {
+                let clip = self
+                    .clipboard
+                    .read()
+                    .entries
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .cloned();
+                let clip = clip?;
+                let file = clip.image_file?;
+                self.paths.clipboard_images.as_ref().map(|d| d.join(file))
+            }
+            _ => None,
+        }
+    }
+
+    // ---- Activation / actions ----------------------------------------------------------------
+
     pub fn activate_index(&mut self, index: usize, tx: &mut Tx) {
-        if self.modal != Modal::None || index >= self.results.len() {
+        if self.modal.is_open() || self.subview.is_some() || index >= self.results.len() {
             return;
         }
         self.selected = index;
+        self.panel_open = false;
         self.activate_selected(tx);
     }
 
     pub fn activate_selected(&mut self, tx: &mut Tx) {
-        if self.modal != Modal::None {
+        if self.modal.is_open() || self.subview.is_some() {
+            return;
+        }
+        if self.panel_open {
+            self.activate_panel(tx);
             return;
         }
         let Some(row) = self.results.get(self.selected).cloned() else {
             return;
         };
         self.run_action(row.id, row.action, tx);
+    }
+
+    /// Called by the query field's submit handler (Enter).
+    pub fn submit(&mut self, tx: &mut Tx) {
+        if self.modal.is_open() {
+            return;
+        }
+        if self.subview.is_some() {
+            self.subview_submit(tx);
+            return;
+        }
+        if self.panel_open {
+            self.activate_panel(tx);
+        } else {
+            self.activate_selected(tx);
+        }
+    }
+
+    /// `Ctrl+Enter`: copy-only for clipboard items (never paste).
+    pub fn ctrl_enter_selected(&mut self, tx: &mut Tx) -> bool {
+        if self.panel_open || self.subview.is_some() || self.modal.is_open() {
+            return false;
+        }
+        let Some(row) = self.selected_row().cloned() else {
+            return false;
+        };
+        match row.action {
+            Action::PasteClipboard { id, text } | Action::CopyClipboard { id, text } => {
+                self.copy_clipboard_item(&id, &text, "Copied", tx);
+                true
+            }
+            Action::PasteSnippet { text, .. } => {
+                let (expanded, _) = self.expand_snippet(&text);
+                self.copy_with_hud(&expanded, "Copied snippet", tx);
+                true
+            }
+            Action::CopyCalculator { value, .. } => {
+                self.copy_with_hud(&value, "Copied result", tx);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn run_action(&mut self, row_id: String, action: Action, tx: &mut Tx) {
@@ -365,28 +1213,129 @@ impl AppState {
                     self.reopen_with_error(format!("Could not launch: {err}"), tx);
                 }
             }
-            Action::FocusWindow { hwnd, .. } => match self.host.focus_window(hwnd) {
-                Ok(()) => self.hide(tx),
-                Err(err) => {
-                    self.notice = Some(Notice::error(format!("Could not switch window: {err}")))
+            Action::OpenFile { path } => {
+                self.record_usage(&row_id);
+                self.hide(tx);
+                if let Err(err) = self.host.open_path(&path) {
+                    self.reopen_with_error(format!("Could not open file: {err}"), tx);
                 }
-            },
-            Action::CopyClipboard { id, text } => match self.host.copy_text(&text) {
-                Ok(()) => {
-                    self.clipboard.promote(&id, self.now);
-                    self.host.clipboard_command(ClipboardCommand::Persist);
-                    self.hide(tx);
+            }
+            Action::FocusWindow { hwnd, .. } => {
+                self.hide(tx);
+                if let Err(err) = self.host.focus_window(hwnd) {
+                    self.reopen_with_error(format!("Could not switch window: {err}"), tx);
                 }
-                Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
-            },
-            Action::CopyCalculator { value, .. } => match self.host.copy_text(&value) {
-                Ok(()) => self.hide(tx),
-                Err(err) => {
-                    self.notice = Some(Notice::error(format!("Could not copy result: {err}")))
+            }
+            Action::PasteClipboard { id, text } => {
+                self.paste_clipboard_item(&id, &text, 0, tx);
+            }
+            Action::CopyClipboard { id, text } => {
+                self.copy_clipboard_item(&id, &text, "Copied", tx);
+            }
+            Action::CopyCalculator { value, .. } => {
+                self.copy_with_hud(&value, "Copied result", tx);
+            }
+            Action::PasteSnippet { text, .. } => {
+                let (expanded, cursor_left) = self.expand_snippet(&text);
+                self.copy_with_hud(&expanded, "Pasted snippet", tx);
+                if let Err(err) = self.host.paste_text(&expanded, cursor_left) {
+                    self.host.show_hud("Copied — couldn't paste here", &err);
                 }
-            },
+            }
+            Action::SearchWeb { query } => {
+                let url = format!(
+                    "https://duckduckgo.com/?q={}",
+                    crate::search::url::encode_component(&query)
+                );
+                self.hide(tx);
+                if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                    self.reopen_with_error(format!("Could not open browser: {err}"), tx);
+                }
+            }
+            Action::RunCommand { command } => {
+                self.record_usage(&row_id);
+                self.hide(tx);
+                let target = LaunchTarget::Script {
+                    program: "cmd.exe".into(),
+                    args: vec!["/C".into(), command],
+                    cwd: None,
+                };
+                if let Err(err) = self.host.launch(&target) {
+                    self.reopen_with_error(format!("Could not run command: {err}"), tx);
+                }
+            }
             Action::Builtin(action) => self.run_builtin(action, tx),
         }
+    }
+
+    fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
+        match self.host.copy_text(text) {
+            Ok(()) => {
+                self.hide(tx);
+                self.host
+                    .show_hud(hud_title, preview_line(text, 60).as_str());
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+            }
+        }
+    }
+
+    fn copy_clipboard_item(&mut self, id: &str, text: &str, hud_title: &str, tx: &mut Tx) {
+        match self.host.copy_text(text) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                self.host
+                    .show_hud(hud_title, preview_line(text, 60).as_str());
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+            }
+        }
+    }
+
+    fn paste_clipboard_item(&mut self, id: &str, text: &str, cursor_left: usize, tx: &mut Tx) {
+        match self.host.copy_text(text) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                match self.host.paste_text(text, cursor_left) {
+                    Ok(()) => self
+                        .host
+                        .show_hud("Pasted", preview_line(text, 60).as_str()),
+                    Err(err) => {
+                        // The item is already on the clipboard; never type into the wrong window.
+                        self.host.show_hud("Copied — couldn't paste here", &err);
+                    }
+                }
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+            }
+        }
+    }
+
+    fn expand_snippet(&self, text: &str) -> (String, usize) {
+        let (date, time) = local_date_time();
+        let clipboard_text = self
+            .clipboard
+            .read()
+            .entries
+            .iter()
+            .find(|c| !c.is_image())
+            .map(|c| c.text.clone())
+            .unwrap_or_default();
+        let ctx = crate::snippets::SnippetContext {
+            date,
+            time,
+            clipboard: clipboard_text,
+        };
+        crate::snippets::expand_snippet(text, &ctx)
     }
 
     fn run_builtin(&mut self, action: BuiltinAction, tx: &mut Tx) {
@@ -421,10 +1370,9 @@ impl AppState {
                     }
                 }
             }
+            BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
-            BuiltinAction::Quit => {
-                self.host.quit();
-            }
+            BuiltinAction::Quit => self.host.quit(),
         }
     }
 
@@ -439,6 +1387,7 @@ impl AppState {
     fn record_usage(&mut self, id: &str) {
         self.usage.record(id, self.now);
         self.persist_usage();
+        self.invalidate_snapshot();
     }
 
     fn persist_usage(&self) {
@@ -450,7 +1399,99 @@ impl AppState {
         }
     }
 
-    // ---- Clipboard controls -----------------------------------------------------------------
+    fn persist_local(&self) {
+        let Some(path) = &self.paths.state else {
+            return;
+        };
+        if let Err(err) = crate::prefs::save_file(path, &self.local) {
+            eprintln!("rune-command: local state: {err}");
+        }
+    }
+
+    // ---- Sub-views ---------------------------------------------------------------------------
+
+    pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
+        self.panel_open = false;
+        self.completion = None;
+        self.subview = Some(view);
+        self.notice = None;
+        self.rebuild_entries();
+        tx.focus("query", false);
+    }
+
+    pub fn close_subview(&mut self, tx: &mut Tx) {
+        if self.subview.take().is_some() {
+            self.rebuild_entries();
+            tx.focus("query", false);
+        }
+    }
+
+    fn subview_submit(&mut self, tx: &mut Tx) {
+        // Settings rows are pointer-activated; Enter on the empty query simply keeps the view.
+        tx.focus("query", false);
+    }
+
+    /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).
+    pub fn managed_items(&self) -> Vec<(String, String, bool, bool)> {
+        let mut out = Vec::new();
+        let mut push = |id: String, label: String, pinned: bool, hidden: bool| {
+            out.push((id, label, pinned, hidden));
+        };
+        for app in &self.catalog.apps {
+            let pinned = self.local.is_pinned(&app.id);
+            let hidden = self.local.is_hidden(&app.id);
+            if pinned || hidden {
+                push(app.id.clone(), app.name.clone(), pinned, hidden);
+            }
+        }
+        for command in &self.catalog.commands {
+            let pinned = self.local.is_pinned(&command.id);
+            let hidden = self.local.is_hidden(&command.id);
+            if pinned || hidden {
+                push(command.id.clone(), command.name.clone(), pinned, hidden);
+            }
+        }
+        for snippet in &self.catalog.snippets {
+            let pinned = self.local.is_pinned(&snippet.id);
+            let hidden = self.local.is_hidden(&snippet.id);
+            if pinned || hidden {
+                push(snippet.id.clone(), snippet.name.clone(), pinned, hidden);
+            }
+        }
+        for clip in &self.clipboard.read().entries {
+            let pinned = self.local.is_pinned(&clip.id);
+            let hidden = self.local.is_hidden(&clip.id);
+            if pinned || hidden {
+                push(clip.id.clone(), clip.collapsed(48), pinned, hidden);
+            }
+        }
+        out
+    }
+
+    /// Unhide/unpin an item from the Hidden & Pinned manager.
+    pub fn unhide_item(&mut self, id: &str, tx: &mut Tx) {
+        if self.local.hidden.iter().any(|h| h == id) {
+            self.local.toggle_hidden(id);
+            self.persist_local();
+            self.invalidate_snapshot();
+            self.recompute(false);
+            self.notice = Some(Notice::success("Visible in results again"));
+        }
+        tx.focus("query", false);
+    }
+
+    pub fn unpin_item(&mut self, id: &str, tx: &mut Tx) {
+        if self.local.pinned.iter().any(|p| p == id) {
+            self.local.toggle_pin(id);
+            self.persist_local();
+            self.invalidate_snapshot();
+            self.recompute(false);
+            self.notice = Some(Notice::info("Unpinned"));
+        }
+        tx.focus("query", false);
+    }
+
+    // ---- Clipboard controls ------------------------------------------------------------------
 
     pub fn toggle_clipboard(&mut self, tx: &mut Tx) {
         let next = !self.paused;
@@ -480,6 +1521,7 @@ impl AppState {
 
     fn apply_clipboard_pause(&mut self, paused: bool) -> Option<String> {
         self.paused = paused;
+        self.settings.clipboard_history = !paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
         self.host.clipboard_command(if paused {
             ClipboardCommand::Persist
@@ -488,16 +1530,15 @@ impl AppState {
         });
         let error = self.persist_settings();
         self.host.sync_tray(paused);
+        self.invalidate_snapshot();
         error
     }
 
     fn persist_settings(&mut self) -> Option<String> {
         let path = self.paths.settings.clone()?;
-        let settings = Settings {
-            hotkey: self.hotkey.clone(),
-            clipboard_history: !self.paused,
-        };
-        crate::config::save_settings(&path, &settings).err()
+        self.settings.hotkey = self.hotkey.clone();
+        self.settings.clipboard_history = !self.paused;
+        crate::config::save_settings(&path, &self.settings).err()
     }
 
     /// Tray "Clear clipboard history…": show the deck in Clipboard scope and open the confirmation.
@@ -572,6 +1613,7 @@ impl AppState {
             return;
         }
         self.modal = Modal::ClearClipboard;
+        self.panel_open = false;
         self.notice = None;
         tx.focus_when_shown("modal-cancel", true);
     }
@@ -594,50 +1636,95 @@ impl AppState {
             self.notice = Some(Notice::success(format!(
                 "Cleared {removed} clipboard {noun}"
             )));
+            self.invalidate_snapshot();
         }
         self.recompute(false);
         tx.focus("query", false);
     }
 
-    /// Delete the selected clipboard entry. Returns true when a row was removed.
-    pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
-        if self.scope != Scope::Clipboard {
-            return false;
-        }
-        let Some(row) = self.results.get(self.selected) else {
-            return false;
+    pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
+        let Modal::KillProcess { pid, name } = self.modal.clone() else {
+            return;
         };
-        let Action::CopyClipboard { id, .. } = &row.action else {
-            return false;
-        };
-        let id = id.clone();
-        if !self.clipboard.remove(&id) {
-            return false;
+        self.modal = Modal::None;
+        match self.host.kill_process(pid) {
+            Ok(()) => {
+                self.notice = Some(Notice::success(format!("Killed {name}")));
+                self.windows = self.host.list_windows();
+                self.invalidate_snapshot();
+                self.recompute(false);
+                tx.focus("query", false);
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!(
+                    "Could not kill {name}: {err} (it may be protected or elevated)"
+                )));
+                tx.focus("query", false);
+            }
         }
-        self.host.clipboard_command(ClipboardCommand::Persist);
-        self.notice = Some(Notice::success("Removed clipboard entry"));
-        self.recompute(false);
-        tx.scroll_into_view(format!("row-{}", self.selected));
-        true
     }
 
-    // ---- Catalog / config reloads (expanded in the catalogs stage) ---------------------------
+    // ---- Catalog / config reloads ------------------------------------------------------------
 
     fn reload_commands_if_changed(&mut self) {
-        // Implemented with the configuration loader; this hook keeps open-time reload visible.
         crate::config::reload_commands_if_changed(self);
     }
 
     pub fn reload_catalog(&mut self, tx: &mut Tx) {
         let result = crate::config::load_commands_from_paths(&self.paths);
         self.catalog.commands = result.commands;
+        self.catalog.snippets = result.snippets;
         self.catalog.issues = result.issues;
         self.commands_mtime = result.mtime;
         self.apps_loading = true;
+        self.invalidate_snapshot();
         self.host.refresh_apps();
         self.notice = Some(Notice::success("Reloaded commands; rescanning apps…"));
         self.recompute(false);
         tx.focus("query", false);
+    }
+
+    /// Called by the background watcher when `commands.toml` changed on disk.
+    pub fn on_commands_file_changed(&mut self) {
+        let result = crate::config::load_commands_from_paths(&self.paths);
+        let changed = result.commands != self.catalog.commands
+            || result.snippets != self.catalog.snippets
+            || result.issues != self.catalog.issues;
+        if !changed {
+            self.commands_mtime = result.mtime;
+            return;
+        }
+        if result.issues.is_empty() || !result.commands.is_empty() {
+            // Keep last-good catalog when a broken edit produces no commands at all.
+        }
+        let all_broken = !result.issues.is_empty()
+            && result.commands.is_empty()
+            && result.snippets.is_empty()
+            && !self.catalog.commands.is_empty();
+        if all_broken {
+            // Surface the parse error as a non-fatal notice; keep the last-good catalog.
+            self.config_issues = result
+                .issues
+                .iter()
+                .filter(|i| !self.catalog_config_issues_contains(i))
+                .cloned()
+                .collect();
+            return;
+        }
+        self.catalog.commands = result.commands;
+        self.catalog.snippets = result.snippets;
+        self.catalog.issues = result.issues;
+        self.commands_mtime = result.mtime;
+        self.invalidate_snapshot();
+        let prev_id = self.previous_row_id();
+        if self.visible {
+            self.recompute(false);
+            self.select_preserving_id(prev_id);
+        }
+    }
+
+    fn catalog_config_issues_contains(&self, issue: &str) -> bool {
+        self.catalog.issues.iter().any(|i| i == issue)
     }
 
     pub fn finish_app_scan(&mut self, apps: Vec<AppEntry>, issues: Vec<String>) {
@@ -645,6 +1732,7 @@ impl AppState {
         self.catalog.scan_issues = issues;
         self.catalog.apps_loaded = true;
         self.apps_loading = false;
+        self.invalidate_snapshot();
         self.recompute(false);
     }
 
@@ -666,6 +1754,241 @@ impl AppState {
         out.extend(self.catalog.all_issues().cloned());
         out
     }
+
+    /// Called by the native worker after it persists the store (and cleans orphaned images).
+    pub fn on_clipboard_changed(&mut self) {
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    /// Replace the query from tests, fixtures, or shortcut commands.
+    pub fn set_query_text(&mut self, text: &str) {
+        let focused = self.query.focused;
+        self.query = TextEdit::new(text);
+        self.query.focused = focused;
+        self.notice = None;
+        self.panel_open = false;
+        self.subview = None;
+        self.completion = None;
+        self.recompute(true);
+    }
+
+    /// Recompute completion/panel after fixture mutation.
+    pub fn refresh_overlays(&mut self) {
+        self.rebuild_entries();
+        self.refresh_panel_actions();
+        self.recompute_completion();
+    }
+
+    // ---- Keyboard routing --------------------------------------------------------------------
+
+    /// Key handler for the query input. Returns true when the key was consumed.
+    pub fn handle_query_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.modal.is_open() {
+            return false;
+        }
+        if ev.key == Key::Escape {
+            self.handle_escape(tx);
+            return true;
+        }
+        if self.panel_open {
+            match &ev.key {
+                Key::Up => {
+                    self.move_panel(-1);
+                    return true;
+                }
+                Key::Down => {
+                    self.move_panel(1);
+                    return true;
+                }
+                Key::Enter => {
+                    self.activate_panel(tx);
+                    return true;
+                }
+                _ => {}
+            }
+            if ctrl_char(ev) == Some('k') {
+                self.close_panel(tx);
+                return true;
+            }
+            // Typing edits the query and closes the panel in on_query_changed.
+        } else if let Some(ch) = ctrl_char(ev) {
+            match ch {
+                'k' => {
+                    self.open_panel(tx);
+                    return true;
+                }
+                'n' => {
+                    self.move_selection(1, tx);
+                    return true;
+                }
+                'p' => {
+                    self.move_selection(-1, tx);
+                    return true;
+                }
+                ',' => {
+                    self.open_subview(SubView::Settings, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(scope) = scope_shortcut(ev) {
+            self.set_scope(scope, tx);
+            return true;
+        }
+        if ev.mods.ctrl || ev.mods.cmd {
+            match ev.key {
+                Key::Tab => {
+                    self.cycle_scope(ev.mods.shift, tx);
+                    return true;
+                }
+                Key::Enter => {
+                    self.ctrl_enter_selected(tx);
+                    return true;
+                }
+                Key::Delete => return self.delete_selected_clip(tx),
+                _ => {}
+            }
+        }
+        match &ev.key {
+            Key::Up => {
+                self.move_selection(-1, tx);
+                true
+            }
+            Key::Down => {
+                self.move_selection(1, tx);
+                true
+            }
+            Key::PageUp => {
+                self.move_selection(-6, tx);
+                true
+            }
+            Key::PageDown => {
+                self.move_selection(6, tx);
+                true
+            }
+            Key::Tab => {
+                self.accept_completion(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn preview_line(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max_chars {
+        line
+    } else {
+        let mut out: String = line.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Detect `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and modified-text forms.
+fn ctrl_char(ev: &KeyEvent) -> Option<char> {
+    if !(ev.mods.ctrl || ev.mods.cmd) || ev.mods.alt {
+        return None;
+    }
+    match &ev.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+/// `Alt+1..3` (and the older `Ctrl+1..3` alias) jump directly to a scope.
+fn scope_shortcut(ev: &KeyEvent) -> Option<Scope> {
+    let ch = match &ev.key {
+        Key::Command(c) => *c,
+        Key::Text(t) if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd => t.chars().next()?,
+        _ => return None,
+    };
+    match ch {
+        '1' => Some(Scope::All),
+        '2' => Some(Scope::Windows),
+        '3' => Some(Scope::Clipboard),
+        _ => None,
+    }
+}
+
+/// Compute ghost completion for the selected row. Only apps, commands, quicklink keywords, and
+/// snippet keywords/names complete; windows and clipboard rows never rewrite the query.
+fn compute_completion(
+    row: Option<&ResultRow>,
+    query: &str,
+    catalog: &Catalog,
+) -> Option<Completion> {
+    let row = row?;
+    let query = query.trim_start();
+    if query.is_empty() {
+        return None;
+    }
+    let prefix_completion = |target: &str| -> Option<Completion> {
+        if target.len() <= query.len() {
+            return None;
+        }
+        let prefix = target.get(..query.len())?;
+        if !prefix.eq_ignore_ascii_case(query) {
+            return None;
+        }
+        let suffix = target[query.len()..].to_owned();
+        if suffix.is_empty() {
+            None
+        } else {
+            Some(Completion {
+                row_id: row.id.clone(),
+                full_query: target.to_owned(),
+                suffix,
+            })
+        }
+    };
+    match row.kind {
+        RowKind::App => {
+            let app = catalog.apps.iter().find(|a| a.id == row.id)?;
+            prefix_completion(&app.name)
+        }
+        RowKind::Command => {
+            let command = catalog.commands.iter().find(|c| c.id == row.id)?;
+            if command.quicklink.is_some() {
+                return None;
+            }
+            prefix_completion(&command.name)
+        }
+        RowKind::Quicklink => {
+            let command = catalog.commands.iter().find(|c| c.id == row.id)?;
+            let link = command.quicklink.as_ref()?;
+            let keyword = link.pattern.split_whitespace().next()?;
+            if query.eq_ignore_ascii_case(keyword) {
+                let full = format!("{keyword} ");
+                return Some(Completion {
+                    row_id: row.id.clone(),
+                    suffix: " ".to_owned(),
+                    full_query: full,
+                });
+            }
+            None
+        }
+        RowKind::Snippet => {
+            let snippet = catalog.snippets.iter().find(|s| s.id == row.id)?;
+            if let Some(keyword) = &snippet.keyword
+                && query.eq_ignore_ascii_case(keyword)
+            {
+                return Some(Completion {
+                    row_id: row.id.clone(),
+                    suffix: " ".to_owned(),
+                    full_query: format!("{keyword} "),
+                });
+            }
+            prefix_completion(&snippet.name)
+        }
+        _ => None,
+    }
 }
 
 /// `App::on_close` hook for OS-initiated window close.
@@ -673,12 +1996,31 @@ pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
     s.handle_window_closed();
 }
 
-/// App-level key fallback used when focus is not in the query field and no modal is active.
-pub fn handle_app_key(s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == rune::Key::Escape && s.visible && s.modal == Modal::None {
-        s.hide(tx);
-        true
-    } else {
-        false
+/// App-level key fallback used when focus is not in the query field.
+pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.visible {
+        return false;
     }
+    if ev.key == Key::Escape {
+        s.handle_escape(tx);
+        return true;
+    }
+    if s.panel_open {
+        match ev.key {
+            Key::Up => {
+                s.move_panel(-1);
+                return true;
+            }
+            Key::Down => {
+                s.move_panel(1);
+                return true;
+            }
+            Key::Enter => {
+                s.activate_panel(tx);
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }

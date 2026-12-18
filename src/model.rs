@@ -57,29 +57,87 @@ impl Scope {
     }
 }
 
-/// The visual family of a result row; also drives its icon treatment.
+/// The visual family of a result row; also drives its icon and category label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKind {
     Calculator,
     App,
     Command,
+    Quicklink,
+    Snippet,
     Url,
     Window,
     Clipboard,
     Action,
+    File,
+    Fallback,
 }
 
 impl RowKind {
+    /// Right-hand muted category label.
+    pub const fn category(self) -> &'static str {
+        match self {
+            RowKind::Calculator => "Calculator",
+            RowKind::App => "Application",
+            RowKind::Command => "Command",
+            RowKind::Quicklink => "Quicklink",
+            RowKind::Snippet => "Snippet",
+            RowKind::Url => "Link",
+            RowKind::Window => "Window",
+            RowKind::Clipboard => "Clipboard",
+            RowKind::Action => "Command",
+            RowKind::File => "File",
+            RowKind::Fallback => "Fallback",
+        }
+    }
+
     /// Tie-break order when two candidates have equal scores.
     pub const fn rank(self) -> u8 {
         match self {
             RowKind::Calculator => 0,
-            RowKind::App => 1,
-            RowKind::Command => 2,
-            RowKind::Url => 3,
-            RowKind::Action => 4,
-            RowKind::Window => 5,
-            RowKind::Clipboard => 6,
+            RowKind::Url => 1,
+            RowKind::Quicklink => 2,
+            RowKind::App => 3,
+            RowKind::Command => 4,
+            RowKind::Snippet => 5,
+            RowKind::Window => 6,
+            RowKind::Clipboard => 7,
+            RowKind::Action => 8,
+            RowKind::File => 9,
+            RowKind::Fallback => 10,
+        }
+    }
+}
+
+/// Muted uppercase section header grouping rows in mixed lists. Headers are decoration and
+/// keyboard navigation skips them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Section {
+    Top,
+    Pinned,
+    Recent,
+    OpenWindows,
+    Clipboard,
+    Commands,
+    Applications,
+    Files,
+    Actions,
+    Fallbacks,
+}
+
+impl Section {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Section::Top => "Top Result",
+            Section::Pinned => "Pinned",
+            Section::Recent => "Recent",
+            Section::OpenWindows => "Open Windows",
+            Section::Clipboard => "Clipboard",
+            Section::Commands => "Commands",
+            Section::Applications => "Applications",
+            Section::Files => "Files",
+            Section::Actions => "Commands",
+            Section::Fallbacks => "Search & Run",
         }
     }
 }
@@ -89,6 +147,12 @@ impl RowKind {
 pub enum LaunchTarget {
     /// A Start Menu shortcut (`.lnk` / `.url`) opened through the Windows shell.
     Shortcut(PathBuf),
+    /// A packaged / UWP app identified by its `AppsFolder` parsing name (AUMID).
+    PackagedApp {
+        app_id: String,
+        name: String,
+        icon_key: Option<String>,
+    },
     /// An executable or document with optional arguments.
     App { path: PathBuf, args: Vec<String> },
     /// A detached child process configured by the user.
@@ -105,9 +169,35 @@ impl LaunchTarget {
     pub fn kind_label(&self) -> &'static str {
         match self {
             LaunchTarget::Shortcut(_) => "Application",
+            LaunchTarget::PackagedApp { .. } => "Application",
             LaunchTarget::App { .. } => "Application",
             LaunchTarget::Script { .. } => "Script",
             LaunchTarget::Url(_) => "Link",
+        }
+    }
+
+    /// A filesystem path suitable for "Open file location" and "Copy path", when there is one.
+    pub fn physical_path(&self) -> Option<&PathBuf> {
+        match self {
+            LaunchTarget::Shortcut(path) => Some(path),
+            LaunchTarget::App { path, .. } => Some(path),
+            LaunchTarget::Script { cwd: Some(cwd), .. } => Some(cwd),
+            LaunchTarget::Script { cwd: None, .. } => None,
+            _ => None,
+        }
+    }
+
+    /// Executable or shortcut that "Run as administrator" can elevate.
+    pub fn elevatable_path(&self) -> Option<&PathBuf> {
+        match self {
+            LaunchTarget::Shortcut(path) => Some(path),
+            LaunchTarget::App { path, .. } => Some(path),
+            LaunchTarget::PackagedApp { app_id, .. } => {
+                // Not a filesystem path; handled separately by the host.
+                let _ = app_id;
+                None
+            }
+            _ => None,
         }
     }
 }
@@ -119,17 +209,65 @@ pub enum BuiltinAction {
     ClearClipboard,
     OpenCommands,
     OpenConfigFolder,
+    OpenSettings,
     ReloadCatalog,
     Quit,
+}
+
+impl BuiltinAction {
+    /// Maintenance commands stay out of the idle suggestion list.
+    pub const fn maintenance(self) -> bool {
+        matches!(
+            self,
+            BuiltinAction::OpenCommands
+                | BuiltinAction::OpenConfigFolder
+                | BuiltinAction::OpenSettings
+                | BuiltinAction::ReloadCatalog
+                | BuiltinAction::Quit
+        )
+    }
 }
 
 /// What pressing Enter on a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    Launch { name: String, target: LaunchTarget },
-    FocusWindow { hwnd: isize, title: String },
-    CopyClipboard { id: String, text: String },
-    CopyCalculator { expression: String, value: String },
+    Launch {
+        name: String,
+        target: LaunchTarget,
+    },
+    FocusWindow {
+        hwnd: isize,
+        pid: u32,
+        title: String,
+    },
+    /// Paste after restoring the previous foreground window (default clipboard action).
+    PasteClipboard {
+        id: String,
+        text: String,
+    },
+    /// Copy without pasting (Ctrl+Enter).
+    CopyClipboard {
+        id: String,
+        text: String,
+    },
+    CopyCalculator {
+        expression: String,
+        value: String,
+    },
+    PasteSnippet {
+        id: String,
+        name: String,
+        text: String,
+    },
+    OpenFile {
+        path: PathBuf,
+    },
+    SearchWeb {
+        query: String,
+    },
+    RunCommand {
+        command: String,
+    },
     Builtin(BuiltinAction),
 }
 
@@ -140,23 +278,55 @@ impl Action {
             _ => None,
         }
     }
+
+    /// Footer verb for Enter, e.g. `Open`, `Switch`, `Paste`, `Copy`.
+    pub fn primary_verb(&self) -> &'static str {
+        match self {
+            Action::Launch { target, .. } => match target {
+                LaunchTarget::Script { .. } => "Run",
+                _ => "Open",
+            },
+            Action::FocusWindow { .. } => "Switch",
+            Action::PasteClipboard { .. } | Action::PasteSnippet { .. } => "Paste",
+            Action::CopyClipboard { .. } | Action::CopyCalculator { .. } => "Copy",
+            Action::OpenFile { .. } => "Open",
+            Action::SearchWeb { .. } => "Search web",
+            Action::RunCommand { .. } => "Run",
+            Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
+            Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
+            Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
+            Action::Builtin(BuiltinAction::Quit) => "Quit",
+            Action::Builtin(_) => "Open",
+        }
+    }
+
+    pub fn destructive(&self) -> bool {
+        matches!(
+            self,
+            Action::Builtin(BuiltinAction::ClearClipboard | BuiltinAction::Quit)
+        )
+    }
 }
 
-/// One rendered result row. The view is a pure function of a `Vec<ResultRow>`.
+/// One rendered result row. The view is a pure function of the state's rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
     /// Stable identity used to preserve selection across refreshes.
     pub id: String,
     pub kind: RowKind,
     pub title: String,
+    /// Short muted inline subtitle; may be empty.
     pub subtitle: String,
-    /// Short right-hand keycap label, e.g. `Open`, `Copy`, `Switch`.
-    pub meta: String,
+    pub section: Section,
     pub action: Action,
     /// Byte ranges in `title` to accent as fuzzy-match hits.
     pub spans: Vec<(usize, usize)>,
-    /// Extra preview text shown when this row is selected (clipboard history).
+    /// Extra preview text (clipboard / detail panes).
     pub detail: Option<String>,
+    /// True when the user pinned this row.
+    pub pinned: bool,
+    /// Display name of the owning application for window rows (used for icons).
+    pub app: Option<String>,
 }
 
 impl ResultRow {
@@ -165,7 +335,6 @@ impl ResultRow {
         kind: RowKind,
         title: impl Into<String>,
         subtitle: impl Into<String>,
-        meta: impl Into<String>,
         action: Action,
     ) -> Self {
         Self {
@@ -173,11 +342,23 @@ impl ResultRow {
             kind,
             title: title.into(),
             subtitle: subtitle.into(),
-            meta: meta.into(),
+            section: Section::Top,
             action,
             spans: Vec::new(),
             detail: None,
+            pinned: false,
+            app: None,
         }
+    }
+
+    pub fn in_section(mut self, section: Section) -> Self {
+        self.section = section;
+        self
+    }
+
+    pub fn pinned(mut self, pinned: bool) -> Self {
+        self.pinned = pinned;
+        self
     }
 
     pub fn with_detail(mut self, detail: Option<String>) -> Self {
@@ -185,21 +366,23 @@ impl ResultRow {
         self
     }
 
-    /// Keycap hint for Enter in the footer for the selected row.
+    pub fn with_app(mut self, app: Option<String>) -> Self {
+        self.app = app;
+        self
+    }
+
+    /// Footer verb for the primary action.
     pub fn enter_hint(&self) -> &'static str {
-        match &self.action {
-            Action::Launch { target, .. } => match target {
-                LaunchTarget::Url(_) | LaunchTarget::Shortcut(_) | LaunchTarget::App { .. } => {
-                    "Open"
-                }
-                LaunchTarget::Script { .. } => "Run",
-            },
-            Action::FocusWindow { .. } => "Switch",
-            Action::CopyClipboard { .. } => "Copy",
-            Action::CopyCalculator { .. } => "Copy result",
-            Action::Builtin(BuiltinAction::ClearClipboard) => "Clear…",
-            Action::Builtin(BuiltinAction::Quit) => "Quit",
-            Action::Builtin(_) => "Run",
+        self.action.primary_verb()
+    }
+
+    /// Muted category label shown on the right of the row.
+    pub fn category(&self) -> &'static str {
+        match self.kind {
+            RowKind::Url => "Link",
+            RowKind::Quicklink => "Quicklink",
+            RowKind::Fallback => "Search",
+            _ => self.kind.category(),
         }
     }
 }
@@ -210,6 +393,16 @@ impl ResultRow {
 pub struct Settings {
     pub hotkey: String,
     pub clipboard_history: bool,
+    /// Process names whose clipboard writes are never recorded (case-insensitive, with or without `.exe`).
+    pub clipboard_denylist: Vec<String>,
+    /// Include noise shortcuts (Help, Uninstall, ReadMe, Manual, URL-only junk) even in default results.
+    pub include_start_menu_noise: bool,
+    /// Opt-in roots for background file indexing. Empty disables file search.
+    pub file_search_roots: Vec<String>,
+    /// Offer a web-search fallback when local matches are weak.
+    pub web_fallback: bool,
+    /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
+    pub run_command_fallback: bool,
 }
 
 impl Default for Settings {
@@ -217,20 +410,75 @@ impl Default for Settings {
         Self {
             hotkey: "alt+space".to_owned(),
             clipboard_history: true,
+            clipboard_denylist: Vec::new(),
+            include_start_menu_noise: false,
+            file_search_roots: Vec::new(),
+            web_fallback: true,
+            run_command_fallback: false,
         }
     }
 }
 
-/// Start Menu application discovered from a `.lnk` / `.url` shortcut.
+/// Start Menu application discovered from a `.lnk` / `.url` shortcut or packaged app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppEntry {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
     pub keywords: Vec<String>,
+    /// Noise shortcut (help, uninstall, readme, manual, URL-only junk) hidden by default.
+    pub noisy: bool,
+    /// `Some(app_id)` for packaged / UWP apps launched through `AppsFolder`.
+    pub packaged_id: Option<String>,
+    /// Optional key used to look up an extracted icon (normally the shortcut or executable path).
+    pub icon_key: Option<String>,
 }
 
-/// User-configured app, script, or URL.
+impl AppEntry {
+    pub fn shortcut(id: String, name: String, path: PathBuf, keywords: Vec<String>) -> Self {
+        Self {
+            id,
+            name,
+            path,
+            keywords,
+            noisy: false,
+            packaged_id: None,
+            icon_key: None,
+        }
+    }
+
+    pub fn launch_target(&self) -> LaunchTarget {
+        if let Some(app_id) = &self.packaged_id {
+            LaunchTarget::PackagedApp {
+                app_id: app_id.clone(),
+                name: self.name.clone(),
+                icon_key: self.icon_key.clone(),
+            }
+        } else {
+            LaunchTarget::Shortcut(self.path.clone())
+        }
+    }
+}
+
+/// A quicklink expands a URL template with parameterized query text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quicklink {
+    /// Command pattern such as `gh {query}` or `gh`.
+    pub pattern: String,
+    /// URL template with `{query}` placeholder (URL-encoded on expansion).
+    pub url_template: String,
+}
+
+/// A reusable snippet pasted into the previous window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetEntry {
+    pub id: String,
+    pub name: String,
+    pub keyword: Option<String>,
+    pub text: String,
+}
+
+/// User-configured app, script, URL, or quicklink.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandEntry {
     pub id: String,
@@ -238,6 +486,7 @@ pub struct CommandEntry {
     pub subtitle: String,
     pub keywords: Vec<String>,
     pub target: LaunchTarget,
+    pub quicklink: Option<Quicklink>,
 }
 
 /// Everything searchable that is not derived from runtime state.
@@ -245,6 +494,7 @@ pub struct CommandEntry {
 pub struct Catalog {
     pub apps: Vec<AppEntry>,
     pub commands: Vec<CommandEntry>,
+    pub snippets: Vec<SnippetEntry>,
     /// Non-fatal `commands.toml` / configuration problems shown in a banner.
     pub issues: Vec<String>,
     /// Non-fatal Start Menu scan problems; replaced on each rescan.
@@ -265,6 +515,7 @@ pub struct WindowEntry {
     pub title: String,
     /// Human-friendly owning application/process label.
     pub app: String,
+    pub pid: u32,
     pub minimized: bool,
 }
 
@@ -274,34 +525,99 @@ impl WindowEntry {
     }
 }
 
-/// One captured clipboard text. This is what gets persisted to JSON.
+/// Clipboard entry classification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipKind {
+    #[default]
+    Text,
+    Url,
+    Color,
+    Image,
+}
+
+impl ClipKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            ClipKind::Text => "Text",
+            ClipKind::Url => "URL",
+            ClipKind::Color => "Color",
+            ClipKind::Image => "Image",
+        }
+    }
+}
+
+/// One captured clipboard entry. This is what gets persisted to JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipEntry {
     pub id: String,
+    #[serde(default)]
+    pub kind: ClipKind,
     pub text: String,
-    /// Unix seconds when the text was copied.
+    /// Unix seconds when the entry was copied.
     pub copied_at: u64,
     /// Number of visual lines in the original text.
+    #[serde(default)]
     pub lines: u32,
     /// Character count of the original text.
+    #[serde(default)]
     pub chars: usize,
+    /// PNG file name for image entries, relative to the clipboard-images folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_height: Option<u32>,
 }
 
 impl ClipEntry {
     pub fn from_text(id: String, text: String, copied_at: u64) -> Self {
+        let kind = classify_text(&text);
         let lines = text.lines().count().max(1) as u32;
         let chars = text.chars().count();
         Self {
             id,
+            kind,
             text,
             copied_at,
             lines,
             chars,
+            image_file: None,
+            image_width: None,
+            image_height: None,
         }
+    }
+
+    pub fn from_image(
+        id: String,
+        image_file: String,
+        width: u32,
+        height: u32,
+        copied_at: u64,
+    ) -> Self {
+        Self {
+            id,
+            kind: ClipKind::Image,
+            text: format!("Image · {width}×{height}"),
+            copied_at,
+            lines: 0,
+            chars: 0,
+            image_file: Some(image_file),
+            image_width: Some(width),
+            image_height: Some(height),
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.kind == ClipKind::Image
     }
 
     /// Whitespace-collapsed, length-limited single-line preview used as the row title.
     pub fn collapsed(&self, max_chars: usize) -> String {
+        if self.kind == ClipKind::Image {
+            return self.text.clone();
+        }
         let mut out = String::new();
         let mut count = 0usize;
         let mut pending_space = false;
@@ -337,6 +653,9 @@ impl ClipEntry {
 
     /// Multi-line preview for the selected clipboard row.
     pub fn preview(&self, max_lines: usize, max_line_chars: usize) -> String {
+        if self.kind == ClipKind::Image {
+            return self.text.clone();
+        }
         let mut out = String::new();
         for (i, raw) in self.text.lines().enumerate() {
             if i >= max_lines {
@@ -367,6 +686,80 @@ impl ClipEntry {
     pub fn relative_time(&self, now: u64) -> String {
         format_relative_age(now.saturating_sub(self.copied_at))
     }
+}
+
+/// Classify text as a color, URL, or plain text for clipboard and search display.
+pub fn classify_text(text: &str) -> ClipKind {
+    let trimmed = text.trim();
+    if is_hex_color(trimmed) || parse_rgb_literal(trimmed).is_some() {
+        return ClipKind::Color;
+    }
+    if is_http_url(trimmed) {
+        return ClipKind::Url;
+    }
+    ClipKind::Text
+}
+
+pub fn is_http_url(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !lower.chars().any(char::is_whitespace)
+        && lower.len() > "https://".len()
+}
+
+/// Parse `#rgb`, `#rrggbb`, or `#rrggbbaa` into RGBA.
+pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
+    let hex = text.trim().strip_prefix('#')?;
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |s: &str| u8::from_str_radix(s, 16).ok();
+    match hex.len() {
+        3 => {
+            let r = byte(&hex[0..1])?;
+            let g = byte(&hex[1..2])?;
+            let b = byte(&hex[2..3])?;
+            Some([r * 17, g * 17, b * 17, 255])
+        }
+        6 => Some([byte(&hex[0..2])?, byte(&hex[2..4])?, byte(&hex[4..6])?, 255]),
+        8 => Some([
+            byte(&hex[0..2])?,
+            byte(&hex[2..4])?,
+            byte(&hex[4..6])?,
+            byte(&hex[6..8])?,
+        ]),
+        _ => None,
+    }
+}
+
+/// Parse `rgb(r, g, b)` / `rgba(r, g, b, a)` with 0-255 channels.
+pub fn parse_rgb_literal(text: &str) -> Option<[u8; 4]> {
+    let lower = text.trim().to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let channel = |s: &str| s.parse::<u8>().ok();
+    let r = channel(parts[0])?;
+    let g = channel(parts[1])?;
+    let b = channel(parts[2])?;
+    let a = if parts.len() == 4 {
+        match parts[3].parse::<f32>().ok()? {
+            v if (0.0..=1.0).contains(&v) => (v * 255.0).round() as u8,
+            _ => return None,
+        }
+    } else {
+        255
+    };
+    Some([r, g, b, a])
+}
+
+pub fn is_hex_color(text: &str) -> bool {
+    parse_hex_color(text).is_some()
 }
 
 pub fn format_relative_age(age_secs: u64) -> String {
@@ -425,11 +818,126 @@ impl Notice {
 }
 
 /// Modal overlays owned by the app state.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Modal {
     #[default]
     None,
     ClearClipboard,
+    KillProcess {
+        pid: u32,
+        name: String,
+    },
+}
+
+impl Modal {
+    pub fn is_open(&self) -> bool {
+        !matches!(self, Modal::None)
+    }
+}
+
+/// Sub-views that replace the result list inside the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubView {
+    /// Index, clipboard, icon, hotkey and configuration diagnostics.
+    Settings,
+    /// Manage pinned and hidden item ids.
+    HiddenPinned,
+}
+
+impl SubView {
+    pub const fn title(self) -> &'static str {
+        match self {
+            SubView::Settings => "Settings & Diagnostics",
+            SubView::HiddenPinned => "Hidden & Pinned",
+        }
+    }
+}
+
+/// A row in the action panel opened with `Ctrl+K`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelAction {
+    Primary,
+    RunAsAdmin,
+    OpenFileLocation,
+    OpenFolder,
+    OpenInTerminal,
+    CopyPath,
+    PastePlainText,
+    CopyOnly,
+    TogglePin,
+    ToggleHidden,
+    KillProcess,
+    DeleteClipboard,
+    CopyImage,
+}
+
+impl PanelAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            PanelAction::Primary => "Open",
+            PanelAction::RunAsAdmin => "Run as Administrator",
+            PanelAction::OpenFileLocation => "Open File Location",
+            PanelAction::OpenFolder => "Open Folder",
+            PanelAction::OpenInTerminal => "Open in Terminal",
+            PanelAction::CopyPath => "Copy Path",
+            PanelAction::PastePlainText => "Paste as Plain Text",
+            PanelAction::CopyOnly => "Copy",
+            PanelAction::TogglePin => "Pin",
+            PanelAction::ToggleHidden => "Hide from Results",
+            PanelAction::KillProcess => "Kill Process…",
+            PanelAction::DeleteClipboard => "Delete Clipboard Item",
+            PanelAction::CopyImage => "Copy Image",
+        }
+    }
+
+    pub const fn destructive(self) -> bool {
+        matches!(
+            self,
+            PanelAction::KillProcess | PanelAction::DeleteClipboard
+        )
+    }
+}
+
+/// Persisted local UI preferences (pins and hidden IDs). Stored separately from settings so
+/// normal config edits never race with pin changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalPrefs {
+    pub version: u32,
+    pub pinned: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+impl LocalPrefs {
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.iter().any(|p| p == id)
+    }
+
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.iter().any(|h| h == id)
+    }
+
+    /// Toggle a pin. Returns the new pinned state.
+    pub fn toggle_pin(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.pinned.iter().position(|p| p == id) {
+            self.pinned.remove(pos);
+            false
+        } else {
+            self.pinned.push(id.to_owned());
+            true
+        }
+    }
+
+    /// Toggle hidden. Returns the new hidden state.
+    pub fn toggle_hidden(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.hidden.iter().position(|h| h == id) {
+            self.hidden.remove(pos);
+            false
+        } else {
+            self.hidden.push(id.to_owned());
+            true
+        }
+    }
 }
 
 #[cfg(test)]
@@ -487,5 +995,60 @@ mod tests {
         assert_eq!(clip.preview(3, 10), "a\nb\nc\n…");
         let long = ClipEntry::from_text("clip:4".into(), "0123456789abcdef".into(), 10);
         assert_eq!(long.preview(3, 6), "012345…");
+    }
+
+    #[test]
+    fn text_classification_detects_urls_colors_and_plain_text() {
+        assert_eq!(
+            ClipEntry::from_text("a".into(), "#7c88ff".into(), 1).kind,
+            ClipKind::Color
+        );
+        assert_eq!(
+            ClipEntry::from_text("b".into(), "rgb(124, 136, 255)".into(), 1).kind,
+            ClipKind::Color
+        );
+        assert_eq!(
+            ClipEntry::from_text("c".into(), "https://example.com/a".into(), 1).kind,
+            ClipKind::Url
+        );
+        assert_eq!(
+            ClipEntry::from_text("d".into(), "hello world".into(), 1).kind,
+            ClipKind::Text
+        );
+        assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255, 255]));
+        assert_eq!(parse_hex_color("#102030"), Some([16, 32, 48, 255]));
+        assert_eq!(parse_hex_color("#nope"), None);
+        assert_eq!(
+            parse_rgb_literal("rgba(1, 2, 3, 0.5)"),
+            Some([1, 2, 3, 128])
+        );
+    }
+
+    #[test]
+    fn prefs_toggle_and_report_state() {
+        let mut prefs = LocalPrefs::default();
+        assert!(prefs.toggle_pin("app:a"));
+        assert!(prefs.is_pinned("app:a"));
+        assert!(!prefs.toggle_pin("app:a"));
+        assert!(!prefs.is_pinned("app:a"));
+        assert!(prefs.toggle_hidden("app:b"));
+        assert!(prefs.is_hidden("app:b"));
+        assert!(!prefs.toggle_hidden("app:b"));
+    }
+
+    #[test]
+    fn destructive_actions_and_maintenance_classification() {
+        assert!(Action::Builtin(BuiltinAction::Quit).destructive());
+        assert!(BuiltinAction::Quit.maintenance());
+        assert!(!BuiltinAction::ToggleClipboard.maintenance());
+        assert_eq!(
+            Action::FocusWindow {
+                hwnd: 1,
+                pid: 2,
+                title: "x".into()
+            }
+            .primary_verb(),
+            "Switch"
+        );
     }
 }

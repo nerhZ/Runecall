@@ -244,6 +244,7 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
             hwnd: raw.hwnd,
             title: raw.title.clone(),
             app,
+            pid: raw.pid,
             minimized: raw.minimized,
         });
     }
@@ -277,7 +278,10 @@ pub fn focus_window(hwnd: isize) -> Result<(), String> {
         BringWindowToTop(target);
         SetForegroundWindow(target);
 
-        if GetForegroundWindow() != target {
+        for _ in 0..12 {
+            if GetForegroundWindow() == target {
+                return Ok(());
+            }
             let current = GetCurrentThreadId();
             let foreground = GetForegroundWindow();
             let fg_thread = if foreground.is_null() {
@@ -305,12 +309,108 @@ pub fn focus_window(hwnd: isize) -> Result<(), String> {
             if fg_attached {
                 AttachThreadInput(current, fg_thread, 0);
             }
+            if GetForegroundWindow() == target {
+                return Ok(());
+            }
+            // Foreground handoff is applied by the shell on the next message pump turn.
+            std::thread::sleep(std::time::Duration::from_millis(12));
         }
 
         if GetForegroundWindow() == target {
             Ok(())
         } else {
             Err("Windows did not allow switching to that window (it may be running as administrator)".to_owned())
+        }
+    }
+}
+
+/// The current foreground window handle as an opaque integer (`0` when unavailable).
+pub fn foreground_window() -> isize {
+    // SAFETY: plain query.
+    unsafe { GetForegroundWindow() as isize }
+}
+
+/// Fixed top anchor: ~22% down the active (pointer) monitor's work area, clamped so the panel
+/// fits smaller screens. The panel never re-centres when query results change height.
+pub fn top_anchor_margin(window_height: f32) -> f32 {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    };
+    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    // SAFETY: all outputs are initialized stack structs; queries are read-only.
+    unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        let monitor = if GetCursorPos(&mut point) != 0 {
+            MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
+        };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: std::mem::zeroed(),
+            rcWork: std::mem::zeroed(),
+            dwFlags: 0,
+        };
+        let dpi = GetDpiForSystem().max(96);
+        let scale = dpi as f32 / 96.0;
+        if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+            let work_h = (info.rcWork.bottom - info.rcWork.top) as f32 / scale;
+            let ideal = work_h * 0.22;
+            let max_fit = work_h - window_height - 16.0;
+            return ideal.min(max_fit).max(16.0);
+        }
+        let work_h = 1040.0f32;
+        (work_h * 0.22).min(work_h - window_height - 16.0).max(16.0)
+    }
+}
+
+/// Full image path of a process, when it can be queried without elevation.
+pub fn process_image_path(pid: u32) -> Option<std::path::PathBuf> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: OpenProcess returns an owned handle closed immediately after the query.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; IMAGE_LIMIT];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let s = wide_to_string(&buf[..(len as usize).min(buf.len())]);
+        Some(std::path::PathBuf::from(s))
+    }
+}
+
+/// Terminate a process by PID. Refuses to terminate our own process.
+pub fn kill_process(pid: u32) -> Result<(), String> {
+    if pid == 0 {
+        return Err("process id is unavailable".to_owned());
+    }
+    if pid == std::process::id() {
+        return Err("refusing to terminate Rune Command itself".to_owned());
+    }
+    use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: OpenProcess returns an owned handle; TerminateProcess is called with an exit code.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return Err("access denied (the process may be elevated or protected)".to_owned());
+        }
+        let ok = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        if ok == 0 {
+            Err("Windows refused to terminate the process".to_owned())
+        } else {
+            Ok(())
         }
     }
 }

@@ -9,7 +9,9 @@ mod config;
 mod fixtures;
 mod model;
 mod platform;
+mod prefs;
 mod search;
+mod snippets;
 mod theme;
 mod tray;
 mod usage;
@@ -120,6 +122,7 @@ fn main() {
     let me = app.handle();
     let init_hotkey = hotkey.clone();
     let init_paths = app_paths.clone();
+    let init_settings = settings.clone();
     app = app.init(move || {
         let paths = init_paths.state_paths();
         let mut issues = config_issues;
@@ -162,6 +165,33 @@ fn main() {
             Usage::default()
         };
 
+        // Pinned/hidden IDs live in local state JSON, separate from config.toml.
+        let local = if headless {
+            model::LocalPrefs::default()
+        } else if let Some(state_path) = &paths.state {
+            match prefs::load_file(state_path) {
+                Ok(local) => local,
+                Err(err) => {
+                    issues.push(format!("{err} (pinned and hidden items start empty)"));
+                    model::LocalPrefs::default()
+                }
+            }
+        } else {
+            model::LocalPrefs::default()
+        };
+
+        let search_service = if headless {
+            None
+        } else {
+            match search::worker::SearchService::spawn(me.clone()) {
+                Ok(service) => Some(service),
+                Err(err) => {
+                    issues.push(format!("{err} (using synchronous search)"));
+                    None
+                }
+            }
+        };
+
         let host: Box<dyn UiHost> = if headless {
             Box::new(FakeHost::new())
         } else {
@@ -189,6 +219,10 @@ fn main() {
             paused: !clipboard_enabled,
             startup_warning: tray_warning,
             config_issues: issues,
+            settings: init_settings,
+            local,
+            search_service,
+            icons: std::collections::HashMap::new(),
         });
         state.hotkey = init_hotkey;
         if headless {

@@ -27,6 +27,22 @@ hotkey = "alt+space"
 # Set to false to pause clipboard history recording. The built-in
 # "Pause clipboard history" command and the tray toggle update this value.
 clipboard_history = true
+
+# Process names whose clipboard copies are never recorded (case-insensitive).
+# clipboard_denylist = ["keepass", "1password", "bitwarden"]
+
+# Start Menu noise (Help, Uninstall, ReadMe, Manual, URL-only bookmarks) stays out of
+# default results unless explicitly searched. Set true to always include it.
+include_start_menu_noise = false
+
+# Opt-in folders for background file indexing (use `f ` or `file ` in the search box).
+# file_search_roots = ["C:/Users/you/projects"]
+
+# Offer a web search row when local matches are weak.
+web_fallback = true
+
+# Offer a "run command" fallback row. Off by default so typing never executes implicitly.
+run_command_fallback = false
 "#;
 
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Rune Command custom launchers.
@@ -54,6 +70,21 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Rune Command custom launchers.
 # name = "Calculator"
 # keywords = ["math"]
 # action = { type = "app", path = "C:/Windows/System32/calc.exe" }
+#
+# [[commands]]
+# name = "GitHub Search"
+# keywords = ["gh"]
+# action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
+#
+# [[snippets]]
+# name = "Today's date"
+# keyword = ";date"
+# text = "{date}"
+#
+# [[snippets]]
+# name = "Email sign-off"
+# keyword = ";sig"
+# text = "Best,\nAlex{cursor}"
 "#;
 
 #[derive(Clone, Debug)]
@@ -64,6 +95,8 @@ pub struct AppPaths {
     pub commands: PathBuf,
     pub usage: PathBuf,
     pub clipboard: PathBuf,
+    pub state: PathBuf,
+    pub clipboard_images: PathBuf,
 }
 
 impl AppPaths {
@@ -91,6 +124,8 @@ impl AppPaths {
             commands: config_dir.join("commands.toml"),
             usage: data_dir.join("usage.json"),
             clipboard: data_dir.join("clipboard.json"),
+            state: data_dir.join("state.json"),
+            clipboard_images: data_dir.join("clipboard-images"),
             config_dir,
             data_dir,
         }
@@ -103,6 +138,8 @@ impl AppPaths {
             config_dir: Some(self.config_dir.clone()),
             usage: Some(self.usage.clone()),
             clipboard: Some(self.clipboard.clone()),
+            state: Some(self.state.clone()),
+            clipboard_images: Some(self.clipboard_images.clone()),
         }
     }
 }
@@ -212,9 +249,22 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
     }
+    let list = |items: &[String]| -> String {
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let body = format!(
-        "# Rune Command settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\n",
-        settings.hotkey, settings.clipboard_history
+        "# Rune Command settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
+        settings.hotkey,
+        settings.clipboard_history,
+        list(&settings.clipboard_denylist),
+        settings.include_start_menu_noise,
+        list(&settings.file_search_roots),
+        settings.web_fallback,
+        settings.run_command_fallback
     );
     write_atomic(path, &body)
 }
@@ -233,6 +283,7 @@ fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
 #[derive(Clone, Debug, Default)]
 pub struct LoadedCommands {
     pub commands: Vec<CommandEntry>,
+    pub snippets: Vec<crate::model::SnippetEntry>,
     pub issues: Vec<String>,
     pub mtime: Option<SystemTime>,
 }
@@ -250,8 +301,10 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     }
     let loaded = load_commands_from_paths(&state.paths);
     state.catalog.commands = loaded.commands;
+    state.catalog.snippets = loaded.snippets;
     state.catalog.issues = loaded.issues;
     state.commands_mtime = loaded.mtime;
+    state.invalidate_snapshot();
 }
 
 /// Parse `commands.toml`. A missing file is recreated from the commented template.
@@ -294,7 +347,7 @@ pub fn load_commands_from_paths(paths: &StatePaths) -> LoadedCommands {
 }
 
 /// Parse the contents of a `commands.toml` file, collecting per-command errors without dropping
-/// valid neighbours.
+/// valid neighbours. Supports `[[commands]]` and `[[snippets]]`.
 pub fn parse_commands(raw: &str) -> LoadedCommands {
     let mut loaded = LoadedCommands::default();
     let root: toml::Table = match toml::from_str(raw) {
@@ -306,49 +359,87 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
             return loaded;
         }
     };
-    let Some(value) = root.get("commands") else {
-        return loaded;
-    };
-    let Some(items) = value.as_array() else {
-        loaded
-            .issues
-            .push("commands.toml: `commands` must be an array of [[commands]] tables".to_owned());
-        return loaded;
-    };
     let mut ids: HashSet<String> = HashSet::new();
-    for (index, item) in items.iter().enumerate() {
-        let position = index + 1;
-        let name_hint = item
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or("unnamed");
-        let raw_command: RawCommand = match item.clone().try_into() {
-            Ok(command) => command,
-            Err(err) => {
-                loaded.issues.push(format!(
-                    "commands.toml: command #{position} (\"{name_hint}\"): {}",
-                    one_line(&err.to_string())
-                ));
-                continue;
+    let mut snippet_ids: HashSet<String> = HashSet::new();
+
+    if let Some(value) = root.get("commands") {
+        if let Some(items) = value.as_array() {
+            for (index, item) in items.iter().enumerate() {
+                let position = index + 1;
+                let name_hint = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("unnamed");
+                let raw_command: RawCommand = match item.clone().try_into() {
+                    Ok(command) => command,
+                    Err(err) => {
+                        loaded.issues.push(format!(
+                            "commands.toml: command #{position} (\"{name_hint}\"): {}",
+                            one_line(&err.to_string())
+                        ));
+                        continue;
+                    }
+                };
+                match validate_command(raw_command) {
+                    Ok(mut candidate) => {
+                        candidate.id = unique_command_id(&candidate.id, &mut ids);
+                        loaded.commands.push(candidate);
+                    }
+                    Err(message) => loaded.issues.push(format!(
+                        "commands.toml: command #{position} (\"{name_hint}\"): {message}"
+                    )),
+                }
             }
-        };
-        match validate_command(raw_command) {
-            Ok(entry) => {
-                let mut candidate = entry;
-                candidate.id = unique_command_id(&candidate.id, &mut ids);
-                loaded.commands.push(candidate);
-            }
-            Err(message) => loaded.issues.push(format!(
-                "commands.toml: command #{position} (\"{name_hint}\"): {message}"
-            )),
+        } else {
+            loaded.issues.push(
+                "commands.toml: `commands` must be an array of [[commands]] tables".to_owned(),
+            );
         }
     }
+
+    if let Some(value) = root.get("snippets") {
+        if let Some(items) = value.as_array() {
+            for (index, item) in items.iter().enumerate() {
+                let position = index + 1;
+                let name_hint = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("unnamed");
+                let raw_snippet: RawSnippet = match item.clone().try_into() {
+                    Ok(snippet) => snippet,
+                    Err(err) => {
+                        loaded.issues.push(format!(
+                            "commands.toml: snippet #{position} (\"{name_hint}\"): {}",
+                            one_line(&err.to_string())
+                        ));
+                        continue;
+                    }
+                };
+                match validate_snippet(raw_snippet) {
+                    Ok(mut snippet) => {
+                        snippet.id = unique_id(&snippet.id, &mut snippet_ids);
+                        loaded.snippets.push(snippet);
+                    }
+                    Err(message) => loaded.issues.push(format!(
+                        "commands.toml: snippet #{position} (\"{name_hint}\"): {message}"
+                    )),
+                }
+            }
+        } else {
+            loaded.issues.push(
+                "commands.toml: `snippets` must be an array of [[snippets]] tables".to_owned(),
+            );
+        }
+    }
+
     loaded
 }
 
-fn unique_command_id(base: &str, ids: &mut HashSet<String>) -> String {
+fn unique_id(base: &str, ids: &mut HashSet<String>) -> String {
     if ids.insert(base.to_owned()) {
         return base.to_owned();
     }
@@ -360,6 +451,42 @@ fn unique_command_id(base: &str, ids: &mut HashSet<String>) -> String {
         }
         suffix += 1;
     }
+}
+
+fn unique_command_id(base: &str, ids: &mut HashSet<String>) -> String {
+    unique_id(base, ids)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSnippet {
+    name: String,
+    #[serde(default)]
+    keyword: Option<String>,
+    text: String,
+}
+
+fn validate_snippet(raw: RawSnippet) -> Result<crate::model::SnippetEntry, String> {
+    let name = raw.name.trim().to_owned();
+    if name.is_empty() {
+        return Err("name cannot be empty".to_owned());
+    }
+    if raw.text.trim().is_empty() {
+        return Err("text cannot be empty".to_owned());
+    }
+    if raw.text.len() > 64_000 {
+        return Err("text is too long (64,000 characters max)".to_owned());
+    }
+    let keyword = raw
+        .keyword
+        .map(|k| k.trim().to_owned())
+        .filter(|k| !k.is_empty());
+    Ok(crate::model::SnippetEntry {
+        id: format!("snippet:{}", slugify(&name)),
+        name,
+        keyword,
+        text: raw.text,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -388,6 +515,8 @@ struct RawAction {
     args: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    pattern: Option<String>,
 }
 
 fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
@@ -404,6 +533,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         program,
         args,
         cwd,
+        pattern,
     } = action;
     let name = raw_name.trim().to_owned();
     if name.is_empty() {
@@ -430,7 +560,65 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             ))
         }
     };
-    let target = match kind.as_str() {
+    let mut quicklink = None;
+    let mut target = match kind.as_str() {
+        "quicklink" => {
+            reject_extra(
+                extra_action_fields(
+                    url.as_deref(),
+                    path.as_deref(),
+                    program.as_deref(),
+                    &args,
+                    cwd.as_deref(),
+                    pattern.as_deref(),
+                    &["url", "pattern"],
+                ),
+                "quicklink",
+            )?;
+            let raw_pattern = pattern.unwrap_or_default().trim().to_owned();
+            if raw_pattern.is_empty() {
+                return Err("pattern is required (for example \"gh {query}\")".to_owned());
+            }
+            let mut parts = raw_pattern.split_whitespace();
+            let keyword = parts.next().unwrap_or_default();
+            if keyword.is_empty() || keyword.contains('{') || keyword.contains('}') {
+                return Err(format!("invalid quicklink pattern `{raw_pattern}`"));
+            }
+            let rest: Vec<&str> = parts.collect();
+            if !rest.is_empty() && rest != ["{query}"] {
+                return Err(format!(
+                    "quicklink pattern `{raw_pattern}` must be `<keyword>` or `<keyword> {{query}}`"
+                ));
+            }
+            let template = url.unwrap_or_default().trim().to_owned();
+            if template.is_empty() {
+                return Err("url is required".to_owned());
+            }
+            if !template.contains("{query}") && !rest.is_empty() {
+                return Err(
+                    "quicklink url must contain {query} when the pattern takes arguments"
+                        .to_owned(),
+                );
+            }
+            let probe = template.replace("{query}", "test");
+            let parsed = Url::parse(&probe)
+                .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(
+                    "quicklink url must be an http:// or https:// URL with a host".to_owned(),
+                );
+            }
+            let normalized_pattern = if rest.is_empty() {
+                keyword.to_owned()
+            } else {
+                format!("{keyword} {{query}}")
+            };
+            quicklink = Some(crate::model::Quicklink {
+                pattern: normalized_pattern,
+                url_template: template.clone(),
+            });
+            LaunchTarget::Url(template)
+        }
         "url" => {
             reject_extra(
                 extra_action_fields(
@@ -439,6 +627,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                     program.as_deref(),
                     &args,
                     cwd.as_deref(),
+                    pattern.as_deref(),
                     &["url"],
                 ),
                 "url",
@@ -468,6 +657,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                     program.as_deref(),
                     &args,
                     cwd.as_deref(),
+                    pattern.as_deref(),
                     &["path", "args"],
                 ),
                 "app",
@@ -491,6 +681,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                     program.as_deref(),
                     &args,
                     cwd.as_deref(),
+                    pattern.as_deref(),
                     &["program", "args", "cwd"],
                 ),
                 "script",
@@ -513,7 +704,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         }
         other => {
             return Err(format!(
-                "unknown action.type `{other}` (expected `app`, `url`, or `script`)"
+                "unknown action.type `{other}` (expected `app`, `url`, `script`, or `quicklink`)"
             ));
         }
     };
@@ -526,6 +717,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         subtitle,
         keywords,
         target,
+        quicklink,
     })
 }
 
@@ -535,6 +727,7 @@ fn extra_action_fields(
     program: Option<&str>,
     args: &[String],
     cwd: Option<&str>,
+    pattern: Option<&str>,
     allowed: &[&str],
 ) -> Vec<&'static str> {
     let mut extra = Vec::new();
@@ -552,6 +745,9 @@ fn extra_action_fields(
     }
     if cwd.is_some() && !allowed.contains(&"cwd") {
         extra.push("cwd");
+    }
+    if pattern.is_some() && !allowed.contains(&"pattern") {
+        extra.push("pattern");
     }
     extra
 }
@@ -646,6 +842,11 @@ mod tests {
         let changed = Settings {
             hotkey: "ctrl+alt+space".into(),
             clipboard_history: false,
+            clipboard_denylist: vec!["keepass".into()],
+            include_start_menu_noise: true,
+            file_search_roots: vec!["C:/dev".into()],
+            web_fallback: false,
+            run_command_fallback: true,
         };
         save_settings(&paths.settings, &changed).unwrap();
         let mut issues = Vec::new();
@@ -898,6 +1099,10 @@ action = { type = "url", url = "https://example.org" }
             paused: false,
             startup_warning: None,
             config_issues: Vec::new(),
+            settings: crate::model::Settings::default(),
+            local: crate::model::LocalPrefs::default(),
+            search_service: None,
+            icons: std::collections::HashMap::new(),
         });
         reload_commands_if_changed(&mut state);
         assert!(state.catalog.commands.is_empty());
