@@ -50,9 +50,153 @@ fn same_path(a: &Path, b: &Path) -> bool {
         .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-/// Scan the current machine's Start Menu folders.
+/// Scan the current machine's Start Menu folders plus packaged/UWP apps from `shell:AppsFolder`.
 pub fn scan_start_menu() -> AppScan {
-    scan_roots(&start_menu_roots())
+    let mut scan = scan_roots(&start_menu_roots());
+    let packaged = scan_packaged_apps();
+    for issue in packaged.issues {
+        push_issue(&mut scan.issues, issue);
+    }
+    let mut seen_ids: HashSet<String> = scan.apps.iter().map(|a| a.id.clone()).collect();
+    let mut seen_names: HashSet<String> = scan
+        .apps
+        .iter()
+        .map(|a| a.name.to_ascii_lowercase())
+        .collect();
+    for (name, app_id) in packaged.entries {
+        let lower = name.to_ascii_lowercase();
+        if lower.is_empty() || !seen_names.insert(lower) {
+            continue;
+        }
+        let id = unique_app_id(&format!("uwp-{name}"), &mut seen_ids);
+        let mut keywords: Vec<String> = Vec::new();
+        push_keywords(&mut keywords, &name);
+        keywords.push("uwp".to_owned());
+        keywords.push("packaged".to_owned());
+        keywords.sort();
+        keywords.dedup();
+        let source = format!("shell:AppsFolder\\{app_id}");
+        let mut entry = AppEntry {
+            id,
+            name: name.clone(),
+            path: PathBuf::from(&source),
+            keywords,
+            noisy: is_noise_shortcut(&name, "lnk"),
+            packaged_id: Some(app_id),
+            icon_key: Some(source),
+        };
+        entry.noisy = is_noise_shortcut(&entry.name, "lnk");
+        scan.apps.push(entry);
+    }
+    scan.apps.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    scan
+}
+
+struct PackagedScan {
+    entries: Vec<(String, String)>,
+    issues: Vec<String>,
+}
+
+/// Enumerate packaged apps visible in the Start Menu. Non-fatal: a failed query yields an issue
+/// and the classic `.lnk`/`.url` index still works.
+fn scan_packaged_apps() -> PackagedScan {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                let raw = String::from_utf8_lossy(&out.stdout);
+                match parse_start_apps_json(&raw) {
+                    Ok(entries) => PackagedScan {
+                        entries,
+                        issues: Vec::new(),
+                    },
+                    Err(err) => PackagedScan {
+                        entries: Vec::new(),
+                        issues: vec![format!("Start Menu (packaged apps): {err}")],
+                    },
+                }
+            }
+            Ok(out) => PackagedScan {
+                entries: Vec::new(),
+                issues: vec![format!(
+                    "Start Menu (packaged apps): Get-StartApps exited with {}",
+                    out.status
+                )],
+            },
+            Err(err) => PackagedScan {
+                entries: Vec::new(),
+                issues: vec![format!(
+                    "Start Menu (packaged apps): could not run PowerShell: {err}"
+                )],
+            },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PackagedScan {
+            entries: Vec::new(),
+            issues: Vec::new(),
+        }
+    }
+}
+
+/// Parse `Get-StartApps | ConvertTo-Json` output and keep only packaged app IDs (which contain
+/// `!`). Classic Win32 entries are already indexed from Start Menu shortcuts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|err| format!("invalid Get-StartApps JSON: {err}"))?;
+    let items: Vec<&serde_json::Value> = match &value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Object(_) => vec![&value],
+        _ => return Err("unexpected Get-StartApps JSON shape".to_owned()),
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(name) = item.get("Name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(app_id) = item.get("AppID").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let name = name.trim();
+        let app_id = app_id.trim();
+        if name.is_empty() || !app_id.contains('!') {
+            continue;
+        }
+        if seen.insert(app_id.to_owned()) {
+            out.push((name.to_owned(), app_id.to_owned()));
+        }
+    }
+    Ok(out)
 }
 
 const NOISE_NAME_TERMS: &[&str] = &[
@@ -375,6 +519,25 @@ mod tests {
         assert!(is_noise_shortcut("Helpful Notes", "lnk"));
         assert!(is_noise_shortcut("Anything", "URL"));
         assert!(!is_noise_shortcut("Calculator", "lnk"));
+    }
+
+    #[test]
+    fn start_apps_json_keeps_only_packaged_ids_and_cleans_bom() {
+        let raw = "\u{feff}[{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Notepad\",\"AppID\":\"C:\\\\Windows\\\\notepad.exe\"},{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Store\",\"AppID\":\"Microsoft.WindowsStore_8wekyb3d8bbwe!App\"}]";
+        let parsed = parse_start_apps_json(raw).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "Settings");
+        assert!(parsed[0].1.contains('!'));
+        assert_eq!(parsed[1].0, "Store");
+        let single =
+            "{\"Name\":\"Photos\",\"AppID\":\"Microsoft.Windows.Photos_8wekyb3d8bbwe!App\"}";
+        assert_eq!(parse_start_apps_json(single).unwrap().len(), 1);
+        assert!(
+            parse_start_apps_json("not json")
+                .unwrap_err()
+                .contains("JSON")
+        );
+        assert!(parse_start_apps_json("  ").unwrap().is_empty());
     }
 
     #[test]

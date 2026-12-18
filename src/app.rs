@@ -16,7 +16,7 @@ use crate::model::{
     Action, AppEntry, BuiltinAction, Catalog, ClipEntry, LaunchTarget, LocalPrefs, Modal, Notice,
     PanelAction, ResultRow, RowKind, Scope, Section, Settings, SubView, WindowEntry,
 };
-use crate::platform::{ClipboardCommand, UiHost};
+use crate::platform::{ClipboardCommand, IconRequest, UiHost};
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
 use crate::usage::Usage;
@@ -1679,6 +1679,7 @@ impl AppState {
         self.apps_loading = true;
         self.invalidate_snapshot();
         self.host.refresh_apps();
+        self.request_icons();
         self.notice = Some(Notice::success("Reloaded commands; rescanning apps…"));
         self.recompute(false);
         tx.focus("query", false);
@@ -1716,6 +1717,7 @@ impl AppState {
         self.catalog.issues = result.issues;
         self.commands_mtime = result.mtime;
         self.invalidate_snapshot();
+        self.request_icons();
         let prev_id = self.previous_row_id();
         if self.visible {
             self.recompute(false);
@@ -1733,7 +1735,52 @@ impl AppState {
         self.catalog.apps_loaded = true;
         self.apps_loading = false;
         self.invalidate_snapshot();
+        self.request_icons();
         self.recompute(false);
+    }
+
+    /// Queue icon extraction for apps and executable/script commands.
+    pub fn request_icons(&self) {
+        let mut requests: Vec<IconRequest> = Vec::new();
+        for app in &self.catalog.apps {
+            if let Some(app_id) = &app.packaged_id {
+                requests.push(IconRequest {
+                    key: app.id.clone(),
+                    source: format!("shell:AppsFolder\\{app_id}"),
+                    shell_parse: true,
+                });
+            } else if let Some(source) = &app.icon_key {
+                requests.push(IconRequest {
+                    key: app.id.clone(),
+                    source: source.clone(),
+                    shell_parse: false,
+                });
+            }
+        }
+        for command in &self.catalog.commands {
+            let source = match &command.target {
+                LaunchTarget::Shortcut(path) => Some(path.clone()),
+                LaunchTarget::App { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            if let Some(path) = source {
+                requests.push(IconRequest {
+                    key: command.id.clone(),
+                    source: path.to_string_lossy().into_owned(),
+                    shell_parse: false,
+                });
+            }
+        }
+        if !requests.is_empty() {
+            self.host.refresh_icons(requests);
+        }
+    }
+
+    /// Receive a batch of extracted icons from the native host worker.
+    pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
+        for (key, pixels) in batch {
+            self.icons.insert(key, pixels);
+        }
     }
 
     /// Start the background Start Menu index if it has not been loaded yet.

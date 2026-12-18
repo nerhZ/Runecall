@@ -1,29 +1,34 @@
 //! Native host backed by the retained Rune window.
 //!
-//! Owns the Rune window, fixed-top placement, entrance scheduling, Start Menu rescan, shell
-//! launching, foreground restoration, window switching, and the clipboard worker handle.
+//! Owns the Rune window, fixed-top placement, entrance scheduling, Start Menu/icon workers,
+//! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
+//! clipboard worker handle.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, ScreenEdge, Tx};
+use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, Pixels, ScreenEdge, Tx};
 
 use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{LaunchTarget, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{input, shell, windows as win_windows};
-use crate::platform::{ClipboardCommand, UiHost};
+use crate::platform::windows::{icons, input, shell, windows as win_windows};
+use crate::platform::{ClipboardCommand, IconRequest, UiHost};
 use crate::theme;
 use crate::tray::{self, TraySlot};
+use crate::watcher::{self, CommandsWatcher};
 
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
+    icon_scan_in_flight: Arc<AtomicBool>,
+    icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
+    _commands_watcher: Option<CommandsWatcher>,
     /// Foreground HWND captured immediately before the overlay is shown.
     previous_foreground: AtomicIsize,
 }
@@ -36,8 +41,23 @@ impl RealHost {
         paused: Arc<AtomicBool>,
         overlay_visible: Arc<AtomicBool>,
         clipboard_path: Option<PathBuf>,
+        commands_path: Option<PathBuf>,
         tray_slot: TraySlot,
     ) -> Self {
+        let icon_cache_dir = clipboard_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|dir| dir.join("icon-cache")))
+            .unwrap_or_else(|| std::env::temp_dir().join("rune-command-icon-cache"));
+        let commands_watcher =
+            commands_path.and_then(|path| {
+                match watcher::spawn_commands_watcher(handle.clone(), path) {
+                    Ok(watcher) => Some(watcher),
+                    Err(err) => {
+                        eprintln!("rune-command: commands watcher: {err}");
+                        None
+                    }
+                }
+            });
         let clipboard_worker = win_clipboard::spawn_worker(
             handle.clone(),
             store,
@@ -48,8 +68,11 @@ impl RealHost {
         Self {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
+            icon_scan_in_flight: Arc::new(AtomicBool::new(false)),
+            icon_cache_dir,
             clipboard_worker,
             tray_slot,
+            _commands_watcher: commands_watcher,
             previous_foreground: AtomicIsize::new(0),
         }
     }
@@ -59,7 +82,7 @@ impl RealHost {
     }
 
     /// Restore the window that was foreground before the overlay appeared. Used before launches
-    /// so shell dialogs and newly opened apps are parented to, or follow, the user's context.
+    /// so shell dialogs and newly opened apps follow the user's previous context.
     fn restore_for_launch(&self) {
         let previous = self.previous_foreground();
         if previous != 0 {
@@ -217,6 +240,64 @@ impl UiHost for RealHost {
         if let Err(err) = spawned {
             self.scan_in_flight.store(false, Ordering::Release);
             eprintln!("rune-command: could not start Start Menu scan: {err}");
+        }
+    }
+
+    fn refresh_icons(&self, requests: Vec<IconRequest>) {
+        if requests.is_empty() || self.icon_scan_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Window rows borrow the owning application's icon by its display label. Resolve those
+        // through the window process image path; skip the generic UWP frame host label.
+        let mut all = requests;
+        let own_pid = std::process::id();
+        for window in win_windows::list_windows(own_pid) {
+            if window.app.is_empty() || window.app == "Windows app" {
+                continue;
+            }
+            let key = format!("appname:{}", window.app);
+            if all.iter().any(|r| r.key == key) {
+                continue;
+            }
+            if let Some(path) = win_windows::process_image_path(window.pid) {
+                all.push(IconRequest {
+                    key,
+                    source: path.to_string_lossy().into_owned(),
+                    shell_parse: false,
+                });
+            }
+        }
+        let handle = self.handle.clone();
+        let in_flight = Arc::clone(&self.icon_scan_in_flight);
+        let cache_dir = self.icon_cache_dir.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rune-command-icons".to_owned())
+            .spawn(move || {
+                icons::init_com();
+                let mut batch: Vec<(String, Pixels)> = Vec::new();
+                for request in all {
+                    let png = match icons::cached_icon_png(
+                        &cache_dir,
+                        &request.source,
+                        request.shell_parse,
+                    ) {
+                        Ok(png) => png,
+                        Err(_) => continue,
+                    };
+                    if let Ok((width, height, rgba)) = icons::decode_png(&png) {
+                        batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
+                    }
+                }
+                in_flight.store(false, Ordering::Release);
+                if !batch.is_empty() {
+                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.finish_icon_batch(batch);
+                    });
+                }
+            });
+        if let Err(err) = spawned {
+            self.icon_scan_in_flight.store(false, Ordering::Release);
+            eprintln!("rune-command: could not start icon worker: {err}");
         }
     }
 }

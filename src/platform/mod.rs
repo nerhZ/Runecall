@@ -15,6 +15,15 @@ use rune::Tx;
 
 use crate::model::{LaunchTarget, WindowEntry};
 
+/// One icon to resolve on the native icon worker. `shell_parse` asks the host to parse the
+/// source as a shell parsing name (for `shell:AppsFolder\<AUMID>`) instead of a file path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconRequest {
+    pub key: String,
+    pub source: String,
+    pub shell_parse: bool,
+}
+
 /// Commands sent to the clipboard worker owned by the real host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardCommand {
@@ -61,4 +70,6 @@ pub trait UiHost {
     fn list_windows(&self) -> Vec<WindowEntry>;
     /// Start a background Start Menu rescan; completion calls `AppState::finish_app_scan`.
     fn refresh_apps(&self);
+    /// Resolve extracted icons off-thread; batches arrive via `AppState::finish_icon_batch`.
+    fn refresh_icons(&self, requests: Vec<IconRequest>);
 }

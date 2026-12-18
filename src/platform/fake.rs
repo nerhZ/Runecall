@@ -39,6 +39,7 @@ struct FakeHostInner {
     editor_error: RefCell<Option<String>>,
     folder_error: RefCell<Option<String>>,
     refresh_apps_calls: Cell<u32>,
+    icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
     defer_entrance: Cell<bool>,
 }
 
@@ -175,6 +176,10 @@ impl FakeHost {
 
     pub fn refresh_apps_calls(&self) -> u32 {
         self.inner.refresh_apps_calls.get()
+    }
+
+    pub fn icon_requests(&self) -> Vec<crate::platform::IconRequest> {
+        self.inner.icon_requests.borrow().clone()
     }
 }
 
@@ -337,6 +342,10 @@ impl UiHost for FakeHost {
         self.inner
             .refresh_apps_calls
             .set(self.inner.refresh_apps_calls.get() + 1);
+    }
+
+    fn refresh_icons(&self, requests: Vec<crate::platform::IconRequest>) {
+        self.inner.icon_requests.borrow_mut().extend(requests);
     }
 }
 

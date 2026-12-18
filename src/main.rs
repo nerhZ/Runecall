@@ -16,6 +16,7 @@ mod theme;
 mod tray;
 mod usage;
 mod view;
+mod watcher;
 
 #[cfg(test)]
 mod tests;
@@ -201,6 +202,7 @@ fn main() {
                 Arc::clone(&paused_signal),
                 Arc::clone(&visible_signal),
                 clipboard_path,
+                init_paths.commands.clone().into(),
                 Arc::clone(&tray_slot),
             ))
         };
