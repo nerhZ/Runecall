@@ -180,6 +180,7 @@ impl AppState {
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
+        clipboard.set_pinned(&local.pinned);
         let mut query = TextEdit::new("");
         query.focused = true;
         let apps_loading = !catalog.apps_loaded;
@@ -304,11 +305,13 @@ impl AppState {
         self.reload_commands_if_changed();
         self.windows = self.host.list_windows();
         // Enforce retention on each summon; pinned entries are exempt.
+        self.clipboard.set_pinned(&self.local.pinned);
         let before_prune = self.clipboard.len();
         self.clipboard.prune_with_pins(self.now, &self.local.pinned);
         if self.clipboard.len() != before_prune {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
+        self.ensure_clip_images_loaded();
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
@@ -771,18 +774,13 @@ impl AppState {
                 out.push(PanelAction::ToggleHidden);
             }
             Action::PasteClipboard { .. } => {
-                out.push(PanelAction::CopyOnly);
-                if row
-                    .detail
-                    .as_deref()
-                    .is_some_and(|_| !row.title.starts_with("Image"))
-                {
-                    out.push(PanelAction::PastePlainText);
-                }
                 let is_image = self
                     .find_clip_by_text_or_id(&row.id)
                     .is_some_and(|clip| clip.kind == crate::model::ClipKind::Image);
-                if is_image {
+                out.push(PanelAction::CopyOnly);
+                if !is_image {
+                    out.push(PanelAction::PastePlainText);
+                } else {
                     out.push(PanelAction::CopyImage);
                 }
                 out.push(PanelAction::TogglePin);
@@ -909,6 +907,7 @@ impl AppState {
             }
             PanelAction::TogglePin => {
                 let pinned = self.local.toggle_pin(&id);
+                self.clipboard.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
                 self.invalidate_snapshot();
@@ -926,6 +925,7 @@ impl AppState {
                 if hidden {
                     self.local.pinned.retain(|p| p != &id);
                 }
+                self.clipboard.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
                 self.invalidate_snapshot();
@@ -1106,6 +1106,9 @@ impl AppState {
                 };
                 match self.host.copy_image(&dir.join(file)) {
                     Ok(()) => {
+                        self.clipboard.promote(&id, self.now);
+                        self.host.clipboard_command(ClipboardCommand::Persist);
+                        self.invalidate_snapshot();
                         self.hide(tx);
                         self.host.show_hud("Copied image", "");
                     }
@@ -1483,6 +1486,7 @@ impl AppState {
     pub fn unpin_item(&mut self, id: &str, tx: &mut Tx) {
         if self.local.pinned.iter().any(|p| p == id) {
             self.local.toggle_pin(id);
+            self.clipboard.set_pinned(&self.local.pinned);
             self.persist_local();
             self.invalidate_snapshot();
             self.recompute(false);
@@ -1776,6 +1780,27 @@ impl AppState {
         }
     }
 
+    /// Request off-thread PNG decoding for any clipboard image not yet in the pixel cache.
+    pub fn ensure_clip_images_loaded(&self) {
+        let Some(dir) = &self.paths.clipboard_images else {
+            return;
+        };
+        let pending: Vec<(String, String)> = self
+            .clipboard
+            .read()
+            .entries
+            .iter()
+            .filter_map(|clip| {
+                let file = clip.image_file.clone()?;
+                let key = format!("clipimage:{}", clip.id);
+                (!self.icons.contains_key(&key)).then_some((key, file))
+            })
+            .collect();
+        for (key, file) in pending {
+            self.host.load_clipboard_image(key, dir.join(file));
+        }
+    }
+
     /// Receive a batch of extracted icons from the native host worker.
     pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
         for (key, pixels) in batch {
@@ -1804,6 +1829,7 @@ impl AppState {
 
     /// Called by the native worker after it persists the store (and cleans orphaned images).
     pub fn on_clipboard_changed(&mut self) {
+        self.ensure_clip_images_loaded();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);

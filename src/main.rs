@@ -224,6 +224,7 @@ fn main() {
                 Arc::clone(&visible_signal),
                 clipboard_path,
                 init_paths.commands.clone().into(),
+                init_settings.clipboard_denylist.clone(),
                 hud_handle,
                 Arc::clone(&tray_slot),
             ))

@@ -675,6 +675,33 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
 }
 
 #[test]
+fn clipboard_image_entries_request_off_thread_decode() {
+    use crate::model::ClipEntry;
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.clipboard.replace_all(vec![ClipEntry::from_image(
+            "clip-new-image".into(),
+            "img-abc.png".into(),
+            32,
+            24,
+            10,
+        )]);
+        s.on_clipboard_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    let requests = host.clip_image_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "clipimage:clip-new-image");
+    assert!(requests[0].1.ends_with("img-abc.png"));
+    // Delivering decoded pixels populates the cache the preview reads.
+    let pixels = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+    rt.update(|s, _| s.finish_icon_batch(vec![("clipimage:clip-new-image".into(), pixels)]));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.icons.contains_key("clipimage:clip-new-image"));
+}
+
+#[test]
 fn snippet_paste_expands_placeholders_and_moves_cursor() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {

@@ -1,15 +1,17 @@
-//! Native Windows clipboard copy, capture, exclusions, and the background history worker.
+//! Native Windows clipboard copy, capture, exclusions, image conversion, and the background
+//! history worker.
 //!
 //! Capture polls `GetClipboardSequenceNumber()` (cheap, lock-free) every ~400 ms; only when the
-//! sequence changes does it open the clipboard and read `CF_UNICODETEXT`. Password managers can
-//! opt out through the documented Windows exclusion formats, and the app ignores writes made by
-//! its own process.
+//! sequence changes does it open the clipboard. Text (`CF_UNICODETEXT`) and images
+//! (`CF_DIBV5`/`CF_DIB`, stored as content-addressed PNGs) are supported. Privacy exclusion
+//! formats and a configurable process denylist are honored, and the app ignores writes from its
+//! own process / self-copy intents.
 
 #![allow(unsafe_code)]
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Tx};
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows_sys::Win32::System::DataExchange::{
     EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -26,20 +28,35 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use crate::app::{AppState, now_unix};
-use crate::clipboard::{ClipboardStore, MAX_CLIP_CHARS, UpsertOutcome, new_clip_id, save_file};
+use crate::clipboard::{
+    ClipboardStore, MAX_CLIP_CHARS, UpsertOutcome, cleanup_orphan_images, images_dir_for,
+    new_clip_id, save_file,
+};
 use crate::platform::ClipboardCommand;
+use crate::platform::windows::icons;
 
 const CF_UNICODETEXT_U32: u32 = CF_UNICODETEXT as u32;
+const CF_DIB: u32 = 8;
+const CF_DIBV5: u32 = 17;
+const BI_RGB: u32 = 0;
+const BI_BITFIELDS: u32 = 3;
+const DIB_RGB_COLORS: u32 = 0;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const OPEN_RETRIES: u32 = 6;
 const RETRY_DELAY: Duration = Duration::from_millis(18);
-/// Upper bound on clipboard bytes we are willing to read: 16k UTF-16 code units (enough for
-/// 16k BMP characters, with room for surrogate pairs handled by the store's character cap).
+/// Upper bound on clipboard bytes we are willing to read for text.
 const MAX_CLIPBOARD_BYTES: usize = (MAX_CLIP_CHARS * 2 + 8) * 2;
+/// Image capture bounds: dimension, pixel count, raw DIB bytes, encoded PNG bytes.
+const MAX_IMAGE_DIMENSION: u32 = 8_192;
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+const MAX_DIB_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IMAGE_PNG_BYTES: usize = 12 * 1024 * 1024;
 
 fn wide(value: &str) -> Vec<u16> {
     OsStr::new(value)
@@ -120,47 +137,124 @@ fn owned_by_this_process() -> bool {
     }
 }
 
+/// Process name (file stem, lowercase) of the clipboard owner, when one is set and queryable.
+fn owner_process_name() -> Option<String> {
+    // SAFETY: all handles are checked before use and closed; buffers are valid for the calls.
+    unsafe {
+        let owner: HWND = GetClipboardOwner();
+        if owner.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(owner, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        let _ = CloseHandle(handle);
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let end = buf[..(len as usize).min(buf.len())]
+            .iter()
+            .position(|&u| u == 0)
+            .unwrap_or(len as usize);
+        let path = String::from_utf16_lossy(&buf[..end]);
+        Path::new(&path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+    }
+}
+
+/// Pure privacy-marker decision, kept separate from Win32 reads for unit tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PrivacyMarkers {
+    exclude_monitor: bool,
+    viewer_ignore: bool,
+    include_history: Option<u32>,
+    upload_cloud: Option<u32>,
+}
+
+fn excluded_by_markers(markers: &PrivacyMarkers) -> bool {
+    markers.exclude_monitor
+        || markers.viewer_ignore
+        || markers.include_history == Some(0)
+        || markers.upload_cloud == Some(0)
+}
+
 /// Whether Windows clipboard exclusion markers ask monitors not to record this content.
 fn clipboard_excluded() -> bool {
-    // Password managers and privacy tools set one of these documented formats.
-    if format_available(registered_format(
-        "ExcludeClipboardContentFromMonitorProcessing",
-    )) {
-        return true;
-    }
-    if format_available(registered_format("Clipboard Viewer Ignore")) {
-        return true;
-    }
-    // Windows Cloud Clipboard convention: a DWORD 0 in CanIncludeInClipboardHistory excludes it
-    // from local clipboard history as well.
     let include_format = registered_format("CanIncludeInClipboardHistory");
-    format_available(include_format) && format_dword(include_format) == Some(0)
+    let cloud_format = registered_format("CanUploadToCloudClipboard");
+    let markers = PrivacyMarkers {
+        // Password managers and privacy tools set one of these documented formats.
+        exclude_monitor: format_available(registered_format(
+            "ExcludeClipboardContentFromMonitorProcessing",
+        )),
+        viewer_ignore: format_available(registered_format("Clipboard Viewer Ignore")),
+        include_history: format_available(include_format)
+            .then(|| format_dword(include_format))
+            .flatten(),
+        upload_cloud: format_available(cloud_format)
+            .then(|| format_dword(cloud_format))
+            .flatten(),
+    };
+    excluded_by_markers(&markers)
+}
+
+fn normalize_process(name: &str) -> String {
+    let trimmed = name.trim().trim_matches('"');
+    let lower = trimmed.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
+}
+
+/// Pure process-denylist check. Names are compared case-insensitively with or without `.exe`.
+fn denylisted(process: Option<&str>, denylist: &[String]) -> bool {
+    let Some(process) = process else {
+        return false;
+    };
+    let process = normalize_process(process);
+    if process.is_empty() {
+        return false;
+    }
+    denylist
+        .iter()
+        .map(|entry| normalize_process(entry))
+        .any(|entry| !entry.is_empty() && entry == process)
 }
 
 pub enum Capture {
     Text(String),
-    /// No text, self-owned copy, excluded format, or oversized content.
+    Image {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// No text/image, self-owned copy, excluded format, denylisted app, or oversized content.
     Ignore,
 }
 
-/// Read clipboard text if it is eligible for history capture. Callers open the clipboard first.
-fn read_capture_open() -> Result<Capture, String> {
-    if owned_by_this_process() || clipboard_excluded() {
-        return Ok(Capture::Ignore);
-    }
+fn read_unicode_text_open() -> Result<Option<String>, String> {
     // SAFETY: clipboard is open; query only.
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_U32) } == 0 {
-        return Ok(Capture::Ignore);
+        return Ok(None);
     }
     // SAFETY: caller holds the clipboard open. The returned handle stays owned by the clipboard.
     unsafe {
         let handle: HANDLE = GetClipboardData(CF_UNICODETEXT_U32);
         if handle.is_null() {
-            return Ok(Capture::Ignore);
+            return Ok(None);
         }
         let byte_len = GlobalSize(handle);
         if byte_len == 0 || byte_len > MAX_CLIPBOARD_BYTES {
-            return Ok(Capture::Ignore);
+            return Ok(None);
         }
         let ptr = GlobalLock(handle) as *const u16;
         if ptr.is_null() {
@@ -174,17 +268,245 @@ fn read_capture_open() -> Result<Capture, String> {
             text.pop();
         }
         if text.is_empty() {
-            Ok(Capture::Ignore)
+            Ok(None)
         } else {
-            Ok(Capture::Text(text))
+            Ok(Some(text))
         }
     }
 }
 
-/// Read eligible clipboard text. Opens and closes the clipboard around the check.
-pub fn read_clipboard_capture() -> Result<Capture, String> {
+fn read_handle_bytes(handle: HGLOBAL, max: usize) -> Option<Vec<u8>> {
+    if handle.is_null() {
+        return None;
+    }
+    // SAFETY: the handle is owned by the open clipboard for this call.
+    unsafe {
+        let size = GlobalSize(handle);
+        if size == 0 || size > max {
+            return None;
+        }
+        let ptr = GlobalLock(handle) as *const u8;
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+        let _ = GlobalUnlock(handle);
+        Some(bytes)
+    }
+}
+
+fn read_image_open() -> Option<(u32, u32, Vec<u8>)> {
+    // Prefer CF_DIBV5 (alpha-aware), fall back to CF_DIB.
+    for format in [CF_DIBV5, CF_DIB] {
+        // SAFETY: clipboard is open; query/read only.
+        unsafe {
+            if IsClipboardFormatAvailable(format) == 0 {
+                continue;
+            }
+            let handle: HGLOBAL = GetClipboardData(format);
+            let Some(bytes) = read_handle_bytes(handle, MAX_DIB_BYTES) else {
+                continue;
+            };
+            if let Ok(image) = dib_to_rgba(&bytes) {
+                return Some(image);
+            }
+        }
+    }
+    None
+}
+
+/// Convert a packed DIB (`BITMAPINFOHEADER` or newer, no BITMAPFILEHEADER) to RGBA8.
+fn dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if bytes.len() < 40 {
+        return Err("DIB is shorter than BITMAPINFOHEADER".to_owned());
+    }
+    let u16_at = |o: usize| -> Option<u16> {
+        bytes
+            .get(o..o + 2)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        bytes
+            .get(o..o + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let header_size = u32_at(0).ok_or("missing DIB header size")? as usize;
+    if header_size < 40 || header_size > bytes.len() {
+        return Err("unsupported DIB header".to_owned());
+    }
+    let width_i = u32_at(4).ok_or("missing DIB width")? as i32;
+    let height_i = u32_at(8).ok_or("missing DIB height")? as i32;
+    let planes = u16_at(12).ok_or("missing DIB planes")?;
+    let bpp = u16_at(14).ok_or("missing DIB bit depth")?;
+    let compression = u32_at(16).ok_or("missing DIB compression")?;
+    let clr_used = u32_at(32).ok_or("missing DIB palette count")?;
+    if planes != 1 {
+        return Err("unsupported DIB plane count".to_owned());
+    }
+    if bpp != 24 && bpp != 32 {
+        return Err(format!("unsupported DIB bit depth {bpp}"));
+    }
+    let top_down = height_i < 0;
+    let width = width_i.unsigned_abs();
+    let height = height_i.unsigned_abs();
+    if width == 0 || height == 0 {
+        return Err("empty DIB".to_owned());
+    }
+    if width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err("DIB exceeds maximum dimensions".to_owned());
+    }
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return Err("DIB exceeds maximum pixel count".to_owned());
+    }
+
+    let mut rmask = 0x00FF_0000u32;
+    let mut gmask = 0x0000_FF00u32;
+    let mut bmask = 0x0000_00FFu32;
+    let mut amask = 0u32;
+    let mut extra_masks = 0usize;
+    if header_size >= 108 {
+        // BITMAPV4HEADER / BITMAPV5HEADER carry masks inside the header.
+        rmask = u32_at(40).unwrap_or(rmask);
+        gmask = u32_at(44).unwrap_or(gmask);
+        bmask = u32_at(48).unwrap_or(bmask);
+        amask = u32_at(52).unwrap_or(0);
+    } else if compression == BI_BITFIELDS {
+        extra_masks = if bpp == 32 { 16 } else { 12 };
+        let base = header_size;
+        rmask = u32_at(base).ok_or("missing red mask")?;
+        gmask = u32_at(base + 4).ok_or("missing green mask")?;
+        bmask = u32_at(base + 8).ok_or("missing blue mask")?;
+        if bpp == 32 {
+            amask = u32_at(base + 12).unwrap_or(0);
+        }
+    } else if compression != BI_RGB {
+        return Err(format!("unsupported DIB compression {compression}"));
+    }
+    if compression == BI_BITFIELDS && (rmask == 0 || gmask == 0 || bmask == 0) {
+        return Err("invalid DIB channel masks".to_owned());
+    }
+
+    let palette_bytes = if bpp <= 8 {
+        (if clr_used == 0 {
+            1usize << bpp
+        } else {
+            clr_used as usize
+        }) * 4
+    } else {
+        0
+    };
+    let offset = header_size + extra_masks + palette_bytes;
+    let bytes_per_pixel = usize::from(bpp / 8);
+    let stride = (width as usize * bytes_per_pixel + 3) & !3usize;
+    let pixel_bytes = stride
+        .checked_mul(height as usize)
+        .ok_or("DIB size overflow")?;
+    let end = offset
+        .checked_add(pixel_bytes)
+        .ok_or("DIB offset overflow")?;
+    if end > bytes.len() {
+        return Err("truncated DIB pixel data".to_owned());
+    }
+
+    let mask_channel = |value: u32, mask: u32| -> u8 {
+        if mask == 0 {
+            return 255;
+        }
+        let shift = mask.trailing_zeros();
+        let max = (mask >> shift) as u64;
+        if max == 0 {
+            return 0;
+        }
+        let raw = u64::from((value & mask) >> shift);
+        ((raw * 255 + max / 2) / max) as u8
+    };
+
+    let mut out = vec![255u8; width as usize * height as usize * 4];
+    let mut any_alpha = false;
+    for y in 0..height as usize {
+        let src_y = if top_down { y } else { height as usize - 1 - y };
+        let row = &bytes
+            [offset + src_y * stride..offset + src_y * stride + width as usize * bytes_per_pixel];
+        for x in 0..width as usize {
+            let (r, g, b, a) = if bpp == 32 {
+                let px = &row[x * 4..x * 4 + 4];
+                let value = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                (
+                    mask_channel(value, rmask),
+                    mask_channel(value, gmask),
+                    mask_channel(value, bmask),
+                    if amask != 0 {
+                        mask_channel(value, amask)
+                    } else {
+                        255
+                    },
+                )
+            } else {
+                (row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255)
+            };
+            if a != 0 {
+                any_alpha = true;
+            }
+            let i = (y * width as usize + x) * 4;
+            out[i] = r;
+            out[i + 1] = g;
+            out[i + 2] = b;
+            out[i + 3] = a;
+        }
+    }
+    // Many BI_RGB/V5 producers leave the alpha byte at zero; treat that as opaque.
+    if amask != 0 && !any_alpha {
+        for pixel in out.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    }
+    Ok((width, height, out))
+}
+
+/// Read an eligible capture. Opens and closes the clipboard around the check.
+pub fn read_clipboard_capture(denylist: &[String]) -> Result<Capture, String> {
     let _guard = open_clipboard()?;
-    read_capture_open()
+    read_capture_open(denylist)
+}
+
+/// Read clipboard content if it is eligible for history capture. Callers open the clipboard first.
+fn read_capture_open(denylist_names: &[String]) -> Result<Capture, String> {
+    if owned_by_this_process() || clipboard_excluded() {
+        return Ok(Capture::Ignore);
+    }
+    if denylisted(owner_process_name().as_deref(), denylist_names) {
+        return Ok(Capture::Ignore);
+    }
+    if let Some(text) = read_unicode_text_open()? {
+        return Ok(Capture::Text(text));
+    }
+    if let Some((width, height, rgba)) = read_image_open() {
+        return Ok(Capture::Image {
+            width,
+            height,
+            rgba,
+        });
+    }
+    Ok(Capture::Ignore)
+}
+
+fn alloc_global(bytes: &[u8]) -> Option<HGLOBAL> {
+    // SAFETY: GlobalAlloc returns an owned movable memory block or null.
+    let hglobal: HGLOBAL = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) };
+    if hglobal.is_null() {
+        return None;
+    }
+    // SAFETY: `hglobal` is an owned block large enough for `bytes`.
+    unsafe {
+        let ptr = GlobalLock(hglobal) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(hglobal);
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        let _ = GlobalUnlock(hglobal);
+    }
+    Some(hglobal)
 }
 
 /// Write plain text to the Windows clipboard as `CF_UNICODETEXT`.
@@ -221,12 +543,101 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Write a PNG image back to the clipboard as a DIB. Implemented with the typed clipboard stage.
-pub fn copy_image_file(path: &std::path::Path) -> Result<(), String> {
-    Err(format!(
-        "image clipboard copy is not available for {} yet",
-        path.display()
-    ))
+/// Open the clipboard, empty it, and publish each `(format, bytes)` allocation.
+fn set_clipboard_formats(formats: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    let _guard = open_clipboard()?;
+    // SAFETY: clipboard is open on this thread.
+    unsafe {
+        if EmptyClipboard() == 0 {
+            return Err("Windows refused to clear the clipboard".to_owned());
+        }
+    }
+    let mut published = 0usize;
+    let mut last_err = String::new();
+    for (format, bytes) in formats {
+        let Some(hglobal) = alloc_global(bytes) else {
+            last_err = "out of memory while copying".to_owned();
+            continue;
+        };
+        // SAFETY: hglobal is an owned block; on success the clipboard takes ownership.
+        let ok = unsafe { !SetClipboardData(*format, hglobal).is_null() };
+        if ok {
+            published += 1;
+        } else {
+            last_err = "Windows rejected the clipboard data".to_owned();
+            // SAFETY: ownership stayed with us on failure.
+            unsafe {
+                let _ = GlobalFree(hglobal);
+            }
+        }
+    }
+    if published > 0 {
+        Ok(())
+    } else {
+        Err(if last_err.is_empty() {
+            "the clipboard is busy".to_owned()
+        } else {
+            last_err
+        })
+    }
+}
+
+fn build_dibv5(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 124;
+    let pixels = width as usize * height as usize * 4;
+    let mut out = vec![0u8; HEADER + pixels];
+    let put_u32 = |buf: &mut [u8], offset: usize, value: u32| {
+        buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    let put_i32 = |buf: &mut [u8], offset: usize, value: i32| {
+        buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put_u32(&mut out, 0, HEADER as u32); // bV5Size
+    put_i32(&mut out, 4, width as i32); // bV5Width
+    put_i32(&mut out, 8, height as i32); // bV5Height (bottom-up)
+    out[12..14].copy_from_slice(&1u16.to_le_bytes()); // bV5Planes
+    out[14..16].copy_from_slice(&32u16.to_le_bytes()); // bV5BitCount
+    put_u32(&mut out, 16, BI_BITFIELDS); // bV5Compression
+    put_u32(&mut out, 20, pixels as u32); // bV5SizeImage
+    put_i32(&mut out, 24, 2835); // bV5XPelsPerMeter
+    put_i32(&mut out, 28, 2835); // bV5YPelsPerMeter
+    put_u32(&mut out, 40, 0x00FF_0000); // bV5RedMask
+    put_u32(&mut out, 44, 0x0000_FF00); // bV5GreenMask
+    put_u32(&mut out, 48, 0x0000_00FF); // bV5BlueMask
+    put_u32(&mut out, 52, 0xFF00_0000); // bV5AlphaMask
+    put_u32(&mut out, 56, 0x7352_4742); // bV5CSType = LCS_sRGB ('sRGB')
+    for y in 0..height as usize {
+        let src_y = height as usize - 1 - y;
+        for x in 0..width as usize {
+            let s = (src_y * width as usize + x) * 4;
+            let d = HEADER + (y * width as usize + x) * 4;
+            out[d] = rgba[s + 2];
+            out[d + 1] = rgba[s + 1];
+            out[d + 2] = rgba[s];
+            out[d + 3] = rgba[s + 3];
+        }
+    }
+    out
+}
+
+/// Write a PNG image file back to the clipboard as CF_DIBV5 plus a PNG format for modern apps.
+pub fn copy_image_file(path: &Path) -> Result<(), String> {
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let (width, height, rgba) = icons::decode_png(&bytes)?;
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
+        return Err("image dimensions are out of range".to_owned());
+    }
+    if u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS {
+        return Err("image is too large to copy".to_owned());
+    }
+    let dib = build_dibv5(width, height, &rgba);
+    let mut formats: Vec<(u32, Vec<u8>)> = vec![(CF_DIBV5, dib)];
+    let png_format = registered_format("PNG");
+    if png_format != 0 {
+        formats.push((png_format, bytes));
+    }
+    set_clipboard_formats(&formats)
 }
 
 pub fn sequence_number() -> u32 {
@@ -238,9 +649,9 @@ pub fn sequence_number() -> u32 {
 #[derive(Clone)]
 pub struct ClipboardWorker {
     sender: Sender<ClipboardCommand>,
-    /// Texts this app is about to put on the clipboard itself. The worker consumes this list on
-    /// the next clipboard change so our own copies (including calculator results) are not
-    /// re-recorded. Needed because `OpenClipboard(null)` leaves the clipboard owner unset.
+    /// Texts/images this app is about to put on the clipboard itself. The worker consumes this
+    /// list on the next clipboard change so our own copies are not re-recorded. Needed because
+    /// `OpenClipboard(null)` leaves the clipboard owner unset.
     self_copies: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -281,6 +692,7 @@ pub fn spawn_worker(
     paused: Arc<AtomicBool>,
     overlay_visible: Arc<AtomicBool>,
     path: Option<PathBuf>,
+    denylist: Vec<String>,
 ) -> ClipboardWorker {
     let (sender, receiver) = mpsc::channel();
     let self_copies: SharedSelfCopies = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -296,6 +708,7 @@ pub fn spawn_worker(
                 paused,
                 overlay_visible,
                 path,
+                denylist,
             );
         });
     if let Err(err) = spawned {
@@ -314,7 +727,53 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
     let entries = store.read().entries.clone();
     if let Err(err) = save_file(path, &entries) {
         eprintln!("rune-command: clipboard: {err}");
+        return;
     }
+    let images_dir = images_dir_for(path);
+    if let Err(err) = cleanup_orphan_images(&images_dir, &entries) {
+        eprintln!("rune-command: clipboard images: {err}");
+    }
+}
+
+fn store_image_capture(
+    store: &ClipboardStore,
+    images_dir: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<UpsertOutcome, String> {
+    let png = icons::encode_png(width, height, rgba)?;
+    if png.len() > MAX_IMAGE_PNG_BYTES {
+        return Err("image is too large to store".to_owned());
+    }
+    // Content hash over dimensions + RGBA so identical screenshots dedupe.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&width.to_le_bytes());
+    mix(&height.to_le_bytes());
+    mix(rgba);
+    let file_name = format!("img-{hash:016x}.png");
+    std::fs::create_dir_all(images_dir)
+        .map_err(|err| format!("could not create {}: {err}", images_dir.display()))?;
+    let target = images_dir.join(&file_name);
+    if !target.exists() {
+        let tmp = images_dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, &png).map_err(|err| format!("could not write image: {err}"))?;
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("could not store image: {err}"));
+        }
+    }
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    Ok(store.upsert_image(new_clip_id(millis), file_name, width, height, now_unix()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,9 +785,11 @@ fn worker_loop(
     paused: Arc<AtomicBool>,
     overlay_visible: Arc<AtomicBool>,
     path: Option<PathBuf>,
+    denylist: Vec<String>,
 ) {
     let mut last_seq = sequence_number();
     let mut last_poll = Instant::now();
+    let images_dir = path.as_ref().map(|p| images_dir_for(p));
 
     loop {
         let wait = POLL_INTERVAL.saturating_sub(last_poll.elapsed());
@@ -343,6 +804,8 @@ fn worker_loop(
                     &handle,
                     &self_copies,
                     &path,
+                    images_dir.as_deref(),
+                    &denylist,
                     &mut last_seq,
                 );
             }
@@ -364,6 +827,8 @@ fn worker_loop(
                 &handle,
                 &self_copies,
                 &path,
+                images_dir.as_deref(),
+                &denylist,
                 &mut last_seq,
             );
         }
@@ -394,6 +859,8 @@ fn poll_clipboard(
     handle: &AppHandle<AppState>,
     self_copies: &SharedSelfCopies,
     path: &Option<PathBuf>,
+    images_dir: Option<&Path>,
+    denylist: &[String],
     last_seq: &mut u32,
 ) {
     let seq = sequence_number();
@@ -406,7 +873,7 @@ fn poll_clipboard(
     if seq == 0 || seq == *last_seq {
         return;
     }
-    match read_clipboard_capture() {
+    match read_clipboard_capture(denylist) {
         Ok(Capture::Text(text)) => {
             *last_seq = seq;
             // Our own write may not carry an owner HWND (OpenClipboard(NULL)), so match it against
@@ -423,14 +890,34 @@ fn poll_clipboard(
             let outcome = store.upsert(new_clip_id(millis), text, now);
             if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
                 persist(store, path.as_ref());
-                if overlay_visible.load(Ordering::Acquire) {
-                    handle.update(|s: &mut AppState, _tx: &mut Tx| s.on_clipboard_changed());
+                notify_changed(handle);
+            }
+        }
+        Ok(Capture::Image {
+            width,
+            height,
+            rgba,
+        }) => {
+            *last_seq = seq;
+            let expected = take_self_copies(self_copies);
+            if expected.iter().any(|pending| pending == "[image]") {
+                return;
+            }
+            let Some(dir) = images_dir else {
+                return;
+            };
+            match store_image_capture(store, dir, width, height, &rgba) {
+                Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) => {
+                    persist(store, path.as_ref());
+                    notify_changed(handle);
                 }
+                Ok(_) => {}
+                Err(err) => eprintln!("rune-command: clipboard image: {err}"),
             }
         }
         Ok(Capture::Ignore) => {
-            // Self-owned copies, excluded formats, non-text and oversized clips still advance the
-            // sequence so we don't reread the same clipboard forever.
+            // Self-owned copies, excluded formats, denylisted apps, and unsupported formats still
+            // advance the sequence so we don't reread the same clipboard forever.
             *last_seq = seq;
             let _ = take_self_copies(self_copies);
         }
@@ -440,19 +927,168 @@ fn poll_clipboard(
     }
 }
 
+fn notify_changed(handle: &AppHandle<AppState>) {
+    handle.update(|s: &mut AppState, _tx: &mut Tx| s.on_clipboard_changed());
+}
+
+// Keep overlay_visible referenced for future capture gating/telemetry without changing behavior.
+#[allow(dead_code)]
+fn _overlay_visible_used(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::Acquire)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn registry_names_are_nul_terminated() {
-        let encoded = wide("CF_UNICODETEXT");
-        assert_eq!(encoded.last(), Some(&0));
-        assert_eq!(encoded.len(), "CF_UNICODETEXT".len() + 1);
+    fn privacy_markers_and_denylist_are_enforced() {
+        assert!(!excluded_by_markers(&PrivacyMarkers::default()));
+        assert!(excluded_by_markers(&PrivacyMarkers {
+            exclude_monitor: true,
+            ..Default::default()
+        }));
+        assert!(excluded_by_markers(&PrivacyMarkers {
+            viewer_ignore: true,
+            ..Default::default()
+        }));
+        assert!(excluded_by_markers(&PrivacyMarkers {
+            include_history: Some(0),
+            ..Default::default()
+        }));
+        assert!(!excluded_by_markers(&PrivacyMarkers {
+            include_history: Some(1),
+            upload_cloud: Some(1),
+            ..Default::default()
+        }));
+        assert!(excluded_by_markers(&PrivacyMarkers {
+            upload_cloud: Some(0),
+            ..Default::default()
+        }));
+
+        let list = vec!["KeePassXC".to_owned(), "1password.exe".to_owned()];
+        assert!(denylisted(Some("keepassxc"), &list));
+        assert!(denylisted(Some("KeePassXC.exe"), &list));
+        assert!(denylisted(Some("1Password"), &list));
+        assert!(!denylisted(Some("notepad"), &list));
+        assert!(!denylisted(None, &list));
+        assert_eq!(normalize_process("\"Bitwarden.exe\""), "bitwarden");
     }
 
     #[test]
-    fn sequence_query_is_safe() {
-        let _ = sequence_number();
+    fn dib_rgb_32bpp_converts_both_orientations_to_rgba() {
+        // 2x2 bottom-up 32bpp BI_RGB: bottom row blue/green, top row red/white.
+        let mut dib = vec![0u8; 40 + 16];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&2i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+        // BGRA pixels bottom-up.
+        let pixels = [
+            [255, 0, 0, 0],
+            [0, 255, 0, 0],
+            [0, 0, 255, 0],
+            [255, 255, 255, 0],
+        ];
+        for (i, p) in pixels.iter().enumerate() {
+            dib[40 + i * 4..40 + i * 4 + 4].copy_from_slice(p);
+        }
+        let (w, h, rgba) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (2, 2));
+        // Top row first: red then white; alpha was all zero without an alpha mask -> opaque.
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[255, 255, 255, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[12..16], &[0, 255, 0, 255]);
+
+        // Negative height means top-down: memory row 0 (blue, green) is the top row.
+        let mut top_down = dib.clone();
+        top_down[8..12].copy_from_slice(&(-2i32).to_le_bytes());
+        let (_, _, rgba_td) = dib_to_rgba(&top_down).unwrap();
+        assert_eq!(&rgba_td[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&rgba_td[4..8], &[0, 255, 0, 255]);
+        assert_eq!(&rgba_td[8..12], &[255, 0, 0, 255]);
+        assert_eq!(&rgba_td[12..16], &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn dib_24bpp_and_bitfields_respect_row_stride_and_alpha() {
+        // 1x2 24bpp: stride is 4 bytes per row (3 pixel bytes + 1 pad).
+        let mut dib = vec![0u8; 40 + 8];
+        dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib[4..8].copy_from_slice(&1i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&2i32.to_le_bytes());
+        dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dib[14..16].copy_from_slice(&24u16.to_le_bytes());
+        // bottom row BGR (0,0,255)=red; top row (255,0,0)=blue.
+        dib[40..43].copy_from_slice(&[0, 0, 255]);
+        dib[44..47].copy_from_slice(&[255, 0, 0]);
+        let (w, h, rgba) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (1, 2));
+        assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
+        assert_eq!(&rgba[4..8], &[255, 0, 0, 255]);
+
+        // 40-byte header + BI_BITFIELDS with 4 masks, 32bpp, alpha preserved.
+        let mut bf = vec![0u8; 40 + 16 + 4];
+        bf[0..4].copy_from_slice(&40u32.to_le_bytes());
+        bf[4..8].copy_from_slice(&1i32.to_le_bytes());
+        bf[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        bf[12..14].copy_from_slice(&1u16.to_le_bytes());
+        bf[14..16].copy_from_slice(&32u16.to_le_bytes());
+        bf[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        bf[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        bf[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        bf[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        bf[52..56].copy_from_slice(&0xFF00_0000u32.to_le_bytes());
+        bf[56..60].copy_from_slice(&[10, 20, 30, 128]); // B,G,R,A
+        let (_, _, rgba) = dib_to_rgba(&bf).unwrap();
+        assert_eq!(&rgba[0..4], &[30, 20, 10, 128]);
+
+        // Truncated/bogus DIBs fail cleanly.
+        assert!(dib_to_rgba(&[0u8; 12]).is_err());
+        let mut bad = bf.clone();
+        bad.truncate(50);
+        assert!(dib_to_rgba(&bad).is_err());
+    }
+
+    #[test]
+    fn build_dibv5_roundtrips_through_dib_decoder() {
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 10, 20, 30, 40,
+        ];
+        let dib = build_dibv5(2, 2, &rgba);
+        let (w, h, decoded) = dib_to_rgba(&dib).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn copy_image_file_reports_missing_files_and_validates_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(copy_image_file(&dir.path().join("missing.png")).is_err());
+        let bad = dir.path().join("bad.png");
+        std::fs::write(&bad, b"not a png").unwrap();
+        assert!(copy_image_file(&bad).is_err());
+    }
+
+    #[test]
+    fn image_capture_is_stored_as_content_addressed_png_and_dedupes() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("clipboard-images");
+        let store = ClipboardStore::new(Vec::new());
+        let rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 255];
+        let first = store_image_capture(&store, &images, 2, 1, &rgba).unwrap();
+        let second = store_image_capture(&store, &images, 2, 1, &rgba).unwrap();
+        assert!(matches!(first, UpsertOutcome::Added(_)));
+        assert!(matches!(second, UpsertOutcome::Deduped(_)));
+        assert_eq!(store.len(), 1);
+        let entries = store.read().entries.clone();
+        let file = entries[0].image_file.clone().unwrap();
+        assert!(file.starts_with("img-") && file.ends_with(".png"));
+        let png = std::fs::read(images.join(&file)).unwrap();
+        let (w, h, decoded) = icons::decode_png(&png).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(decoded, rgba);
     }
 }

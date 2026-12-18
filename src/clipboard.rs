@@ -22,6 +22,8 @@ pub const MAX_AGE_SECS: u64 = 30 * 24 * 60 * 60;
 pub const MAX_CLIP_CHARS: usize = 16_000;
 /// Only this prefix of an entry is searched (the full text is still copied and previewed).
 pub const MAX_SEARCH_CHARS: usize = 4_000;
+/// Non-pinned images retained in history. Pinned images are exempt.
+pub const MAX_IMAGES: usize = 60;
 
 const FILE_VERSION: u32 = 2;
 
@@ -42,6 +44,8 @@ pub struct ClipboardData {
 #[derive(Debug, Default)]
 pub struct ClipboardStore {
     inner: RwLock<ClipboardData>,
+    /// Pinned IDs mirrored from local prefs so worker writes never trim a pin.
+    pinned: RwLock<Vec<String>>,
 }
 
 static CLIP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -56,7 +60,20 @@ impl ClipboardStore {
     pub fn new(entries: Vec<ClipEntry>) -> Self {
         Self {
             inner: RwLock::new(ClipboardData { entries }),
+            pinned: RwLock::new(Vec::new()),
         }
+    }
+
+    /// Mirror the current pinned IDs into the store. Pruning in worker writes respects them.
+    pub fn set_pinned(&self, ids: &[String]) {
+        *self.pinned.write().unwrap_or_else(|e| e.into_inner()) = ids.to_vec();
+    }
+
+    fn pinned_ids(&self) -> Vec<String> {
+        self.pinned
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn read(&self) -> std::sync::RwLockReadGuard<'_, ClipboardData> {
@@ -81,8 +98,9 @@ impl ClipboardStore {
 
     /// Apply the age and count limits. Pinned entries are exempt. Entries are newest-first.
     pub fn prune(&self, now: u64) {
+        let pinned = self.pinned_ids();
         let mut data = self.write();
-        prune_entries(&mut data.entries, now);
+        prune_entries_with_pins(&mut data.entries, now, &pinned);
     }
 
     /// Prune with pinned IDs exempt from age and count trimming.
@@ -119,6 +137,7 @@ impl ClipboardStore {
         if chars > MAX_CLIP_CHARS {
             return UpsertOutcome::SkippedTooLarge;
         }
+        let pinned = self.pinned_ids();
         let mut data = self.write();
         if let Some(index) = data.entries.iter().position(|entry| entry.text == text) {
             let mut entry = data.entries.remove(index);
@@ -128,12 +147,12 @@ impl ClipboardStore {
             entry.kind = classify_text(&text);
             let existing_id = entry.id.clone();
             data.entries.insert(0, entry);
-            prune_entries(&mut data.entries, copied_at);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
             let entry = ClipEntry::from_text(id.clone(), text, copied_at);
             data.entries.insert(0, entry);
-            prune_entries(&mut data.entries, copied_at);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
         }
     }
@@ -147,6 +166,7 @@ impl ClipboardStore {
         height: u32,
         copied_at: u64,
     ) -> UpsertOutcome {
+        let pinned = self.pinned_ids();
         let mut data = self.write();
         if let Some(index) = data
             .entries
@@ -157,24 +177,25 @@ impl ClipboardStore {
             entry.copied_at = copied_at;
             let existing_id = entry.id.clone();
             data.entries.insert(0, entry);
-            prune_entries(&mut data.entries, copied_at);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
             let entry = ClipEntry::from_image(id.clone(), image_file, width, height, copied_at);
             data.entries.insert(0, entry);
-            prune_entries(&mut data.entries, copied_at);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
         }
     }
 
     /// Move an existing entry back to the top (used when copying it again).
     pub fn promote(&self, id: &str, now: u64) -> bool {
+        let pinned = self.pinned_ids();
         let mut data = self.write();
         if let Some(index) = data.entries.iter().position(|entry| entry.id == id) {
             let mut entry = data.entries.remove(index);
             entry.copied_at = now;
             data.entries.insert(0, entry);
-            prune_entries(&mut data.entries, now);
+            prune_entries_with_pins(&mut data.entries, now, &pinned);
             true
         } else {
             false
@@ -202,6 +223,17 @@ pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &
             return false;
         }
         kept_non_pinned += 1;
+        true
+    });
+    // Cap non-pinned images oldest-first; pinned images never count toward the cap.
+    let mut kept_images = 0usize;
+    entries.retain(|entry| {
+        if entry.is_image() && !is_pinned(entry) {
+            if kept_images >= MAX_IMAGES {
+                return false;
+            }
+            kept_images += 1;
+        }
         true
     });
 }
@@ -397,6 +429,51 @@ mod tests {
             non_pinned, MAX_ENTRIES,
             "pins do not consume the non-pinned cap"
         );
+    }
+
+    #[test]
+    fn image_cap_keeps_newest_and_pins_are_exempt() {
+        let now = 1_000_000_000u64;
+        let mut entries: Vec<ClipEntry> = (0..(MAX_IMAGES + 4))
+            .map(|i| {
+                ClipEntry::from_image(
+                    format!("img{i}"),
+                    format!("img-{i}.png"),
+                    1,
+                    1,
+                    now - i as u64,
+                )
+            })
+            .collect();
+        entries.push(ClipEntry::from_image(
+            "img-pinned".into(),
+            "img-pinned.png".into(),
+            1,
+            1,
+            now - MAX_AGE_SECS - 100,
+        ));
+        let pinned = vec!["img-pinned".to_owned()];
+        prune_entries_with_pins(&mut entries, now, &pinned);
+        assert!(entries.iter().any(|e| e.id == "img-pinned"));
+        let non_pinned = entries.iter().filter(|e| e.id != "img-pinned").count();
+        assert_eq!(non_pinned, MAX_IMAGES);
+        assert!(entries.iter().any(|e| e.id == "img0"), "newest kept");
+        assert!(!entries.iter().any(|e| e.id == "img84"), "oldest dropped");
+    }
+
+    #[test]
+    fn mirrored_pins_survive_worker_upserts_and_pruning() {
+        let store = ClipboardStore::new(Vec::new());
+        store.set_pinned(&["pinned".to_owned()]);
+        store.upsert("pinned".into(), "pinned text".into(), 1);
+        for i in 0..(MAX_ENTRIES + 5) {
+            store.upsert(format!("id{i}"), format!("text {i}"), 100 + i as u64);
+        }
+        assert!(
+            store.read().entries.iter().any(|e| e.id == "pinned"),
+            "worker writes respect mirrored pins"
+        );
+        assert_eq!(store.read().entries.len(), MAX_ENTRIES + 1);
     }
 
     #[test]

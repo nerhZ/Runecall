@@ -46,6 +46,7 @@ impl RealHost {
         overlay_visible: Arc<AtomicBool>,
         clipboard_path: Option<PathBuf>,
         commands_path: Option<PathBuf>,
+        clipboard_denylist: Vec<String>,
         hud: Option<OverlayHandle<crate::hud::HudState>>,
         tray_slot: TraySlot,
     ) -> Self {
@@ -69,6 +70,7 @@ impl RealHost {
             paused,
             overlay_visible,
             clipboard_path,
+            clipboard_denylist,
         );
         Self {
             handle,
@@ -329,5 +331,23 @@ impl UiHost for RealHost {
             self.icon_scan_in_flight.store(false, Ordering::Release);
             eprintln!("rune-command: could not start icon worker: {err}");
         }
+    }
+
+    fn load_clipboard_image(&self, key: String, path: PathBuf) {
+        let handle = self.handle.clone();
+        let _ = std::thread::Builder::new()
+            .name("rune-command-clipimage".to_owned())
+            .spawn(move || {
+                let Ok(bytes) = std::fs::read(&path) else {
+                    return;
+                };
+                let Ok((width, height, rgba)) = icons::decode_png(&bytes) else {
+                    return;
+                };
+                let pixels = Pixels::from_rgba(width, height, rgba);
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_icon_batch(vec![(key, pixels)]);
+                });
+            });
     }
 }

@@ -72,4 +72,6 @@ pub trait UiHost {
     fn refresh_apps(&self);
     /// Resolve extracted icons off-thread; batches arrive via `AppState::finish_icon_batch`.
     fn refresh_icons(&self, requests: Vec<IconRequest>);
+    /// Decode a cached clipboard image PNG off-thread and deliver it under `clipimage:<id>`.
+    fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
 }

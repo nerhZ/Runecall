@@ -40,6 +40,7 @@ struct FakeHostInner {
     folder_error: RefCell<Option<String>>,
     refresh_apps_calls: Cell<u32>,
     icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
+    clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
     defer_entrance: Cell<bool>,
 }
 
@@ -180,6 +181,10 @@ impl FakeHost {
 
     pub fn icon_requests(&self) -> Vec<crate::platform::IconRequest> {
         self.inner.icon_requests.borrow().clone()
+    }
+
+    pub fn clip_image_requests(&self) -> Vec<(String, PathBuf)> {
+        self.inner.clip_image_requests.borrow().clone()
     }
 }
 
@@ -346,6 +351,13 @@ impl UiHost for FakeHost {
 
     fn refresh_icons(&self, requests: Vec<crate::platform::IconRequest>) {
         self.inner.icon_requests.borrow_mut().extend(requests);
+    }
+
+    fn load_clipboard_image(&self, key: String, path: PathBuf) {
+        self.inner
+            .clip_image_requests
+            .borrow_mut()
+            .push((key, path));
     }
 }
 
