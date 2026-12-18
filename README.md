@@ -1,11 +1,11 @@
-# Rune Command
+# Runekey
 
 A keyboard-first, Raycast-style command overlay for Windows, built with [Rune](https://github.com/anomalyco/rune) — a native GPU-rendered Rust UI framework.
 
 Press **Alt+Space** anywhere to summon a compact, frosted obsidian command deck: fuzzy-search apps, configured commands and quicklinks, snippets, open windows, clipboard history (text, URLs, colors, and images), and files; evaluate math and converters inline; then get out of the way.
 
 <p align="center">
-  <img src="docs/images/default.png" width="49%" alt="Rune Command default view with Recent, Open Windows, and Commands sections" />
+  <img src="docs/images/default.png" width="49%" alt="Runekey default view with Recent, Open Windows, and Commands sections" />
   <img src="docs/images/search.png" width="49%" alt="Fuzzy searching applications with highlighted matches and inline metadata" />
 </p>
 <p align="center">
@@ -29,11 +29,11 @@ Press **Alt+Space** anywhere to summon a compact, frosted obsidian command deck:
 
 - **Global overlay** — `Alt+Space` toggles the hidden, borderless, always-on-top tool window on the display under the pointer. The window is fixed at **752×632 pt** (card 728×608 pt) and anchored near the top (~22% of the active monitor's work area, clamped to fit smaller screens). Its top never moves when query results change. It stays off the taskbar and Alt-Tab. Closing it with `Alt+F4` keeps the process resident in the tray for the next summon.
 - **Frosted material** — Rune's `El::system_material(SystemMaterial::Popover)` supplies native Windows 11 Acrylic behind a translucent obsidian tint, with a tinted fallback when Acrylic is unavailable. Dialogs add in-window `backdrop_blur`.
-- **Calm, compact rows** — 38 pt single-line rows: 24 px icon, title, optional inline muted metadata, and a small category label (`Application`, `Window`, `Command`, `Clipboard`, `File`, `Link`). Selection is a soft translucent fill plus a 2.5 pt left accent rail. Destructive items (`Quit Rune Command`, `Kill Process…`, clear-history) use a restrained rose accent only while focused. No boxed row buttons; the primary verb lives in the footer.
+- **Calm, compact rows** — 38 pt single-line rows: 24 px icon, title, optional inline muted metadata, and a small category label (`Application`, `Window`, `Command`, `Clipboard`, `File`, `Link`). Selection is a soft translucent fill plus a 2.5 pt left accent rail. Destructive items (`Quit Runekey`, `Kill Process…`, clear-history) use a restrained rose accent only while focused. No boxed row buttons; the primary verb lives in the footer.
 - **Scope rail** — `All`, `Windows n`, and `Clipboard n` sit in a slim bar under the query. `Alt+1/2/3`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, or clicks switch scopes. The left brand badge changes glyph and tint for the active scope (iris for `All`, mint/cyan for `Windows`, warm amber for `Clipboard`), and the search placeholder follows the scope (`Search apps, windows, clipboard, or calculate...`, `Search open windows...`, `Search clipboard history...`). No persistent "apps indexed" label appears in the header; indexing status shows only while a scan is actively running, and totals live in **Settings & Diagnostics**.
-- **Sections and overflow** — Mixed `All` results are grouped under muted uppercase headers (`Top Result`, `Pinned`, `Recent`, `Open Windows`, `Commands`, `Rune Commands`, `Applications`, `Clipboard`, `Files`, `Search & Run`). Headers are decorative and skipped by keyboard navigation. The list is virtualized with Rune `virtual_rows`; when results exceed the viewport, a slim right-edge scrollbar and a subtle bottom fade appear based on the measured scroll range, and disappear when everything fits.
-- **Curated idle state** — Empty query on `All` shows every populated section in order: **Pinned → Recent / frequent launches → Open Windows → Clipboard → Commands (custom commands + snippets) → Applications**. Each section is capped independently (up to 3 windows, 3 clipboard entries, 3 recent entries, 3 commands) so no single source crowds out the others; Applications fills the remaining slots up to 16 total suggestions. Maintenance commands (`Quit Rune Command`, `Open commands.toml`, `Open config folder`, `Reload commands & apps`, `Settings & Diagnostics`) never occupy idle slots but are instantly searchable by name and available from the tray.
-- **Real app icons** — Native icon extraction via `IShellItemImageFactory::GetImage` (alpha-aware premultiplied ARGB at 64 px, falling back to `SHGetFileInfoW` + GDI with mask-aware alpha), cached as PNGs under `%LOCALAPPDATA%\rune-command\icon-cache\`. `.lnk` shortcuts are resolved to their target executable before extraction, so icons never carry the Windows shortcut arrow overlay; circular icons keep transparent corners with no rounded-square clip or backdrop. Icons fill in progressively in small batches with an instant neutral monogram fallback on cold loads. Built-in commands use uniform monochrome vector glyphs.
+- **Sections and overflow** — Mixed `All` results are grouped under muted uppercase headers (`Top Result`, `Pinned`, `Recent`, `Open Windows`, `Commands`, `Runekey Commands`, `Applications`, `Clipboard`, `Files`, `Search & Run`). Headers are decorative and skipped by keyboard navigation. The list is virtualized with Rune `virtual_rows`; when results exceed the viewport, a slim right-edge scrollbar and a subtle bottom fade appear based on the measured scroll range, and disappear when everything fits.
+- **Curated idle state** — Empty query on `All` shows every populated section in order: **Pinned → Recent / frequent launches → Open Windows → Clipboard → Commands (custom commands + snippets) → Applications**. Each section is capped independently (up to 3 windows, 3 clipboard entries, 3 recent entries, 3 commands) so no single source crowds out the others; Applications fills the remaining slots up to 16 total suggestions. Maintenance commands (`Quit Runekey`, `Open commands.toml`, `Open config folder`, `Reload commands & apps`, `Settings & Diagnostics`) never occupy idle slots but are instantly searchable by name and available from the tray.
+- **Real app icons** — Native icon extraction via `IShellItemImageFactory::GetImage` (alpha-aware premultiplied ARGB at 64 px, falling back to `SHGetFileInfoW` + GDI with mask-aware alpha), cached as PNGs under `%LOCALAPPDATA%\runekey\icon-cache\`. `.lnk` shortcuts are resolved to their target executable before extraction, so icons never carry the Windows shortcut arrow overlay; circular icons keep transparent corners with no rounded-square clip or backdrop. Icons fill in progressively in small batches with an instant neutral monogram fallback on cold loads. Built-in commands use uniform monochrome vector glyphs.
 - **Cleaner Start Menu index** — Indexes `%APPDATA%` and `%PROGRAMDATA%` Start Menu `.lnk`/`.url` shortcuts plus packaged/UWP apps from `shell:AppsFolder` (`Get-StartApps`). Classic shortcuts are deduplicated by canonical resolved target path (user Start Menu wins over all-users); `.url` entries dedupe by URL; packaged apps dedupe by AUMID and by name against classic shortcuts, so duplicate entries such as `Antigravity` appear once. Non-app shortcuts — `Administrative Tools` control-panel containers, `Application Verifier` entries, and shortcuts that resolve to folders — are omitted from the index. Noise shortcuts (`*Help*`, `*Uninstall*`, `*ReadMe*`, `*Manual*`, release notes, licenses, URL-only bookmarks) are filtered from default results but stay indexed; they appear when the query explicitly contains a noise term or `include_start_menu_noise = true`.
 - **Hot-reloading commands** — `commands.toml` is watched with `notify` and debounced (~300 ms quiet) so edits reload automatically. A broken edit keeps the last-good catalog alive and surfaces the parse issue in the banner; a valid empty file clears commands. The manual **Reload commands & apps** command remains available for recovery.
 - **Inline calculator & converters** — A prominent two-column expression → result card appears at the top of results supporting:
@@ -66,22 +66,24 @@ Requirements: Windows 10/11 x64, stable Rust with the MSVC toolchain (Visual Stu
 
 ```powershell
 cargo run                # debug build; opens hidden and lives in the tray
-cargo run --release      # optimized binary at target\release\rune-command.exe
+cargo run --release      # optimized binary at target\release\runekey.exe
 ```
 
 Look for the iris chevron in the notification area, or press **Alt+Space**. On first launch the app creates:
 
 | Path | Purpose |
 |---|---|
-| `%APPDATA%\rune-command\config.toml` | Hotkey, clipboard, fallback, and file-search settings |
-| `%APPDATA%\rune-command\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets |
-| `%LOCALAPPDATA%\rune-command\clipboard.json` | Versioned clipboard history metadata/text (local only) |
-| `%LOCALAPPDATA%\rune-command\clipboard-images\` | Content-addressed PNGs for image history entries |
-| `%LOCALAPPDATA%\rune-command\state.json` | Pinned and hidden item IDs |
-| `%LOCALAPPDATA%\rune-command\usage.json` | Frecency counters |
-| `%LOCALAPPDATA%\rune-command\icon-cache\` | Extracted Windows icon PNGs |
+| `%APPDATA%\runekey\config.toml` | Hotkey, clipboard, fallback, and file-search settings |
+| `%APPDATA%\runekey\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets |
+| `%LOCALAPPDATA%\runekey\clipboard.json` | Versioned clipboard history metadata/text (local only) |
+| `%LOCALAPPDATA%\runekey\clipboard-images\` | Content-addressed PNGs for image history entries |
+| `%LOCALAPPDATA%\runekey\state.json` | Pinned and hidden item IDs |
+| `%LOCALAPPDATA%\runekey\usage.json` | Frecency counters |
+| `%LOCALAPPDATA%\runekey\icon-cache\` | Extracted Windows icon PNGs |
 
-To keep it always available, copy the release exe somewhere stable (for example `%LOCALAPPDATA%\Programs\Rune Command\`) and add a shortcut to your user Startup folder. Rune's `rune bundle` can package a signed installer if you want one; it is not required.
+Upgrading from the earlier **Rune Command** name: on first launch, existing `%APPDATA%\rune-command` and `%LOCALAPPDATA%\rune-command` folders are automatically moved to `runekey`, preserving config, commands, clipboard history, pinned state, usage, and icon cache. If a `runekey` folder already exists, it is left untouched.
+
+To keep it always available, copy the release exe somewhere stable (for example `%LOCALAPPDATA%\Programs\Runekey\`) and add a shortcut to your user Startup folder. Rune's `rune bundle` can package a signed installer if you want one; it is not required.
 
 ### Keyboard reference
 
@@ -169,9 +171,9 @@ text = "Best,\nAlex{cursor}"
 - **Types:** plain text, URLs (`http://`/`https://`), hex colors (`#rgb`, `#rrggbb`, `#rrggbbaa`) and `rgb()/rgba()` literals, plus images (`CF_DIBV5`/`CF_DIB`, stored as PNG).
 - **Caps:** 200 non-pinned entries, 30-day expiry, 16,000 characters per text entry, 60 non-pinned images, 8,192 px maximum dimension, 16,000,000 pixels, and 12 MB per encoded PNG. Larger clips are skipped; trimming is oldest-first. **Pinned entries are exempt** from age, entry-count, image-count, and worker-write trimming.
 - **Deduplication:** copying identical text moves the existing entry to the top; images are content-addressed (`img-<hash>.png`), so identical captures dedupe and share one file.
-- **Exclusions honored:** `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, plus the `clipboard_denylist` of owning process names. Copies made by Rune Command itself (clipboard reselects, calculator results, snippets, pasted text, and re-copied images) are not re-recorded.
+- **Exclusions honored:** `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, plus the `clipboard_denylist` of owning process names. Copies made by Runekey itself (clipboard reselects, calculator results, snippets, pasted text, and re-copied images) are not re-recorded.
 - **Schema:** `clipboard.json` is version 2; version-1 text-only files migrate transparently (entries are re-typed as text/URL/color). Corrupt JSON is reported and left untouched. Orphaned `img-*.png` files are removed after persistence.
-- **Unencrypted local plaintext:** history and images are stored unencrypted under `%LOCALAPPDATA%\rune-command\` for the current user. Do not use it on a shared Windows account if copied secrets matter; password-manager copies that set the exclusion formats are skipped, but ordinary fields may not set them.
+- **Unencrypted local plaintext:** history and images are stored unencrypted under `%LOCALAPPDATA%\runekey\` for the current user. Do not use it on a shared Windows account if copied secrets matter; password-manager copies that set the exclusion formats are skipped, but ordinary fields may not set them.
 - **Paste vs copy:** in Clipboard scope (or `All`), `Enter` copies the entry and pastes it into the previous window via verified focus restoration; `Ctrl+Enter` copies only. Images paste via `CF_DIBV5` + PNG clipboard formats. A failed paste leaves the item copied and reports through the HUD.
 - **Delete / clear:** Action Panel → **Delete Clipboard Item**, or `Ctrl+Delete` in Clipboard scope, removes one entry; **Clear clipboard history…** asks for confirmation before wiping everything. The tray menu has the same clear/record controls.
 - **Pause:** the tray check item or **Pause clipboard history** stops capture without deleting history. While paused the worker tracks the clipboard sequence without storing anything, so resuming does not backfill copies made during the pause.
@@ -185,7 +187,7 @@ Add one or more folders to `config.toml`:
 file_search_roots = ["C:/dev", "C:/Users/you/Documents"]
 ```
 
-Restart Rune Command after changing `config.toml` (**Reload commands & apps** rescans the already-loaded roots). The background worker walks the roots up to depth 8 and 20,000 files, skipping dotfiles, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`. Type `f ` or `file ` followed by a name or path fragment, e.g. `f report`, to search only the file index. Rows show the filename with its parent folder and offer Open / Open File Location / Open Folder / Open in Terminal / Copy Path / Pin / Hide. Missing or unreadable roots appear as non-fatal issues in Settings & Diagnostics/banner.
+Restart Runekey after changing `config.toml` (**Reload commands & apps** rescans the already-loaded roots). The background worker walks the roots up to depth 8 and 20,000 files, skipping dotfiles, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`. Type `f ` or `file ` followed by a name or path fragment, e.g. `f report`, to search only the file index. Rows show the filename with its parent folder and offer Open / Open File Location / Open Folder / Open in Terminal / Copy Path / Pin / Hide. Missing or unreadable roots appear as non-fatal issues in Settings & Diagnostics/banner.
 
 ## Architecture
 
@@ -253,16 +255,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 
 In headless runs the app starts hidden with demo data and a fake host, so scripts can press the virtual `alt+space` shortcut, type, use completion/Action Panel, switch scopes, unwind with `Esc`, and finish with a rendered snapshot. `scripts/snapshots.ps1` renders all 26 scenes in `fixtures::SCENES`.
 
-A release build is available at `target\release\rune-command.exe`. For isolated testing (without touching your normal `%APPDATA%`/`%LOCALAPPDATA%` data), set `RUNE_COMMAND_CONFIG_DIR` and `RUNE_COMMAND_DATA_DIR`; the app appends `\rune-command` to each.
+A release build is available at `target\release\runekey.exe`. For isolated testing (without touching your normal `%APPDATA%`/`%LOCALAPPDATA%` data), set `RUNEKEY_CONFIG_DIR` and `RUNEKEY_DATA_DIR`; the app appends `\runekey` to each.
 
 ## Verification
 
-`cargo test` runs **158 passing headless checks** (plus three ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index):
+`cargo test` runs **160 passing headless checks** (plus three ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index):
 
-- pure tests for arithmetic, units/colors/timestamps/time zones, fuzzy ranking/grapheme highlighting, quicklinks/snippet expansion, typed URLs, commands/config/hotkey parsing, Start Menu noise filtering, URL-target dedupe and `Get-StartApps` parsing, file scanning and prefix handling, clipboard retention/dedupe/pins/image caps/v1-to-v2 migration/orphan cleanup/source labels, short ages and count formatting, code/Markdown detection, DIB conversion and privacy/denylist predicates, icon PNG roundtrip and alpha extraction, `.lnk` resolution helpers, `FileDescription` parsing/fallbacks, window subtitle suppression, non-app Start Menu container filtering, idle section diversity, frecency, window eligibility, and a real detached script launch that writes a marker file;
+- pure tests for arithmetic, units/colors/timestamps/time zones, fuzzy ranking/grapheme highlighting, quicklinks/snippet expansion, typed URLs, commands/config/hotkey parsing, legacy folder migration, Start Menu noise filtering, URL-target dedupe and `Get-StartApps` parsing, file scanning and prefix handling, clipboard retention/dedupe/pins/image caps/v1-to-v2 migration/orphan cleanup/source labels, short ages and count formatting, code/Markdown detection, DIB conversion and privacy/denylist predicates, icon PNG roundtrip and alpha extraction, `.lnk` resolution helpers, `FileDescription` parsing/fallbacks, window subtitle suppression, non-app Start Menu container filtering, idle section diversity, frecency, window eligibility, and a real detached script launch that writes a marker file;
 - Rune `Runtime` tests driving the real view: typing/launch, arrow wrap/header skipping, `Ctrl+Tab`/`Alt+1-3`/click scopes, `Tab` completion, complete `Esc` unwind chain, Action Panel actions (Copy Path, Run as Administrator and UAC cancellation, Pin/Hide, Delete, Kill Process confirmation), clipboard paste/copy-only/image paste/failure HUD, color/image split preview, simplified clipboard row labels/ages and per-scope placeholders, web fallback, quicklink launch, snippet paste + cursor movement, converter cards, file search + actions + indexing states, commands hot-reload with last-good retention, settings/hidden manager, modal outside-click, OS-close reset, 10-row + header geometry/footer bounds, overflow scrollbar/fade, top-anchor stability, entrance spring intermediates, and the accessibility tree (listbox/options/selected, headings, Action listbox, dialog/buttons, search label);
 - `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, `rune check`, and `scripts/snapshots.ps1` all pass;
-- visual PNG inspection of the 26-scene set confirmed: nine-plus compact rows with a right-edge scrollbar/fade and no footer clipping, clean section headers (including distinct `Rune Commands`), shortcut-overlay-free icon extraction with transparent corners, cleaned window subtitles, plain and monospace clipboard previews with thousands-separated counts and fades instead of hard mid-line slices, boxed cover-fit image thumbnails, compact row ages, `Ctrl+Enter Copy` in the footer, dynamic scope placeholders, warm amber Clipboard branding, readable Action Panel with rose only on focused destructive actions, Settings/Hidden views, and no idle Quit row.
+- visual PNG inspection of the 26-scene set confirmed: nine-plus compact rows with a right-edge scrollbar/fade and no footer clipping, clean section headers (including distinct `Runekey Commands`), shortcut-overlay-free icon extraction with transparent corners, cleaned window subtitles, plain and monospace clipboard previews with thousands-separated counts and fades instead of hard mid-line slices, boxed cover-fit image thumbnails, compact row ages, `Ctrl+Enter Copy` in the footer, dynamic scope placeholders, warm amber Clipboard branding, readable Action Panel with rose only on focused destructive actions, Settings/Hidden views, and no idle Quit row.
 
 ### Manual Windows checklist
 
@@ -282,7 +284,7 @@ These depend on a live desktop; automated tests cover the logic and UI while nat
 
 - Windows-first: window switching, Start Menu/packaged-app discovery, tray menu details, icon extraction, clipboard capture, and input synthesis target Windows 10/11. The search/UI core is portable, but other OS providers are not implemented.
 - Acrylic requires Windows 11 and a hardware DirectX 12/DirectComposition path. On Windows 10, RDP, battery saver, some VMs, or with transparency disabled, the glass is replaced by a tinted translucent fill. Headless snapshot renders always use the fallback.
-- Elevated windows may not be focusable, pasteable, or killable from a non-elevated Rune Command (Windows UIPI). Switching/launching reports an inline error; a failed paste leaves the item copied and reports through the HUD instead of sending input to the wrong window. Run both at the same integrity level if needed.
+- Elevated windows may not be focusable, pasteable, or killable from a non-elevated Runekey (Windows UIPI). Switching/launching reports an inline error; a failed paste leaves the item copied and reports through the HUD instead of sending input to the wrong window. Run both at the same integrity level if needed.
 - Clipboard history (including images), prefs, usage, and config are unencrypted local files for the current user.
 - Packaged-app discovery uses Windows PowerShell `Get-StartApps`; if PowerShell is unavailable the classic Start Menu index still works and a non-fatal scan issue is shown.
 - File search is opt-in and snapshot-based: roots are scanned in the background on startup/reload, not incrementally watched, and only searchable with the `f ` / `file ` prefix. Hidden/reparse/system folders are skipped by design.

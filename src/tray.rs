@@ -56,7 +56,7 @@ pub fn tray_icon() -> TrayIcon {
 /// Tray menu; the clipboard item is a checkable "record" toggle.
 pub fn tray_menu(paused: bool) -> Vec<TrayItem> {
     vec![
-        TrayItem::action("open", "Open Rune Command"),
+        TrayItem::action("open", "Open Runekey"),
         TrayItem::Separator,
         TrayItem::check("toggle-clipboard", "Record clipboard history", !paused),
         TrayItem::action("clear-clipboard", "Clear clipboard history…"),
@@ -65,7 +65,7 @@ pub fn tray_menu(paused: bool) -> Vec<TrayItem> {
         TrayItem::action("config-folder", "Open config folder"),
         TrayItem::action("reload", "Reload commands & apps"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit Rune Command"),
+        TrayItem::action("quit", "Quit Runekey"),
     ]
 }
 
@@ -73,7 +73,7 @@ pub fn tray_menu(paused: bool) -> Vec<TrayItem> {
 pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Option<String>) {
     let slot: TraySlot = Arc::new(Mutex::new(None));
     let tray_app = app.handle();
-    let spec = TraySpec::new("dev.rune.rune-command", "Rune Command", tray_icon())
+    let spec = TraySpec::new("dev.rune.runekey", "Runekey", tray_icon())
         .tooltip(tooltip)
         .menu(tray_menu(paused));
     match Tray::new(spec, move |event| match event {

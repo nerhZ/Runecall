@@ -2,7 +2,7 @@
 //!
 //! Icons are resolved from `.lnk` targets with `IShellItemImageFactory::GetImage` (which returns
 //! a premultiplied-alpha bitmap), falling back to `SHGetFileInfoW` + GDI with mask-aware alpha.
-//! Results are stored as PNGs under `%LOCALAPPDATA%\rune-command\icon-cache\`.
+//! Results are stored as PNGs under `%LOCALAPPDATA%\runekey\icon-cache\`.
 
 #![allow(unsafe_code)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
@@ -128,13 +128,24 @@ fn extract_via_image_factory(
     // SAFETY: `factory` is a live interface; GetImage returns an owned HBITMAP or an error.
     unsafe {
         let vtbl = *(factory.0 as *const *const IImageFactoryVtbl);
+        // The shell can answer E_PENDING while its icon cache warms up; retry briefly.
+        const E_PENDING_HRESULT: i32 = 0x8000_000A_u32 as i32;
         let mut hbitmap: *mut c_void = std::ptr::null_mut();
-        let hr = ((*vtbl).get_image)(
-            factory.0,
-            IconSize { cx: 64, cy: 64 },
-            SIIGBF_ICONONLY,
-            &mut hbitmap,
-        );
+        let mut hr = E_PENDING_HRESULT;
+        for attempt in 0..4 {
+            hr = ((*vtbl).get_image)(
+                factory.0,
+                IconSize { cx: 64, cy: 64 },
+                SIIGBF_ICONONLY,
+                &mut hbitmap,
+            );
+            if hr != E_PENDING_HRESULT {
+                break;
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
         if hr < 0 || hbitmap.is_null() {
             return Err(format!("shell returned no icon image (0x{hr:08x})"));
         }
@@ -587,7 +598,7 @@ mod tests {
     #[test]
     fn extraction_rejects_missing_sources_without_panicking() {
         init_com();
-        assert!(extract_icon(r"C:\definitely\missing\rune-command-icon-test.exe", false).is_err());
+        assert!(extract_icon(r"C:\definitely\missing\runekey-icon-test.exe", false).is_err());
         assert!(extract_icon("shell:AppsFolder\\Definitely.Missing.App_123!App", true).is_err());
     }
 
@@ -596,7 +607,7 @@ mod tests {
         init_com();
         // explorer.exe always exists on Windows; this exercises the shell image factory path.
         let png = cached_icon_png(
-            &std::env::temp_dir().join("rune-command-icon-test-v2"),
+            &std::env::temp_dir().join("runekey-icon-test-v2"),
             r"C:\Windows\explorer.exe",
             false,
         )
@@ -619,7 +630,7 @@ mod tests {
         };
         init_com();
         let source = path.to_string_lossy().into_owned();
-        let cache = std::env::temp_dir().join("rune-command-icon-probe");
+        let cache = std::env::temp_dir().join("runekey-icon-probe");
         let png = cached_icon_png(&cache, &source, false).expect("probe icon");
         let (w, h, rgba) = decode_png(&png).unwrap();
         let alpha_at = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];

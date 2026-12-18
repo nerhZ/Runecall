@@ -136,7 +136,7 @@ impl Section {
             Section::Commands => "Commands",
             Section::Applications => "Applications",
             Section::Files => "Files",
-            Section::Actions => "Rune Commands",
+            Section::Actions => "Runekey Commands",
             Section::Fallbacks => "Search & Run",
         }
     }

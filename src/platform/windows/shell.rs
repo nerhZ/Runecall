@@ -235,7 +235,7 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
     }
     let child = Command::new("cmd.exe")
         .arg("/K")
-        .arg("title Rune Command Terminal")
+        .arg("title Runekey Terminal")
         .current_dir(dir)
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn missing_app_returns_shell_error_without_panicking() {
-        let missing = PathBuf::from(r"C:\rune-command-does-not-exist\missing-app-xyz.exe");
+        let missing = PathBuf::from(r"C:\runekey-does-not-exist\missing-app-xyz.exe");
         let err = launch_target(&LaunchTarget::App {
             path: missing.clone(),
             args: vec![],
@@ -320,14 +320,14 @@ mod tests {
     #[test]
     fn missing_script_program_is_reported() {
         let err = launch_target(&LaunchTarget::Script {
-            program: "rune-command-no-such-program-xyz".into(),
+            program: "runekey-no-such-program-xyz".into(),
             args: vec![],
             cwd: None,
         })
         .unwrap_err();
         assert!(err.contains("could not start"), "err: {err}");
         let err = launch_target(&LaunchTarget::Script {
-            program: r"C:\rune-command-missing\script.ps1".into(),
+            program: r"C:\runekey-missing\script.ps1".into(),
             args: vec![],
             cwd: None,
         })

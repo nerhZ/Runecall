@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Rune Command — a keyboard-first command overlay for Windows.
+//! Runekey — a keyboard-first command overlay for Windows.
 
 mod app;
 mod catalog;
@@ -54,7 +54,7 @@ fn window_options() -> WindowOptions {
 }
 
 fn main() {
-    if !rune::single_instance("dev.rune.rune-command") {
+    if !rune::single_instance("dev.rune.runekey") {
         return;
     }
     let headless = rune::is_headless();
@@ -79,12 +79,7 @@ fn main() {
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
         scenes: fixtures::SCENES,
-        ..AppSpec::new(
-            "Rune Command",
-            theme::WINDOW_SIZE,
-            || unreachable!(),
-            view::view,
-        )
+        ..AppSpec::new("Runekey", theme::WINDOW_SIZE, || unreachable!(), view::view)
     };
     let mut app = App::new(spec)
         .window_options(window_options())
@@ -103,7 +98,7 @@ fn main() {
                 config::hotkey_label(&hotkey_for_warning),
                 errors[0]
             );
-            eprintln!("rune-command: {message}");
+            eprintln!("runekey: {message}");
             shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
                 s.startup_warning = Some(message);
             });
@@ -111,9 +106,9 @@ fn main() {
     });
 
     let tray_tooltip = if hotkey_label.is_empty() {
-        "Rune Command".to_owned()
+        "Runekey".to_owned()
     } else {
-        format!("Rune Command — {hotkey_label}")
+        format!("Runekey — {hotkey_label}")
     };
     let (tray_slot, tray_warning): (TraySlot, Option<String>) = if headless {
         (Arc::new(Mutex::new(None)), None)
@@ -128,7 +123,7 @@ fn main() {
         None
     } else {
         Some(app.overlay(
-            rune::OverlaySpec::new("Rune Command HUD", hud::HUD_SIZE, hud::hud_view).options(
+            rune::OverlaySpec::new("Runekey HUD", hud::HUD_SIZE, hud::hud_view).options(
                 rune::OverlayOptions {
                     placement: Some(hud::overlay_placement()),
                     display: rune::DisplayTarget::UnderPointer,

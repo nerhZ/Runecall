@@ -1,6 +1,6 @@
 //! Local UI preferences: pinned and hidden item IDs.
 //!
-//! Kept in `%LOCALAPPDATA%\rune-command\state.json` so config edits and pin changes never
+//! Kept in `%LOCALAPPDATA%\runekey\state.json` so config edits and pin changes never
 //! overwrite each other.
 
 use std::fs;

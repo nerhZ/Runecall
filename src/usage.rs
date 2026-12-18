@@ -1,7 +1,7 @@
 //! Small local frecency ledger used to gently reorder launch results.
 //!
 //! Frecency is a multiplier on an existing match score, never a way to make an unrelated item
-//! appear. Counts and last-used times are stored in `%LOCALAPPDATA%\rune-command\usage.json`.
+//! appear. Counts and last-used times are stored in `%LOCALAPPDATA%\runekey\usage.json`.
 
 use std::collections::BTreeMap;
 use std::fs;

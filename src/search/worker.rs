@@ -34,7 +34,7 @@ impl SearchService {
         let latest = Arc::new(AtomicU64::new(0));
         let worker_latest = Arc::clone(&latest);
         std::thread::Builder::new()
-            .name("rune-command-search".to_owned())
+            .name("runekey-search".to_owned())
             .spawn(move || worker_loop(rx, worker_latest, handle))
             .map_err(|err| format!("could not start search worker: {err}"))?;
         Ok(Self { tx, latest })

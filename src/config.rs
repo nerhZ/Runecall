@@ -1,8 +1,11 @@
 //! Configuration files, `commands.toml` loading, and user-facing default templates.
 //!
-//! - Settings and launcher definitions live under `%APPDATA%\rune-command\`.
+//! - Settings and launcher definitions live under `%APPDATA%\runekey\`.
 //! - The files are user-owned: missing files are created from templates, invalid files are never
 //!   overwritten, and problems are surfaced as non-fatal banner issues.
+
+pub const APP_DIR_NAME: &str = "runekey";
+const LEGACY_APP_DIR_NAME: &str = "rune-command";
 
 use std::collections::HashSet;
 use std::fs;
@@ -18,10 +21,10 @@ use crate::app::{AppState, StatePaths};
 use crate::catalog::slugify;
 use crate::model::{CommandEntry, LaunchTarget, Settings};
 
-pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Rune Command settings.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runekey settings.
 # hotkey uses Rune shortcut syntax, for example:
 #   "alt+space", "ctrl+alt+space", "ctrl+shift+k", "win+alt+k"
-# Restart Rune Command after changing the hotkey.
+# Restart Runekey after changing the hotkey.
 hotkey = "alt+space"
 
 # Set to false to pause clipboard history recording. The built-in
@@ -45,7 +48,7 @@ web_fallback = true
 run_command_fallback = false
 "#;
 
-pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Rune Command custom launchers.
+pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runekey custom launchers.
 # Save this file, then choose "Reload commands & apps" (or reopen the overlay).
 # Each command needs a unique-feeling `name` and one `action`:
 #   { type = "url", url = "https://example.com" }
@@ -102,8 +105,8 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn discover() -> Self {
         let bases = BaseDirs::new();
-        let config_override = std::env::var_os("RUNE_COMMAND_CONFIG_DIR").map(PathBuf::from);
-        let data_override = std::env::var_os("RUNE_COMMAND_DATA_DIR").map(PathBuf::from);
+        let config_override = std::env::var_os("RUNEKEY_CONFIG_DIR").map(PathBuf::from);
+        let data_override = std::env::var_os("RUNEKEY_DATA_DIR").map(PathBuf::from);
         let config_root = config_override.unwrap_or_else(|| {
             bases
                 .as_ref()
@@ -116,10 +119,7 @@ impl AppPaths {
                 .map(|b| b.data_local_dir().to_path_buf())
                 .unwrap_or_else(|| config_root.clone())
         });
-        Self::from_roots(
-            config_root.join("rune-command"),
-            data_root.join("rune-command"),
-        )
+        Self::from_roots(config_root.join(APP_DIR_NAME), data_root.join(APP_DIR_NAME))
     }
 
     pub fn from_roots(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
@@ -150,10 +150,32 @@ impl AppPaths {
     }
 }
 
+/// Move a pre-rename `rune-command` config/data folder to `runekey` on first launch.
+fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) {
+    if dir.file_name().and_then(|name| name.to_str()) != Some(APP_DIR_NAME) || dir.exists() {
+        return;
+    }
+    let Some(parent) = dir.parent() else {
+        return;
+    };
+    let legacy = parent.join(LEGACY_APP_DIR_NAME);
+    if !legacy.is_dir() {
+        return;
+    }
+    if let Err(err) = fs::rename(&legacy, dir) {
+        issues.push(format!(
+            "Could not migrate {} to {}: {err}",
+            legacy.display(),
+            dir.display()
+        ));
+    }
+}
+
 /// Create missing config/data folders and template files. Existing files are left untouched.
 pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
     let mut issues = Vec::new();
     for dir in [&paths.config_dir, &paths.data_dir] {
+        migrate_legacy_dir(dir, &mut issues);
         if let Err(err) = fs::create_dir_all(dir) {
             issues.push(format!("Could not create {}: {err}", dir.display()));
         }
@@ -263,7 +285,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             .join(", ")
     };
     let body = format!(
-        "# Rune Command settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
+        "# Runekey settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
         settings.hotkey,
         settings.clipboard_history,
         list(&settings.clipboard_denylist),
@@ -833,6 +855,71 @@ mod tests {
                 .unwrap()
                 .contains("ctrl+alt+space")
         );
+    }
+
+    #[test]
+    fn legacy_rune_command_folders_migrate_on_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let legacy_config = root.join("config").join("rune-command");
+        let legacy_data = root.join("data").join("rune-command");
+        fs::create_dir_all(&legacy_config).unwrap();
+        fs::create_dir_all(legacy_data.join("clipboard-images")).unwrap();
+        fs::write(
+            legacy_config.join("config.toml"),
+            "hotkey = \"ctrl+shift+k\"\n",
+        )
+        .unwrap();
+        fs::write(legacy_config.join("commands.toml"), "# custom\n").unwrap();
+        fs::write(legacy_data.join("clipboard.json"), "{\"entries\":[]}").unwrap();
+        fs::write(legacy_data.join("clipboard-images").join("a.png"), b"png").unwrap();
+
+        let new_config = root.join("config").join(APP_DIR_NAME);
+        let new_data = root.join("data").join(APP_DIR_NAME);
+        let paths = AppPaths::from_roots(new_config.clone(), new_data.clone());
+        let issues = ensure_default_files(&paths);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(!legacy_config.exists());
+        assert!(!legacy_data.exists());
+        assert_eq!(
+            fs::read_to_string(&paths.settings).unwrap(),
+            "hotkey = \"ctrl+shift+k\"\n"
+        );
+        assert_eq!(fs::read_to_string(&paths.commands).unwrap(), "# custom\n");
+        assert_eq!(
+            fs::read_to_string(&paths.clipboard).unwrap(),
+            "{\"entries\":[]}"
+        );
+        assert_eq!(
+            fs::read(paths.clipboard_images.join("a.png")).unwrap(),
+            b"png"
+        );
+    }
+
+    #[test]
+    fn migration_keeps_existing_new_folder_and_legacy_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let legacy_config = root.join("config").join("rune-command");
+        let new_config = root.join("config").join(APP_DIR_NAME);
+        let legacy_data = root.join("data").join("rune-command");
+        let new_data = root.join("data").join(APP_DIR_NAME);
+        fs::create_dir_all(&legacy_config).unwrap();
+        fs::create_dir_all(&new_config).unwrap();
+        fs::create_dir_all(&legacy_data).unwrap();
+        fs::create_dir_all(&new_data).unwrap();
+        fs::write(legacy_config.join("config.toml"), "old\n").unwrap();
+        fs::write(new_config.join("config.toml"), "new\n").unwrap();
+        fs::write(legacy_data.join("usage.json"), "old\n").unwrap();
+        fs::write(new_data.join("usage.json"), "new\n").unwrap();
+
+        let paths = AppPaths::from_roots(new_config.clone(), new_data.clone());
+        let issues = ensure_default_files(&paths);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(fs::read_to_string(&paths.settings).unwrap(), "new\n");
+        assert_eq!(fs::read_to_string(&paths.usage).unwrap(), "new\n");
+        assert!(legacy_config.join("config.toml").is_file());
+        assert!(legacy_data.join("usage.json").is_file());
     }
 
     #[test]

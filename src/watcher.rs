@@ -55,7 +55,7 @@ pub fn spawn_commands_watcher(
         .map_err(|err| format!("could not watch {}: {err}", dir.display()))?;
 
     thread::Builder::new()
-        .name("rune-command-watch".to_owned())
+        .name("runekey-watch".to_owned())
         .spawn(move || {
             while rx.recv().is_ok() {
                 let start = Instant::now();

@@ -55,13 +55,13 @@ impl RealHost {
         let icon_cache_dir = clipboard_path
             .as_ref()
             .and_then(|p| p.parent().map(|dir| dir.join("icon-cache")))
-            .unwrap_or_else(|| std::env::temp_dir().join("rune-command-icon-cache"));
+            .unwrap_or_else(|| std::env::temp_dir().join("runekey-icon-cache"));
         let commands_watcher =
             commands_path.and_then(|path| {
                 match watcher::spawn_commands_watcher(handle.clone(), path) {
                     Ok(watcher) => Some(watcher),
                     Err(err) => {
-                        eprintln!("rune-command: commands watcher: {err}");
+                        eprintln!("runekey: commands watcher: {err}");
                         None
                     }
                 }
@@ -228,7 +228,7 @@ impl UiHost for RealHost {
         let hud = hud.clone();
         let seqs = Arc::clone(&self.hud_seq);
         let _ = std::thread::Builder::new()
-            .name("rune-command-hud".to_owned())
+            .name("runekey-hud".to_owned())
             .spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1700));
                 if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
@@ -264,7 +264,7 @@ impl UiHost for RealHost {
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.scan_in_flight);
         let spawned = std::thread::Builder::new()
-            .name("rune-command-scan".to_owned())
+            .name("runekey-scan".to_owned())
             .spawn(move || {
                 let scan = catalog::scan_start_menu();
                 in_flight.store(false, Ordering::Release);
@@ -274,7 +274,7 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.scan_in_flight.store(false, Ordering::Release);
-            eprintln!("rune-command: could not start Start Menu scan: {err}");
+            eprintln!("runekey: could not start Start Menu scan: {err}");
         }
     }
 
@@ -306,7 +306,7 @@ impl UiHost for RealHost {
         let in_flight = Arc::clone(&self.icon_scan_in_flight);
         let cache_dir = self.icon_cache_dir.clone();
         let spawned = std::thread::Builder::new()
-            .name("rune-command-icons".to_owned())
+            .name("runekey-icons".to_owned())
             .spawn(move || {
                 icons::init_com();
                 let mut batch: Vec<(String, Pixels)> = Vec::new();
@@ -339,14 +339,14 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.icon_scan_in_flight.store(false, Ordering::Release);
-            eprintln!("rune-command: could not start icon worker: {err}");
+            eprintln!("runekey: could not start icon worker: {err}");
         }
     }
 
     fn load_clipboard_image(&self, key: String, path: PathBuf) {
         let handle = self.handle.clone();
         let _ = std::thread::Builder::new()
-            .name("rune-command-clipimage".to_owned())
+            .name("runekey-clipimage".to_owned())
             .spawn(move || {
                 let Ok(bytes) = std::fs::read(&path) else {
                     return;
@@ -368,7 +368,7 @@ impl UiHost for RealHost {
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.file_scan_in_flight);
         let spawned = std::thread::Builder::new()
-            .name("rune-command-files".to_owned())
+            .name("runekey-files".to_owned())
             .spawn(move || {
                 let scan = crate::file_index::scan_file_roots(&roots);
                 in_flight.store(false, Ordering::Release);
@@ -378,7 +378,7 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.file_scan_in_flight.store(false, Ordering::Release);
-            eprintln!("rune-command: could not start file indexer: {err}");
+            eprintln!("runekey: could not start file indexer: {err}");
         }
     }
 }

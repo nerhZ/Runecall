@@ -395,7 +395,7 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
         return Err("process id is unavailable".to_owned());
     }
     if pid == std::process::id() {
-        return Err("refusing to terminate Rune Command itself".to_owned());
+        return Err("refusing to terminate Runekey itself".to_owned());
     }
     use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
     // SAFETY: OpenProcess returns an owned handle; TerminateProcess is called with an exit code.

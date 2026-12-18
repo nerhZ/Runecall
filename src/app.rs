@@ -1526,7 +1526,7 @@ impl AppState {
             return;
         };
         if let Err(err) = self.usage.save_file(path, self.now) {
-            eprintln!("rune-command: usage: {err}");
+            eprintln!("runekey: usage: {err}");
         }
     }
 
@@ -1535,7 +1535,7 @@ impl AppState {
             return;
         };
         if let Err(err) = crate::prefs::save_file(path, &self.local) {
-            eprintln!("rune-command: local state: {err}");
+            eprintln!("runekey: local state: {err}");
         }
     }
 

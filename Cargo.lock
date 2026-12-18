@@ -780,26 +780,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rune-command"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "directories",
- "notify",
- "nucleo-matcher",
- "png",
- "rune",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "unicode-segmentation",
- "url",
- "windows-sys",
-]
-
-[[package]]
 name = "rune-core"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=a3ee6e60f9da099e7ece4c3818b48068deb6b7d6#a3ee6e60f9da099e7ece4c3818b48068deb6b7d6"
@@ -1466,6 +1446,26 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=a3ee6e60f9da099e7ece4c3818b48068deb6b7d6#a3ee6e60f9da099e7ece4c3818b48068deb6b7d6"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "runekey"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "directories",
+ "notify",
+ "nucleo-matcher",
+ "png",
+ "rune",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "unicode-segmentation",
+ "url",
+ "windows-sys",
 ]
 
 [[package]]
