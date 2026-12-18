@@ -21,7 +21,7 @@ use crate::usage::Usage;
 /// Hard cap on rows returned for one query.
 pub const MAX_ROWS: usize = 48;
 /// Maximum idle suggestions in the All scope.
-pub const SUGGESTION_LIMIT: usize = 14;
+pub const SUGGESTION_LIMIT: usize = 16;
 /// Characters kept in the collapsed clipboard row title.
 pub const CLIP_TITLE_CHARS: usize = 84;
 /// Lines shown in the compact clipboard preview fallback.
@@ -521,13 +521,14 @@ fn noise_allowed(_app: &AppEntry, needle: &str, include_noise: bool) -> bool {
 
 /// Build the curated idle state: Pinned, Recent, Open Windows, Commands, Applications.
 fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
-    const RECENT_LIMIT: usize = 4;
+    const RECENT_LIMIT: usize = 3;
     const WINDOW_LIMIT: usize = 3;
+    const CLIPBOARD_LIMIT: usize = 3;
     const COMMAND_LIMIT: usize = 3;
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
-    // 1. Pinned items (apps, commands, snippets), keeping catalog order.
+    // 1. Pinned items (apps, commands, snippets, clipboard entries).
     for id in input.pinned {
         if included.iter().any(|x| x == id) {
             continue;
@@ -548,6 +549,13 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             included.push(id.clone());
             rows.push(
                 snippet_row(snippet, false)
+                    .pinned(true)
+                    .in_section(Section::Pinned),
+            );
+        } else if let Some(clip) = input.clipboard.iter().find(|c| &c.id == id) {
+            included.push(id.clone());
+            rows.push(
+                clip_row(clip, input.now)
                     .pinned(true)
                     .in_section(Section::Pinned),
             );
@@ -608,7 +616,21 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         window_count += 1;
     }
 
-    // 4. Custom commands that are not maintenance built-ins or quicklinks.
+    // 4. Recent clipboard entries (pinned ones were already shown above).
+    let mut clipboard_count = 0usize;
+    for clip in input.clipboard {
+        if clipboard_count >= CLIPBOARD_LIMIT {
+            break;
+        }
+        if input.hidden.iter().any(|h| h == &clip.id) || included.iter().any(|x| x == &clip.id) {
+            continue;
+        }
+        included.push(clip.id.clone());
+        rows.push(clip_row(clip, input.now).in_section(Section::Clipboard));
+        clipboard_count += 1;
+    }
+
+    // 5. Custom commands and snippets (maintenance built-ins stay out of idle).
     let mut command_count = 0usize;
     for command in &input.catalog.commands {
         if command_count >= COMMAND_LIMIT {
@@ -625,8 +647,22 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         rows.push(row);
         command_count += 1;
     }
+    for snippet in &input.catalog.snippets {
+        if command_count >= COMMAND_LIMIT {
+            break;
+        }
+        if input.hidden.iter().any(|h| h == &snippet.id)
+            || included.iter().any(|x| x == &snippet.id)
+        {
+            continue;
+        }
+        let row = snippet_row(snippet, false).in_section(Section::Commands);
+        included.push(snippet.id.clone());
+        rows.push(row);
+        command_count += 1;
+    }
 
-    // 5. Fill remaining slots with alphabetically first apps.
+    // 6. Fill remaining slots with alphabetically first apps.
     let mut order: Vec<usize> = (0..input.catalog.apps.len()).collect();
     order.sort_by(|&a, &b| {
         let left = &input.catalog.apps[a];
@@ -1725,12 +1761,23 @@ mod tests {
             );
         }
         let sections: Vec<Section> = idle.rows.iter().map(|r| r.section).collect();
-        // With no usage: Open Windows, Commands, Applications in that order.
+        // With no usage: Open Windows, Clipboard, Commands, Applications in that order.
         let first_window = sections.iter().position(|s| *s == Section::OpenWindows);
+        let first_clipboard = sections.iter().position(|s| *s == Section::Clipboard);
         let first_command = sections.iter().position(|s| *s == Section::Commands);
         let first_app = sections.iter().position(|s| *s == Section::Applications);
         assert!(first_window.is_some());
-        assert!(first_window < first_command && first_command < first_app);
+        assert!(first_window < first_clipboard);
+        assert!(first_clipboard < first_command);
+        assert!(first_command < first_app);
+        assert!(
+            idle.rows.iter().any(|r| r.kind == RowKind::Clipboard),
+            "idle All surfaces recent clipboard entries, not only apps"
+        );
+        assert!(
+            idle.rows.iter().filter(|r| r.kind == RowKind::App).count() < idle.rows.len(),
+            "applications do not crowd out every other section"
+        );
 
         // Usage moves an app into Recent, ahead of windows and commands.
         for _ in 0..5 {

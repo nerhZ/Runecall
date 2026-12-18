@@ -65,7 +65,7 @@ pub fn scan_start_menu() -> AppScan {
         .collect();
     for (name, app_id) in packaged.entries {
         let lower = name.to_ascii_lowercase();
-        if lower.is_empty() || !seen_names.insert(lower) {
+        if lower.is_empty() || is_non_app_shortcut(&name, None) || !seen_names.insert(lower) {
             continue;
         }
         let id = unique_app_id(&format!("uwp-{name}"), &mut seen_ids);
@@ -224,6 +224,38 @@ pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
     NOISE_NAME_TERMS.iter().any(|term| lower.contains(term))
 }
 
+const NON_APP_NAMES: &[&str] = &[
+    "administrative tools",
+    "windows administrative tools",
+    "application verifier",
+];
+
+/// Shortcuts that are folder/control-panel/certification containers rather than applications.
+/// These are omitted from the launcher index entirely (not just hidden from idle suggestions).
+pub fn is_non_app_shortcut(name: &str, target: Option<&Path>) -> bool {
+    let lower = name.trim().to_lowercase();
+    if NON_APP_NAMES
+        .iter()
+        .any(|blocked| lower == *blocked || lower.starts_with("application verifier"))
+    {
+        return true;
+    }
+    if let Some(target) = target {
+        // Folder shortcuts and the Application Verifier executable are not launchable apps.
+        if target.is_dir() {
+            return true;
+        }
+        let file = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if file.eq_ignore_ascii_case("appverif.exe") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Canonical dedupe identity for a Start Menu shortcut: resolved target path for `.lnk`, URL for
 /// `.url`, falling back to the normalized folder/name key for unresolved shortcuts.
 fn shortcut_identity(
@@ -333,6 +365,9 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     name.to_ascii_lowercase()
                 );
                 let (key, resolved_target) = shortcut_identity(&path, &extension, &fallback_key);
+                if is_non_app_shortcut(&name, resolved_target.as_deref()) {
+                    continue;
+                }
                 if !seen_keys.insert(key) {
                     continue;
                 }
@@ -534,6 +569,36 @@ mod tests {
         let scan = scan_roots(&[dir.path().join("does-not-exist")]);
         assert!(scan.apps.is_empty());
         assert!(scan.issues.is_empty());
+    }
+
+    #[test]
+    fn non_app_container_shortcuts_are_filtered() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Some Folder");
+        fs::create_dir_all(&folder).unwrap();
+        assert!(is_non_app_shortcut("Administrative Tools", None));
+        assert!(is_non_app_shortcut("Application Verifier (X64)", None));
+        assert!(is_non_app_shortcut("Application Verifier (WOW)", None));
+        assert!(is_non_app_shortcut("Something", Some(&folder)));
+        assert!(is_non_app_shortcut(
+            "Custom name",
+            Some(Path::new(r"C:\Windows\System32\appverif.exe"))
+        ));
+        assert!(!is_non_app_shortcut("Access", None));
+        assert!(!is_non_app_shortcut(
+            "Antigravity",
+            Some(Path::new(r"C:\Apps\Antigravity.exe"))
+        ));
+
+        let root = dir.path().join("root");
+        write(&root.join("Administrative Tools.lnk"), "");
+        write(&root.join("Application Verifier (X64).lnk"), "");
+        write(&root.join("Application Verifier (WOW).lnk"), "");
+        write(&root.join("Access.lnk"), "");
+        write(&root.join("Antigravity.lnk"), "");
+        let scan = scan_roots(&[root]);
+        let names: Vec<&str> = scan.apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["Access", "Antigravity"]);
     }
 
     #[test]
