@@ -9,13 +9,22 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::model::LaunchTarget;
+
+/// Resolve a Windows system binary under `%SystemRoot%` so unqualified names never search the CWD.
+pub fn system_binary(relative: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join(relative)
+}
 
 /// Prevents a console window from flashing for detached console programs/scripts.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -193,6 +202,27 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
             None,
         ),
         LaunchTarget::Script { program, args, cwd } => {
+            let ext = Path::new(program)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            let is_shell = ext.eq_ignore_ascii_case("bat")
+                || ext.eq_ignore_ascii_case("cmd")
+                || Path::new(program)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| {
+                        n.eq_ignore_ascii_case("cmd") || n.eq_ignore_ascii_case("cmd.exe")
+                    });
+            if is_shell
+                && args
+                    .iter()
+                    .any(|a| a.contains(['\r', '\n', '&', '|', '<', '>', '^', '%']))
+            {
+                return Err(
+                    "refusing to run elevated shell script with metacharacters in args".to_owned(),
+                );
+            }
             let joined = join_args(args);
             let params = (!joined.is_empty()).then_some(joined);
             shell_execute_verb(
@@ -206,26 +236,35 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
     }
 }
 
-/// Show a file in File Explorer, selecting it when possible.
+/// Show a file in File Explorer, selecting it when possible via `SHOpenFolderAndSelectItems`
+/// (avoiding `explorer.exe /select,` comma-splitting and argument injection).
 pub fn reveal_path(path: &Path) -> Result<(), String> {
-    let target = if path.is_dir() {
-        path.to_path_buf()
-    } else if path.exists() {
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path.as_os_str());
-        let child = Command::new("explorer.exe")
-            .arg(arg)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|err| format!("could not start Explorer: {err}"))?;
-        drop(child);
-        return Ok(());
-    } else {
-        return Err(format!("{} no longer exists", path.display()));
+    let clean = super::shortcut::strip_extended_prefix(path);
+    if clean.is_dir() {
+        return open_path(&clean);
+    }
+    if !clean.exists() {
+        return Err(format!("{} no longer exists", clean.display()));
+    }
+    let _com = super::shortcut::ComGuard::init_sta();
+    let wide_path = wide(clean.as_os_str());
+    // SAFETY: `wide_path` is NUL-terminated UTF-16; the returned PIDL is freed with CoTaskMemFree.
+    let hr = unsafe {
+        let pidl = ILCreateFromPathW(wide_path.as_ptr());
+        if pidl.is_null() {
+            return Err(format!("could not locate {}", clean.display()));
+        }
+        let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+        CoTaskMemFree(pidl as *const core::ffi::c_void);
+        hr
     };
-    open_folder(&target)
+    if hr >= 0 {
+        Ok(())
+    } else if let Some(parent) = clean.parent() {
+        open_path(parent)
+    } else {
+        Err(format!("could not reveal {} (0x{hr:08x})", clean.display()))
+    }
 }
 
 /// Open a console rooted at `dir` in a new window.
@@ -233,7 +272,7 @@ pub fn open_terminal(dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
-    let child = Command::new("cmd.exe")
+    let child = Command::new(system_binary(r"System32\cmd.exe"))
         .arg("/K")
         .arg("title Runekey Terminal")
         .current_dir(dir)
@@ -250,7 +289,7 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
     match open_path(path) {
         Ok(()) => Ok(()),
         Err(shell_err) => {
-            let child = Command::new("notepad.exe")
+            let child = Command::new(system_binary(r"System32\notepad.exe"))
                 .arg(path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -263,11 +302,13 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Show a folder in File Explorer, creating it first when needed.
+/// Show a folder in File Explorer without recreating deleted directories.
 pub fn open_folder(path: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(path)
-        .map_err(|err| format!("could not create {}: {err}", path.display()))?;
-    open_path(path)
+    let clean = super::shortcut::strip_extended_prefix(path);
+    if !clean.is_dir() {
+        return Err(format!("{} no longer exists", clean.display()));
+    }
+    open_path(&clean)
 }
 
 #[cfg(test)]

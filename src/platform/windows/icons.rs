@@ -17,9 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW,
 };
-use windows_sys::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
-};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     SHCreateItemFromIDList, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
@@ -37,15 +35,9 @@ fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Initialize COM once for the calling icon-worker thread. Safe to call repeatedly.
-pub fn init_com() {
-    // SAFETY: standard COM apartment initialization for a dedicated worker thread.
-    unsafe {
-        let _ = CoInitializeEx(
-            std::ptr::null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        );
-    }
+/// Initialize COM for the calling thread with an RAII guard that calls `CoUninitialize` on drop.
+pub fn init_com_guard() -> super::shortcut::ComGuard {
+    super::shortcut::ComGuard::init_sta()
 }
 
 // ---- IShellItemImageFactory (minimal vtable) ------------------------------------------------
@@ -375,20 +367,24 @@ fn icon_from_hicon(hicon: *mut c_void) -> Result<(u32, u32, Vec<u8>), String> {
             .any(|pixel| pixel[3] != 0 && pixel[3] != 255);
         if !has_varying_alpha {
             // Alpha is missing or fully opaque; the AND mask (1 = transparent) defines shape.
-            for pixel in rgba.chunks_exact_mut(4) {
-                if pixel[3] == 0 {
-                    pixel[..3].fill(0);
-                } else {
-                    pixel[3] = 255;
+            if let Some(mask_rgb) = mask_bits {
+                for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+                    let transparent = mask_rgb[i * 4] != 0
+                        || mask_rgb[i * 4 + 1] != 0
+                        || mask_rgb[i * 4 + 2] != 0;
+                    if transparent {
+                        pixel.copy_from_slice(&[0, 0, 0, 0]);
+                    } else {
+                        pixel[3] = 255;
+                    }
                 }
-            }
-        }
-        if let Some(mask_rgb) = mask_bits {
-            for (i, pixel) in rgba.chunks_exact_mut(4).enumerate() {
-                let transparent =
-                    mask_rgb[i * 4] != 0 || mask_rgb[i * 4 + 1] != 0 || mask_rgb[i * 4 + 2] != 0;
-                if transparent {
-                    pixel.copy_from_slice(&[0, 0, 0, 0]);
+            } else {
+                for pixel in rgba.chunks_exact_mut(4) {
+                    if pixel[3] == 0 {
+                        pixel[..3].fill(0);
+                    } else {
+                        pixel[3] = 255;
+                    }
                 }
             }
         }
@@ -448,7 +444,8 @@ fn hbitmap_to_rgba_unchecked(hbitmap: *mut c_void) -> Result<(u32, u32, Vec<u8>)
         }
         for pixel in buffer.chunks_exact_mut(4) {
             pixel.swap(0, 2);
-            pixel[3] = if pixel[..3] == [0, 0, 0] { 0 } else { 255 };
+            // Leave alpha opaque here; `icon_from_hicon` applies the AND mask when present.
+            pixel[3] = 255;
         }
         Ok((width as u32, height as u32, buffer))
     }
@@ -456,7 +453,7 @@ fn hbitmap_to_rgba_unchecked(hbitmap: *mut c_void) -> Result<(u32, u32, Vec<u8>)
 
 // ---- Public extraction / cache --------------------------------------------------------------
 
-/// Resolve `.lnk` paths to their target before choosing an icon source.
+/// Resolve `.lnk` paths to their target and strip `\\?\` prefixes before calling Shell APIs.
 fn effective_icon_source(source: &str, shell_parse: bool) -> (String, bool) {
     if shell_parse {
         return (source.to_owned(), true);
@@ -465,12 +462,13 @@ fn effective_icon_source(source: &str, shell_parse: bool) -> (String, bool) {
     if let Some(target) = resolve_shortcut_target(path) {
         return (target.to_string_lossy().into_owned(), false);
     }
-    (source.to_owned(), false)
+    let clean = super::shortcut::strip_extended_prefix(path);
+    (clean.to_string_lossy().into_owned(), false)
 }
 
 /// Extract a 32-bit RGBA icon from a filesystem path or `shell:AppsFolder\<AUMID>` parsing name.
 pub fn extract_icon(source: &str, shell_parse: bool) -> Result<(u32, u32, Vec<u8>), String> {
-    init_com();
+    let _com = init_com_guard();
     // Prefer the shell's alpha-aware image factory; fall back to the GDI path without overlays.
     match extract_via_image_factory(source, shell_parse) {
         Ok(icon) => Ok(icon),
@@ -496,35 +494,63 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// Decode an RGBA or RGB PNG into RGBA8 pixels.
+/// Decode an RGBA, RGB, indexed, or grayscale PNG into bounded RGBA8 pixels.
 pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let decoder = png::Decoder::new(Cursor::new(bytes));
+    const MAX_DIM: u32 = 8_192;
+    const MAX_PIXELS: u64 = 16_000_000;
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
         .map_err(|err| format!("PNG decode: {err}"))?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let header = reader.info();
+    if header.width == 0 || header.height == 0 || header.width > MAX_DIM || header.height > MAX_DIM
+    {
+        return Err("PNG dimensions exceed limits".to_owned());
+    }
+    if u64::from(header.width) * u64::from(header.height) > MAX_PIXELS {
+        return Err("PNG pixel count exceeds limits".to_owned());
+    }
+    let buf_len = reader.output_buffer_size();
+    let max_buf = (MAX_PIXELS as usize).saturating_mul(4);
+    if buf_len > max_buf {
+        return Err("PNG buffer exceeds limits".to_owned());
+    }
+    let mut buf = vec![0u8; buf_len];
     let info = reader
         .next_frame(&mut buf)
         .map_err(|err| format!("PNG frame: {err}"))?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err(format!("unsupported PNG bit depth {:?}", info.bit_depth));
+    }
+    let expected_rgba = (info.width as usize)
+        .checked_mul(info.height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "PNG size overflow".to_owned())?;
     let data = &buf[..info.buffer_size()];
     let rgba = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgba => {
+            if data.len() != expected_rgba {
+                return Err("PNG RGBA buffer size mismatch".to_owned());
+            }
+            data.to_vec()
+        }
         png::ColorType::Rgb => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(expected_rgba);
             for px in data.chunks_exact(3) {
                 out.extend_from_slice(&[px[0], px[1], px[2], 255]);
             }
             out
         }
         png::ColorType::Grayscale => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(expected_rgba);
             for &g in data {
                 out.extend_from_slice(&[g, g, g, 255]);
             }
             out
         }
         png::ColorType::GrayscaleAlpha => {
-            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            let mut out = Vec::with_capacity(expected_rgba);
             for px in data.chunks_exact(2) {
                 out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
@@ -532,6 +558,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         }
         other => return Err(format!("unsupported PNG color type {other:?}")),
     };
+    if rgba.len() != expected_rgba {
+        return Err("PNG decoded size mismatch".to_owned());
+    }
     Ok((info.width, info.height, rgba))
 }
 
@@ -570,12 +599,8 @@ pub fn cached_icon_png(
     }
     let (width, height, rgba) = extract_icon(&effective, effective_shell_parse)?;
     let png = encode_png(width, height, &rgba)?;
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    if fs::write(&tmp, &png).is_ok() && fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
+    if let Err(err) = crate::config::write_atomic_bytes(&path, &png) {
+        let _ = err;
     }
     Ok(png)
 }
@@ -597,14 +622,14 @@ mod tests {
 
     #[test]
     fn extraction_rejects_missing_sources_without_panicking() {
-        init_com();
+        let _com = init_com_guard();
         assert!(extract_icon(r"C:\definitely\missing\runekey-icon-test.exe", false).is_err());
         assert!(extract_icon("shell:AppsFolder\\Definitely.Missing.App_123!App", true).is_err());
     }
 
     #[test]
     fn explorer_icon_extracts_to_rgba_png() {
-        init_com();
+        let _com = init_com_guard();
         // explorer.exe always exists on Windows; this exercises the shell image factory path.
         let png = cached_icon_png(
             &std::env::temp_dir().join("runekey-icon-test-v2"),
@@ -628,7 +653,7 @@ mod tests {
             eprintln!("set RUNE_ICON_PROBE to an .exe/.lnk path");
             return;
         };
-        init_com();
+        let _com = init_com_guard();
         let source = path.to_string_lossy().into_owned();
         let cache = std::env::temp_dir().join("runekey-icon-probe");
         let png = cached_icon_png(&cache, &source, false).expect("probe icon");
@@ -650,7 +675,7 @@ mod tests {
 
     #[test]
     fn image_factory_icons_preserve_transparent_corners_when_present() {
-        init_com();
+        let _com = init_com_guard();
         // notepad.exe has a nontransparent square-ish glyph, while shell32.dll icons include
         // round glyphs; check all successfully extracted shell icons for valid RGBA structure
         // and at least one icon with a transparent pixel.

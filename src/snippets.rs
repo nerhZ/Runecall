@@ -10,8 +10,10 @@ pub struct SnippetContext {
     pub clipboard: String,
 }
 
-/// Expand a snippet. Returns the expanded text and how many Unicode scalar values to move the
-/// caret left after pasting so it lands where `{cursor}` was written.
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Expand a snippet. Returns the expanded text and how many extended grapheme clusters (matching
+/// Windows caret steps, including `\r\n` and multi-scalar emoji) to move left after pasting.
 pub fn expand_snippet(template: &str, ctx: &SnippetContext) -> (String, usize) {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
@@ -70,7 +72,7 @@ pub fn expand_snippet(template: &str, ctx: &SnippetContext) -> (String, usize) {
         }
     }
     let cursor_left = match cursor_byte {
-        Some(byte) => out[byte..].chars().count(),
+        Some(byte) => out[byte..].graphemes(true).count(),
         None => 0,
     };
     (out, cursor_left)
@@ -116,5 +118,15 @@ mod tests {
         let (out, left) = expand_snippet(">{cursor}< {clipboard}", &ctx());
         assert_eq!(out, ">< CLIP");
         assert_eq!(left, 6);
+    }
+
+    #[test]
+    fn cursor_counts_graphemes_for_crlf_and_emoji() {
+        let (out, left) = expand_snippet("a{cursor}\r\nb", &ctx());
+        assert_eq!(out, "a\r\nb");
+        assert_eq!(left, 2, "CRLF is one caret step plus b");
+        let (out, left) = expand_snippet("x{cursor}👨‍👩‍👧‍👦y", &ctx());
+        assert_eq!(out, "x👨‍👩‍👧‍👦y");
+        assert_eq!(left, 2, "ZWJ emoji is one grapheme step plus y");
     }
 }

@@ -3,24 +3,42 @@
 #![allow(unsafe_code)]
 
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LEFT,
-    VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_V,
 };
 
 use super::windows::{focus_window, foreground_window};
 
-fn key(vk: u16, up: bool) -> INPUT {
+fn key(vk: u16, up: bool, extended: bool) -> INPUT {
+    let mut flags = 0u32;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+fn release_held_modifiers(inputs: &mut Vec<INPUT>, vks: &[(u16, bool)]) {
+    for &(vk, extended) in vks {
+        // SAFETY: plain key-state query.
+        let down = unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+        if down {
+            inputs.push(key(vk, true, extended));
+        }
     }
 }
 
@@ -63,18 +81,34 @@ pub fn paste_after_restore(previous: isize, cursor_left: usize) -> Result<(), St
     }
     // Give the target a moment to process its activation before the chord arrives.
     std::thread::sleep(std::time::Duration::from_millis(28));
-    let chord = [
-        key(VK_CONTROL, false),
-        key(VK_V, false),
-        key(VK_V, true),
-        key(VK_CONTROL, true),
-    ];
+    // Release any physically held Shift/Alt/Win modifiers so Ctrl+V is not mutated.
+    let mut chord = Vec::with_capacity(10);
+    release_held_modifiers(
+        &mut chord,
+        &[
+            (VK_LSHIFT, false),
+            (VK_RSHIFT, false),
+            (VK_LMENU, false),
+            (VK_RMENU, true),
+            (VK_LWIN, true),
+            (VK_RWIN, true),
+        ],
+    );
+    chord.extend([
+        key(VK_CONTROL, false, false),
+        key(VK_V, false, false),
+        key(VK_V, true, false),
+        key(VK_CONTROL, true, false),
+    ]);
     send(&chord)?;
     let steps = cursor_left.min(200);
     if steps > 0 {
         std::thread::sleep(std::time::Duration::from_millis(45));
         for _ in 0..steps {
-            let pair = [key(VK_LEFT, false), key(VK_LEFT, true)];
+            if foreground_window() != previous {
+                return Err("focus changed before finishing cursor movement".to_owned());
+            }
+            let pair = [key(VK_LEFT, false, true), key(VK_LEFT, true, true)];
             send(&pair)?;
             std::thread::sleep(std::time::Duration::from_millis(8));
         }

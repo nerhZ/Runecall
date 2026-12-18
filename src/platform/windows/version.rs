@@ -16,9 +16,12 @@ fn wide(value: &OsStr) -> Vec<u16> {
 }
 
 /// Query a version-resource string and return it as a clean one-line UTF-8 string.
-fn query_string(block: &[u8], subblock: &str) -> Option<String> {
-    // SAFETY: `block` is a validated version resource buffer that outlives the query; `subblock`
-    // is NUL-terminated UTF-16; the returned pointer is only read until a bounded NUL.
+fn query_string(block: &[u32], subblock: &str) -> Option<String> {
+    let block_start = block.as_ptr() as usize;
+    let block_end = block_start.checked_add(std::mem::size_of_val(block))?;
+    // SAFETY: `block` is a 4-byte aligned version resource buffer that outlives the query;
+    // `subblock` is NUL-terminated UTF-16; returned pointers are bounds-checked against `block`
+    // and read unaligned.
     unsafe {
         let sub = wide(OsStr::new(subblock));
         let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -34,25 +37,37 @@ fn query_string(block: &[u8], subblock: &str) -> Option<String> {
         {
             return None;
         }
-        let units = ptr as *const u16;
-        let max = (len as usize).min(2048);
-        let mut end = 0usize;
-        while end < max && *units.add(end) != 0 {
-            end += 1;
-        }
-        if end == 0 {
+        let start = ptr as usize;
+        let max_units = (len as usize).min(2048);
+        let byte_len = max_units.checked_mul(2)?;
+        if start < block_start || start >= block_end {
             return None;
         }
-        let text = String::from_utf16_lossy(std::slice::from_raw_parts(units, end));
+        let available_units = (block_end - start).min(byte_len) / 2;
+        let units_ptr = ptr as *const u16;
+        let mut units = Vec::with_capacity(available_units.min(128));
+        for i in 0..available_units {
+            let unit = std::ptr::read_unaligned(units_ptr.add(i));
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        if units.is_empty() {
+            return None;
+        }
+        let text = String::from_utf16_lossy(&units);
         let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
         (!cleaned.is_empty()).then_some(cleaned)
     }
 }
 
-fn translations(block: &[u8]) -> Vec<(u16, u16)> {
+fn translations(block: &[u32]) -> Vec<(u16, u16)> {
     let mut out = Vec::new();
-    // SAFETY: `block` is a live version resource; translation data is an array of LANGID/
-    // codepage pairs; the reported byte length is bounds-checked against a sane maximum.
+    let block_start = block.as_ptr() as usize;
+    let block_end = block_start.saturating_add(std::mem::size_of_val(block));
+    // SAFETY: `block` is a live 4-byte aligned version resource; translation data is bounds-checked
+    // against `block` and read byte-wise.
     unsafe {
         let sub = wide(OsStr::new(r"\VarFileInfo\Translation"));
         let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -66,11 +81,15 @@ fn translations(block: &[u8]) -> Vec<(u16, u16)> {
             && !ptr.is_null()
             && (4..=4096).contains(&len)
         {
-            let bytes = std::slice::from_raw_parts(ptr as *const u8, (len as usize) & !1);
-            for pair in bytes.chunks_exact(4) {
-                let lang = u16::from_le_bytes([pair[0], pair[1]]);
-                let codepage = u16::from_le_bytes([pair[2], pair[3]]);
-                out.push((lang, codepage));
+            let start = ptr as usize;
+            let byte_len = (len as usize) & !1;
+            if start >= block_start && start.saturating_add(byte_len) <= block_end {
+                let bytes = std::slice::from_raw_parts(ptr as *const u8, byte_len);
+                for pair in bytes.chunks_exact(4) {
+                    let lang = u16::from_le_bytes([pair[0], pair[1]]);
+                    let codepage = u16::from_le_bytes([pair[2], pair[3]]);
+                    out.push((lang, codepage));
+                }
             }
         }
     }
@@ -87,14 +106,15 @@ pub fn file_description(path: &Path) -> Option<String> {
         return None;
     }
     let wide_path = wide(path.as_os_str());
-    // SAFETY: version APIs accept a NUL-terminated UTF-16 path; the size is checked before
-    // allocating the buffer used by GetFileVersionInfoW.
+    // SAFETY: version APIs accept a NUL-terminated UTF-16 path; the buffer is 4-byte aligned and
+    // sized from GetFileVersionInfoSizeW.
     unsafe {
         let size = GetFileVersionInfoSizeW(wide_path.as_ptr(), std::ptr::null_mut());
         if size == 0 || size > 8 * 1024 * 1024 {
             return None;
         }
-        let mut block = vec![0u8; size as usize];
+        let words = (size as usize).div_ceil(4);
+        let mut block = vec![0u32; words];
         if GetFileVersionInfoW(
             wide_path.as_ptr(),
             0,

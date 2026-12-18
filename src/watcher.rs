@@ -34,17 +34,28 @@ pub fn spawn_commands_watcher(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
     fs::create_dir_all(&dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
-    let file_name = path.file_name().map(|n| n.to_os_string());
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase());
     let (tx, rx) = mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(move |event: Result<Event, notify::Error>| {
-        let Ok(event) = event else {
-            return;
+        let event = match event {
+            Ok(event) => event,
+            Err(err) => {
+                eprintln!("runekey: commands watcher error: {err}");
+                return;
+            }
         };
-        let relevant = event.paths.is_empty()
-            || event
-                .paths
-                .iter()
-                .any(|changed| changed.file_name() == file_name.as_deref() || file_name.is_none());
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            return;
+        }
+        let relevant = !event.paths.is_empty()
+            && event.paths.iter().any(|changed| {
+                changed
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    == file_name
+            });
         if relevant {
             let _ = tx.send(());
         }

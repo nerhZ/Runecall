@@ -104,7 +104,7 @@ pub const INSET_TINT: Color = Color {
 pub const BORDER_FAINT: Color = Color {
     r: 1.0,
     g: 1.0,
-    b: 1.2,
+    b: 1.0,
     a: 0.075,
 };
 pub const BORDER_SOFT: Color = Color {

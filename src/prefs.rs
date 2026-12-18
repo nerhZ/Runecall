@@ -35,28 +35,12 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
 }
 
 pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
-    }
     let mut clean = prefs.clone();
     clean.version = 1;
     clean.pinned.retain(|id| !clean.hidden.contains(id));
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode local state: {err}"))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("state.json");
-    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    fs::write(&tmp, json).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Could not replace {}: {err}", path.display()));
-    }
-    Ok(())
+    crate::config::write_atomic_bytes(path, json.as_bytes())
 }
 
 #[cfg(test)]

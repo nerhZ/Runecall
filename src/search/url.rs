@@ -38,7 +38,9 @@ pub fn detect(input: &str) -> Option<TypedUrl> {
         return None;
     }
 
-    if trimmed.contains("://") {
+    if let Some((scheme, _)) = trimmed.split_once("://")
+        && !scheme.contains(['/', '?', '#'])
+    {
         let parsed = Url::parse(trimmed).ok()?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return None;
@@ -58,7 +60,9 @@ pub fn detect(input: &str) -> Option<TypedUrl> {
     {
         return None;
     }
-    if trimmed.contains('@') {
+    // Reject `user@example.com`, while allowing `@handle` in paths/queries (e.g. youtube.com/@foo).
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+    if authority.contains('@') {
         return None;
     }
 
@@ -176,5 +180,7 @@ mod tests {
         let u = detect("foo.rs").unwrap();
         assert_eq!(u.url, "https://foo.rs/");
         assert_eq!(u.display, "foo.rs");
+        assert!(detect("youtube.com/@fireship").is_some());
+        assert!(detect("npmjs.com/package/@types/node").is_some());
     }
 }

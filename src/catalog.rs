@@ -112,7 +112,10 @@ fn scan_packaged_apps() -> PackagedScan {
         use std::process::{Command, Stdio};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
-        let output = Command::new("powershell.exe")
+        let ps = crate::platform::windows::shell::system_binary(
+            r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        );
+        let output = Command::new(ps)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -256,33 +259,87 @@ pub fn is_non_app_shortcut(name: &str, target: Option<&Path>) -> bool {
     false
 }
 
-/// Canonical dedupe identity for a Start Menu shortcut: resolved target path for `.lnk`, URL for
-/// `.url`, falling back to the normalized folder/name key for unresolved shortcuts.
+fn decode_text_lossy(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return utf8.to_owned();
+    }
+    // Fallback for single-byte ANSI `.url` files.
+    bytes.iter().map(|&b| b as char).collect()
+}
+
+fn parse_url_shortcut(raw: &str) -> Option<String> {
+    let mut in_section = false;
+    let mut saw_section = false;
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            saw_section = true;
+            in_section = line.eq_ignore_ascii_case("[InternetShortcut]");
+            continue;
+        }
+        if saw_section && !in_section {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim().eq_ignore_ascii_case("url")
+        {
+            let value = value.trim();
+            if !value.is_empty() {
+                // Only lowercase scheme + host; preserve case-sensitive paths and queries.
+                if let Ok(parsed) = url::Url::parse(value) {
+                    return Some(parsed.to_string());
+                }
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Canonical dedupe identity for a Start Menu shortcut: resolved target path + args for `.lnk`,
+/// URL for `.url`, falling back to the normalized folder/name key for unresolved shortcuts.
 fn shortcut_identity(
     path: &Path,
     extension: &str,
     folder_name_key: &str,
 ) -> (String, Option<PathBuf>) {
     if extension.eq_ignore_ascii_case("url")
-        && let Ok(raw) = fs::read_to_string(path)
+        && let Ok(bytes) = fs::read(path)
     {
-        let url = raw.lines().find_map(|line| {
-            let line = line.trim();
-            let lower = line.to_ascii_lowercase();
-            lower
-                .strip_prefix("url=")
-                .map(|_| line[4..].trim().to_ascii_lowercase())
-        });
-        if let Some(url) = url.filter(|u| !u.is_empty()) {
+        let raw = decode_text_lossy(&bytes);
+        if let Some(url) = parse_url_shortcut(&raw) {
             return (format!("url:{url}"), None);
         }
     }
     #[cfg(windows)]
     if extension.eq_ignore_ascii_case("lnk")
-        && let Some(target) = crate::platform::windows::shortcut::resolve_shortcut_target(path)
+        && let Some((target, args)) =
+            crate::platform::windows::shortcut::resolve_shortcut_target_and_args(path)
     {
         let key = crate::platform::windows::shortcut::canonical_path_key(&target);
-        return (format!("target:{key}"), Some(target));
+        if args.is_empty() {
+            return (format!("target:{key}"), Some(target));
+        }
+        let norm_args = args.to_ascii_lowercase();
+        return (format!("target:{key}::{norm_args}"), Some(target));
     }
     (format!("name:{folder_name_key}"), None)
 }
@@ -448,7 +505,13 @@ pub fn slugify(name: &str) -> String {
 }
 
 fn unique_app_id(name: &str, seen: &mut HashSet<String>) -> String {
-    let base = format!("app:{}", slugify(name));
+    let slug = slugify(name);
+    let base = if slug == "command" && !name.is_ascii() {
+        // Keep non-ASCII app names stable and independent of Start Menu scan order.
+        format!("app:u-{:016x}", crate::theme::stable_hash(name))
+    } else {
+        format!("app:{slug}")
+    };
     if seen.insert(base.clone()) {
         return base;
     }

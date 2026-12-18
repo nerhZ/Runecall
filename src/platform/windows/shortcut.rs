@@ -9,9 +9,49 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx,
+    CoInitializeEx, CoUninitialize,
 };
 use windows_sys::core::GUID;
+
+/// Thread-scoped RAII COM initializer that balances `CoInitializeEx` with `CoUninitialize`.
+pub struct ComGuard(bool);
+
+impl ComGuard {
+    pub fn init_sta() -> Self {
+        // SAFETY: initializes COM apartment state on the calling thread; dropped on the same thread.
+        let hr = unsafe {
+            CoInitializeEx(
+                std::ptr::null(),
+                (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+            )
+        };
+        // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
+        Self(hr >= 0)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: matches a successful CoInitializeEx on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`) so Shell APIs accept the path.
+pub fn strip_extended_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
 
 const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
 const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
@@ -28,8 +68,14 @@ struct IUnknownVtbl {
 #[repr(C)]
 struct IShellLinkWVtbl {
     base: IUnknownVtbl,
-    // Only GetPath is needed; the remaining vtable slots follow in the real interface.
     get_path: unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut c_void, u32) -> i32,
+    _get_id_list: *const c_void,
+    _set_id_list: *const c_void,
+    _get_description: *const c_void,
+    _set_description: *const c_void,
+    _get_working_directory: *const c_void,
+    _set_working_directory: *const c_void,
+    get_arguments: unsafe extern "system" fn(*mut c_void, *mut u16, i32) -> i32,
 }
 
 #[repr(C)]
@@ -47,9 +93,9 @@ fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Resolve a `.lnk` file through `IShellLinkW`/`IPersistFile`, returning the canonicalized target
-/// path when it is absolute. Returns `None` for non-shortcuts or unresolvable links.
-pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+/// Resolve a `.lnk` file through `IShellLinkW`/`IPersistFile`, returning the target path (with
+/// any `\\?\` prefix stripped so Shell APIs accept it) and its arguments string.
+pub fn resolve_shortcut_target_and_args(path: &Path) -> Option<(PathBuf, String)> {
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -60,13 +106,10 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
     if !path.is_file() {
         return None;
     }
+    let _com = ComGuard::init_sta();
     // SAFETY: COM is initialized for this thread; every interface pointer is null-checked,
     // released before returning, and all buffers live across the calls that use them.
     unsafe {
-        let _ = CoInitializeEx(
-            std::ptr::null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        );
         let mut shell_link: *mut c_void = std::ptr::null_mut();
         let hr = CoCreateInstance(
             &CLSID_SHELL_LINK,
@@ -88,18 +131,25 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
         let persist_vtbl = *(persist as *const *const IPersistFileVtbl);
         let wide_path = wide(path.as_os_str());
         let loaded = ((*persist_vtbl).load)(persist, wide_path.as_ptr(), STGM_READ);
-        let mut target_buf = [0u16; 32_768];
+        let mut target_buf = vec![0u16; 32_768];
+        let mut args_buf = vec![0u16; 4_096];
         let mut find_data = Win32FindData([0u8; 592]);
-        let got_path = if loaded >= 0 {
-            ((*shell_vtbl).get_path)(
+        let (got_path, got_args) = if loaded >= 0 {
+            let p = ((*shell_vtbl).get_path)(
                 shell_link,
                 target_buf.as_mut_ptr(),
                 target_buf.len() as i32,
                 find_data.0.as_mut_ptr() as *mut c_void,
                 0,
-            )
+            );
+            let a = ((*shell_vtbl).get_arguments)(
+                shell_link,
+                args_buf.as_mut_ptr(),
+                args_buf.len() as i32,
+            );
+            (p, a)
         } else {
-            loaded
+            (loaded, loaded)
         };
         ((*persist_vtbl).base.release)(persist);
         ((*shell_vtbl).base.release)(shell_link);
@@ -114,17 +164,35 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
         if !target.is_absolute() {
             return None;
         }
-        Some(fs::canonicalize(&target).unwrap_or(target))
+        let args = if got_args >= 0 {
+            let a_end = args_buf.iter().position(|&unit| unit == 0).unwrap_or(0);
+            String::from_utf16_lossy(&args_buf[..a_end])
+                .trim()
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let resolved = fs::canonicalize(&target)
+            .map(|p| strip_extended_prefix(&p))
+            .unwrap_or(target);
+        Some((resolved, args))
     }
+}
+
+/// Resolve a `.lnk` file through `IShellLinkW`/`IPersistFile`, returning the target path without
+/// the Win32 `\\?\` extended prefix. Returns `None` for non-shortcuts or unresolvable links.
+pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+    resolve_shortcut_target_and_args(path).map(|(target, _)| target)
 }
 
 /// Normalize a path into a stable, case-insensitive dedupe key.
 pub fn canonical_path_key(path: &Path) -> String {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = fs::canonicalize(path)
+        .map(|p| strip_extended_prefix(&p))
+        .unwrap_or_else(|_| strip_extended_prefix(path));
     canonical
         .to_string_lossy()
         .replace('/', "\\")
-        .trim_start_matches(r"\\?\")
         .to_ascii_lowercase()
 }
 

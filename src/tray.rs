@@ -85,6 +85,8 @@ pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Opt
                 tray_app.update(|s: &mut AppState, tx: &mut Tx| {
                     if !s.visible {
                         s.show(tx);
+                    } else {
+                        tx.focus("query", false);
                     }
                 });
             }

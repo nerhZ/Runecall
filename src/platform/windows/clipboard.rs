@@ -285,20 +285,31 @@ fn read_unicode_text_open() -> Result<Option<String>, String> {
             return Ok(None);
         }
         let byte_len = GlobalSize(handle);
-        if byte_len == 0 || byte_len > MAX_CLIPBOARD_BYTES {
+        if byte_len == 0 {
             return Ok(None);
         }
         let ptr = GlobalLock(handle) as *const u16;
         if ptr.is_null() {
             return Err("could not lock clipboard text".to_owned());
         }
-        let units = byte_len / 2;
-        let slice = std::slice::from_raw_parts(ptr, units);
-        let mut text = String::from_utf16_lossy(slice);
-        let _ = GlobalUnlock(handle);
-        while text.ends_with('\0') {
-            text.pop();
+        // Scan up to the first NUL terminator without creating a slice over uninitialized bytes
+        // past the string end, and allow short strings inside oversized HGLOBAL blocks.
+        let max_units = (byte_len / 2).min(crate::clipboard::MAX_CLIP_CHARS * 2 + 1);
+        let mut units = Vec::with_capacity(max_units.min(1024));
+        let mut hit_nul = false;
+        for i in 0..max_units {
+            let unit = std::ptr::read_unaligned(ptr.add(i));
+            if unit == 0 {
+                hit_nul = true;
+                break;
+            }
+            units.push(unit);
         }
+        let _ = GlobalUnlock(handle);
+        if !hit_nul && (byte_len / 2) > max_units && byte_len > MAX_CLIPBOARD_BYTES {
+            return Ok(None);
+        }
+        let text = String::from_utf16_lossy(&units);
         if text.is_empty() {
             Ok(None)
         } else {
@@ -379,7 +390,10 @@ fn dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         return Err(format!("unsupported DIB bit depth {bpp}"));
     }
     let top_down = height_i < 0;
-    let width = width_i.unsigned_abs();
+    if width_i <= 0 {
+        return Err("invalid DIB width".to_owned());
+    }
+    let width = width_i as u32;
     let height = height_i.unsigned_abs();
     if width == 0 || height == 0 {
         return Err("empty DIB".to_owned());
@@ -391,42 +405,40 @@ fn dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         return Err("DIB exceeds maximum pixel count".to_owned());
     }
 
+    if compression != BI_RGB && compression != BI_BITFIELDS {
+        return Err(format!("unsupported DIB compression {compression}"));
+    }
+
     let mut rmask = 0x00FF_0000u32;
     let mut gmask = 0x0000_FF00u32;
     let mut bmask = 0x0000_00FFu32;
     let mut amask = 0u32;
     let mut extra_masks = 0usize;
-    if header_size >= 108 {
-        // BITMAPV4HEADER / BITMAPV5HEADER carry masks inside the header.
-        rmask = u32_at(40).unwrap_or(rmask);
-        gmask = u32_at(44).unwrap_or(gmask);
-        bmask = u32_at(48).unwrap_or(bmask);
-        amask = u32_at(52).unwrap_or(0);
-    } else if compression == BI_BITFIELDS {
-        extra_masks = if bpp == 32 { 16 } else { 12 };
-        let base = header_size;
-        rmask = u32_at(base).ok_or("missing red mask")?;
-        gmask = u32_at(base + 4).ok_or("missing green mask")?;
-        bmask = u32_at(base + 8).ok_or("missing blue mask")?;
-        if bpp == 32 {
-            amask = u32_at(base + 12).unwrap_or(0);
+    if compression == BI_BITFIELDS {
+        if header_size >= 52 {
+            // BITMAPV2/V3/V4/V5 headers carry masks inside the header starting at offset 40.
+            rmask = u32_at(40).ok_or("missing red mask")?;
+            gmask = u32_at(44).ok_or("missing green mask")?;
+            bmask = u32_at(48).ok_or("missing blue mask")?;
+            if header_size >= 56 {
+                amask = u32_at(52).unwrap_or(0);
+            }
+        } else {
+            // BITMAPINFOHEADER (40 bytes) + BI_BITFIELDS always has exactly 3 DWORD masks (12 bytes).
+            extra_masks = 12;
+            let base = header_size;
+            rmask = u32_at(base).ok_or("missing red mask")?;
+            gmask = u32_at(base + 4).ok_or("missing green mask")?;
+            bmask = u32_at(base + 8).ok_or("missing blue mask")?;
         }
-    } else if compression != BI_RGB {
-        return Err(format!("unsupported DIB compression {compression}"));
-    }
-    if compression == BI_BITFIELDS && (rmask == 0 || gmask == 0 || bmask == 0) {
-        return Err("invalid DIB channel masks".to_owned());
+        if rmask == 0 || gmask == 0 || bmask == 0 {
+            return Err("invalid DIB channel masks".to_owned());
+        }
     }
 
-    let palette_bytes = if bpp <= 8 {
-        (if clr_used == 0 {
-            1usize << bpp
-        } else {
-            clr_used as usize
-        }) * 4
-    } else {
-        0
-    };
+    let palette_bytes = (clr_used as usize)
+        .checked_mul(4)
+        .ok_or("DIB palette overflow")?;
     let offset = header_size + extra_masks + palette_bytes;
     let bytes_per_pixel = usize::from(bpp / 8);
     let stride = (width as usize * bytes_per_pixel + 3) & !3usize;
@@ -679,14 +691,28 @@ pub fn sequence_number() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
+/// Kind of self-initiated clipboard write expected back on the next poll.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelfCopy {
+    Text(String),
+    Image,
+}
+
+#[derive(Clone, Debug)]
+struct PendingSelfCopy {
+    kind: SelfCopy,
+    at: Instant,
+}
+
+const SELF_COPY_TTL: Duration = Duration::from_secs(3);
+
 /// Handle to the background clipboard worker.
 #[derive(Clone)]
 pub struct ClipboardWorker {
     sender: Sender<ClipboardCommand>,
-    /// Texts/images this app is about to put on the clipboard itself. The worker consumes this
-    /// list on the next clipboard change so our own copies are not re-recorded. Needed because
-    /// `OpenClipboard(null)` leaves the clipboard owner unset.
-    self_copies: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Texts/images this app is about to put on the clipboard itself. Consumed by matching entry
+    /// (with a short TTL) so our own copies are not re-recorded even if another copy races in.
+    self_copies: Arc<std::sync::Mutex<Vec<PendingSelfCopy>>>,
 }
 
 impl ClipboardWorker {
@@ -694,28 +720,46 @@ impl ClipboardWorker {
         let _ = self.sender.send(command);
     }
 
-    pub fn expect_self_copy(&self, text: &str) {
+    pub fn expect_self_copy(&self, kind: SelfCopy) {
         let mut guard = self.self_copies.lock().unwrap_or_else(|e| e.into_inner());
-        guard.push(text.to_owned());
+        let now = Instant::now();
+        guard.retain(|entry| now.duration_since(entry.at) <= SELF_COPY_TTL);
+        guard.push(PendingSelfCopy { kind, at: now });
         if guard.len() > 8 {
             let overflow = guard.len() - 8;
             guard.drain(..overflow);
         }
     }
 
-    pub fn cancel_self_copy(&self, text: &str) {
+    pub fn cancel_self_copy(&self, kind: &SelfCopy) {
         let mut guard = self.self_copies.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(index) = guard.iter().rposition(|pending| pending == text) {
+        if let Some(index) = guard.iter().rposition(|pending| &pending.kind == kind) {
             guard.remove(index);
         }
     }
 }
 
-type SharedSelfCopies = Arc<std::sync::Mutex<Vec<String>>>;
+type SharedSelfCopies = Arc<std::sync::Mutex<Vec<PendingSelfCopy>>>;
 
-fn take_self_copies(self_copies: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+fn consume_self_copy(
+    self_copies: &std::sync::Mutex<Vec<PendingSelfCopy>>,
+    kind: &SelfCopy,
+) -> bool {
     let mut guard = self_copies.lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::take(&mut *guard)
+    let now = Instant::now();
+    guard.retain(|entry| now.duration_since(entry.at) <= SELF_COPY_TTL);
+    if let Some(index) = guard.iter().position(|pending| &pending.kind == kind) {
+        guard.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
+fn prune_expired_self_copies(self_copies: &std::sync::Mutex<Vec<PendingSelfCopy>>) {
+    let mut guard = self_copies.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    guard.retain(|entry| now.duration_since(entry.at) <= SELF_COPY_TTL);
 }
 
 /// Spawn the clipboard capture thread. The caller owns the returned handle for the app lifetime;
@@ -758,6 +802,9 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
     let Some(path) = path else {
         return;
     };
+    if !store.is_persist_enabled() {
+        return;
+    }
     let entries = store.read().entries.clone();
     if let Err(err) = save_file(path, &entries) {
         eprintln!("runekey: clipboard: {err}");
@@ -797,12 +844,8 @@ fn store_image_capture(
         .map_err(|err| format!("could not create {}: {err}", images_dir.display()))?;
     let target = images_dir.join(&file_name);
     if !target.exists() {
-        let tmp = images_dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, &png).map_err(|err| format!("could not write image: {err}"))?;
-        if let Err(err) = std::fs::rename(&tmp, &target) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("could not store image: {err}"));
-        }
+        crate::config::write_atomic_bytes(&target, &png)
+            .map_err(|err| format!("could not store image: {err}"))?;
     }
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -837,21 +880,11 @@ fn worker_loop(
         let wait = POLL_INTERVAL.saturating_sub(last_poll.elapsed());
         match receiver.recv_timeout(wait) {
             Ok(command) => handle_command(command, &store, &mut last_seq, &path),
-            Err(RecvTimeoutError::Timeout) => {
-                last_poll = Instant::now();
-                poll_clipboard(
-                    &store,
-                    &paused,
-                    &handle,
-                    &self_copies,
-                    &path,
-                    images_dir.as_deref(),
-                    &denylist,
-                    &mut last_seq,
-                );
-            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+        // Always drain queued commands (especially Resume) before polling so paused copies are
+        // never backfilled.
         loop {
             match receiver.try_recv() {
                 Ok(command) => handle_command(command, &store, &mut last_seq, &path),
@@ -906,7 +939,7 @@ fn poll_clipboard(
     if paused.load(Ordering::Acquire) {
         // Follow the clipboard while paused so resuming never backfills old copies.
         *last_seq = seq;
-        let _ = take_self_copies(self_copies);
+        prune_expired_self_copies(self_copies);
         return;
     }
     if seq == 0 || seq == *last_seq {
@@ -914,11 +947,12 @@ fn poll_clipboard(
     }
     match read_clipboard_capture(denylist) {
         Ok(Capture::Text { text, source_app }) => {
+            if sequence_number() != seq {
+                // Clipboard changed mid-read; retry on the next poll with the new sequence.
+                return;
+            }
             *last_seq = seq;
-            // Our own write may not carry an owner HWND (OpenClipboard(NULL)), so match it against
-            // the texts this app just placed on the clipboard and skip recording them.
-            let expected = take_self_copies(self_copies);
-            if expected.iter().any(|pending| pending == &text) {
+            if consume_self_copy(self_copies, &SelfCopy::Text(text.clone())) {
                 return;
             }
             let now = now_unix();
@@ -938,9 +972,11 @@ fn poll_clipboard(
             rgba,
             source_app,
         }) => {
+            if sequence_number() != seq {
+                return;
+            }
             *last_seq = seq;
-            let expected = take_self_copies(self_copies);
-            if expected.iter().any(|pending| pending == "[image]") {
+            if consume_self_copy(self_copies, &SelfCopy::Image) {
                 return;
             }
             let Some(dir) = images_dir else {
@@ -959,7 +995,7 @@ fn poll_clipboard(
             // Self-owned copies, excluded formats, denylisted apps, and unsupported formats still
             // advance the sequence so we don't reread the same clipboard forever.
             *last_seq = seq;
-            let _ = take_self_copies(self_copies);
+            prune_expired_self_copies(self_copies);
         }
         Err(_) => {
             // Clipboard was busy even after retries; keep `last_seq` so the next poll retries.
@@ -1063,9 +1099,24 @@ mod tests {
         assert_eq!(&rgba[0..4], &[0, 0, 255, 255]);
         assert_eq!(&rgba[4..8], &[255, 0, 0, 255]);
 
-        // 40-byte header + BI_BITFIELDS with 4 masks, 32bpp, alpha preserved.
-        let mut bf = vec![0u8; 40 + 16 + 4];
-        bf[0..4].copy_from_slice(&40u32.to_le_bytes());
+        // 40-byte BITMAPINFOHEADER + BI_BITFIELDS has exactly 3 DWORD masks (12 bytes), 32bpp.
+        let mut bf40 = vec![0u8; 40 + 12 + 4];
+        bf40[0..4].copy_from_slice(&40u32.to_le_bytes());
+        bf40[4..8].copy_from_slice(&1i32.to_le_bytes());
+        bf40[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        bf40[12..14].copy_from_slice(&1u16.to_le_bytes());
+        bf40[14..16].copy_from_slice(&32u16.to_le_bytes());
+        bf40[16..20].copy_from_slice(&BI_BITFIELDS.to_le_bytes());
+        bf40[40..44].copy_from_slice(&0x00FF_0000u32.to_le_bytes());
+        bf40[44..48].copy_from_slice(&0x0000_FF00u32.to_le_bytes());
+        bf40[48..52].copy_from_slice(&0x0000_00FFu32.to_le_bytes());
+        bf40[52..56].copy_from_slice(&[10, 20, 30, 0]); // B,G,R,X
+        let (_, _, rgba) = dib_to_rgba(&bf40).unwrap();
+        assert_eq!(&rgba[0..4], &[30, 20, 10, 255]);
+
+        // 56-byte BITMAPV3INFOHEADER + BI_BITFIELDS carries 4 masks inside the header, alpha preserved.
+        let mut bf = vec![0u8; 56 + 4];
+        bf[0..4].copy_from_slice(&56u32.to_le_bytes());
         bf[4..8].copy_from_slice(&1i32.to_le_bytes());
         bf[8..12].copy_from_slice(&(-1i32).to_le_bytes());
         bf[12..14].copy_from_slice(&1u16.to_le_bytes());
@@ -1078,6 +1129,18 @@ mod tests {
         bf[56..60].copy_from_slice(&[10, 20, 30, 128]); // B,G,R,A
         let (_, _, rgba) = dib_to_rgba(&bf).unwrap();
         assert_eq!(&rgba[0..4], &[30, 20, 10, 128]);
+
+        // 124-byte BITMAPV5HEADER + BI_RGB with zero masks must decode RGB, never pure white.
+        let mut v5 = vec![0u8; 124 + 4];
+        v5[0..4].copy_from_slice(&124u32.to_le_bytes());
+        v5[4..8].copy_from_slice(&1i32.to_le_bytes());
+        v5[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+        v5[12..14].copy_from_slice(&1u16.to_le_bytes());
+        v5[14..16].copy_from_slice(&32u16.to_le_bytes());
+        v5[16..20].copy_from_slice(&BI_RGB.to_le_bytes());
+        v5[124..128].copy_from_slice(&[10, 20, 30, 255]); // B,G,R,A
+        let (_, _, rgba) = dib_to_rgba(&v5).unwrap();
+        assert_eq!(&rgba[0..4], &[30, 20, 10, 255]);
 
         // Truncated/bogus DIBs fail cleanly.
         assert!(dib_to_rgba(&[0u8; 12]).is_err());

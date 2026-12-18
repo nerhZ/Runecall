@@ -42,34 +42,40 @@ impl SearchService {
 
     /// Queue a search. Superseded generations are dropped before delivery.
     pub fn request(&self, request: SearchRequest) {
-        self.latest.store(request.generation, Ordering::Release);
+        self.latest.fetch_max(request.generation, Ordering::AcqRel);
         let _ = self.tx.send(request);
     }
 }
 
 fn worker_loop(rx: Receiver<SearchRequest>, latest: Arc<AtomicU64>, handle: AppHandle<AppState>) {
-    // Drain the queue and always jump to the newest pending request after each computation.
+    // Drain the queue and always jump to the highest-generation pending request after each run.
     while let Ok(mut request) = rx.recv() {
         loop {
             while let Ok(next) = rx.try_recv() {
-                request = next;
+                if next.generation >= request.generation {
+                    request = next;
+                }
             }
             let generation = request.generation;
-            if generation != latest.load(Ordering::Acquire) {
+            if generation < latest.load(Ordering::Acquire) {
                 match rx.recv() {
                     Ok(next) => {
-                        request = next;
+                        if next.generation >= request.generation {
+                            request = next;
+                        }
                         continue;
                     }
                     Err(_) => return,
                 }
             }
             let output = search_snapshot(&request.snapshot, &request.query, request.scope);
-            if generation != latest.load(Ordering::Acquire)
+            if generation < latest.load(Ordering::Acquire)
                 && let Ok(next) = rx.try_recv()
             {
                 // A newer request arrived while computing; skip delivery and compute it instead.
-                request = next;
+                if next.generation >= request.generation {
+                    request = next;
+                }
                 continue;
             }
             let snapshot = Arc::clone(&request.snapshot);

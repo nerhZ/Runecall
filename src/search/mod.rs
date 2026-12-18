@@ -117,8 +117,10 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let raw_query = input.query.trim();
     let has_clips = !input.clipboard.is_empty();
 
-    // Explicit calculator mode bypasses every other source.
-    if let Some((expression, result)) = calc::explicit_calculate(raw_query) {
+    // Explicit calculator mode applies to All scope (so Clipboard/Windows can search `=SUM(...)`).
+    if input.scope == Scope::All
+        && let Some((expression, result)) = calc::explicit_calculate(raw_query)
+    {
         return match result {
             Ok(evaluation) => SearchOutput {
                 rows: vec![calc_row(expression, &evaluation)],
@@ -140,8 +142,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let needle: &str = &needle_storage;
 
     // Opt-in file search: `f ` / `file ` prefix searches only the background-built file index.
-    if input.scope == Scope::All && file_index::file_prefix_len(raw_query).is_some() {
-        return file_search_output(input, raw_query);
+    // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
+    if input.scope == Scope::All && file_index::has_explicit_file_prefix(input.query) {
+        return file_search_output(input, input.query.trim_start());
     }
 
     match input.scope {
@@ -149,13 +152,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             return clipboard_list_output(input, input.paused, has_clips);
         }
         Scope::Windows if needle.is_empty() => {
+            let mut rows: Vec<ResultRow> = input
+                .windows
+                .iter()
+                .filter(|w| !input.hidden.iter().any(|h| h == &w.id()))
+                .map(|w| {
+                    let pinned = noexcept_pinned(input, &w.id());
+                    window_row(w, pinned)
+                })
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(row.pinned));
+            rows.truncate(input.max_rows);
             return SearchOutput {
-                rows: input
-                    .windows
-                    .iter()
-                    .take(input.max_rows)
-                    .map(|w| window_row(w, noexcept_pinned(input, &w.id())))
-                    .collect(),
+                rows,
                 calc_error: None,
             };
         }
@@ -170,6 +179,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut dynamic = Vec::new();
+    let mut calc_error: Option<String> = None;
     if input.scope == Scope::All {
         if let Some(evaluation) = calc::auto_calculate(raw_query) {
             let expression = raw_query.trim();
@@ -177,12 +187,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         } else if let Some(conversion) = convert::evaluate(raw_query, input.now) {
             match conversion {
                 Ok(value) => dynamic.push(conversion_row(raw_query, &value)),
-                Err(err) => {
-                    return SearchOutput {
-                        rows: Vec::new(),
-                        calc_error: Some(err),
-                    };
-                }
+                // Keep normal search results visible when an input merely resembles a conversion
+                // (e.g. "now to do", "10 km to mil" mid-typing, "2 d in blender").
+                Err(err) => calc_error = Some(err),
             }
         }
         if let Some(typed) = url::detect(raw_query) {
@@ -233,6 +240,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
         }
         for command in &input.catalog.commands {
+            if command.quicklink.is_some() {
+                continue;
+            }
             if input.hidden.iter().any(|h| h == &command.id) {
                 continue;
             }
@@ -260,6 +270,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 continue;
             }
             if let Some(score) = snippet_match(snippet, needle, &mut matcher) {
+                let score = score * input.usage.boost(&snippet.id, input.now);
                 let pinned = input.pinned.iter().any(|p| p == &snippet.id);
                 let mut row = snippet_row(snippet, false);
                 row.pinned = pinned;
@@ -362,6 +373,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All) {
         for builtin in builtin_candidates(input.paused, has_clips) {
+            if input.hidden.iter().any(|h| h == &builtin.id) {
+                continue;
+            }
             // Quicklinks already own their id when they matched above.
             if candidates.iter().any(|c| c.id == builtin.id) {
                 continue;
@@ -400,27 +414,36 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let mut fallback_rows = Vec::new();
-    if input.scope == Scope::All
-        && !raw_query.is_empty()
-        && weak
-        && dynamic.is_empty()
-        && input.options.web_fallback
+    // When a query resembles a conversion that fails and there are no local matches, surface the
+    // conversion error instead of turning it into a web search fallback.
+    if dynamic.is_empty()
+        && candidates.is_empty()
+        && let Some(err) = calc_error
     {
+        return SearchOutput {
+            rows: Vec::new(),
+            calc_error: Some(err),
+        };
+    }
+
+    let mut fallback_rows = Vec::new();
+    if input.scope == Scope::All && !raw_query.is_empty() && weak && dynamic.is_empty() {
         let query = raw_query.to_owned();
-        fallback_rows.push(
-            ResultRow::new(
-                format!("fallback:web:{query}"),
-                RowKind::Fallback,
-                format!("Search the web for “{query}”"),
-                "No strong local match",
-                Action::SearchWeb {
-                    query: query.clone(),
-                },
-            )
-            .in_section(Section::Fallbacks),
-        );
-        if input.options.run_command_fallback && !query.contains('\n') {
+        if input.options.web_fallback {
+            fallback_rows.push(
+                ResultRow::new(
+                    format!("fallback:web:{query}"),
+                    RowKind::Fallback,
+                    format!("Search the web for “{query}”"),
+                    "No strong local match",
+                    Action::SearchWeb {
+                        query: query.clone(),
+                    },
+                )
+                .in_section(Section::Fallbacks),
+            );
+        }
+        if input.options.run_command_fallback && !query.contains(['\n', '\r']) {
             fallback_rows.push(
                 ResultRow::new(
                     format!("fallback:run:{query}"),
@@ -445,7 +468,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             .map(|candidate| candidate.row),
     );
     rows.extend(fallback_rows);
-
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
             row.spans = highlight_spans(&row.title, needle, &mut matcher);
@@ -499,14 +521,14 @@ const NOISE_TERMS: &[&str] = &[
     "uninstall",
     "uninstaller",
     "readme",
-    "read me",
     "manual",
     "documentation",
-    "release notes",
+    "releasenotes",
     "license",
+    "licence",
     "website",
     "homepage",
-    "on the web",
+    "ontheweb",
     "unins",
 ];
 
@@ -528,9 +550,9 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
-    // 1. Pinned items (apps, commands, snippets, clipboard entries).
+    // 1. Pinned items (apps, commands, snippets, windows, clipboard entries).
     for id in input.pinned {
-        if included.iter().any(|x| x == id) {
+        if included.iter().any(|x| x == id) || input.hidden.iter().any(|h| h == id) {
             continue;
         }
         if let Some(app) = input.catalog.apps.iter().find(|a| &a.id == id) {
@@ -552,6 +574,9 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
                     .pinned(true)
                     .in_section(Section::Pinned),
             );
+        } else if let Some(window) = input.windows.iter().find(|w| &w.id() == id) {
+            included.push(id.clone());
+            rows.push(window_row(window, true).in_section(Section::Pinned));
         } else if let Some(clip) = input.clipboard.iter().find(|c| &c.id == id) {
             included.push(id.clone());
             rows.push(
@@ -693,17 +718,32 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
 }
 
 fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
-    let needle = file_index::file_query_needle(raw_query).unwrap_or("");
+    let raw_needle = file_index::file_query_needle(raw_query).unwrap_or("");
+    let needle_storage = compact_query(raw_needle);
+    let needle: &str = &needle_storage;
     if input.files.is_empty() {
         return SearchOutput::default();
     }
     let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut ranked: Vec<(f32, &FileEntry)> = Vec::new();
+    let mut ranked: Vec<(bool, f32, &FileEntry)> = Vec::new();
     if needle.is_empty() {
-        ranked.extend(input.files.iter().take(input.max_rows).map(|f| (0.0, f)));
+        for file in input.files {
+            let id = file.id();
+            if input.hidden.iter().any(|h| h == &id) {
+                continue;
+            }
+            let pinned = input.pinned.iter().any(|p| p == &id);
+            ranked.push((pinned, 0.0, file));
+        }
+        ranked.sort_by_key(|(pinned, _, _)| std::cmp::Reverse(*pinned));
+        ranked.truncate(input.max_rows);
     } else {
         let lower = needle.to_lowercase();
         for file in input.files {
+            let id = file.id();
+            if input.hidden.iter().any(|h| h == &id) {
+                continue;
+            }
             let name_score = fuzzy_score(&file.name, needle, &mut matcher).map(|s| {
                 let mut score = s as f32;
                 if file.name.to_lowercase().starts_with(&lower) {
@@ -718,19 +758,21 @@ fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput 
                 .chain(path_score)
                 .fold(None, |best, s| Some(best.map_or(s, |b: f32| b.max(s))))
             {
-                ranked.push((score, file));
+                let pinned = input.pinned.iter().any(|p| p == &id);
+                ranked.push((pinned, score, file));
             }
         }
         ranked.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-                .then_with(|| a.1.path.cmp(&b.1.path))
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase()))
+                .then_with(|| a.2.path.cmp(&b.2.path))
         });
         ranked.truncate(input.max_rows);
     }
     let mut rows: Vec<ResultRow> = ranked
         .into_iter()
-        .map(|(_, file)| {
+        .map(|(pinned, _, file)| {
             let parent = file
                 .path
                 .parent()
@@ -745,6 +787,7 @@ fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput 
                     path: file.path.clone(),
                 },
             )
+            .pinned(pinned)
             .in_section(Section::Files);
             if !needle.is_empty() {
                 row.spans = highlight_spans(&file.name, needle, &mut matcher);
@@ -764,15 +807,15 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
         .clipboard
         .iter()
         .filter(|c| !input.hidden.iter().any(|h| h == &c.id))
-        .take(input.max_rows)
         .map(|clip| clip_row(clip, input.now))
         .collect();
     for row in &mut rows {
         row.pinned = input.pinned.iter().any(|p| p == &row.id);
         row.section = Section::Clipboard;
     }
-    // Pinned clipboard entries sort first, preserving recency inside each group.
+    // Pinned clipboard entries sort first, preserving recency inside each group, before truncating.
     rows.sort_by_key(|row| std::cmp::Reverse(row.pinned));
+    rows.truncate(input.max_rows);
     if rows.is_empty()
         && paused
         && let Some(builtin) = builtin_candidates(true, has_clips)
@@ -904,7 +947,7 @@ fn quicklink_match(
 pub fn quicklink_argument<'a>(pattern: &str, query: &'a str) -> Option<&'a str> {
     let keyword = pattern.split_whitespace().next()?;
     let trimmed = query.trim_start();
-    if trimmed.len() < keyword.len() {
+    if trimmed.len() < keyword.len() || !trimmed.is_char_boundary(keyword.len()) {
         return None;
     }
     let (head, rest) = trimmed.split_at(keyword.len());
@@ -955,10 +998,12 @@ pub fn title_ends_with_app(title: &str, app: &str) -> bool {
         return true;
     }
     let is_boundary = |ch: Option<char>| ch.is_none_or(|c| !c.is_alphanumeric());
-    if let Some(pos) = title_lower.find(&app_lower) {
+    for (pos, _) in title_lower.match_indices(&app_lower) {
         let before = title_lower[..pos].chars().last();
         let after = title_lower[pos + app_lower.len()..].chars().next();
-        return is_boundary(before) && is_boundary(after);
+        if is_boundary(before) && is_boundary(after) {
+            return true;
+        }
     }
     false
 }
@@ -1809,6 +1854,23 @@ mod tests {
         }
         assert_eq!(quicklink_argument("gh {query}", "gh foo"), Some("foo"));
         assert_eq!(quicklink_argument("gh {query}", "github"), None);
+        assert_eq!(quicklink_argument("gh {query}", "中"), None);
+        let by_title = f.run("github search", Scope::All);
+        let gh_rows: Vec<_> = by_title
+            .rows
+            .iter()
+            .filter(|r| r.title == "GitHub Search")
+            .collect();
+        assert_eq!(gh_rows.len(), 1, "quicklink must not emit duplicate rows");
+        assert_eq!(gh_rows[0].kind, RowKind::Quicklink);
+        assert!(
+            !f.run("f", Scope::All).rows.is_empty(),
+            "bare 'f' must not hijack Scope::All"
+        );
+        assert!(
+            !f.run("file", Scope::All).rows.is_empty(),
+            "bare 'file' must not hijack Scope::All"
+        );
         assert_eq!(
             expand_quicklink("https://x.test/?q={query}", "a&b"),
             "https://x.test/?q=a%26b"
@@ -1852,6 +1914,19 @@ mod tests {
         );
 
         f.options.web_fallback = false;
+        let out = f.run("zzzqqq nonexistent thing", Scope::All);
+        assert!(
+            out.rows
+                .iter()
+                .all(|r| !matches!(r.action, Action::SearchWeb { .. }))
+        );
+        assert!(
+            out.rows
+                .iter()
+                .any(|r| matches!(r.action, Action::RunCommand { .. }))
+        );
+
+        f.options.run_command_fallback = false;
         let out = f.run("zzzqqq nonexistent thing", Scope::All);
         assert!(out.rows.iter().all(|r| r.section != Section::Fallbacks));
     }

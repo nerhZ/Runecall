@@ -42,7 +42,7 @@ impl Usage {
             last_used: now,
         });
         entry.count = entry.count.saturating_add(1).min(u32::MAX / 2);
-        entry.last_used = entry.last_used.max(now);
+        entry.last_used = now;
     }
 
     #[cfg(test)]
@@ -122,25 +122,9 @@ impl Usage {
     pub fn save_file(&self, path: &Path, now: u64) -> Result<(), String> {
         let mut pruned = self.clone();
         pruned.prune(now);
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(&pruned)
             .map_err(|err| format!("Could not encode usage data: {err}"))?;
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("usage.json");
-        let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-        fs::write(&tmp, json).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
-        if let Err(err) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("Could not replace {}: {err}", path.display()));
-        }
-        Ok(())
+        crate::config::write_atomic_bytes(path, json.as_bytes())
     }
 }
 

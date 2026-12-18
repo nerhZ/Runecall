@@ -9,9 +9,10 @@ const LEGACY_APP_DIR_NAME: &str = "rune-command";
 
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use directories::BaseDirs;
 use serde::Deserialize;
@@ -105,8 +106,12 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn discover() -> Self {
         let bases = BaseDirs::new();
-        let config_override = std::env::var_os("RUNEKEY_CONFIG_DIR").map(PathBuf::from);
-        let data_override = std::env::var_os("RUNEKEY_DATA_DIR").map(PathBuf::from);
+        let config_override = std::env::var_os("RUNEKEY_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let data_override = std::env::var_os("RUNEKEY_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         let config_root = config_override.unwrap_or_else(|| {
             bases
                 .as_ref()
@@ -151,16 +156,18 @@ impl AppPaths {
 }
 
 /// Move a pre-rename `rune-command` config/data folder to `runekey` on first launch.
-fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) {
+/// Returns `false` if a legacy folder exists and renaming it failed, so callers leave the target
+/// absent and retry on the next launch instead of stranding legacy data.
+fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
     if dir.file_name().and_then(|name| name.to_str()) != Some(APP_DIR_NAME) || dir.exists() {
-        return;
+        return true;
     }
     let Some(parent) = dir.parent() else {
-        return;
+        return true;
     };
     let legacy = parent.join(LEGACY_APP_DIR_NAME);
     if !legacy.is_dir() {
-        return;
+        return true;
     }
     if let Err(err) = fs::rename(&legacy, dir) {
         issues.push(format!(
@@ -168,19 +175,30 @@ fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) {
             legacy.display(),
             dir.display()
         ));
+        return false;
     }
+    true
 }
 
 /// Create missing config/data folders and template files. Existing files are left untouched.
 pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
     let mut issues = Vec::new();
-    for dir in [&paths.config_dir, &paths.data_dir] {
-        migrate_legacy_dir(dir, &mut issues);
-        if let Err(err) = fs::create_dir_all(dir) {
-            issues.push(format!("Could not create {}: {err}", dir.display()));
-        }
+    let config_ready = migrate_legacy_dir(&paths.config_dir, &mut issues);
+    if config_ready && let Err(err) = fs::create_dir_all(&paths.config_dir) {
+        issues.push(format!(
+            "Could not create {}: {err}",
+            paths.config_dir.display()
+        ));
     }
-    if !paths.settings.exists()
+    let data_ready = migrate_legacy_dir(&paths.data_dir, &mut issues);
+    if data_ready && let Err(err) = fs::create_dir_all(&paths.data_dir) {
+        issues.push(format!(
+            "Could not create {}: {err}",
+            paths.data_dir.display()
+        ));
+    }
+    if config_ready
+        && !paths.settings.exists()
         && let Err(err) = write_new_file(&paths.settings, DEFAULT_CONFIG_TEMPLATE)
     {
         issues.push(format!(
@@ -188,7 +206,8 @@ pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
             paths.settings.display()
         ));
     }
-    if !paths.commands.exists()
+    if config_ready
+        && !paths.commands.exists()
         && let Err(err) = write_new_file(&paths.commands, DEFAULT_COMMANDS_TEMPLATE)
     {
         issues.push(format!(
@@ -210,10 +229,7 @@ fn write_new_file(path: &Path, content: &str) -> io::Result<()> {
         .create_new(true)
         .open(path)
     {
-        Ok(mut file) => {
-            use std::io::Write as _;
-            file.write_all(content.as_bytes())
-        }
+        Ok(mut file) => file.write_all(content.as_bytes()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(err),
     }
@@ -224,7 +240,13 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            if let Err(write_err) = write_new_file(path, DEFAULT_CONFIG_TEMPLATE) {
+            // Only recreate the template if the config directory exists (avoids interfering with
+            // a deferred legacy-folder migration).
+            if path
+                .parent()
+                .is_none_or(|p| p.as_os_str().is_empty() || p.exists())
+                && let Err(write_err) = write_new_file(path, DEFAULT_CONFIG_TEMPLATE)
+            {
                 issues.push(format!("Could not create {}: {write_err}", path.display()));
             }
             return Settings::default();
@@ -271,22 +293,17 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
 
 /// Persist `config.toml` atomically. Existing values survive a clipboard toggle.
 pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
-    }
+    let toml_string = |value: &str| toml::Value::String(value.to_owned()).to_string();
     let list = |items: &[String]| -> String {
         items
             .iter()
-            .map(|item| format!("{item:?}"))
+            .map(|item| toml_string(item))
             .collect::<Vec<_>>()
             .join(", ")
     };
     let body = format!(
-        "# Runekey settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {:?}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
-        settings.hotkey,
+        "# Runekey settings.\n# hotkey is read at startup; restart after changing it.\nhotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n",
+        toml_string(&settings.hotkey),
         settings.clipboard_history,
         list(&settings.clipboard_denylist),
         settings.include_start_menu_noise,
@@ -294,18 +311,54 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.web_fallback,
         settings.run_command_fallback
     );
-    write_atomic(path, &body)
+    write_atomic_bytes(path, body.as_bytes())
 }
 
-fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    fs::write(&tmp, body).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Could not replace {}: {err}", path.display()));
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Write bytes atomically with a unique temp file, `sync_all`, and Windows sharing-violation retry.
+pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
     }
-    Ok(())
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let seq = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Could not write {}: {err}", tmp.display()));
+    }
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = err.kind() == io::ErrorKind::PermissionDenied
+                    || matches!(err.raw_os_error(), Some(5 | 32));
+                last_err = Some(err);
+                if retryable && attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    let err = last_err.unwrap();
+    Err(format!("Could not replace {}: {err}", path.display()))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -314,9 +367,11 @@ pub struct LoadedCommands {
     pub snippets: Vec<crate::model::SnippetEntry>,
     pub issues: Vec<String>,
     pub mtime: Option<SystemTime>,
+    pub parse_failed: bool,
 }
 
 /// Reload `commands.toml` only when its modification time changed since the last load.
+/// Keeps the last-good catalog on a TOML syntax error and refreshes icons when entries change.
 pub fn reload_commands_if_changed(state: &mut AppState) {
     let Some(path) = state.paths.commands.clone() else {
         return;
@@ -328,11 +383,21 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
         return;
     }
     let loaded = load_commands_from_paths(&state.paths);
-    state.catalog.commands = loaded.commands;
-    state.catalog.snippets = loaded.snippets;
+    let keep_last_good = loaded.parse_failed
+        && (!state.catalog.commands.is_empty() || !state.catalog.snippets.is_empty());
+    let mut changed = false;
+    if !keep_last_good {
+        changed =
+            state.catalog.commands != loaded.commands || state.catalog.snippets != loaded.snippets;
+        state.catalog.commands = loaded.commands;
+        state.catalog.snippets = loaded.snippets;
+    }
     state.catalog.issues = loaded.issues;
     state.commands_mtime = loaded.mtime;
     state.invalidate_snapshot();
+    if changed {
+        state.request_icons();
+    }
 }
 
 /// Parse `commands.toml`. A missing file is recreated from the commented template.
@@ -381,12 +446,20 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
     let root: toml::Table = match toml::from_str(raw) {
         Ok(table) => table,
         Err(err) => {
+            loaded.parse_failed = true;
             loaded
                 .issues
                 .push(format!("commands.toml: {}", one_line(&err.to_string())));
             return loaded;
         }
     };
+    for key in root.keys() {
+        if key != "commands" && key != "snippets" {
+            loaded.issues.push(format!(
+                "commands.toml: unknown top-level key `{key}` (expected `commands` or `snippets`)"
+            ));
+        }
+    }
     let mut ids: HashSet<String> = HashSet::new();
     let mut snippet_ids: HashSet<String> = HashSet::new();
 
@@ -421,6 +494,7 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
                 }
             }
         } else {
+            loaded.parse_failed = true;
             loaded.issues.push(
                 "commands.toml: `commands` must be an array of [[commands]] tables".to_owned(),
             );
@@ -458,6 +532,7 @@ pub fn parse_commands(raw: &str) -> LoadedCommands {
                 }
             }
         } else {
+            loaded.parse_failed = true;
             loaded.issues.push(
                 "commands.toml: `snippets` must be an array of [[snippets]] tables".to_owned(),
             );
@@ -502,7 +577,7 @@ fn validate_snippet(raw: RawSnippet) -> Result<crate::model::SnippetEntry, Strin
     if raw.text.trim().is_empty() {
         return Err("text cannot be empty".to_owned());
     }
-    if raw.text.len() > 64_000 {
+    if raw.text.chars().count() > 64_000 {
         return Err("text is too long (64,000 characters max)".to_owned());
     }
     let keyword = raw
@@ -625,6 +700,12 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             if !template.contains("{query}") && !rest.is_empty() {
                 return Err(
                     "quicklink url must contain {query} when the pattern takes arguments"
+                        .to_owned(),
+                );
+            }
+            if template.contains("{query}") && rest.is_empty() {
+                return Err(
+                    "quicklink pattern must include {query} when the url contains {query}"
                         .to_owned(),
                 );
             }
@@ -1216,8 +1297,31 @@ action = { type = "url", url = "https://example.org" }
         fs::write(&paths.commands, "commands = 7").unwrap();
         state.commands_mtime = Some(std::time::UNIX_EPOCH);
         reload_commands_if_changed(&mut state);
-        assert!(state.catalog.commands.is_empty());
+        assert_eq!(
+            state.catalog.commands.len(),
+            1,
+            "broken commands.toml keeps last-good commands"
+        );
         assert_eq!(state.catalog.issues.len(), 1);
+
+        // Save/load roundtrip preserves Unicode format chars without Debug `\u{...}` syntax.
+        let tricky = Settings {
+            hotkey: "alt+space".into(),
+            file_search_roots: vec!["\u{202a}C:/dev".into()],
+            ..Settings::default()
+        };
+        save_settings(&paths.settings, &tricky).unwrap();
+        let mut issues = Vec::new();
+        let reloaded = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "issues: {issues:?}");
+        assert_eq!(reloaded.file_search_roots, vec!["\u{202a}C:/dev"]);
+
+        let typo = parse_commands("[[command]]\nname = \"Oops\"\n");
+        assert!(
+            typo.issues
+                .iter()
+                .any(|i| i.contains("unknown top-level key"))
+        );
     }
 
     #[test]

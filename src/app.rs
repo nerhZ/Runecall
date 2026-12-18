@@ -143,6 +143,9 @@ pub struct AppState {
     pub files: Vec<FileEntry>,
     pub files_loading: bool,
     pub file_issues: Vec<String>,
+    /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
+    pub local_writable: bool,
+    pub usage_writable: bool,
 
     // Search worker / snapshot cache.
     search_service: Option<SearchService>,
@@ -230,6 +233,8 @@ impl AppState {
             files: Vec::new(),
             files_loading: false,
             file_issues: Vec::new(),
+            local_writable: true,
+            usage_writable: true,
             search_service,
             search_generation: 0,
             search_pending: false,
@@ -356,6 +361,14 @@ impl AppState {
         self.reset_preview_scroll();
         self.reload_commands_if_changed();
         self.windows = self.host.list_windows();
+        // Ensure newly opened windows get icons extracted if missing from cache.
+        if self.windows.iter().any(|w| {
+            w.icon_key
+                .as_ref()
+                .is_some_and(|key| !self.icons.contains_key(key))
+        }) {
+            self.request_icons();
+        }
         // Enforce retention on each summon; pinned entries are exempt.
         self.clipboard.set_pinned(&self.local.pinned);
         let before_prune = self.clipboard.len();
@@ -367,7 +380,8 @@ impl AppState {
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
-        // the background worker for typing. This avoids any first-frame flicker.
+        // the background worker for typing. Bump generation so any in-flight worker result from
+        // before hide/reopen is discarded.
         self.recompute_sync(true);
         let _ = tx;
     }
@@ -388,6 +402,8 @@ impl AppState {
         self.entered = false;
         self.focused_once = false;
         self.visible_signal.store(false, Ordering::Release);
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_pending = false;
         self.modal = Modal::None;
         self.notice = None;
         self.panel_open = false;
@@ -435,6 +451,8 @@ impl AppState {
         self.subview = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_pending = false;
         self.visible_signal.store(false, Ordering::Release);
     }
 
@@ -461,6 +479,7 @@ impl AppState {
     }
 
     fn recompute_sync(&mut self, reset_selection: bool) {
+        self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         let snapshot = self.build_snapshot();
         let output = search_snapshot(&snapshot, &self.query.text, self.scope);
@@ -469,16 +488,19 @@ impl AppState {
 
     fn request_async(&mut self, reset_selection: bool) {
         let snapshot = self.build_snapshot();
-        let previous_id = if reset_selection {
+        let preserve_reset = reset_selection || (self.search_pending && self.pending_reset);
+        let previous_id = if preserve_reset {
             None
         } else {
-            self.results.get(self.selected).map(|row| row.id.clone())
+            self.pending_selection
+                .clone()
+                .or_else(|| self.results.get(self.selected).map(|row| row.id.clone()))
         };
         self.search_generation = self.search_generation.wrapping_add(1);
         let generation = self.search_generation;
-        self.pending_reset = reset_selection;
+        self.pending_reset = preserve_reset;
         self.pending_selection = previous_id;
-        if reset_selection {
+        if preserve_reset {
             self.selected = 0;
         }
         self.search_pending = true;
@@ -544,6 +566,9 @@ impl AppState {
             self.selected = self.results.len().saturating_sub(1);
         }
         self.refresh_panel_actions();
+        if self.panel_open && self.panel_actions.is_empty() {
+            self.panel_open = false;
+        }
     }
 
     fn rebuild_entries(&mut self) {
@@ -602,20 +627,27 @@ impl AppState {
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
+        if self.panel_open && self.panel_actions.is_empty() {
+            self.panel_open = false;
+        }
     }
 
     pub fn hover_index(&mut self, index: usize) {
         if !self.modal.is_open()
             && self.subview.is_none()
+            && !self.panel_open
             && index < self.results.len()
             && self.selected != index
         {
             self.selected = index;
             self.reset_preview_scroll();
-            if self.panel_open {
-                self.panel_selected = 0;
-            }
             self.refresh_panel_actions();
+        }
+    }
+
+    pub fn hover_panel(&mut self, index: usize) {
+        if self.panel_open && index < self.panel_actions.len() && self.panel_selected != index {
+            self.panel_selected = index;
         }
     }
 
@@ -666,7 +698,7 @@ impl AppState {
     }
 
     pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
-        if self.scope != Scope::Clipboard {
+        if self.scope != Scope::Clipboard || self.panel_open || self.subview.is_some() {
             return false;
         }
         let Some(row) = self.results.get(self.selected) else {
@@ -679,7 +711,9 @@ impl AppState {
         if !self.clipboard.remove(&id) {
             return false;
         }
+        self.evict_clip_icon(&id);
         self.panel_open = false;
+        self.reset_list_scroll();
         self.host.clipboard_command(ClipboardCommand::Persist);
         self.notice = Some(Notice::success("Removed clipboard entry"));
         self.invalidate_snapshot();
@@ -687,6 +721,14 @@ impl AppState {
         tx.scroll_into_view(self.anchor_key(self.selected));
         tx.focus("query", false);
         true
+    }
+
+    fn evict_clip_icon(&mut self, id: &str) {
+        self.icons.remove(&format!("clipimage:{id}"));
+    }
+
+    fn evict_all_clip_icons(&mut self) {
+        self.icons.retain(|key, _| !key.starts_with("clipimage:"));
     }
 
     // ---- Escape unwind chain -----------------------------------------------------------------
@@ -786,6 +828,8 @@ impl AppState {
                 if target.physical_path().is_some() {
                     out.push(PanelAction::OpenFileLocation);
                     out.push(PanelAction::CopyPath);
+                } else if matches!(target, LaunchTarget::Url(_)) {
+                    out.push(PanelAction::CopyPath);
                 }
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
@@ -794,6 +838,7 @@ impl AppState {
                 if *pid != 0 {
                     out.push(PanelAction::KillProcess);
                 }
+                out.push(PanelAction::CopyPath);
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
@@ -801,8 +846,8 @@ impl AppState {
                 let is_image = self
                     .find_clip_by_text_or_id(&row.id)
                     .is_some_and(|clip| clip.kind == crate::model::ClipKind::Image);
-                out.push(PanelAction::CopyOnly);
                 if !is_image {
+                    out.push(PanelAction::CopyOnly);
                     out.push(PanelAction::PastePlainText);
                 } else {
                     out.push(PanelAction::CopyImage);
@@ -816,9 +861,7 @@ impl AppState {
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
-            Action::CopyCalculator { .. } => {
-                out.push(PanelAction::CopyOnly);
-            }
+            Action::CopyCalculator { .. } => {}
             Action::OpenFile { .. } => {
                 out.push(PanelAction::OpenFileLocation);
                 out.push(PanelAction::OpenFolder);
@@ -921,12 +964,20 @@ impl AppState {
             }
             PanelAction::TogglePin => {
                 let pinned = self.local.toggle_pin(&id);
+                if pinned {
+                    self.local.hidden.retain(|h| h != &id);
+                }
                 self.clipboard.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
                 self.invalidate_snapshot();
+                self.reset_list_scroll();
                 self.recompute(false);
-                self.select_preserving_id(Some(id));
+                if self.search_service.is_none() {
+                    self.select_preserving_id(Some(id));
+                } else {
+                    self.pending_selection = Some(id);
+                }
                 tx.focus("query", false);
                 self.notice = Some(Notice::info(if pinned {
                     "Pinned to the top"
@@ -942,6 +993,7 @@ impl AppState {
                 self.clipboard.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
+                self.reset_list_scroll();
                 self.invalidate_snapshot();
                 if hidden {
                     self.recompute(true);
@@ -951,7 +1003,11 @@ impl AppState {
                     ));
                 } else {
                     self.recompute(false);
-                    self.select_preserving_id(Some(id));
+                    if self.search_service.is_none() {
+                        self.select_preserving_id(Some(id));
+                    } else {
+                        self.pending_selection = Some(id);
+                    }
                     self.notice = Some(Notice::info("Visible in results again"));
                 }
                 tx.focus("query", false);
@@ -960,6 +1016,8 @@ impl AppState {
                 if let Action::PasteClipboard { id: clip_id, .. } = &row.action
                     && self.clipboard.remove(clip_id)
                 {
+                    self.evict_clip_icon(clip_id);
+                    self.reset_list_scroll();
                     self.host.clipboard_command(ClipboardCommand::Persist);
                     self.panel_open = false;
                     self.notice = Some(Notice::success("Removed clipboard entry"));
@@ -1109,6 +1167,10 @@ impl AppState {
                 let Some(file) = clip.image_file.as_deref() else {
                     return;
                 };
+                if !crate::clipboard::is_safe_image_filename(file) {
+                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    return;
+                }
                 let Some(dir) = self.paths.clipboard_images.clone() else {
                     self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
                     return;
@@ -1143,6 +1205,9 @@ impl AppState {
                     .cloned();
                 let clip = clip?;
                 let file = clip.image_file?;
+                if !crate::clipboard::is_safe_image_filename(&file) {
+                    return None;
+                }
                 self.paths.clipboard_images.as_ref().map(|d| d.join(file))
             }
             _ => None,
@@ -1246,9 +1311,21 @@ impl AppState {
             }
             Action::PasteSnippet { text, .. } => {
                 let (expanded, cursor_left) = self.expand_snippet(&text);
-                self.copy_with_hud(&expanded, "Pasted snippet", tx);
-                if let Err(err) = self.host.paste_text(&expanded, cursor_left) {
-                    self.host.show_hud("Copied — couldn't paste here", &err);
+                match self.host.copy_text(&expanded) {
+                    Ok(()) => {
+                        self.hide(tx);
+                        match self.host.paste_text(&expanded, cursor_left) {
+                            Ok(()) => self
+                                .host
+                                .show_hud("Pasted snippet", preview_line(&expanded, 60).as_str()),
+                            Err(err) => {
+                                self.host.show_hud("Copied — couldn't paste here", &err);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    }
                 }
             }
             Action::SearchWeb { query } => {
@@ -1353,6 +1430,9 @@ impl AppState {
             .iter()
             .find(|clip| clip.id == id)
             .and_then(|clip| clip.image_file.clone())?;
+        if !crate::clipboard::is_safe_image_filename(&file) {
+            return None;
+        }
         self.paths
             .clipboard_images
             .as_ref()
@@ -1473,11 +1553,15 @@ impl AppState {
 
     fn record_usage(&mut self, id: &str) {
         self.usage.record(id, self.now);
+        self.usage.prune(self.now);
         self.persist_usage();
         self.invalidate_snapshot();
     }
 
     fn persist_usage(&self) {
+        if !self.usage_writable {
+            return;
+        }
         let Some(path) = &self.paths.usage else {
             return;
         };
@@ -1487,6 +1571,9 @@ impl AppState {
     }
 
     fn persist_local(&self) {
+        if !self.local_writable {
+            return;
+        }
         let Some(path) = &self.paths.state else {
             return;
         };
@@ -1507,6 +1594,8 @@ impl AppState {
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
         if self.subview.take().is_some() {
+            self.reset_list_scroll();
+            self.reset_preview_scroll();
             self.rebuild_entries();
             tx.focus("query", false);
         }
@@ -1549,6 +1638,31 @@ impl AppState {
             let hidden = self.local.is_hidden(&clip.id);
             if pinned || hidden {
                 push(clip.id.clone(), clip.collapsed(48), pinned, hidden);
+            }
+        }
+        for window in &self.windows {
+            let id = window.id();
+            let pinned = self.local.is_pinned(&id);
+            let hidden = self.local.is_hidden(&id);
+            if pinned || hidden {
+                push(id, window.title.clone(), pinned, hidden);
+            }
+        }
+        for file in &self.files {
+            let id = file.id();
+            let pinned = self.local.is_pinned(&id);
+            let hidden = self.local.is_hidden(&id);
+            if pinned || hidden {
+                push(id, file.name.clone(), pinned, hidden);
+            }
+        }
+        // Include any orphaned IDs (e.g., deleted/renamed items or closed windows) so users can
+        // always unhide/unpin them.
+        for id in self.local.pinned.iter().chain(self.local.hidden.iter()) {
+            if !out.iter().any(|(existing, _, _, _)| existing == id) {
+                let pinned = self.local.is_pinned(id);
+                let hidden = self.local.is_hidden(id);
+                out.push((id.clone(), id.clone(), pinned, hidden));
             }
         }
         out
@@ -1623,9 +1737,25 @@ impl AppState {
 
     fn persist_settings(&mut self) -> Option<String> {
         let path = self.paths.settings.clone()?;
-        self.settings.hotkey = self.hotkey.clone();
-        self.settings.clipboard_history = !self.paused;
-        crate::config::save_settings(&path, &self.settings).err()
+        // Re-read config.toml when it exists so toggling clipboard pause never overwrites an
+        // invalid file or clobbers edits made since startup (e.g., hotkey / file_search_roots).
+        let mut to_save = if path.exists() {
+            let mut parse_issues = Vec::new();
+            let loaded = crate::config::load_settings(&path, &mut parse_issues);
+            if !parse_issues.is_empty() {
+                return Some(format!(
+                    "config.toml has errors and was left untouched ({})",
+                    parse_issues[0]
+                ));
+            }
+            loaded
+        } else {
+            let mut copy = self.settings.clone();
+            copy.hotkey = self.hotkey.clone();
+            copy
+        };
+        to_save.clipboard_history = !self.paused;
+        crate::config::save_settings(&path, &to_save).err()
     }
 
     /// Tray "Clear clipboard history…": show the deck in Clipboard scope and open the confirmation.
@@ -1696,6 +1826,7 @@ impl AppState {
 
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {
         if self.clipboard.is_empty() {
+            self.modal = Modal::None;
             self.notice = Some(Notice::info("Clipboard history is already empty"));
             return;
         }
@@ -1716,6 +1847,8 @@ impl AppState {
 
     pub fn confirm_clear_clipboard(&mut self, tx: &mut Tx) {
         let removed = self.clipboard.clear();
+        self.evict_all_clip_icons();
+        self.reset_list_scroll();
         self.modal = Modal::None;
         if removed > 0 {
             self.host.clipboard_command(ClipboardCommand::Persist);
@@ -1738,6 +1871,14 @@ impl AppState {
             Ok(()) => {
                 self.notice = Some(Notice::success(format!("Killed {name}")));
                 self.windows = self.host.list_windows();
+                // Ensure newly opened windows get icons extracted if missing from cache.
+                if self.windows.iter().any(|w| {
+                    w.icon_key
+                        .as_ref()
+                        .is_some_and(|key| !self.icons.contains_key(key))
+                }) {
+                    self.request_icons();
+                }
                 self.invalidate_snapshot();
                 self.recompute(false);
                 tx.focus("query", false);
@@ -1759,8 +1900,12 @@ impl AppState {
 
     pub fn reload_catalog(&mut self, tx: &mut Tx) {
         let result = crate::config::load_commands_from_paths(&self.paths);
-        self.catalog.commands = result.commands;
-        self.catalog.snippets = result.snippets;
+        let keep_last_good = result.parse_failed
+            && (!self.catalog.commands.is_empty() || !self.catalog.snippets.is_empty());
+        if !keep_last_good {
+            self.catalog.commands = result.commands;
+            self.catalog.snippets = result.snippets;
+        }
         self.catalog.issues = result.issues;
         self.commands_mtime = result.mtime;
         self.apps_loading = true;
@@ -1768,7 +1913,11 @@ impl AppState {
         self.host.refresh_apps();
         self.request_icons();
         self.start_file_index();
-        self.notice = Some(Notice::success("Reloaded commands; rescanning apps…"));
+        self.notice = Some(Notice::success(if keep_last_good {
+            "commands.toml has syntax errors — kept last-good commands"
+        } else {
+            "Reloaded commands; rescanning apps…"
+        }));
         self.recompute(false);
         tx.focus("query", false);
     }
@@ -1787,9 +1936,7 @@ impl AppState {
         self.catalog.issues = result.issues.clone();
         // A syntax error / broken edit keeps the last-good commands and shows the parse issue;
         // a deliberately empty but valid file still clears the catalog.
-        let keep_last_good = !result.issues.is_empty()
-            && result.commands.is_empty()
-            && result.snippets.is_empty()
+        let keep_last_good = result.parse_failed
             && !(self.catalog.commands.is_empty() && self.catalog.snippets.is_empty());
         if !keep_last_good {
             self.catalog.commands = result.commands;
@@ -1863,6 +2010,9 @@ impl AppState {
             .iter()
             .filter_map(|clip| {
                 let file = clip.image_file.clone()?;
+                if !crate::clipboard::is_safe_image_filename(&file) {
+                    return None;
+                }
                 let key = format!("clipimage:{}", clip.id);
                 (!self.icons.contains_key(&key)).then_some((key, file))
             })
@@ -1905,6 +2055,7 @@ impl AppState {
         self.files = files;
         self.file_issues = issues;
         self.files_loading = false;
+        self.reset_list_scroll();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -1934,6 +2085,7 @@ impl AppState {
     /// Called by the native worker after it persists the store (and cleans orphaned images).
     pub fn on_clipboard_changed(&mut self) {
         self.ensure_clip_images_loaded();
+        self.reset_list_scroll();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -1948,6 +2100,8 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.recompute(true);
     }
 
@@ -1955,6 +2109,9 @@ impl AppState {
     pub fn refresh_overlays(&mut self) {
         self.rebuild_entries();
         self.refresh_panel_actions();
+        if self.panel_open && self.panel_actions.is_empty() {
+            self.panel_open = false;
+        }
     }
 
     // ---- Keyboard routing --------------------------------------------------------------------
@@ -1987,6 +2144,19 @@ impl AppState {
             if ctrl_char(ev) == Some('k') {
                 self.close_panel(tx);
                 return true;
+            }
+            if let Some(ch) = ctrl_char(ev) {
+                match ch {
+                    'n' => {
+                        self.move_panel(1);
+                        return true;
+                    }
+                    'p' => {
+                        self.move_panel(-1);
+                        return true;
+                    }
+                    _ => {}
+                }
             }
             // Typing edits the query and closes the panel in on_query_changed.
         } else if let Some(ch) = ctrl_char(ev) {

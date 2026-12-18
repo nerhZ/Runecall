@@ -8,6 +8,7 @@ use crate::theme;
 pub struct HudState {
     pub title: String,
     pub body: String,
+    pub seq: u64,
 }
 
 pub const HUD_SIZE: (f32, f32) = (392.0, 64.0);

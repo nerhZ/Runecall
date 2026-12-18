@@ -267,6 +267,7 @@ impl Action {
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
+            Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::Quit) => "Quit",
             Action::Builtin(_) => "Open",
         }

@@ -10,6 +10,7 @@ use crate::model::FileEntry;
 
 pub const MAX_FILES: usize = 20_000;
 pub const MAX_DEPTH: usize = 8;
+const MAX_DIRS: usize = 40_000;
 const MAX_ISSUES: usize = 6;
 
 #[derive(Clone, Debug, Default)]
@@ -34,6 +35,30 @@ fn is_reparse_or_symlink(metadata: &fs::Metadata, file_type: fs::FileType) -> bo
     false
 }
 
+fn is_hidden_or_system(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0002;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0004;
+        if metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = metadata;
+    false
+}
+
+fn normalized_path_key(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        raw.to_ascii_lowercase()
+    } else {
+        raw
+    }
+}
+
 fn skipped_dir_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     name.starts_with('.')
@@ -53,6 +78,7 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
         }
     };
 
+    let mut visited_dirs = 0usize;
     'roots: for root in roots {
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
@@ -73,6 +99,15 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
         }
         let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
+            visited_dirs += 1;
+            if visited_dirs > MAX_DIRS {
+                scan.capped = true;
+                push_issue(
+                    &mut scan,
+                    format!("File search scan stopped after {MAX_DIRS} folders"),
+                );
+                break 'roots;
+            }
             let read = match fs::read_dir(&dir) {
                 Ok(read) => read,
                 Err(err) => {
@@ -104,7 +139,7 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
                 let Ok(metadata) = fs::symlink_metadata(&path) else {
                     continue;
                 };
-                if is_reparse_or_symlink(&metadata, file_type) {
+                if is_reparse_or_symlink(&metadata, file_type) || is_hidden_or_system(&metadata) {
                     continue;
                 }
                 if file_type.is_dir() {
@@ -136,10 +171,20 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
         a.name
             .to_ascii_lowercase()
             .cmp(&b.name.to_ascii_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| normalized_path_key(&a.path).cmp(&normalized_path_key(&b.path)))
     });
-    scan.files.dedup_by(|a, b| a.path == b.path);
+    scan.files
+        .dedup_by(|a, b| normalized_path_key(&a.path) == normalized_path_key(&b.path));
     scan
+}
+
+/// True when `query` explicitly starts a file search with trailing whitespace (`f ` or `file `).
+/// Unlike [`file_prefix_len`], bare `"f"` / `"file"` return `false` so typing "firefox" or "file"
+/// never hijacks `Scope::All` search.
+pub fn has_explicit_file_prefix(query: &str) -> bool {
+    let trimmed = query.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("f ") || lower.starts_with("file ")
 }
 
 /// Whether `query` uses the opt-in file-search prefix (`f ` or `file `).

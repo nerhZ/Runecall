@@ -141,10 +141,10 @@ fn tokenize(source: &str) -> Result<Vec<Token>, CalcError> {
             }
             c if c.is_ascii_digit() || c == '.' => {
                 let start = i;
-                let mut dots = 0u8;
+                let mut dots = 0u32;
                 while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
                     if chars[i] == '.' {
-                        dots += 1;
+                        dots = dots.saturating_add(1);
                     }
                     i += 1;
                 }
@@ -176,7 +176,12 @@ fn tokenize(source: &str) -> Result<Vec<Token>, CalcError> {
                 }
                 tokens.push(Token::Number(value));
             }
-            c if c.is_ascii_alphabetic() || c == '_' => {
+            c if c.is_ascii_alphabetic() || c == '_' || c == 'π' || c == 'τ' => {
+                if c == 'π' || c == 'τ' {
+                    tokens.push(Token::Ident(c.to_string()));
+                    i += 1;
+                    continue;
+                }
                 let start = i;
                 i += 1;
                 while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
@@ -317,15 +322,20 @@ impl Parser {
                 if self.peek().is_none() {
                     return Err(CalcError::Incomplete);
                 }
-                self.parse_unary()
+                self.enter()?;
+                let value = self.parse_unary();
+                self.leave();
+                value
             }
             Some(Token::Minus) => {
                 self.pos += 1;
                 if self.peek().is_none() {
                     return Err(CalcError::Incomplete);
                 }
-                let value = self.parse_unary()?;
-                Ok(-value)
+                self.enter()?;
+                let value = self.parse_unary();
+                self.leave();
+                Ok(-value?)
             }
             _ => self.parse_power(),
         }
@@ -338,8 +348,10 @@ impl Parser {
             if self.peek().is_none() {
                 return Err(CalcError::Incomplete);
             }
-            let exponent = self.parse_unary()?;
-            return checked(base.powf(exponent));
+            self.enter()?;
+            let exponent = self.parse_unary();
+            self.leave();
+            return checked(base.powf(exponent?));
         }
         Ok(base)
     }
@@ -560,7 +572,20 @@ pub fn has_math_signal(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             c,
-            '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')' | '×' | '÷' | '−' | '–' | '（' | '）'
+            '+' | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '^'
+                | '('
+                | ')'
+                | '×'
+                | '·'
+                | '÷'
+                | '−'
+                | '–'
+                | '（'
+                | '）'
         )
     })
 }
@@ -704,6 +729,16 @@ mod tests {
         assert!(matches!(evaluate("1e999"), Err(CalcError::NotFinite)));
         assert!(matches!(evaluate("10^10^10"), Err(CalcError::NotFinite)));
         assert!(matches!(evaluate("@"), Err(CalcError::Invalid(_))));
+        // Regression: unary/power chains respect MAX_DEPTH and 256+ dots don't overflow u8.
+        let negs = format!("{}1", "-".repeat(200));
+        assert!(matches!(evaluate(&negs), Err(CalcError::Invalid(_))));
+        let powers = format!("{}1", "1^".repeat(200));
+        assert!(matches!(evaluate(&powers), Err(CalcError::Invalid(_))));
+        let dots = ".".repeat(300);
+        assert!(matches!(evaluate(&dots), Err(CalcError::Invalid(_))));
+        // Unicode constants.
+        assert!((evaluate("π").unwrap() - std::f64::consts::PI).abs() < 1e-12);
+        assert!((evaluate("τ").unwrap() - std::f64::consts::TAU).abs() < 1e-12);
     }
 
     #[test]

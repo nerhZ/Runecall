@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
 //! Runekey — a keyboard-first command overlay for Windows.
@@ -54,10 +55,10 @@ fn window_options() -> WindowOptions {
 }
 
 fn main() {
-    if !rune::single_instance("dev.rune.runekey") {
+    let headless = rune::is_headless();
+    if !headless && !rune::single_instance("dev.rune.runekey") {
         return;
     }
-    let headless = rune::is_headless();
 
     // Headless snapshots and scripts use deterministic fixtures and never touch user files.
     let app_paths = config::AppPaths::discover();
@@ -86,6 +87,10 @@ fn main() {
         .keep_running()
         .global_shortcut(&hotkey, on_hotkey)
         .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx))
+        .on_reopen(|s: &mut AppState, _has_visible: bool, tx: &mut Tx| {
+            s.show(tx);
+            true
+        })
         .on_close(app::on_window_closed);
 
     let shortcut_probe = app.handle();
@@ -100,7 +105,10 @@ fn main() {
             );
             eprintln!("runekey: {message}");
             shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
-                s.startup_warning = Some(message);
+                s.startup_warning = Some(match s.startup_warning.take() {
+                    Some(existing) => format!("{existing} · {message}"),
+                    None => message,
+                });
             });
         }
     });
@@ -146,18 +154,39 @@ fn main() {
         let mut issues = config_issues;
         let now = now_unix();
 
-        // Load clipboard history from local app data; a corrupt file is reported and left alone
-        // until the next capture rewrites valid JSON.
+        // Load pinned/hidden IDs first so clipboard startup pruning respects pinned entries.
+        let mut local_writable = true;
+        let local = if headless {
+            model::LocalPrefs::default()
+        } else if let Some(state_path) = &paths.state {
+            match prefs::load_file(state_path) {
+                Ok(local) => local,
+                Err(err) => {
+                    local_writable = false;
+                    issues.push(format!(
+                        "{err} (pinned and hidden items start empty; file left untouched)"
+                    ));
+                    model::LocalPrefs::default()
+                }
+            }
+        } else {
+            model::LocalPrefs::default()
+        };
+
+        // Load clipboard history from local app data; a corrupt/newer file is left untouched
+        // (and persistence + orphan-image cleanup stay disabled for this session).
         let clipboard_path = if headless {
             None
         } else {
             paths.clipboard.clone()
         };
+        let mut clipboard_writable = true;
         let clip_entries = if let Some(path) = &clipboard_path {
-            match clipboard::load_file(path, now) {
+            match clipboard::load_file_with_pins(path, now, &local.pinned) {
                 Ok(entries) => entries,
                 Err(err) => {
-                    issues.push(format!("{err} (starting clipboard history empty)"));
+                    clipboard_writable = false;
+                    issues.push(format!("{err} (clipboard history left untouched on disk)"));
                     Vec::new()
                 }
             }
@@ -165,37 +194,25 @@ fn main() {
             Vec::new()
         };
         let clipboard = Arc::new(ClipboardStore::new(clip_entries));
+        clipboard.set_persist_enabled(clipboard_writable);
         let paused_signal = Arc::new(AtomicBool::new(!clipboard_enabled));
         let visible_signal = Arc::new(AtomicBool::new(false));
 
-        // Local usage data; a corrupt cache falls back to empty with an inline note.
+        // Local usage data; a corrupt cache falls back to empty and stays untouched on disk.
+        let mut usage_writable = true;
         let usage = if headless {
             Usage::default()
         } else if let Some(usage_path) = &paths.usage {
             match Usage::load_file(usage_path) {
                 Ok(usage) => usage,
                 Err(err) => {
-                    issues.push(format!("{err} (usage history starts fresh)"));
+                    usage_writable = false;
+                    issues.push(format!("{err} (usage file left untouched on disk)"));
                     Usage::default()
                 }
             }
         } else {
             Usage::default()
-        };
-
-        // Pinned/hidden IDs live in local state JSON, separate from config.toml.
-        let local = if headless {
-            model::LocalPrefs::default()
-        } else if let Some(state_path) = &paths.state {
-            match prefs::load_file(state_path) {
-                Ok(local) => local,
-                Err(err) => {
-                    issues.push(format!("{err} (pinned and hidden items start empty)"));
-                    model::LocalPrefs::default()
-                }
-            }
-        } else {
-            model::LocalPrefs::default()
         };
 
         let search_service = if headless {
@@ -246,6 +263,8 @@ fn main() {
             icons: std::collections::HashMap::new(),
         });
         state.hotkey = init_hotkey;
+        state.local_writable = local_writable;
+        state.usage_writable = usage_writable;
         if headless {
             // Headless runs start hidden with demo data primed, just like the real background
             // app. Scenes make the deck visible; scripts can summon it with the virtual shortcut.

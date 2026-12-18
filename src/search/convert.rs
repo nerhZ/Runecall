@@ -182,14 +182,20 @@ fn format_local(secs: i64) -> Option<String> {
     Some(dt.format("%Y-%m-%d %H:%M:%S %Z").to_string())
 }
 
+fn format_iso(secs: i64) -> Option<String> {
+    let dt = DateTime::<Utc>::from_timestamp(secs, 0)?;
+    Some(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+}
+
 fn parse_epoch(raw: &str) -> Option<i64> {
-    let digits = raw.trim().trim_start_matches('-');
-    if digits.len() < 9 || !raw.trim().chars().all(|c| c.is_ascii_digit()) {
+    let trimmed = raw.trim();
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if digits.len() < 9 || !digits.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let value: i64 = raw.trim().parse().ok()?;
+    let value: i64 = trimmed.parse().ok()?;
     // 13-digit values are milliseconds.
-    Some(if value.abs() >= 100_000_000_000 {
+    Some(if value.unsigned_abs() >= 100_000_000_000 {
         value / 1000
     } else {
         value
@@ -217,7 +223,8 @@ fn try_timestamp(input: &str, now_unix: u64) -> Option<Result<String, String>> {
             "date" | "local" | "time" => {
                 format_local(now).ok_or_else(|| "Could not format local time".to_owned())
             }
-            "utc" | "iso" => format_utc(now).ok_or_else(|| "Could not format UTC time".to_owned()),
+            "utc" => format_utc(now).ok_or_else(|| "Could not format UTC time".to_owned()),
+            "iso" => format_iso(now).ok_or_else(|| "Could not format ISO time".to_owned()),
             _ => Ok(now_unix.to_string()),
         });
     }
@@ -229,9 +236,8 @@ fn try_timestamp(input: &str, now_unix: u64) -> Option<Result<String, String>> {
             "date" | "local" | "time" => {
                 format_local(secs).ok_or_else(|| format!("Timestamp {secs} is out of range"))
             }
-            "utc" | "iso" => {
-                format_utc(secs).ok_or_else(|| format!("Timestamp {secs} is out of range"))
-            }
+            "utc" => format_utc(secs).ok_or_else(|| format!("Timestamp {secs} is out of range")),
+            "iso" => format_iso(secs).ok_or_else(|| format!("Timestamp {secs} is out of range")),
             _ => Ok(secs.to_string()),
         });
     }
@@ -285,7 +291,8 @@ fn parse_zone(raw: &str) -> Option<Zone> {
         "cest" => Some((120, "CEST")),
         "bst" => Some((60, "BST")),
         "ist" => Some((330, "IST")),
-        "jst" | "kst" => Some((540, "JST")),
+        "jst" => Some((540, "JST")),
+        "kst" => Some((540, "KST")),
         "aest" => Some((600, "AEST")),
         "aedt" => Some((660, "AEDT")),
         "nzst" => Some((720, "NZST")),
@@ -353,24 +360,33 @@ fn zone_label(dt: &DateTime<FixedOffset>, zone: Zone, raw: &str) -> String {
 
 fn try_timezone(input: &str, now_unix: u64) -> Option<Result<String, String>> {
     let tokens: Vec<&str> = input.split_whitespace().collect();
-    if tokens.len() != 4 || !tokens[2].eq_ignore_ascii_case("to") {
+    let (clock_str, from_str, to_str) = if tokens.len() == 4 && tokens[2].eq_ignore_ascii_case("to")
+    {
+        (tokens[0].to_owned(), tokens[1], tokens[3])
+    } else if tokens.len() == 5
+        && tokens[3].eq_ignore_ascii_case("to")
+        && (tokens[1].eq_ignore_ascii_case("am") || tokens[1].eq_ignore_ascii_case("pm"))
+    {
+        (format!("{} {}", tokens[0], tokens[1]), tokens[2], tokens[4])
+    } else {
         return None;
-    }
-    let clock = parse_clock(tokens[0])?;
-    let from_zone = parse_zone(tokens[1])?;
-    let to_zone = match parse_zone(tokens[3]) {
+    };
+    let clock = parse_clock(&clock_str)?;
+    let from_zone = parse_zone(from_str)?;
+    let to_zone = match parse_zone(to_str) {
         Some(zone) => zone,
         None => {
             return Some(Err(format!(
-                "Unknown time zone `{}` (try utc, est, pst, jst, or an IANA name)",
-                tokens[3]
+                "Unknown time zone `{to_str}` (try utc, est, pst, jst, or an IANA name)"
             )));
         }
     };
-    // Use the current local date so DST rules are respected for today's offset.
-    let today = DateTime::<Utc>::from_timestamp(now_unix as i64, 0)?
-        .with_timezone(&Local)
-        .date_naive();
+    // Use today's date in `from_zone` so DST rules match the source zone's current calendar day.
+    let now_utc = DateTime::<Utc>::from_timestamp(now_unix as i64, 0)?;
+    let today = match from_zone {
+        Zone::Fixed(offset, _) => now_utc.with_timezone(&offset).date_naive(),
+        Zone::Named(tz) => now_utc.with_timezone(&tz).date_naive(),
+    };
     let naive = NaiveDateTime::new(today, clock);
     let source_dt: DateTime<FixedOffset> = match from_zone {
         Zone::Fixed(offset, _) => match offset.from_local_datetime(&naive).single() {
@@ -381,8 +397,7 @@ fn try_timezone(input: &str, now_unix: u64) -> Option<Result<String, String>> {
             Some(dt) => dt.fixed_offset(),
             None => {
                 return Some(Err(format!(
-                    "{} does not exist on that date in {} (DST gap)",
-                    tokens[0], tokens[1]
+                    "{clock_str} does not exist on that date in {from_str} (DST gap)"
                 )));
             }
         },
@@ -391,7 +406,7 @@ fn try_timezone(input: &str, now_unix: u64) -> Option<Result<String, String>> {
         Zone::Fixed(offset, _) => source_dt.with_timezone(&offset),
         Zone::Named(tz) => source_dt.with_timezone(&tz).fixed_offset(),
     };
-    let label = zone_label(&target_dt, to_zone, tokens[3]);
+    let label = zone_label(&target_dt, to_zone, to_str);
     Some(Ok(format!(
         "{} {}",
         target_dt.format("%Y-%m-%d %H:%M"),
@@ -415,14 +430,18 @@ enum UnitKind {
 }
 
 fn unit_kind(unit: &str) -> Option<(UnitKind, f64)> {
-    let u = unit
-        .trim()
+    let trimmed = unit.trim();
+    if trimmed == "°" {
+        return Some((UnitKind::Angle, 1.0));
+    }
+    let u: String = trimmed
         .to_ascii_lowercase()
         .replace('°', "")
-        .trim()
-        .trim_end_matches('.')
-        .to_owned();
-    let entry = match u.as_str() {
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let u = u.trim_end_matches('.');
+    let entry = match u {
         // Length (base metre)
         "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => {
             (UnitKind::Length, 0.001)
@@ -503,7 +522,14 @@ fn unit_kind(unit: &str) -> Option<(UnitKind, f64)> {
 }
 
 fn canonical_temp(unit: &str) -> Option<&'static str> {
-    match unit.trim().to_ascii_lowercase().as_str() {
+    let cleaned = unit
+        .trim()
+        .to_ascii_lowercase()
+        .replace('°', "")
+        .trim()
+        .trim_end_matches('.')
+        .to_owned();
+    match cleaned.as_str() {
         "c" | "celsius" | "centigrade" => Some("celsius"),
         "f" | "fahrenheit" => Some("fahrenheit"),
         "k" | "kelvin" => Some("kelvin"),
@@ -531,20 +557,38 @@ pub fn format_number(value: f64) -> String {
     }
     let abs = value.abs();
     let mut text = if abs != 0.0 && (abs >= 1e12 || abs < 1e-6) {
-        format!("{value:.6e}")
+        let sci = format!("{value:.6e}");
+        if let Some((mantissa, exp)) = sci.split_once('e') {
+            let mut m = mantissa.to_owned();
+            if m.contains('.') {
+                while m.ends_with('0') {
+                    m.pop();
+                }
+                if m.ends_with('.') {
+                    m.pop();
+                }
+            }
+            format!("{m}e{exp}")
+        } else {
+            sci
+        }
     } else {
         let decimals = if abs >= 1.0 { 4 } else { 6 };
-        format!("{value:.decimals$}")
+        let mut s = format!("{value:.decimals$}");
+        if s.contains('.') {
+            while s.ends_with('0') {
+                s.pop();
+            }
+            if s.ends_with('.') {
+                s.pop();
+            }
+        }
+        s
     };
-    if text.contains('.') {
-        while text.ends_with('0') {
-            text.pop();
-        }
-        if text.ends_with('.') {
-            text.pop();
-        }
+    if text == "-0" {
+        text = "0".to_owned();
     }
-    if text == "-0" { "0".to_owned() } else { text }
+    text
 }
 
 fn try_unit(input: &str) -> Option<Result<String, String>> {
@@ -567,6 +611,9 @@ fn try_unit(input: &str) -> Option<Result<String, String>> {
     if let (Some(from_temp), Some(to_temp)) = (canonical_temp(&from_unit), canonical_temp(&to_unit))
     {
         let result = convert_temperature(value, from_temp, to_temp);
+        if !result.is_finite() {
+            return Some(Err("Result is out of numeric range".to_owned()));
+        }
         return Some(Ok(format!("{} {}", format_number(result), to_unit)));
     }
     let (from_kind, from_factor) = unit_kind(&from_unit)?;
@@ -586,6 +633,9 @@ fn try_unit(input: &str) -> Option<Result<String, String>> {
     }
     debug_assert_ne!(to_factor, 0.0);
     let result = value * from_factor / to_factor;
+    if !result.is_finite() {
+        return Some(Err("Result is out of numeric range".to_owned()));
+    }
     let unit_label = target_unit.to_owned();
     Some(Ok(format!("{} {}", format_number(result), unit_label)))
 }
@@ -678,5 +728,18 @@ mod tests {
         assert!(ok("14:30 utc to Asia/Tokyo").contains("23:30"));
         assert!(err("14:30 utc to mars/olympus").contains("Unknown time zone"));
         assert!(evaluate("meet at 9 est to utc", NOW).is_none());
+    }
+
+    #[test]
+    fn regressions_sci_temp_epoch_iso_kst_and_spaced_ampm() {
+        assert_eq!(format_number(1e20), "1e20");
+        assert_eq!(format_number(1e-10), "1e-10");
+        assert_eq!(ok("100 °C to °F"), "212 °F");
+        assert!(ok("180 ° to rad").starts_with("3.1416"));
+        assert_eq!(ok("1700000000 to iso"), "2023-11-14T22:13:20Z");
+        assert_eq!(ok("-1700000000 to utc"), "1916-02-18 01:46:40 UTC");
+        assert!(ok("14:30 utc to kst").ends_with("KST"));
+        assert!(ok("9:30 am est to utc").contains("14:30"));
+        assert!(err("1e308 tb to b").contains("out of numeric range"));
     }
 }

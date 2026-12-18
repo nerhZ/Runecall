@@ -6,8 +6,8 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rune::{
     Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Tx,
@@ -24,10 +24,21 @@ use crate::theme;
 use crate::tray::{self, TraySlot};
 use crate::watcher::{self, CommandsWatcher};
 
+struct ResetFlag(Arc<AtomicBool>);
+
+impl Drop for ResetFlag {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
     icon_scan_in_flight: Arc<AtomicBool>,
+    icon_pending: Arc<Mutex<Vec<IconRequest>>>,
+    clip_image_in_flight: Arc<Mutex<HashSet<String>>>,
+    clip_image_failed: Arc<Mutex<HashSet<String>>>,
     file_scan_in_flight: Arc<AtomicBool>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
@@ -78,6 +89,9 @@ impl RealHost {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_scan_in_flight: Arc::new(AtomicBool::new(false)),
+            icon_pending: Arc::new(Mutex::new(Vec::new())),
+            clip_image_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            clip_image_failed: Arc::new(Mutex::new(HashSet::new())),
             file_scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_cache_dir,
             clipboard_worker,
@@ -107,7 +121,12 @@ impl UiHost for RealHost {
     fn set_visible(&self, visible: bool, tx: &mut Tx) {
         if visible {
             let previous = win_windows::foreground_window();
-            if previous != 0 {
+            let own_pid = std::process::id();
+            if previous == 0 {
+                self.previous_foreground.store(0, Ordering::Release);
+            } else if win_windows::window_pid(previous) != own_pid
+                && !win_windows::is_shell_window(previous)
+            {
                 self.previous_foreground.store(previous, Ordering::Release);
             }
             let margin = win_windows::top_anchor_margin(theme::WINDOW_SIZE.1);
@@ -168,11 +187,12 @@ impl UiHost for RealHost {
     }
 
     fn copy_text(&self, text: &str) -> Result<(), String> {
-        self.clipboard_worker.expect_self_copy(text);
+        let token = win_clipboard::SelfCopy::Text(text.to_owned());
+        self.clipboard_worker.expect_self_copy(token.clone());
         match win_clipboard::copy_text(text) {
             Ok(()) => Ok(()),
             Err(err) => {
-                self.clipboard_worker.cancel_self_copy(text);
+                self.clipboard_worker.cancel_self_copy(&token);
                 Err(err)
             }
         }
@@ -200,11 +220,12 @@ impl UiHost for RealHost {
     }
 
     fn copy_image(&self, path: &Path) -> Result<(), String> {
-        self.clipboard_worker.expect_self_copy("[image]");
+        let token = win_clipboard::SelfCopy::Image;
+        self.clipboard_worker.expect_self_copy(token.clone());
         match win_clipboard::copy_image_file(path) {
             Ok(()) => Ok(()),
             Err(err) => {
-                self.clipboard_worker.cancel_self_copy("[image]");
+                self.clipboard_worker.cancel_self_copy(&token);
                 Err(err)
             }
         }
@@ -223,18 +244,27 @@ impl UiHost for RealHost {
         hud.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
             s.title = title;
             s.body = body;
+            s.seq = seq;
         });
         hud.show();
-        let hud = hud.clone();
+        let hud_for_thread = hud.clone();
         let seqs = Arc::clone(&self.hud_seq);
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("runekey-hud".to_owned())
             .spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1700));
                 if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
-                    hud.hide();
+                    let hud_for_hide = hud_for_thread.clone();
+                    hud_for_thread.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
+                        if s.seq == seq {
+                            hud_for_hide.hide();
+                        }
+                    });
                 }
             });
+        if spawned.is_err() {
+            hud.hide();
+        }
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {
@@ -266,8 +296,8 @@ impl UiHost for RealHost {
         let spawned = std::thread::Builder::new()
             .name("runekey-scan".to_owned())
             .spawn(move || {
+                let _reset = ResetFlag(in_flight);
                 let scan = catalog::scan_start_menu();
-                in_flight.store(false, Ordering::Release);
                 handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                     s.finish_app_scan(scan.apps, scan.issues);
                 });
@@ -279,62 +309,77 @@ impl UiHost for RealHost {
     }
 
     fn refresh_icons(&self, requests: Vec<IconRequest>) {
-        if requests.is_empty() || self.icon_scan_in_flight.swap(true, Ordering::AcqRel) {
+        if requests.is_empty() {
             return;
         }
-        // Window rows borrow the owning application's icon by its display label. Resolve those
-        // through the window process image path; skip the generic UWP frame host label.
-        let mut all = requests;
-        let own_pid = std::process::id();
-        let mut seen = HashSet::new();
-        for window in win_windows::list_windows(own_pid) {
-            let Some(key) = window.icon_key.clone() else {
-                continue;
-            };
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            if let Some(path) = win_windows::process_image_path(window.pid) {
-                all.push(IconRequest {
-                    key,
-                    source: path.to_string_lossy().into_owned(),
-                    shell_parse: false,
-                });
-            }
+        if self.icon_scan_in_flight.swap(true, Ordering::AcqRel) {
+            // Queue the latest batch so reloads/scans never silently drop icons.
+            let mut pending = self.icon_pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.extend(requests);
+            return;
         }
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.icon_scan_in_flight);
+        let pending_queue = Arc::clone(&self.icon_pending);
         let cache_dir = self.icon_cache_dir.clone();
         let spawned = std::thread::Builder::new()
             .name("runekey-icons".to_owned())
             .spawn(move || {
-                icons::init_com();
-                let mut batch: Vec<(String, Pixels)> = Vec::new();
-                for request in all {
-                    let png = match icons::cached_icon_png(
-                        &cache_dir,
-                        &request.source,
-                        request.shell_parse,
-                    ) {
-                        Ok(png) => png,
-                        Err(_) => continue,
-                    };
-                    if let Ok((width, height, rgba)) = icons::decode_png(&png) {
-                        batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
-                        // Publish in small batches so cold caches fill rows progressively.
-                        if batch.len() >= 12 {
-                            let done = std::mem::take(&mut batch);
-                            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                                s.finish_icon_batch(done);
+                let _reset = ResetFlag(in_flight);
+                let _com = icons::init_com_guard();
+                let mut current = requests;
+                let own_pid = std::process::id();
+                loop {
+                    let mut seen = HashSet::new();
+                    for window in win_windows::list_windows(own_pid) {
+                        let Some(key) = window.icon_key.clone() else {
+                            continue;
+                        };
+                        if !seen.insert(key.clone()) {
+                            continue;
+                        }
+                        if let Some(path) = win_windows::process_image_path(window.pid) {
+                            current.push(IconRequest {
+                                key,
+                                source: path.to_string_lossy().into_owned(),
+                                shell_parse: false,
                             });
                         }
                     }
-                }
-                in_flight.store(false, Ordering::Release);
-                if !batch.is_empty() {
-                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.finish_icon_batch(batch);
-                    });
+                    let mut batch: Vec<(String, Pixels)> = Vec::new();
+                    for request in current {
+                        let png = match icons::cached_icon_png(
+                            &cache_dir,
+                            &request.source,
+                            request.shell_parse,
+                        ) {
+                            Ok(png) => png,
+                            Err(_) => continue,
+                        };
+                        if let Ok((width, height, rgba)) = icons::decode_png(&png) {
+                            batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
+                            // Publish in small batches so cold caches fill rows progressively.
+                            if batch.len() >= 12 {
+                                let done = std::mem::take(&mut batch);
+                                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.finish_icon_batch(done);
+                                });
+                            }
+                        }
+                    }
+                    if !batch.is_empty() {
+                        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.finish_icon_batch(batch);
+                        });
+                    }
+                    let next = {
+                        let mut pending = pending_queue.lock().unwrap_or_else(|e| e.into_inner());
+                        std::mem::take(&mut *pending)
+                    };
+                    if next.is_empty() {
+                        break;
+                    }
+                    current = next;
                 }
             });
         if let Err(err) = spawned {
@@ -344,21 +389,66 @@ impl UiHost for RealHost {
     }
 
     fn load_clipboard_image(&self, key: String, path: PathBuf) {
+        {
+            if self
+                .clip_image_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&key)
+            {
+                return;
+            }
+            let mut in_flight = self
+                .clip_image_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !in_flight.insert(key.clone()) {
+                return;
+            }
+        }
         let handle = self.handle.clone();
-        let _ = std::thread::Builder::new()
+        let in_flight = Arc::clone(&self.clip_image_in_flight);
+        let failed = Arc::clone(&self.clip_image_failed);
+        let key_for_guard = key.clone();
+        let key_for_thread = key.clone();
+        let spawned = std::thread::Builder::new()
             .name("runekey-clipimage".to_owned())
             .spawn(move || {
+                struct RemoveKey(Arc<Mutex<HashSet<String>>>, String);
+                impl Drop for RemoveKey {
+                    fn drop(&mut self) {
+                        self.0
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&self.1);
+                    }
+                }
+                let _guard = RemoveKey(in_flight, key_for_guard.clone());
                 let Ok(bytes) = std::fs::read(&path) else {
+                    failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key_for_guard);
                     return;
                 };
                 let Ok((width, height, rgba)) = icons::decode_png(&bytes) else {
+                    failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key_for_guard);
                     return;
                 };
                 let pixels = Pixels::from_rgba(width, height, rgba);
                 handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.finish_icon_batch(vec![(key, pixels)]);
+                    s.finish_icon_batch(vec![(key_for_thread, pixels)]);
                 });
             });
+        if spawned.is_err() {
+            self.clip_image_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        }
     }
 
     fn refresh_files(&self, roots: Vec<PathBuf>) {
@@ -370,8 +460,8 @@ impl UiHost for RealHost {
         let spawned = std::thread::Builder::new()
             .name("runekey-files".to_owned())
             .spawn(move || {
+                let _reset = ResetFlag(in_flight);
                 let scan = crate::file_index::scan_file_roots(&roots);
-                in_flight.store(false, Ordering::Release);
                 handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                     s.finish_file_index(scan.files, scan.issues);
                 });

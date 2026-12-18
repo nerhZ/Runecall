@@ -4,11 +4,13 @@
 //! deduplication, caps, typed entries, and atomic JSON persistence. All data stays local.
 
 use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::io;
-use std::path::Path;
-use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Component, Path};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,19 +43,55 @@ pub struct ClipboardData {
     pub entries: Vec<ClipEntry>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ClipboardStore {
     inner: RwLock<ClipboardData>,
     /// Pinned IDs mirrored from local prefs so worker writes never trim a pin.
     pinned: RwLock<Vec<String>>,
+    /// False when startup failed to parse `clipboard.json` (or saw a newer version), preventing
+    /// automatic writes and orphan-image cleanup from destroying unreadable history.
+    persist_enabled: AtomicBool,
+}
+
+impl Default for ClipboardStore {
+    fn default() -> Self {
+        Self {
+            inner: RwLock::new(ClipboardData::default()),
+            pinned: RwLock::new(Vec::new()),
+            persist_enabled: AtomicBool::new(true),
+        }
+    }
 }
 
 static CLIP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-/// Opaque unique id for a freshly captured clip.
+fn process_nonce() -> u64 {
+    static NONCE: OnceLock<u64> = OnceLock::new();
+    *NONCE.get_or_init(|| {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        hasher.finish()
+    })
+}
+
+/// Opaque unique id for a freshly captured clip (unique across restarts and clock jumps).
 pub fn new_clip_id(now_millis: u128) -> String {
     let seq = CLIP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("clip-{now_millis:x}-{seq:x}")
+    let nonce = (process_nonce() & 0xFFFF_FFFF) as u32;
+    format!("clip-{now_millis:x}-{nonce:x}-{seq:x}")
+}
+
+/// Validate that a persisted clipboard image name is a single safe filename component
+/// (no directory separators, drive prefixes, or `..` traversal).
+pub fn is_safe_image_filename(name: &str) -> bool {
+    if name.is_empty() || name.contains(['/', '\\', ':', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 impl ClipboardStore {
@@ -61,7 +99,16 @@ impl ClipboardStore {
         Self {
             inner: RwLock::new(ClipboardData { entries }),
             pinned: RwLock::new(Vec::new()),
+            persist_enabled: AtomicBool::new(true),
         }
+    }
+
+    pub fn set_persist_enabled(&self, enabled: bool) {
+        self.persist_enabled.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_persist_enabled(&self) -> bool {
+        self.persist_enabled.load(Ordering::Acquire)
     }
 
     /// Mirror the current pinned IDs into the store. Pruning in worker writes respects them.
@@ -152,7 +199,11 @@ impl ClipboardStore {
         }
         let pinned = self.pinned_ids();
         let mut data = self.write();
-        if let Some(index) = data.entries.iter().position(|entry| entry.text == text) {
+        if let Some(index) = data
+            .entries
+            .iter()
+            .position(|entry| !entry.is_image() && entry.text == text)
+        {
             let mut entry = data.entries.remove(index);
             entry.copied_at = copied_at;
             entry.lines = text.lines().count().max(1) as u32;
@@ -238,10 +289,6 @@ impl ClipboardStore {
     }
 }
 
-pub fn prune_entries(entries: &mut Vec<ClipEntry>, now: u64) {
-    prune_entries_with_pins(entries, now, &[]);
-}
-
 /// Prune non-pinned entries by age/size/count. Pinned entries always survive regardless of age
 /// or the 200-entry cap.
 pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &[String]) {
@@ -287,7 +334,17 @@ fn default_version() -> u32 {
 
 /// Load history from disk. Version 1 text-only files migrate transparently to typed entries.
 /// A missing file is an empty history; corrupt JSON is an error and leaves the file untouched.
+#[cfg(test)]
 pub fn load_file(path: &Path, now: u64) -> Result<Vec<ClipEntry>, String> {
+    load_file_with_pins(path, now, &[])
+}
+
+/// Load history from disk while exempting `pinned` IDs from age, count, and image-cap trimming.
+pub fn load_file_with_pins(
+    path: &Path,
+    now: u64,
+    pinned: &[String],
+) -> Result<Vec<ClipEntry>, String> {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -302,52 +359,49 @@ pub fn load_file(path: &Path, now: u64) -> Result<Vec<ClipEntry>, String> {
             file.version
         ));
     }
-    // Recompute derived metadata defensively and migrate text kinds.
+    // Recompute derived metadata defensively, validate image filenames, and migrate text kinds.
     for entry in &mut file.entries {
+        if let Some(name) = entry.image_file.as_deref()
+            && !is_safe_image_filename(name)
+        {
+            entry.image_file = None;
+            entry.image_width = None;
+            entry.image_height = None;
+        }
         if entry.is_image() {
-            entry.lines = 0;
-            entry.chars = 0;
-        } else {
-            // Older files have no `kind`; recompute from content so URLs/colors become typed.
-            entry.kind = if entry.image_file.is_some() {
-                entry.kind
+            if entry.image_file.is_some() {
+                entry.lines = 0;
+                entry.chars = 0;
             } else {
-                classify_text(&entry.text)
-            };
+                entry.kind = classify_text(&entry.text);
+                entry.lines = entry.text.lines().count().max(1) as u32;
+                entry.chars = entry.text.chars().count();
+            }
+        } else {
+            // Clear any stray image metadata from pre-fix text-over-image collisions.
+            entry.image_file = None;
+            entry.image_width = None;
+            entry.image_height = None;
+            // Older files have no `kind`; recompute from content so URLs/colors become typed.
+            entry.kind = classify_text(&entry.text);
             entry.lines = entry.text.lines().count().max(1) as u32;
             entry.chars = entry.text.chars().count();
         }
     }
-    prune_entries(&mut file.entries, now);
+    prune_entries_with_pins(&mut file.entries, now, pinned);
     Ok(file.entries)
 }
 
 /// Atomically write typed history as pretty JSON. Temporary files stay beside the target so the
 /// final rename remains on the same volume.
 pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
-    }
     let payload = ClipboardFile {
         version: FILE_VERSION,
         entries: entries.to_vec(),
     };
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|err| format!("Could not encode clipboard history: {err}"))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("clipboard.json");
-    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
-    fs::write(&tmp, json).map_err(|err| format!("Could not write {}: {err}", tmp.display()))?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Could not replace {}: {err}", path.display()));
-    }
-    Ok(())
+    crate::config::write_atomic_bytes(path, json.as_bytes())
 }
 
 /// Folder holding content-addressed clipboard image PNGs next to `clipboard.json`.
@@ -493,7 +547,42 @@ mod tests {
         let non_pinned = entries.iter().filter(|e| e.id != "img-pinned").count();
         assert_eq!(non_pinned, MAX_IMAGES);
         assert!(entries.iter().any(|e| e.id == "img0"), "newest kept");
-        assert!(!entries.iter().any(|e| e.id == "img84"), "oldest dropped");
+        assert!(
+            !entries.iter().any(|e| e.id == "img63"),
+            "oldest dropped past MAX_IMAGES"
+        );
+    }
+
+    #[test]
+    fn load_file_with_pins_preserves_old_pins_and_text_never_corrupts_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.json");
+        let now = 1_000_000_000u64;
+        let old_pin = clip("pin-old", "keep forever", now - MAX_AGE_SECS - 999);
+        let old_normal = clip("old-normal", "expire me", now - MAX_AGE_SECS - 999);
+        save_file(&path, &[old_pin, old_normal]).unwrap();
+        let loaded = load_file_with_pins(&path, now, &["pin-old".to_owned()]).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "pin-old");
+
+        let store = ClipboardStore::new(Vec::new());
+        store.upsert_image("img-1".into(), "img-abc.png".into(), 96, 64, now);
+        let placeholder = store.read().entries[0].text.clone();
+        let outcome = store.upsert("txt-1".into(), placeholder, now + 1);
+        assert_eq!(outcome, UpsertOutcome::Added("txt-1".into()));
+        let entries = store.read();
+        assert_eq!(entries.entries.len(), 2);
+        assert!(
+            entries
+                .entries
+                .iter()
+                .any(|e| e.id == "img-1" && e.is_image())
+        );
+
+        assert!(is_safe_image_filename("img-abc.png"));
+        assert!(!is_safe_image_filename("../secret.png"));
+        assert!(!is_safe_image_filename("sub/img.png"));
+        assert!(!is_safe_image_filename("C:\\img.png"));
     }
 
     #[test]

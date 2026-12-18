@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, WS_EX_APPWINDOW,
+    IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW,
 };
 
@@ -264,9 +264,9 @@ pub fn focus_window(hwnd: isize) -> Result<(), String> {
             return Ok(());
         }
         if IsIconic(target) != 0 {
-            ShowWindow(target, SW_RESTORE);
+            ShowWindowAsync(target, SW_RESTORE);
         } else {
-            ShowWindow(target, SW_SHOW);
+            ShowWindowAsync(target, SW_SHOW);
         }
         BringWindowToTop(target);
         SetForegroundWindow(target);
@@ -323,6 +323,43 @@ pub fn foreground_window() -> isize {
     unsafe { GetForegroundWindow() as isize }
 }
 
+/// Return the owning process ID for `hwnd`, or `0` if invalid.
+pub fn window_pid(hwnd: isize) -> u32 {
+    if hwnd == 0 {
+        return 0;
+    }
+    let handle: HWND = std::ptr::without_provenance_mut::<c_void>(hwnd as usize);
+    let mut pid = 0u32;
+    // SAFETY: opaque HWND handle query.
+    unsafe {
+        GetWindowThreadProcessId(handle, &mut pid);
+    }
+    pid
+}
+
+/// True when `hwnd` is a taskbar / shell window that should not become the paste target.
+pub fn is_shell_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let handle: HWND = std::ptr::without_provenance_mut::<c_void>(hwnd as usize);
+    let mut buf = [0u16; CLASS_LIMIT];
+    // SAFETY: opaque HWND handle query into a stack buffer.
+    let len = unsafe { GetClassNameW(handle, buf.as_mut_ptr(), buf.len() as i32) };
+    if len <= 0 {
+        return false;
+    }
+    let class = wide_to_string(&buf[..(len as usize).min(buf.len())]);
+    matches!(
+        class.as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "Progman"
+            | "WorkerW"
+    )
+}
+
 /// Fixed top anchor: ~22% down the active (pointer) monitor's work area, clamped so the panel
 /// fits smaller screens. The panel never re-centres when query results change height.
 pub fn top_anchor_margin(window_height: f32) -> f32 {
@@ -350,8 +387,8 @@ pub fn top_anchor_margin(window_height: f32) -> f32 {
         let mut dpi = GetDpiForSystem().max(96);
         if !monitor.is_null() {
             let (mut dx, mut dy) = (0u32, 0u32);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 {
-                dpi = dx;
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dy > 0 {
+                dpi = dy.max(96);
             }
         }
         let scale = dpi as f32 / 96.0;

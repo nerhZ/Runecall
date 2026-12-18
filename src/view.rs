@@ -157,7 +157,11 @@ fn brand_mark(s: &AppState) -> El {
 }
 
 fn header(s: &AppState) -> El {
-    let active_key = if s.modal == Modal::None && s.selected_row().is_some() {
+    let active_key = if s.modal != Modal::None || s.subview.is_some() {
+        None
+    } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
+        Some(format!("panel-{}", s.panel_selected))
+    } else if s.selected_row().is_some() {
         Some(s.anchor_key(s.selected))
     } else {
         None
@@ -193,7 +197,7 @@ fn header(s: &AppState) -> El {
 }
 
 fn scope_bar(s: &AppState) -> El {
-    let mut tabs = row().gap(2.0).center_y();
+    let mut tabs = row().role("tablist").gap(2.0).center_y();
     for scope in Scope::ALL {
         tabs = tabs.child(scope_tab(s, scope));
     }
@@ -794,13 +798,6 @@ fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
 }
 
 fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pixels> {
-    if row_data.kind == RowKind::Clipboard
-        && let Some(clip) = row_clip(s, row_data)
-        && clip.kind == ClipKind::Image
-        && let Some(px) = s.icons.get(&format!("clipimage:{}", clip.id))
-    {
-        return Some(px);
-    }
     if let Some(key) = &row_data.icon_key
         && let Some(pixels) = s.icons.get(key)
     {
@@ -906,9 +903,24 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
 fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
     if row_data.kind == RowKind::Clipboard
         && let Some(clip) = row_clip(s, row_data)
-        && clip.kind == ClipKind::Image
     {
-        return clipboard_thumbnail(s, &clip);
+        if clip.kind == ClipKind::Image {
+            return clipboard_thumbnail(s, &clip);
+        }
+        if clip.kind == ClipKind::Color
+            && let Some(rgb) = color_rgb(&clip.text)
+        {
+            let base = theme::from_srgb8([rgb[0], rgb[1], rgb[2]]);
+            let fill = Color {
+                a: f32::from(rgb[3]) / 255.0,
+                ..base
+            };
+            return el()
+                .size(ICON_SIZE, ICON_SIZE)
+                .radius(6.0)
+                .fill(fill)
+                .border(1.0, Color::WHITE.alpha(0.28));
+        }
     }
     if let Some(pixels) = row_pixels(s, row_data) {
         // Real icons carry their own alpha and shape; never wrap them in a rounded-square clip
@@ -916,17 +928,6 @@ fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
         return el()
             .size(ICON_SIZE, ICON_SIZE)
             .pixels_fit(pixels, SurfaceFit::Fit);
-    }
-    if row_data.kind == RowKind::Clipboard
-        && let Some(clip) = row_clip(s, row_data)
-        && clip.kind == ClipKind::Color
-        && let Some(rgb) = color_rgb(&clip.text)
-    {
-        return el()
-            .size(ICON_SIZE, ICON_SIZE)
-            .radius(6.0)
-            .fill(theme::from_srgb8([rgb[0], rgb[1], rgb[2]]))
-            .border(1.0, Color::WHITE.alpha(0.28));
     }
     let (glyph, color) = icon_glyph(row_data);
     // Destructive rows stay neutral until selected; only the focused row gets a red accent.
@@ -1132,9 +1133,20 @@ fn clipboard_preview(s: &AppState) -> El {
         }
         ClipKind::Color => {
             let rgb = color_rgb(&clip.text).unwrap_or([0, 0, 0, 255]);
-            let swatch = theme::from_srgb8([rgb[0], rgb[1], rgb[2]]);
-            let hex = format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
-            let rgb_text = format!("rgb({}, {}, {})", rgb[0], rgb[1], rgb[2]);
+            let base = theme::from_srgb8([rgb[0], rgb[1], rgb[2]]);
+            let alpha = f32::from(rgb[3]) / 255.0;
+            let swatch = Color { a: alpha, ..base };
+            let (hex, rgb_text) = if rgb[3] < 255 {
+                (
+                    format!("#{:02X}{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2], rgb[3]),
+                    format!("rgba({}, {}, {}, {:.2})", rgb[0], rgb[1], rgb[2], alpha),
+                )
+            } else {
+                (
+                    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]),
+                    format!("rgb({}, {}, {})", rgb[0], rgb[1], rgb[2]),
+                )
+            };
             pane = pane
                 .child(
                     el().key("clip-color-swatch")
@@ -1268,6 +1280,7 @@ fn action_panel(s: &AppState) -> El {
                 })
                 .motion(Spring::new(0.16, 0.0))
                 .preserve_focus_on_press(true)
+                .on_hover(move |s: &mut AppState| s.hover_panel(index))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
                 .child(el().w(2.0).h(14.0).radius(1.0).fill(if selected {
                     accent
@@ -1401,8 +1414,12 @@ fn settings_view(s: &AppState) -> El {
         .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
     let data_path = s
         .paths
-        .config_dir
-        .as_ref()
+        .clipboard
+        .as_deref()
+        .or(s.paths.state.as_deref())
+        .or(s.paths.usage.as_deref())
+        .and_then(|p| p.parent())
+        .or(s.paths.config_dir.as_deref())
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
     let file_search = if s.settings.file_search_roots.is_empty() {
@@ -1468,11 +1485,11 @@ fn settings_view(s: &AppState) -> El {
     let reload_button = small_button("settings-reload", "Reload commands & apps", false).on_press(
         |s: &mut AppState, tx: &mut Tx| {
             s.reload_catalog(tx);
-            s.open_subview(SubView::Settings, tx);
         },
     );
 
-    col()
+    let issues = s.persistent_issues();
+    let mut view = col()
         .key("settings-view")
         .w_full()
         .h_full()
@@ -1516,19 +1533,31 @@ fn settings_view(s: &AppState) -> El {
         .child(section_label("Locations"))
         .child(stat_row("config.toml", config_path))
         .child(stat_row("commands.toml", commands_path))
-        .child(stat_row("Data folder", data_path))
-        .child(section_label("Actions"))
-        .child(row().w_full().gap(8.0).pt(4.0).flex_wrap().children([
+        .child(stat_row("Data folder", data_path));
+    if !issues.is_empty() {
+        view = view.child(section_label("Diagnostics"));
+        for issue in issues {
+            view = view.child(
+                text(issue)
+                    .font(theme::style(11.0, 480.0))
+                    .color(AMBER)
+                    .py(2.0),
+            );
+        }
+    }
+    view.child(section_label("Actions")).child(
+        row().w_full().gap(8.0).pt(4.0).flex_wrap().children([
             edit_commands,
             edit_config,
             open_folder,
             reload_button,
-        ]))
+        ]),
+    )
 }
 
 fn hidden_pinned_view(s: &AppState) -> El {
     let items = s.managed_items();
-    let mut list = col().w_full().gap(4.0);
+    let mut list = col().role("list").w_full().gap(4.0);
     if items.is_empty() {
         list = list
             .child(
@@ -1805,12 +1834,9 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("↑↓", "Navigate"))
             .child(footer_hint("Enter", enter_label));
         if s.selected_row().is_some() {
-            let copy_only = s.selected_row().is_some_and(|row| {
-                matches!(
-                    row.kind,
-                    RowKind::Clipboard | RowKind::Snippet | RowKind::Calculator
-                )
-            });
+            let copy_only = s
+                .selected_row()
+                .is_some_and(|row| matches!(row.kind, RowKind::Clipboard | RowKind::Snippet));
             if copy_only {
                 hints = hints.child(footer_hint("Ctrl+Enter", "Copy"));
             }
@@ -1968,7 +1994,12 @@ fn confirm_dialog(
         );
 
     el().key("modal-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
         .fill(Color {
