@@ -73,14 +73,6 @@ pub enum ListEntry {
     Row(usize),
 }
 
-/// Ghost completion for Tab: the full query and the suffix to display.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Completion {
-    pub row_id: String,
-    pub full_query: String,
-    pub suffix: String,
-}
-
 /// One layer of the Escape unwind chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscLayer {
@@ -121,7 +113,6 @@ pub struct AppState {
     pub panel_selected: usize,
     pub panel_actions: Vec<PanelAction>,
     pub subview: Option<SubView>,
-    pub completion: Option<Completion>,
 
     // Scroll metrics reported by Rune scroll viewports (points).
     pub list_scroll_offset: f32,
@@ -215,7 +206,6 @@ impl AppState {
             panel_selected: 0,
             panel_actions: Vec::new(),
             subview: None,
-            completion: None,
             list_scroll_offset: 0.0,
             list_scroll_max: 0.0,
             list_scroll_viewport: 0.0,
@@ -361,7 +351,6 @@ impl AppState {
         self.panel_open = false;
         self.panel_selected = 0;
         self.subview = None;
-        self.completion = None;
         self.calc_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -403,7 +392,6 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
-        self.completion = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.host.set_visible(false, tx);
@@ -445,7 +433,6 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
-        self.completion = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.visible_signal.store(false, Ordering::Release);
@@ -495,7 +482,6 @@ impl AppState {
             self.selected = 0;
         }
         self.search_pending = true;
-        self.completion = None;
         if let Some(service) = &self.search_service {
             service.request(SearchRequest {
                 generation,
@@ -558,7 +544,6 @@ impl AppState {
             self.selected = self.results.len().saturating_sub(1);
         }
         self.refresh_panel_actions();
-        self.recompute_completion();
     }
 
     fn rebuild_entries(&mut self) {
@@ -592,7 +577,6 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
-        self.completion = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -618,7 +602,6 @@ impl AppState {
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
-        self.recompute_completion();
     }
 
     pub fn hover_index(&mut self, index: usize) {
@@ -628,13 +611,11 @@ impl AppState {
             && self.selected != index
         {
             self.selected = index;
-            self.completion = None;
             self.reset_preview_scroll();
             if self.panel_open {
                 self.panel_selected = 0;
             }
             self.refresh_panel_actions();
-            self.recompute_completion();
         }
     }
 
@@ -652,9 +633,7 @@ impl AppState {
         }
         let next = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
         self.selected = next;
-        self.completion = None;
         self.reset_preview_scroll();
-        self.recompute_completion();
         self.refresh_panel_actions();
         tx.scroll_into_view(self.anchor_key(next));
     }
@@ -670,7 +649,6 @@ impl AppState {
         self.scope = scope;
         self.selected = 0;
         self.notice = None;
-        self.completion = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -708,27 +686,6 @@ impl AppState {
         self.recompute(false);
         tx.scroll_into_view(self.anchor_key(self.selected));
         tx.focus("query", false);
-        true
-    }
-
-    // ---- Tab completion ----------------------------------------------------------------------
-
-    fn recompute_completion(&mut self) {
-        self.completion = compute_completion(self.selected_row(), &self.query.text, &self.catalog);
-    }
-
-    /// Accept the ghost completion for the selected row. Returns true when the query changed.
-    pub fn accept_completion(&mut self, tx: &mut Tx) -> bool {
-        let Some(completion) = self.completion.take() else {
-            return false;
-        };
-        let focused = self.query.focused;
-        self.query = TextEdit::new(&completion.full_query);
-        self.query.focused = focused;
-        self.notice = None;
-        self.panel_open = false;
-        self.recompute(true);
-        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         true
     }
 
@@ -773,7 +730,6 @@ impl AppState {
         self.query.focused = true;
         self.notice = None;
         self.panel_open = false;
-        self.completion = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -1543,7 +1499,6 @@ impl AppState {
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
         self.panel_open = false;
-        self.completion = None;
         self.subview = Some(view);
         self.notice = None;
         self.rebuild_entries();
@@ -1993,15 +1948,13 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
-        self.completion = None;
         self.recompute(true);
     }
 
-    /// Recompute completion/panel after fixture mutation.
+    /// Rebuild rows and panel actions after fixture mutation.
     pub fn refresh_overlays(&mut self) {
         self.rebuild_entries();
         self.refresh_panel_actions();
-        self.recompute_completion();
     }
 
     // ---- Keyboard routing --------------------------------------------------------------------
@@ -2063,10 +2016,6 @@ impl AppState {
         }
         if ev.mods.ctrl || ev.mods.cmd {
             match ev.key {
-                Key::Tab => {
-                    self.cycle_scope(ev.mods.shift, tx);
-                    return true;
-                }
                 Key::Enter => {
                     self.ctrl_enter_selected(tx);
                     return true;
@@ -2093,7 +2042,7 @@ impl AppState {
                 true
             }
             Key::Tab => {
-                self.accept_completion(tx);
+                self.cycle_scope(ev.mods.shift, tx);
                 true
             }
             _ => false,
@@ -2135,80 +2084,6 @@ fn scope_shortcut(ev: &KeyEvent) -> Option<Scope> {
         '1' => Some(Scope::All),
         '2' => Some(Scope::Windows),
         '3' => Some(Scope::Clipboard),
-        _ => None,
-    }
-}
-
-/// Compute ghost completion for the selected row. Only apps, commands, quicklink keywords, and
-/// snippet keywords/names complete; windows and clipboard rows never rewrite the query.
-fn compute_completion(
-    row: Option<&ResultRow>,
-    query: &str,
-    catalog: &Catalog,
-) -> Option<Completion> {
-    let row = row?;
-    let query = query.trim_start();
-    if query.is_empty() {
-        return None;
-    }
-    let prefix_completion = |target: &str| -> Option<Completion> {
-        if target.len() <= query.len() {
-            return None;
-        }
-        let prefix = target.get(..query.len())?;
-        if !prefix.eq_ignore_ascii_case(query) {
-            return None;
-        }
-        let suffix = target[query.len()..].to_owned();
-        if suffix.is_empty() {
-            None
-        } else {
-            Some(Completion {
-                row_id: row.id.clone(),
-                full_query: target.to_owned(),
-                suffix,
-            })
-        }
-    };
-    match row.kind {
-        RowKind::App => {
-            let app = catalog.apps.iter().find(|a| a.id == row.id)?;
-            prefix_completion(&app.name)
-        }
-        RowKind::Command => {
-            let command = catalog.commands.iter().find(|c| c.id == row.id)?;
-            if command.quicklink.is_some() {
-                return None;
-            }
-            prefix_completion(&command.name)
-        }
-        RowKind::Quicklink => {
-            let command = catalog.commands.iter().find(|c| c.id == row.id)?;
-            let link = command.quicklink.as_ref()?;
-            let keyword = link.pattern.split_whitespace().next()?;
-            if query.eq_ignore_ascii_case(keyword) {
-                let full = format!("{keyword} ");
-                return Some(Completion {
-                    row_id: row.id.clone(),
-                    suffix: " ".to_owned(),
-                    full_query: full,
-                });
-            }
-            None
-        }
-        RowKind::Snippet => {
-            let snippet = catalog.snippets.iter().find(|s| s.id == row.id)?;
-            if let Some(keyword) = &snippet.keyword
-                && query.eq_ignore_ascii_case(keyword)
-            {
-                return Some(Completion {
-                    row_id: row.id.clone(),
-                    suffix: " ".to_owned(),
-                    full_query: format!("{keyword} "),
-                });
-            }
-            prefix_completion(&snippet.name)
-        }
         _ => None,
     }
 }

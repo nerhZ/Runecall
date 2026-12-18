@@ -176,31 +176,32 @@ fn window_switch_hides_first_then_focuses() {
 }
 
 #[test]
-fn scope_switching_uses_ctrl_tab_alt_digits_and_clicks() {
+fn scope_switching_uses_tab_alt_digits_and_clicks() {
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    send(&mut rt, key(Key::Tab));
     assert_eq!(rt.state.scope, Scope::Windows);
     assert!(rt.state.results.iter().all(|r| r.kind == RowKind::Window));
-    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    send(&mut rt, key(Key::Tab));
     assert_eq!(rt.state.scope, Scope::Clipboard);
     assert!(
         rt.find("clip-preview").is_some(),
         "clipboard opens split view"
     );
-    // Ctrl+Shift+Tab goes back one scope.
+    // Shift+Tab goes back one scope.
     send(
         &mut rt,
         with_mods(
             Key::Tab,
             Mods {
-                ctrl: true,
-                cmd: true,
                 shift: true,
                 ..Mods::NONE
             },
         ),
     );
     assert_eq!(rt.state.scope, Scope::Windows);
+    // Ctrl+Tab remains a compatible alias.
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.scope, Scope::Clipboard);
     // Alt+3 jumps to Clipboard; Alt+1 back to All.
     send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::Clipboard);
@@ -260,39 +261,43 @@ fn calculator_runs_inline_and_copies_formatted_result() {
     assert!(host.copied().is_empty());
 }
 
-// ---- Tab completion & Esc unwind -------------------------------------------------------------
+// ---- Tab scope switching & Esc unwind ---------------------------------------------------------
 
 #[test]
-fn tab_completes_query_and_never_switches_scope() {
+fn tab_cycles_scopes_without_rewriting_the_query() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "vis");
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
-    let completion = rt
-        .state
-        .completion
-        .clone()
-        .expect("selected app offers Tab completion");
-    assert_eq!(completion.full_query, "Visual Studio Code");
-    assert_eq!(completion.suffix, "ual Studio Code");
-    assert!(rt.find("completion-hint").is_some());
+    assert!(
+        rt.find("completion-hint").is_none(),
+        "ghost completion is gone now that Tab switches scopes"
+    );
 
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.query.text, "Visual Studio Code");
-    assert_eq!(rt.state.scope, Scope::All, "Tab never cycles scope");
-    assert!(rt.state.completion.is_none());
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.query.text, "vis", "Tab keeps the query intact");
+    assert_eq!(rt.state.selected, 0);
 
-    // A second Tab with no completion is a no-op, still not a scope switch.
-    send(&mut rt, key(Key::Tab));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
     assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "vis");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
 
-    // Quicklink keyword completes with a trailing space for arguments.
+    // Typing a quicklink keyword followed by Tab switches scope rather than completing it.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "gh");
-    let selected = rt.state.selected_row().unwrap().id.clone();
-    assert_eq!(selected, "cmd:github-search");
-    assert_eq!(rt.state.completion.as_ref().unwrap().full_query, "gh ");
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.query.text, "gh ");
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.query.text, "gh");
 }
 
 #[test]

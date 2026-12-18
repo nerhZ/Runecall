@@ -156,35 +156,6 @@ fn brand_mark(s: &AppState) -> El {
         )
 }
 
-fn completion_chip(s: &AppState) -> Option<El> {
-    let completion = s.completion.as_ref()?;
-    let suffix = completion.suffix.trim();
-    let shown = if suffix.is_empty() {
-        format!("{} ↵", completion.full_query)
-    } else {
-        format!("{}{}", completion.full_query, completion.suffix)
-    };
-    Some(
-        row()
-            .key("completion-hint")
-            .h(24.0)
-            .px(8.0)
-            .gap(6.0)
-            .radius(7.0)
-            .center_y()
-            .fill(Color::WHITE.alpha(0.05))
-            .border(1.0, BORDER_FAINT)
-            .child(text("Tab").font(theme::style(10.0, 700.0)).color(IRIS_SOFT))
-            .child(
-                text(shown)
-                    .font(theme::style(11.0, 500.0))
-                    .color(MUTED)
-                    .max_w(150.0)
-                    .truncate(),
-            ),
-    )
-}
-
 fn header(s: &AppState) -> El {
     let active_key = if s.modal == Modal::None && s.selected_row().is_some() {
         Some(s.anchor_key(s.selected))
@@ -210,7 +181,7 @@ fn header(s: &AppState) -> El {
         input = input.active_descendant(key);
     }
 
-    let mut header_row = row()
+    row()
         .key("header")
         .w_full()
         .h(HEADER_HEIGHT)
@@ -218,11 +189,7 @@ fn header(s: &AppState) -> El {
         .gap(12.0)
         .center_y()
         .child(brand_mark(s))
-        .child(input);
-    if let Some(chip) = completion_chip(s) {
-        header_row = header_row.child(chip);
-    }
-    header_row
+        .child(input)
 }
 
 fn scope_bar(s: &AppState) -> El {
@@ -1849,11 +1816,8 @@ fn footer(s: &AppState) -> El {
             }
             hints = hints.child(footer_hint("Ctrl+K", "Actions"));
         }
-        if s.completion.is_some() {
-            hints = hints.child(footer_hint("Tab", "Complete"));
-        }
         hints = hints
-            .child(footer_hint("Ctrl+Tab", "Scope"))
+            .child(footer_hint("Tab", "Scope"))
             .child(footer_hint("Esc", esc_label(s)));
     }
     if s.scope == Scope::Clipboard

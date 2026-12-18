@@ -296,7 +296,6 @@ pub fn apply_demo(state: &mut AppState) {
     state.panel_selected = 0;
     state.panel_actions.clear();
     state.subview = None;
-    state.completion = None;
     state
         .icons
         .insert("clipimage:clip-demo-image".to_owned(), demo_image_pixels());
