@@ -7,6 +7,7 @@ mod catalog;
 mod clipboard;
 mod config;
 mod fixtures;
+mod hud;
 mod model;
 mod platform;
 mod prefs;
@@ -120,6 +121,26 @@ fn main() {
     };
     let _tray_slot: Arc<Mutex<Option<Tray>>> = Arc::clone(&tray_slot);
 
+    // Non-activating HUD used for post-hide feedback (Copied, Pasted, errors). Optional: if the
+    // overlay cannot be created the app still works, only without the toast.
+    let hud_handle = if headless {
+        None
+    } else {
+        Some(app.overlay(
+            rune::OverlaySpec::new("Rune Command HUD", hud::HUD_SIZE, hud::hud_view).options(
+                rune::OverlayOptions {
+                    placement: Some(hud::overlay_placement()),
+                    display: rune::DisplayTarget::UnderPointer,
+                    keys: rune::KeyPolicy::None,
+                    input: rune::OverlayInput::None,
+                    exclude_from_capture: true,
+                    ..Default::default()
+                },
+            ),
+            hud::HudState::default(),
+        ))
+    };
+
     let me = app.handle();
     let init_hotkey = hotkey.clone();
     let init_paths = app_paths.clone();
@@ -203,6 +224,7 @@ fn main() {
                 Arc::clone(&visible_signal),
                 clipboard_path,
                 init_paths.commands.clone().into(),
+                hud_handle,
                 Arc::clone(&tray_slot),
             ))
         };

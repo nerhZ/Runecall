@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use rune::{Align, AppHandle, DisplayTarget, OverlayPlacement, Pixels, ScreenEdge, Tx};
+use rune::{
+    Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Tx,
+};
 
 use crate::app::AppState;
 use crate::catalog;
@@ -29,6 +31,8 @@ pub struct RealHost {
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
     _commands_watcher: Option<CommandsWatcher>,
+    hud: Option<OverlayHandle<crate::hud::HudState>>,
+    hud_seq: Arc<std::sync::atomic::AtomicU64>,
     /// Foreground HWND captured immediately before the overlay is shown.
     previous_foreground: AtomicIsize,
 }
@@ -42,6 +46,7 @@ impl RealHost {
         overlay_visible: Arc<AtomicBool>,
         clipboard_path: Option<PathBuf>,
         commands_path: Option<PathBuf>,
+        hud: Option<OverlayHandle<crate::hud::HudState>>,
         tray_slot: TraySlot,
     ) -> Self {
         let icon_cache_dir = clipboard_path
@@ -73,6 +78,8 @@ impl RealHost {
             clipboard_worker,
             tray_slot,
             _commands_watcher: commands_watcher,
+            hud,
+            hud_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             previous_foreground: AtomicIsize::new(0),
         }
     }
@@ -198,8 +205,31 @@ impl UiHost for RealHost {
         }
     }
 
-    fn show_hud(&self, _title: &str, _body: &str) {
-        // HUD surface is wired in the actions stage; no-op keeps headless/native behavior safe.
+    fn show_hud(&self, title: &str, body: &str) {
+        let Some(hud) = &self.hud else {
+            return;
+        };
+        let seq = self
+            .hud_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let title = title.to_owned();
+        let body = body.to_owned();
+        hud.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
+            s.title = title;
+            s.body = body;
+        });
+        hud.show();
+        let hud = hud.clone();
+        let seqs = Arc::clone(&self.hud_seq);
+        let _ = std::thread::Builder::new()
+            .name("rune-command-hud".to_owned())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1700));
+                if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                    hud.hide();
+                }
+            });
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {

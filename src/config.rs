@@ -1128,6 +1128,76 @@ action = { type = "url", url = "https://example.org" }
     }
 
     #[test]
+    fn quicklinks_and_snippets_parse_with_validation() {
+        let raw = r#"
+[[commands]]
+name = "GitHub Search"
+keywords = ["gh"]
+action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
+
+[[commands]]
+name = "Bad quicklink"
+action = { type = "quicklink", pattern = "gq {query}", url = "ftp://example.com/?q={query}" }
+
+[[commands]]
+name = "Bad pattern"
+action = { type = "quicklink", pattern = "gp {query} extra", url = "https://example.com/?q={query}" }
+
+[[snippets]]
+name = "Today's date"
+keyword = ";date"
+text = "{date}"
+
+[[snippets]]
+name = "Email sign-off"
+keyword = "  ;sig  "
+text = "Best,\nAlex{cursor}"
+
+[[snippets]]
+name = "No text"
+text = "   "
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.commands.len(), 1, "issues: {:?}", parsed.issues);
+        let link = parsed.commands[0]
+            .quicklink
+            .as_ref()
+            .expect("quicklink field populated");
+        assert_eq!(link.pattern, "gh {query}");
+        assert_eq!(link.url_template, "https://github.com/search?q={query}");
+        assert_eq!(parsed.snippets.len(), 2, "issues: {:?}", parsed.issues);
+        assert_eq!(parsed.snippets[0].id, "snippet:today-s-date");
+        assert_eq!(parsed.snippets[0].keyword.as_deref(), Some(";date"));
+        assert_eq!(parsed.snippets[1].keyword.as_deref(), Some(";sig"));
+        assert!(parsed.snippets[1].text.contains("{cursor}"));
+        assert_eq!(parsed.issues.len(), 3, "{:#?}", parsed.issues);
+        let joined = parsed.issues.join("\n");
+        assert!(joined.contains("quicklink url") || joined.contains("http:// or https://"));
+        assert!(joined.contains("quicklink pattern"));
+        assert!(joined.contains("snippet #3") && joined.contains("text cannot be empty"));
+    }
+
+    #[test]
+    fn settings_roundtrip_preserves_new_optional_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let settings = Settings {
+            hotkey: "alt+space".into(),
+            clipboard_history: true,
+            clipboard_denylist: vec!["KeePassXC".into(), "1Password".into()],
+            include_start_menu_noise: true,
+            file_search_roots: vec!["C:/dev".into()],
+            web_fallback: false,
+            run_command_fallback: true,
+        };
+        save_settings(&path, &settings).unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(loaded, settings);
+    }
+
+    #[test]
     fn hotkey_labels_are_friendly() {
         assert_eq!(hotkey_label("alt+space"), "Alt+Space");
         assert_eq!(hotkey_label("ctrl+alt+space"), "Ctrl+Alt+Space");
