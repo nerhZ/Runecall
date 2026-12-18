@@ -907,19 +907,44 @@ pub fn expand_quicklink(template: &str, argument: &str) -> String {
     template.replace("{query}", &encoded)
 }
 
-fn window_row(window: &WindowEntry, pinned: bool) -> ResultRow {
-    let mut subtitle = window.app.clone();
-    if window.minimized {
-        if !subtitle.is_empty() {
-            subtitle.push_str(" · ");
-        }
-        subtitle.push_str("Minimized");
+/// True when a window title already ends with the owning app's display name, so showing the
+/// app again as a subtitle would be redundant.
+pub fn title_ends_with_app(title: &str, app: &str) -> bool {
+    let title_lower = title.trim().to_lowercase();
+    let app_lower = app.trim().to_lowercase();
+    if app_lower.is_empty() {
+        return true;
     }
+    if title_lower == app_lower {
+        return true;
+    }
+    let is_boundary = |ch: Option<char>| ch.is_none_or(|c| !c.is_alphanumeric());
+    if let Some(pos) = title_lower.find(&app_lower) {
+        let before = title_lower[..pos].chars().last();
+        let after = title_lower[pos + app_lower.len()..].chars().next();
+        return is_boundary(before) && is_boundary(after);
+    }
+    false
+}
+
+/// Clean inline subtitle for a window row: app label only when not redundant, plus `Minimized`.
+pub fn window_subtitle(window: &WindowEntry) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if !window.app.is_empty() && !title_ends_with_app(&window.title, &window.app) {
+        parts.push(&window.app);
+    }
+    if window.minimized {
+        parts.push("Minimized");
+    }
+    parts.join(" · ")
+}
+
+fn window_row(window: &WindowEntry, pinned: bool) -> ResultRow {
     ResultRow::new(
         window.id(),
         RowKind::Window,
         window.title.clone(),
-        subtitle,
+        window_subtitle(window),
         Action::FocusWindow {
             hwnd: window.hwnd,
             pid: window.pid,
@@ -928,10 +953,11 @@ fn window_row(window: &WindowEntry, pinned: bool) -> ResultRow {
     )
     .pinned(pinned)
     .with_app(Some(window.app.clone()))
+    .with_icon_key(window.icon_key.clone())
 }
 
 fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
-    let title = clip.collapsed(CLIP_TITLE_CHARS);
+    let title = clip.row_title(CLIP_TITLE_CHARS);
     let age = clip.relative_time(now);
     let subtitle = match clip.kind {
         ClipKind::Text => {
@@ -943,13 +969,8 @@ fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
         }
         ClipKind::Url => format!("URL · {age}"),
         ClipKind::Color => format!("Color · {age}"),
-        ClipKind::Image => {
-            let dims = match (clip.image_width, clip.image_height) {
-                (Some(w), Some(h)) => format!("{w}×{h} · "),
-                _ => String::new(),
-            };
-            format!("Image · {dims}{age}")
-        }
+        // The title already carries the dimensions for images.
+        ClipKind::Image => age,
     };
     ResultRow::new(
         clip.id.clone(),
@@ -1375,6 +1396,7 @@ mod tests {
             app: app.to_owned(),
             pid: hwnd as u32,
             minimized: false,
+            icon_key: None,
         }
     }
 
@@ -1955,6 +1977,43 @@ mod tests {
         // Without the prefix, files never leak into normal results.
         let out = f.run("main", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
+    }
+
+    #[test]
+    fn window_subtitles_hide_redundant_app_names_and_keep_minimized() {
+        assert!(title_ends_with_app(
+            "rune-command — Visual Studio Code",
+            "Visual Studio Code"
+        ));
+        assert!(title_ends_with_app("Windows Terminal", "Windows Terminal"));
+        assert!(!title_ends_with_app("Weekly planning notes", "Notepad"));
+        assert!(!title_ends_with_app("MyNotepad", "Notepad"));
+        let make = |title: &str, app: &str, minimized: bool| WindowEntry {
+            hwnd: 7,
+            title: title.to_owned(),
+            app: app.to_owned(),
+            pid: 70,
+            minimized,
+            icon_key: Some("exe:c:\\program files\\app.exe".into()),
+        };
+        assert_eq!(
+            window_subtitle(&make("Windows Terminal", "Windows Terminal", false)),
+            ""
+        );
+        assert_eq!(
+            window_subtitle(&make("Weekly planning notes", "Notepad", true)),
+            "Notepad · Minimized"
+        );
+        assert_eq!(
+            window_subtitle(&make("Release notes — Notepad", "Notepad", true)),
+            "Minimized"
+        );
+        let row = window_row(&make("Windows Terminal", "Windows Terminal", false), false);
+        assert_eq!(row.subtitle, "");
+        assert_eq!(
+            row.icon_key.as_deref(),
+            Some("exe:c:\\program files\\app.exe")
+        );
     }
 
     #[test]

@@ -157,16 +157,18 @@ pub fn demo_windows() -> Vec<WindowEntry> {
         WindowEntry {
             hwnd: 0x10a4,
             title: "rune-command — Visual Studio Code".into(),
-            app: "Code".into(),
+            app: "Visual Studio Code".into(),
             pid: 4200,
             minimized: false,
+            icon_key: None,
         },
         WindowEntry {
             hwnd: 0x20b8,
             title: "Rust Documentation — Microsoft Edge".into(),
-            app: "Edge".into(),
+            app: "Microsoft Edge".into(),
             pid: 4312,
             minimized: false,
+            icon_key: None,
         },
         WindowEntry {
             hwnd: 0x30cc,
@@ -174,13 +176,15 @@ pub fn demo_windows() -> Vec<WindowEntry> {
             app: "Windows Terminal".into(),
             pid: 4424,
             minimized: false,
+            icon_key: None,
         },
         WindowEntry {
             hwnd: 0x40e0,
-            title: "Release notes — Notepad".into(),
+            title: "Weekly planning notes".into(),
             app: "Notepad".into(),
             pid: 4536,
             minimized: true,
+            icon_key: None,
         },
         WindowEntry {
             hwnd: 0x50f2,
@@ -188,32 +192,40 @@ pub fn demo_windows() -> Vec<WindowEntry> {
             app: "OpenCode".into(),
             pid: 4648,
             minimized: false,
+            icon_key: None,
         },
     ]
 }
 
 pub fn demo_clips() -> Vec<ClipEntry> {
+    let text = |id: &str, body: &str, ago: u64, source: &str| {
+        ClipEntry::from_text(id.into(), body.into(), NOW - ago).with_source_app(Some(source.into()))
+    };
     vec![
-        ClipEntry::from_text(
-            "clip-demo-1".into(),
-            "cargo test --workspace --all-targets".into(),
-            NOW - 40,
+        text(
+            "clip-demo-1",
+            "cargo test --workspace --all-targets",
+            40,
+            "Windows Terminal",
         ),
-        ClipEntry::from_text(
-            "clip-demo-2".into(),
-            "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nHow vexingly quick daft zebras jump!".into(),
-            NOW - 9 * 60,
+        text(
+            "clip-demo-2",
+            "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs.\nHow vexingly quick daft zebras jump!",
+            9 * 60,
+            "Zen Browser",
         ),
-        ClipEntry::from_text(
-            "clip-demo-3".into(),
-            "https://github.com/anomalyco/rune".into(),
-            NOW - 47 * 60,
+        text(
+            "clip-demo-3",
+            "https://github.com/anomalyco/rune",
+            47 * 60,
+            "Zen Browser",
         ),
-        ClipEntry::from_text("clip-demo-4".into(), "#7C88FF".into(), NOW - 5 * 3600),
-        ClipEntry::from_text(
-            "clip-demo-5".into(),
-            "fn main() {\n    println!(\"hello from the clipboard\");\n}".into(),
-            NOW - 6 * 3600,
+        text("clip-demo-4", "#7C88FF", 5 * 3600, "Figma"),
+        text(
+            "clip-demo-5",
+            "fn main() {\n    println!(\"hello from the clipboard\");\n}",
+            6 * 3600,
+            "Visual Studio Code",
         ),
         ClipEntry::from_image(
             "clip-demo-image".into(),
@@ -221,11 +233,13 @@ pub fn demo_clips() -> Vec<ClipEntry> {
             96,
             64,
             NOW - 8 * 3600,
-        ),
-        ClipEntry::from_text(
-            "clip-demo-6".into(),
-            "Remember to pick up oat milk and lemons on the way home.".into(),
-            NOW - 26 * 3600,
+        )
+        .with_source_app(Some("Snipping Tool".into())),
+        text(
+            "clip-demo-6",
+            "Remember to pick up oat milk and lemons on the way home.",
+            26 * 3600,
+            "Notes",
         ),
     ]
 }
@@ -354,6 +368,65 @@ pub fn scene_clipboard_preview(state: &mut AppState) {
     state.scope = Scope::Clipboard;
     state.set_query_text("");
     state.selected = 1;
+    state.refresh_overlays();
+}
+
+/// Long code clip selected so the preview shows monospace, thousands-formatted counts, and
+/// bottom padding/fade without clipping lines.
+pub fn scene_clipboard_code(state: &mut AppState) {
+    apply_demo(state);
+    let code = r#"use std::collections::HashMap;
+
+/// Count words in a piece of text while keeping the original spelling.
+fn word_counts(input: &str) -> HashMap<&str, usize> {
+    let mut counts = HashMap::new();
+    for word in input.split_whitespace() {
+        *counts.entry(word).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Render a frequency table sorted by count (descending) then word.
+fn print_report(title: &str, counts: &HashMap<&str, usize>) {
+    println!("{title}");
+    println!("{}", "-".repeat(title.len()));
+    let mut rows: Vec<(&str, usize)> = counts.iter().map(|(w, c)| (*w, *c)).collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (word, count) in rows {
+        println!("{word:>16} : {count}");
+    }
+}
+
+fn main() {
+    let sample = "the quick brown fox jumps over the lazy dog \
+                  the quick brown fox jumps over the lazy dog again";
+    let counts = word_counts(sample);
+    print_report("Word frequencies", &counts);
+    let total: usize = counts.values().sum();
+    println!("total words: {total}");
+}
+
+// extra notes: this clipboard entry is intentionally long enough to overflow the preview pane
+// so padding, scrolling, and the bottom fade mask can be inspected in the headless snapshot.
+// 1. Select another entry and come back to confirm preview scroll reset.
+// 2. Ctrl+Enter copies the whole snippet without pasting.
+// 3. Enter pastes it into the previously focused window after restoring focus.
+// 4. Long lines should wrap inside the padded scroll container rather than clipping.
+// 5. Trailing lines remain reachable with the wheel or arrow keys.
+// 6. The bottom fade only appears while more content remains below the fold.
+// 7. Metadata counts use thousands separators for readability.
+// 8. Source app appears in the uppercase header line with kind and age.
+// 9. No duplicate bold Text heading is rendered above the body.
+// 10. Footer shows Ctrl+Enter Copy for copy-only behavior.
+"#;
+    let long = ClipEntry::from_text("clip-long-code".into(), code.into(), NOW - 2 * 3600)
+        .with_source_app(Some("Visual Studio Code".into()));
+    let mut entries = state.clipboard.read().entries.clone();
+    entries.insert(0, long);
+    state.clipboard.replace_all(entries);
+    state.scope = Scope::Clipboard;
+    state.set_query_text("");
+    state.selected = 0;
     state.refresh_overlays();
 }
 
@@ -532,6 +605,7 @@ pub const SCENES: &[Scene] = &[
     ("clipboard", scene_clipboard),
     ("clipboard-search", scene_clipboard_search),
     ("clipboard-preview", scene_clipboard_preview),
+    ("clipboard-code", scene_clipboard_code),
     ("clipboard-color", scene_clipboard_color),
     ("clipboard-image", scene_clipboard_image),
     ("action-panel", scene_action_panel),

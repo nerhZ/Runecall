@@ -4,6 +4,7 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -285,12 +286,12 @@ impl UiHost for RealHost {
         // through the window process image path; skip the generic UWP frame host label.
         let mut all = requests;
         let own_pid = std::process::id();
+        let mut seen = HashSet::new();
         for window in win_windows::list_windows(own_pid) {
-            if window.app.is_empty() || window.app == "Windows app" {
+            let Some(key) = window.icon_key.clone() else {
                 continue;
-            }
-            let key = format!("appname:{}", window.app);
-            if all.iter().any(|r| r.key == key) {
+            };
+            if !seen.insert(key.clone()) {
                 continue;
             }
             if let Some(path) = win_windows::process_image_path(window.pid) {

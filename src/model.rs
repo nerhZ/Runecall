@@ -136,7 +136,7 @@ impl Section {
             Section::Commands => "Commands",
             Section::Applications => "Applications",
             Section::Files => "Files",
-            Section::Actions => "Commands",
+            Section::Actions => "Rune Commands",
             Section::Fallbacks => "Search & Run",
         }
     }
@@ -299,6 +299,8 @@ pub struct ResultRow {
     pub pinned: bool,
     /// Display name of the owning application for window rows (used for icons).
     pub app: Option<String>,
+    /// Optional icon cache key attached by the producer (e.g. resolved executable key for windows).
+    pub icon_key: Option<String>,
 }
 
 impl ResultRow {
@@ -320,6 +322,7 @@ impl ResultRow {
             detail: None,
             pinned: false,
             app: None,
+            icon_key: None,
         }
     }
 
@@ -340,6 +343,11 @@ impl ResultRow {
 
     pub fn with_app(mut self, app: Option<String>) -> Self {
         self.app = app;
+        self
+    }
+
+    pub fn with_icon_key(mut self, icon_key: Option<String>) -> Self {
+        self.icon_key = icon_key;
         self
     }
 
@@ -490,6 +498,8 @@ pub struct WindowEntry {
     pub app: String,
     pub pid: u32,
     pub minimized: bool,
+    /// Cache key for the owning executable's icon (`exe:<canonical path key>` when known).
+    pub icon_key: Option<String>,
 }
 
 impl WindowEntry {
@@ -567,6 +577,9 @@ pub struct ClipEntry {
     pub image_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_height: Option<u32>,
+    /// Owning application name at capture time (e.g. "Zen Browser"), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
 }
 
 impl ClipEntry {
@@ -584,6 +597,7 @@ impl ClipEntry {
             image_file: None,
             image_width: None,
             image_height: None,
+            source_app: None,
         }
     }
 
@@ -604,11 +618,54 @@ impl ClipEntry {
             image_file: Some(image_file),
             image_width: Some(width),
             image_height: Some(height),
+            source_app: None,
         }
+    }
+
+    pub fn with_source_app(mut self, source_app: Option<String>) -> Self {
+        self.source_app = source_app;
+        self
     }
 
     pub fn is_image(&self) -> bool {
         self.kind == ClipKind::Image
+    }
+
+    /// Title for the simplified clipboard split-view row: images read `Image 738×620`, other
+    /// clips use collapsed text.
+    pub fn row_title(&self, max_chars: usize) -> String {
+        if self.kind == ClipKind::Image {
+            match (self.image_width, self.image_height) {
+                (Some(width), Some(height)) => format!("Image {width}×{height}"),
+                _ => "Image".to_owned(),
+            }
+        } else {
+            self.collapsed(max_chars)
+        }
+    }
+
+    /// Compact timestamp for the split-view row (`now`, `5m`, `1h`, `2d`, …).
+    pub fn short_age(&self, now: u64) -> String {
+        format_short_age(now.saturating_sub(self.copied_at))
+    }
+
+    /// Preview header metadata: `TEXT · 1h ago · Zen Browser` when the source app is known.
+    pub fn preview_header(&self, now: u64) -> String {
+        let mut out = format!(
+            "{} · {}",
+            self.kind.label().to_uppercase(),
+            self.relative_time(now)
+        );
+        if let Some(source) = self
+            .source_app
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str(" · ");
+            out.push_str(source);
+        }
+        out
     }
 
     /// Whitespace-collapsed, length-limited single-line preview used as the row title.
@@ -758,6 +815,115 @@ pub fn parse_rgb_literal(text: &str) -> Option<[u8; 4]> {
 
 pub fn is_hex_color(text: &str) -> bool {
     parse_hex_color(text).is_some()
+}
+
+/// Compact age label for clipboard split-view rows: `now`, `5m`, `1h`, `2d`, `3w`, `4mo`, `1y`.
+pub fn format_short_age(age_secs: u64) -> String {
+    if age_secs < 60 {
+        "now".to_owned()
+    } else if age_secs < 3_600 {
+        format!("{}m", age_secs / 60)
+    } else if age_secs < 86_400 {
+        format!("{}h", age_secs / 3_600)
+    } else if age_secs < 7 * 86_400 {
+        format!("{}d", age_secs / 86_400)
+    } else if age_secs < 30 * 86_400 {
+        format!("{}w", age_secs / (7 * 86_400))
+    } else if age_secs < 365 * 86_400 {
+        format!("{}mo", age_secs / (30 * 86_400))
+    } else {
+        format!("{}y", age_secs / (365 * 86_400))
+    }
+}
+
+/// Group a count with thousands separators, e.g. `1234567` → `1,234,567`.
+pub fn format_count(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let first = digits.len() % 3;
+    if first > 0 {
+        out.push_str(&digits[..first]);
+    }
+    for (i, chunk) in digits.as_bytes()[first..].chunks(3).enumerate() {
+        if !(first == 0 && i == 0) {
+            out.push(',');
+        }
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+    }
+    out
+}
+
+/// Heuristic for rendering clipboard preview text in the monospace family (code / Markdown).
+pub fn looks_like_code(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let code_starts = [
+        "fn ",
+        "pub fn ",
+        "let ",
+        "const ",
+        "struct ",
+        "enum ",
+        "impl ",
+        "use ",
+        "mod ",
+        "def ",
+        "class ",
+        "import ",
+        "from ",
+        "SELECT ",
+        "select ",
+        "INSERT ",
+        "UPDATE ",
+        "<?xml",
+        "<!DOCTYPE",
+        "<html",
+        "#!/",
+        "package ",
+        "func ",
+        "var ",
+        "return ",
+        "if (",
+        "console.",
+    ];
+    if code_starts.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return true;
+    }
+    if text.contains("```") || text.contains("~~~") {
+        return true;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() >= 2 {
+        // Markdown headings, bullets, JSON/YAML/TOML-looking lines, or indented code blocks.
+        let markdown = lines.iter().any(|line| {
+            let l = line.trim_start();
+            l.starts_with("# ")
+                || l.starts_with("## ")
+                || l.starts_with("- ")
+                || l.starts_with("* ")
+        });
+        let braces = text.matches('{').count() >= 1 && text.matches('}').count() >= 1;
+        let semicolons = lines.iter().filter(|l| l.trim_end().ends_with(';')).count() >= 2;
+        let indented = lines
+            .iter()
+            .filter(|l| l.starts_with("    ") || l.starts_with('\t'))
+            .count()
+            >= 2;
+        let key_values = lines
+            .iter()
+            .filter(|l| {
+                let l = l.trim();
+                l.contains(" = ") || (l.contains(": ") && !l.ends_with('.'))
+            })
+            .count()
+            >= 2;
+        if markdown || braces || semicolons || indented || key_values {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn format_relative_age(age_secs: u64) -> String {
@@ -1020,6 +1186,45 @@ mod tests {
             parse_rgb_literal("rgba(1, 2, 3, 0.5)"),
             Some([1, 2, 3, 128])
         );
+    }
+
+    #[test]
+    fn clipboard_split_metadata_helpers() {
+        let image = ClipEntry::from_image("i".into(), "img.png".into(), 738, 620, 100);
+        assert_eq!(image.row_title(84), "Image 738×620");
+        let text = ClipEntry::from_text("t".into(), "hello world".into(), 100);
+        assert_eq!(text.row_title(5), "hello…");
+        assert_eq!(format_short_age(0), "now");
+        assert_eq!(format_short_age(59), "now");
+        assert_eq!(format_short_age(60), "1m");
+        assert_eq!(format_short_age(3_600), "1h");
+        assert_eq!(format_short_age(86_400), "1d");
+        assert_eq!(format_short_age(7 * 86_400), "1w");
+        assert_eq!(format_short_age(30 * 86_400), "1mo");
+        assert_eq!(format_short_age(365 * 86_400), "1y");
+        assert_eq!(text.short_age(100 + 5 * 60), "5m");
+        assert_eq!(format_count(0), "0");
+        assert_eq!(format_count(999), "999");
+        assert_eq!(format_count(1_000), "1,000");
+        assert_eq!(format_count(1_234_567), "1,234,567");
+        let sourced = text.with_source_app(Some("Zen Browser".into()));
+        assert_eq!(
+            sourced.preview_header(100 + 3600),
+            "TEXT · 1h ago · Zen Browser"
+        );
+    }
+
+    #[test]
+    fn code_detection_distinguishes_code_and_markdown_from_prose() {
+        assert!(looks_like_code("fn main() {\n    println!(\"hi\");\n}"));
+        assert!(looks_like_code("# Title\n\n- one\n- two"));
+        assert!(looks_like_code("{\n  \"name\": \"rune\"\n}"));
+        assert!(looks_like_code("key = value\nother = second"));
+        assert!(!looks_like_code(
+            "The quick brown fox jumps over the lazy dog.\nPack my box with five dozen liquor jugs."
+        ));
+        assert!(!looks_like_code("git rebase -i HEAD~3"));
+        assert!(!looks_like_code("https://github.com/anomalyco/rune"));
     }
 
     #[test]

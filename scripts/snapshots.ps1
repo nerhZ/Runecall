@@ -22,6 +22,7 @@ $scenes = @(
     "clipboard",
     "clipboard-search",
     "clipboard-preview",
+    "clipboard-code",
     "clipboard-color",
     "clipboard-image",
     "action-panel",

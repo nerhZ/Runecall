@@ -224,6 +224,37 @@ pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
     NOISE_NAME_TERMS.iter().any(|term| lower.contains(term))
 }
 
+/// Canonical dedupe identity for a Start Menu shortcut: resolved target path for `.lnk`, URL for
+/// `.url`, falling back to the normalized folder/name key for unresolved shortcuts.
+fn shortcut_identity(
+    path: &Path,
+    extension: &str,
+    folder_name_key: &str,
+) -> (String, Option<PathBuf>) {
+    if extension.eq_ignore_ascii_case("url")
+        && let Ok(raw) = fs::read_to_string(path)
+    {
+        let url = raw.lines().find_map(|line| {
+            let line = line.trim();
+            let lower = line.to_ascii_lowercase();
+            lower
+                .strip_prefix("url=")
+                .map(|_| line[4..].trim().to_ascii_lowercase())
+        });
+        if let Some(url) = url.filter(|u| !u.is_empty()) {
+            return (format!("url:{url}"), None);
+        }
+    }
+    #[cfg(windows)]
+    if extension.eq_ignore_ascii_case("lnk")
+        && let Some(target) = crate::platform::windows::shortcut::resolve_shortcut_target(path)
+    {
+        let key = crate::platform::windows::shortcut::canonical_path_key(&target);
+        return (format!("target:{key}"), Some(target));
+    }
+    (format!("name:{folder_name_key}"), None)
+}
+
 /// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
 pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     let mut scan = AppScan::default();
@@ -296,11 +327,12 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     .iter()
                     .map(|part| part.to_ascii_lowercase())
                     .collect();
-                let key = format!(
+                let fallback_key = format!(
                     "{}/{}",
                     normalized_folder.join("/"),
                     name.to_ascii_lowercase()
                 );
+                let (key, resolved_target) = shortcut_identity(&path, &extension, &fallback_key);
                 if !seen_keys.insert(key) {
                     continue;
                 }
@@ -320,6 +352,9 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 keywords.sort();
                 keywords.dedup();
                 let mut entry = AppEntry::shortcut(id, name.clone(), path, keywords);
+                if let Some(target) = resolved_target {
+                    entry.icon_key = Some(target.to_string_lossy().into_owned());
+                }
                 entry.noisy = is_noise_shortcut(&name, &extension);
                 scan.apps.push(entry);
             }
@@ -444,6 +479,28 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_url_shortcuts_with_the_same_target_are_deduped() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        let common = dir.path().join("common");
+        write(
+            &user.join("Docs/Rust Reference.url"),
+            "[InternetShortcut]\nURL=https://doc.rust-lang.org/std/\n",
+        );
+        write(
+            &common.join("Rust Docs.url"),
+            "[InternetShortcut]\nURL=https://DOC.rust-lang.org/std/\n",
+        );
+        write(
+            &common.join("Other.url"),
+            "[InternetShortcut]\nURL=https://example.com/\n",
+        );
+        let scan = scan_roots(&[user, common]);
+        let names: Vec<&str> = scan.apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, vec!["Other", "Rust Reference"]);
+    }
+
+    #[test]
     fn duplicate_shortcuts_across_roots_are_ignored_user_first() {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("user");
@@ -519,6 +576,34 @@ mod tests {
         assert!(is_noise_shortcut("Helpful Notes", "lnk"));
         assert!(is_noise_shortcut("Anything", "URL"));
         assert!(!is_noise_shortcut("Calculator", "lnk"));
+    }
+
+    #[test]
+    #[ignore = "diagnostic: dumps the live deduped Start Menu index with --nocapture"]
+    fn debug_dump_start_menu_apps() {
+        let scan = scan_start_menu();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for app in &scan.apps {
+            *counts.entry(app.name.to_ascii_lowercase()).or_default() += 1;
+        }
+        eprintln!(
+            "indexed apps: {}, issues: {}",
+            scan.apps.len(),
+            scan.issues.len()
+        );
+        for app in &scan.apps {
+            if app.name.to_ascii_lowercase().contains("antigravity")
+                || app.name.to_ascii_lowercase().contains("opencode")
+                || app.name.to_ascii_lowercase().contains("zen")
+            {
+                eprintln!(
+                    "  name={:?} id={:?} path={:?} icon={:?} packaged={:?}",
+                    app.name, app.id, app.path, app.icon_key, app.packaged_id
+                );
+            }
+        }
+        let dupes: Vec<_> = counts.iter().filter(|(_, count)| **count > 1).collect();
+        eprintln!("duplicate display names: {dupes:?}");
     }
 
     #[test]

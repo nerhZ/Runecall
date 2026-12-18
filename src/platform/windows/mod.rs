@@ -2,5 +2,7 @@ pub mod clipboard;
 pub mod icons;
 pub mod input;
 pub mod shell;
+pub mod shortcut;
+pub mod version;
 #[allow(clippy::module_inception)]
 pub mod windows;

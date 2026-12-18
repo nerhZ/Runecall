@@ -2,10 +2,11 @@
 //! preview, Action Panel, settings sub-views, modal, and footer.
 
 use std::borrow::Cow;
+use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, KeyEvent, ScrollSpec, Span, Spring, SurfaceFit, SystemMaterial, Tx,
-    col, el, row, text, text_input,
+    Color, Cx, El, GrowthSpec, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
+    SurfaceFit, SystemMaterial, Tx, col, el, row, text, text_input,
 };
 
 use crate::app::{AppState, ListEntry};
@@ -107,12 +108,26 @@ fn scope_glyph(scope: Scope) -> &'static str {
     }
 }
 
-fn brand_mark(s: &AppState) -> El {
-    let (start, end) = match s.scope {
+/// Search placeholder and accessible field label for the active scope.
+pub fn placeholder_for(scope: Scope) -> &'static str {
+    match scope {
+        Scope::All => "Search apps, windows, clipboard, or calculate...",
+        Scope::Windows => "Search open windows...",
+        Scope::Clipboard => "Search clipboard history...",
+    }
+}
+
+fn scope_gradient(scope: Scope) -> (Color, Color) {
+    match scope {
         Scope::All => (IRIS, VIOLET),
         Scope::Windows => (MINT, CYAN),
-        Scope::Clipboard => (AMBER, IRIS),
-    };
+        // Warm amber matched to the Clipboard tab accent.
+        Scope::Clipboard => (AMBER, theme::mix(AMBER, Color::WHITE, 0.30)),
+    }
+}
+
+fn brand_mark(s: &AppState) -> El {
+    let (start, end) = scope_gradient(s.scope);
     el().key("brand")
         .size(30.0, 30.0)
         .radius(9.0)
@@ -178,12 +193,12 @@ fn header(s: &AppState) -> El {
     };
     let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
-        .label("Search apps, windows, clipboard, or calculate")
+        .label(placeholder_for(s.scope))
         .single_line()
         .grow(1.0)
         .min_w(0.0)
         .color(INK)
-        .placeholder("Search apps, windows, clipboard, or calculate...", MUTED)
+        .placeholder(placeholder_for(s.scope), MUTED)
         .caret(IRIS_SOFT, theme::alpha(IRIS, 0.28))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
@@ -447,7 +462,8 @@ fn results_area(s: &AppState) -> El {
             }
             _ => ROW_HEIGHT,
         });
-    let mut scroll = col()
+    let overflow = content_overflows(s);
+    let scroll = col()
         .key("results-scroll")
         .w_full()
         .grow(1.0)
@@ -455,22 +471,36 @@ fn results_area(s: &AppState) -> El {
         .padding(6.0)
         .scroll(ScrollSpec::default())
         .scroll_margin(4.0)
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+            s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]);
+        })
         .child(list);
-    if content_overflows(s) {
-        scroll = scroll.mask_fade_y(0.0, 0.055);
+    let mut list_wrap = col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(scroll);
+    if overflow {
+        list_wrap = list_wrap.mask_fade_y(0.0, 0.07);
     }
-    col()
+    let mut area = row()
         .key("results-area")
         .w_full()
         .h_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(scroll)
+        .child(list_wrap);
+    if overflow {
+        area = area.child(list_scrollbar(s));
+    }
+    area
 }
 
-/// Height heuristic used only to decide whether the bottom fade mask is needed. Scrolling still
-/// works without it; the mask is an overflow cue.
-pub fn content_overflows(s: &AppState) -> bool {
+fn list_scroll_metrics(s: &AppState) -> (f32, f32, f32) {
+    if s.list_scroll_measured {
+        return (
+            s.list_scroll_offset,
+            s.list_scroll_max,
+            s.list_scroll_viewport,
+        );
+    }
+    // Headless snapshots may capture before scroll callbacks run: estimate the same viewport.
     let content: f32 = s
         .entries
         .iter()
@@ -491,14 +521,54 @@ pub fn content_overflows(s: &AppState) -> bool {
     let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
     let mut reserved = HEADER_HEIGHT + TABS_HEIGHT + FOOTER_HEIGHT + 2.0;
     if !s.persistent_issues().is_empty() {
-        reserved += 40.0;
+        reserved += 38.0;
     }
     if s.notice.is_some() {
-        reserved += 36.0;
+        reserved += 34.0;
     }
-    // list viewport padding (12 pt) + a little breathing room.
     let viewport = (card_h - reserved - 12.0).max(0.0);
-    content > viewport + 0.5
+    (0.0, (content - viewport).max(0.0), viewport)
+}
+
+/// A real overflow cue from the measured scroll range, with a deterministic fallback before the
+/// first scroll report arrives (headless snapshots).
+pub fn content_overflows(s: &AppState) -> bool {
+    list_scroll_metrics(s).1 > 0.5
+}
+
+fn list_scrollbar(s: &AppState) -> El {
+    const PAD: f32 = 6.0;
+    let (offset, max, viewport) = list_scroll_metrics(s);
+    let viewport = viewport.max(1.0);
+    let track_h = (viewport - PAD * 2.0).max(8.0);
+    let content_h = (viewport + max).max(viewport);
+    let thumb_h = (track_h * viewport / content_h).clamp(18.0, track_h);
+    let progress = if max > 0.0 {
+        (offset / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_top = PAD + (track_h - thumb_h) * progress;
+    col()
+        .key("list-scrollbar")
+        .w(7.0)
+        .h_full()
+        .child(
+            el().key("list-scrollbar-track")
+                .absolute(2.0, PAD)
+                .w(3.0)
+                .h(track_h)
+                .radius(1.5)
+                .fill(Color::WHITE.alpha(0.065)),
+        )
+        .child(
+            el().key("list-scrollbar-thumb")
+                .absolute(2.0, thumb_top)
+                .w(3.0)
+                .h(thumb_h)
+                .radius(1.5)
+                .fill(Color::WHITE.alpha(0.30)),
+        )
 }
 
 fn list_entry_el(s: &AppState, entry_index: usize) -> El {
@@ -506,6 +576,13 @@ fn list_entry_el(s: &AppState, entry_index: usize) -> El {
         Some(ListEntry::Header { section }) => section_header(*section),
         Some(ListEntry::Row(row_index)) => match s.results.get(*row_index) {
             Some(result) if result.kind == RowKind::Calculator => calc_card(s, *row_index, result),
+            Some(result) if s.scope == Scope::Clipboard && result.kind == RowKind::Clipboard => {
+                if let Some(clip) = row_clip(s, result) {
+                    clipboard_row(s, *row_index, result, &clip)
+                } else {
+                    result_row(s, *row_index, result)
+                }
+            }
             Some(result) => result_row(s, *row_index, result),
             None => el().h(ROW_HEIGHT),
         },
@@ -757,20 +834,120 @@ fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pix
     {
         return Some(px);
     }
-    s.icons.get(&row_data.id).or_else(|| {
-        row_data
-            .app
-            .as_ref()
-            .and_then(|app| s.icons.get(&format!("appname:{app}")))
-    })
+    if let Some(key) = &row_data.icon_key
+        && let Some(pixels) = s.icons.get(key)
+    {
+        return Some(pixels);
+    }
+    s.icons.get(&row_data.id)
+}
+
+/// Simplified Clipboard-scope row: full-width truncated title and a short, non-shrinking age.
+fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEntry) -> El {
+    let selected = index == s.selected;
+    let title = clip.row_title(240);
+    let age = clip.short_age(s.now);
+    let fill = if selected {
+        theme::SELECTION_TINT
+    } else {
+        Color::TRANSPARENT
+    };
+    row()
+        .w_full()
+        .h(ROW_HEIGHT)
+        .px(9.0)
+        .gap(9.0)
+        .radius(8.0)
+        .center_y()
+        .role("option")
+        .label(format!("{title}, {age}"))
+        .a11y_selected(selected)
+        .fill(fill)
+        .hover_fill(if selected {
+            fill
+        } else {
+            Color::WHITE.alpha(0.05)
+        })
+        .motion(Spring::new(0.16, 0.0))
+        .preserve_focus_on_press(true)
+        .on_hover(move |s: &mut AppState| s.hover_index(index))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
+            IRIS_SOFT
+        } else {
+            Color::TRANSPARENT
+        }))
+        .child(clipboard_row_icon(s, row_data, clip, selected))
+        .child(
+            text(title)
+                .font(theme::style(13.5, if selected { 560.0 } else { 500.0 }))
+                .color(if selected { Color::WHITE } else { INK })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            text(age)
+                .font(theme::style(10.0, 620.0))
+                .color(if selected {
+                    theme::alpha(Color::WHITE, 0.62)
+                } else {
+                    FAINT
+                })
+                .shrink_by(0.0),
+        )
+}
+
+fn clipboard_row_icon(s: &AppState, row_data: &ResultRow, clip: &ClipEntry, selected: bool) -> El {
+    if clip.kind == ClipKind::Image {
+        clipboard_thumbnail(s, clip)
+    } else {
+        row_icon(s, row_data, selected)
+    }
+}
+
+/// Rounded dark 24×24 thumbnail with cover-fit image pixels, or a neutral glyph placeholder.
+fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
+    let key = format!("clipimage:{}", clip.id);
+    let mut frame = el()
+        .key(format!("clip-thumb-{}", clip.id))
+        .size(ICON_SIZE, ICON_SIZE)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(Color {
+            r: 0.018,
+            g: 0.021,
+            b: 0.030,
+            a: 0.92,
+        })
+        .border(1.0, BORDER_SOFT)
+        .padding(1.0)
+        .center();
+    if let Some(pixels) = s.icons.get(&key) {
+        frame = frame.child(
+            el().size(ICON_SIZE - 2.0, ICON_SIZE - 2.0)
+                .radius(5.0)
+                .clip_rounded(5.0)
+                .pixels_fit(pixels, SurfaceFit::Fill),
+        );
+    } else {
+        frame = frame.child(text("▧").font(theme::style(10.5, 700.0)).color(MUTED));
+    }
+    frame
 }
 
 fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
+    if row_data.kind == RowKind::Clipboard
+        && let Some(clip) = row_clip(s, row_data)
+        && clip.kind == ClipKind::Image
+    {
+        return clipboard_thumbnail(s, &clip);
+    }
     if let Some(pixels) = row_pixels(s, row_data) {
+        // Real icons carry their own alpha and shape; never wrap them in a rounded-square clip
+        // or backdrop, which would turn transparent icon corners into a visible box.
         return el()
             .size(ICON_SIZE, ICON_SIZE)
-            .radius(6.0)
-            .clip_rounded(6.0)
             .pixels_fit(pixels, SurfaceFit::Fit);
     }
     if row_data.kind == RowKind::Clipboard
@@ -897,7 +1074,7 @@ fn clipboard_preview(s: &AppState) -> El {
     };
 
     let age = clip.relative_time(s.now);
-    let type_label = format!("{} · {}", clip.kind.label().to_uppercase(), age);
+    let type_label = clip.preview_header(s.now);
     let mut pane = col()
         .key("clip-preview")
         .role("region")
@@ -905,8 +1082,8 @@ fn clipboard_preview(s: &AppState) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        .padding(16.0)
-        .gap(9.0)
+        .padding(14.0)
+        .gap(8.0)
         .fill(INSET_TINT)
         .child(
             row()
@@ -917,6 +1094,8 @@ fn clipboard_preview(s: &AppState) -> El {
                     text(type_label)
                         .font(theme::style(9.5, 700.0))
                         .color(FAINT)
+                        .truncate()
+                        .min_w(0.0)
                         .grow(1.0),
                 )
                 .child(
@@ -932,47 +1111,57 @@ fn clipboard_preview(s: &AppState) -> El {
 
     match clip.kind {
         ClipKind::Text | ClipKind::Url => {
+            let is_code = clip.kind == ClipKind::Text && crate::model::looks_like_code(&clip.text);
+            let mut body = text(clip.text.clone())
+                .color(theme::alpha(INK, 0.92))
+                .wrap();
+            body = if is_code {
+                body.font(theme::style(11.5, 450.0).lh(17.0))
+                    .span_family(0..clip.text.len(), SpanFamily::Mono)
+                    .mono_tab_columns(NonZeroU8::new(4).unwrap_or(NonZeroU8::MIN))
+            } else {
+                body.font(theme::style(12.5, 450.0).lh(19.0))
+            };
+            let scroll = col()
+                .key("clip-preview-scroll")
+                .w_full()
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .scroll_margin(6.0)
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                    s.update_preview_scroll(pos.offset[1], pos.max[1]);
+                })
+                .child(col().w_full().padding(12.0).pb(16.0).pr(14.0).child(body));
+            let preview_more = if s.preview_scroll_measured {
+                s.preview_scroll_max > 0.5 && s.preview_scroll_offset < s.preview_scroll_max - 1.0
+            } else {
+                // Fallback for the very first frame / headless snapshots before the scroll
+                // callback reports the real range.
+                clip.lines as usize > 22 || clip.chars > 1500
+            };
+            let mut body_wrap = col()
+                .key("clip-preview-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .radius(9.0)
+                .clip_rounded(9.0)
+                .fill(Color::BLACK.alpha(0.24))
+                .border(1.0, BORDER_FAINT)
+                .child(scroll);
+            if preview_more {
+                body_wrap = body_wrap.mask_fade_y(0.0, 0.10);
+            }
+            let line_word = if clip.lines == 1 { "line" } else { "lines" };
+            let meta = format!(
+                "{} {} · {} characters",
+                clip.lines,
+                line_word,
+                crate::model::format_count(clip.chars)
+            );
             pane = pane
-                .child(
-                    text(match clip.kind {
-                        ClipKind::Url => "Link",
-                        _ => "Text",
-                    })
-                    .font(theme::style(14.0, 650.0))
-                    .color(INK),
-                )
-                .child(
-                    col()
-                        .key("clip-preview-body")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .padding(11.0)
-                        .radius(9.0)
-                        .fill(Color::BLACK.alpha(0.22))
-                        .border(1.0, BORDER_FAINT)
-                        .scroll(ScrollSpec::default())
-                        .child(
-                            text(clip.text.clone())
-                                .font(theme::style(12.0, 450.0).lh(18.0))
-                                .color(theme::alpha(INK, 0.9))
-                                .wrap(),
-                        ),
-                )
-                .child(
-                    text(format!(
-                        "{} lines · {} characters · {}",
-                        clip.lines,
-                        clip.chars,
-                        if clip.kind == ClipKind::Url {
-                            "Enter pastes the link"
-                        } else {
-                            "Enter pastes · Ctrl+Enter copies"
-                        }
-                    ))
-                    .font(theme::style(10.5, 500.0))
-                    .color(FAINT),
-                );
+                .child(body_wrap)
+                .child(text(meta).font(theme::style(10.5, 500.0)).color(FAINT));
         }
         ClipKind::Color => {
             let rgb = color_rgb(&clip.text).unwrap_or([0, 0, 0, 255]);
@@ -989,13 +1178,7 @@ fn clipboard_preview(s: &AppState) -> El {
                         .border(1.0, Color::WHITE.alpha(0.24)),
                 )
                 .child(text(hex).font(theme::style(19.0, 700.0)).color(INK))
-                .child(text(rgb_text).font(theme::style(12.0, 500.0)).color(MUTED))
-                .child(
-                    text("Enter pastes the original text · Ctrl+Enter copies")
-                        .font(theme::style(10.5, 500.0))
-                        .color(FAINT)
-                        .wrap(),
-                );
+                .child(text(rgb_text).font(theme::style(12.0, 500.0)).color(MUTED));
         }
         ClipKind::Image => {
             let dims = match (clip.image_width, clip.image_height) {
@@ -1006,22 +1189,32 @@ fn clipboard_preview(s: &AppState) -> El {
             let thumb = if let Some(pixels) = s.icons.get(&key) {
                 el().key("clip-image")
                     .w_full()
-                    .h(230.0)
+                    .grow(1.0)
+                    .min_h(0.0)
                     .radius(10.0)
                     .clip_rounded(10.0)
                     .fill(Color::BLACK.alpha(0.28))
-                    .pixels_fit(pixels, SurfaceFit::Fit)
+                    .border(1.0, BORDER_FAINT)
+                    .padding(10.0)
+                    .child(
+                        el().w_full()
+                            .h_full()
+                            .radius(6.0)
+                            .clip_rounded(6.0)
+                            .pixels_fit(pixels, SurfaceFit::Fit),
+                    )
             } else {
                 col()
                     .key("clip-image-placeholder")
                     .w_full()
-                    .h(180.0)
+                    .grow(1.0)
+                    .min_h(0.0)
                     .radius(10.0)
                     .fill(Color::BLACK.alpha(0.28))
                     .border(1.0, BORDER_FAINT)
                     .center()
                     .gap(6.0)
-                    .child(text("▧").font(theme::style(26.0, 600.0)).color(CYAN))
+                    .child(text("▧").font(theme::style(24.0, 600.0)).color(CYAN))
                     .child(
                         text("Image preview")
                             .font(theme::style(11.5, 500.0))
@@ -1030,17 +1223,11 @@ fn clipboard_preview(s: &AppState) -> El {
             };
             pane = pane
                 .child(thumb)
-                .child(text(dims).font(theme::style(17.0, 650.0)).color(INK))
+                .child(text(dims).font(theme::style(16.0, 650.0)).color(INK))
                 .child(
-                    text(format!("PNG · {} · stored {age}", clip.id))
+                    text(format!("PNG · stored {age}"))
                         .font(theme::style(10.5, 500.0))
-                        .color(MUTED),
-                )
-                .child(
-                    text("Enter pastes the image · Ctrl+Enter copies the image")
-                        .font(theme::style(10.5, 500.0))
-                        .color(FAINT)
-                        .wrap(),
+                        .color(FAINT),
                 );
         }
     }
@@ -1635,7 +1822,7 @@ fn esc_label(s: &AppState) -> &'static str {
 }
 
 fn footer(s: &AppState) -> El {
-    let mut hints = row().gap(10.0).center_y();
+    let mut hints = row().gap(8.0).center_y();
     if s.panel_open {
         hints = hints
             .child(footer_hint("↑↓", "Select"))
@@ -1651,6 +1838,15 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("↑↓", "Navigate"))
             .child(footer_hint("Enter", enter_label));
         if s.selected_row().is_some() {
+            let copy_only = s.selected_row().is_some_and(|row| {
+                matches!(
+                    row.kind,
+                    RowKind::Clipboard | RowKind::Snippet | RowKind::Calculator
+                )
+            });
+            if copy_only {
+                hints = hints.child(footer_hint("Ctrl+Enter", "Copy"));
+            }
             hints = hints.child(footer_hint("Ctrl+K", "Actions"));
         }
         if s.completion.is_some() {

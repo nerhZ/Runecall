@@ -130,7 +130,19 @@ impl ClipboardStore {
     }
 
     /// Insert a text clip at the top. Identical text is deduplicated by moving the existing entry up.
+    #[cfg(test)]
     pub fn upsert(&self, id: String, text: String, copied_at: u64) -> UpsertOutcome {
+        self.upsert_with_source(id, text, copied_at, None)
+    }
+
+    /// Insert a text clip with its owning application label (when known).
+    pub fn upsert_with_source(
+        &self,
+        id: String,
+        text: String,
+        copied_at: u64,
+        source_app: Option<String>,
+    ) -> UpsertOutcome {
         if text.trim().is_empty() {
             return UpsertOutcome::SkippedEmpty;
         }
@@ -146,12 +158,16 @@ impl ClipboardStore {
             entry.lines = text.lines().count().max(1) as u32;
             entry.chars = chars;
             entry.kind = classify_text(&text);
+            if source_app.is_some() {
+                entry.source_app = source_app;
+            }
             let existing_id = entry.id.clone();
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
-            let entry = ClipEntry::from_text(id.clone(), text, copied_at);
+            let entry = ClipEntry::from_text(id.clone(), text, copied_at)
+                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
@@ -159,6 +175,7 @@ impl ClipboardStore {
     }
 
     /// Insert a captured image clip. Dedupes by the content-addressed image file name.
+    #[cfg(test)]
     pub fn upsert_image(
         &self,
         id: String,
@@ -166,6 +183,19 @@ impl ClipboardStore {
         width: u32,
         height: u32,
         copied_at: u64,
+    ) -> UpsertOutcome {
+        self.upsert_image_with_source(id, image_file, width, height, copied_at, None)
+    }
+
+    /// Insert a captured image clip with its owning application label (when known).
+    pub fn upsert_image_with_source(
+        &self,
+        id: String,
+        image_file: String,
+        width: u32,
+        height: u32,
+        copied_at: u64,
+        source_app: Option<String>,
     ) -> UpsertOutcome {
         let pinned = self.pinned_ids();
         let mut data = self.write();
@@ -176,12 +206,16 @@ impl ClipboardStore {
         {
             let mut entry = data.entries.remove(index);
             entry.copied_at = copied_at;
+            if source_app.is_some() {
+                entry.source_app = source_app;
+            }
             let existing_id = entry.id.clone();
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
-            let entry = ClipEntry::from_image(id.clone(), image_file, width, height, copied_at);
+            let entry = ClipEntry::from_image(id.clone(), image_file, width, height, copied_at)
+                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)

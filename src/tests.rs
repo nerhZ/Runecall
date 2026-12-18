@@ -702,6 +702,47 @@ fn clipboard_image_entries_request_off_thread_decode() {
 }
 
 #[test]
+fn clipboard_split_rows_use_simplified_titles_short_ages_and_scope_placeholders() {
+    use rune::a11y::Role;
+    assert_eq!(
+        view::placeholder_for(Scope::All),
+        "Search apps, windows, clipboard, or calculate..."
+    );
+    assert_eq!(
+        view::placeholder_for(Scope::Windows),
+        "Search open windows..."
+    );
+    assert_eq!(
+        view::placeholder_for(Scope::Clipboard),
+        "Search clipboard history..."
+    );
+
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    rt.frame(1.0 / 30.0);
+    let tree = rt.accessibility_tree();
+    let labels: Vec<String> = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .filter(|node| node.role() == Role::ListBoxOption)
+        .filter_map(|node| node.label().map(str::to_owned))
+        .collect();
+    assert!(
+        labels.iter().any(|l| l.ends_with(", 9m")),
+        "text row shows a compact right-side age: {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l == "Image 96×64, 8h"),
+        "image row title uses dimensions and short age: {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|l| !l.contains("lines ·")),
+        "split rows do not repeat inline line/age metadata: {labels:?}"
+    );
+}
+
+#[test]
 fn snippet_paste_expands_placeholders_and_moves_cursor() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
@@ -1183,14 +1224,23 @@ fn ten_rows_and_two_headers_fit_above_the_footer_without_clipping() {
 #[test]
 fn overflow_cue_appears_only_when_content_exceeds_viewport() {
     let (mut rt, _host) = runtime();
+    settle(&mut rt);
     assert!(
         view::content_overflows(&rt.state),
         "idle state has more content than fits"
+    );
+    assert!(
+        rt.find("list-scrollbar-thumb").is_some(),
+        "overflowing idle list shows the scrollbar cue"
     );
     paste(&mut rt, "visual");
     assert!(
         !view::content_overflows(&rt.state),
         "short result list fits without overflow"
+    );
+    assert!(
+        rt.find("list-scrollbar-thumb").is_none(),
+        "scrollbar disappears when results fit"
     );
     // Scope counts remain in the scope rail, never as a persistent indexed label.
     assert!(rt.find("index-status").is_none());
@@ -1329,6 +1379,7 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
         app: "Editor".into(),
         pid: 77,
         minimized: false,
+        icon_key: None,
     }]);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);

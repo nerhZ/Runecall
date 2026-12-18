@@ -231,14 +231,46 @@ fn denylisted(process: Option<&str>, denylist: &[String]) -> bool {
 }
 
 pub enum Capture {
-    Text(String),
+    Text {
+        text: String,
+        source_app: Option<String>,
+    },
     Image {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+        source_app: Option<String>,
     },
     /// No text/image, self-owned copy, excluded format, denylisted app, or oversized content.
     Ignore,
+}
+
+/// Human-friendly label for the app that owns the clipboard, when one is set and queryable.
+fn owner_app_display() -> Option<String> {
+    // SAFETY: queries only; the owner HWND and pid are treated as opaque values.
+    let pid = unsafe {
+        let owner: HWND = GetClipboardOwner();
+        if owner.is_null() {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(owner, &mut pid);
+        pid
+    };
+    if pid == 0 {
+        return None;
+    }
+    let path = super::windows::process_image_path(pid)?;
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if stem.eq_ignore_ascii_case("ApplicationFrameHost") {
+        return None;
+    }
+    let label = super::version::file_description(&path)
+        .unwrap_or_else(|| super::windows::friendly_process_name(stem));
+    (!label.trim().is_empty()).then_some(label)
 }
 
 fn read_unicode_text_open() -> Result<Option<String>, String> {
@@ -477,14 +509,16 @@ fn read_capture_open(denylist_names: &[String]) -> Result<Capture, String> {
     if denylisted(owner_process_name().as_deref(), denylist_names) {
         return Ok(Capture::Ignore);
     }
+    let source_app = owner_app_display();
     if let Some(text) = read_unicode_text_open()? {
-        return Ok(Capture::Text(text));
+        return Ok(Capture::Text { text, source_app });
     }
     if let Some((width, height, rgba)) = read_image_open() {
         return Ok(Capture::Image {
             width,
             height,
             rgba,
+            source_app,
         });
     }
     Ok(Capture::Ignore)
@@ -741,6 +775,7 @@ fn store_image_capture(
     width: u32,
     height: u32,
     rgba: &[u8],
+    source_app: Option<String>,
 ) -> Result<UpsertOutcome, String> {
     let png = icons::encode_png(width, height, rgba)?;
     if png.len() > MAX_IMAGE_PNG_BYTES {
@@ -773,7 +808,14 @@ fn store_image_capture(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    Ok(store.upsert_image(new_clip_id(millis), file_name, width, height, now_unix()))
+    Ok(store.upsert_image_with_source(
+        new_clip_id(millis),
+        file_name,
+        width,
+        height,
+        now_unix(),
+        source_app,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -871,7 +913,7 @@ fn poll_clipboard(
         return;
     }
     match read_clipboard_capture(denylist) {
-        Ok(Capture::Text(text)) => {
+        Ok(Capture::Text { text, source_app }) => {
             *last_seq = seq;
             // Our own write may not carry an owner HWND (OpenClipboard(NULL)), so match it against
             // the texts this app just placed on the clipboard and skip recording them.
@@ -884,7 +926,7 @@ fn poll_clipboard(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            let outcome = store.upsert(new_clip_id(millis), text, now);
+            let outcome = store.upsert_with_source(new_clip_id(millis), text, now, source_app);
             if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
                 persist(store, path.as_ref());
                 notify_changed(handle);
@@ -894,6 +936,7 @@ fn poll_clipboard(
             width,
             height,
             rgba,
+            source_app,
         }) => {
             *last_seq = seq;
             let expected = take_self_copies(self_copies);
@@ -903,7 +946,7 @@ fn poll_clipboard(
             let Some(dir) = images_dir else {
                 return;
             };
-            match store_image_capture(store, dir, width, height, &rgba) {
+            match store_image_capture(store, dir, width, height, &rgba, source_app) {
                 Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) => {
                     persist(store, path.as_ref());
                     notify_changed(handle);
@@ -1069,8 +1112,8 @@ mod tests {
         let images = dir.path().join("clipboard-images");
         let store = ClipboardStore::new(Vec::new());
         let rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 255];
-        let first = store_image_capture(&store, &images, 2, 1, &rgba).unwrap();
-        let second = store_image_capture(&store, &images, 2, 1, &rgba).unwrap();
+        let first = store_image_capture(&store, &images, 2, 1, &rgba, None).unwrap();
+        let second = store_image_capture(&store, &images, 2, 1, &rgba, None).unwrap();
         assert!(matches!(first, UpsertOutcome::Added(_)));
         assert!(matches!(second, UpsertOutcome::Deduped(_)));
         assert_eq!(store.len(), 1);

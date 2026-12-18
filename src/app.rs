@@ -123,6 +123,15 @@ pub struct AppState {
     pub subview: Option<SubView>,
     pub completion: Option<Completion>,
 
+    // Scroll metrics reported by Rune scroll viewports (points).
+    pub list_scroll_offset: f32,
+    pub list_scroll_max: f32,
+    pub list_scroll_viewport: f32,
+    pub list_scroll_measured: bool,
+    pub preview_scroll_offset: f32,
+    pub preview_scroll_max: f32,
+    pub preview_scroll_measured: bool,
+
     // Runtime data.
     pub catalog: Catalog,
     pub config_issues: Vec<String>,
@@ -207,6 +216,13 @@ impl AppState {
             panel_actions: Vec::new(),
             subview: None,
             completion: None,
+            list_scroll_offset: 0.0,
+            list_scroll_max: 0.0,
+            list_scroll_viewport: 0.0,
+            list_scroll_measured: false,
+            preview_scroll_offset: 0.0,
+            preview_scroll_max: 0.0,
+            preview_scroll_measured: false,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -247,6 +263,50 @@ impl AppState {
     }
 
     /// Mark cached search input stale after any catalog/runtime/prefs change.
+    /// Record the main list viewport's scroll range, updating state only when it actually moved.
+    pub fn update_list_scroll(&mut self, offset: f32, max: f32, viewport: f32) {
+        let max = max.max(0.0);
+        let viewport = viewport.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.list_scroll_measured
+            || (self.list_scroll_max - max).abs() > 0.25
+            || (self.list_scroll_viewport - viewport).abs() > 0.25
+            || (self.list_scroll_offset - offset).abs() > 0.25
+        {
+            self.list_scroll_max = max;
+            self.list_scroll_viewport = viewport;
+            self.list_scroll_offset = offset;
+            self.list_scroll_measured = true;
+        }
+    }
+
+    /// Record the clipboard preview body's scroll range.
+    pub fn update_preview_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.preview_scroll_measured
+            || (self.preview_scroll_max - max).abs() > 0.25
+            || (self.preview_scroll_offset - offset).abs() > 0.25
+        {
+            self.preview_scroll_max = max;
+            self.preview_scroll_offset = offset;
+            self.preview_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_list_scroll(&mut self) {
+        self.list_scroll_offset = 0.0;
+        self.list_scroll_max = 0.0;
+        self.list_scroll_viewport = 0.0;
+        self.list_scroll_measured = false;
+    }
+
+    pub fn reset_preview_scroll(&mut self) {
+        self.preview_scroll_offset = 0.0;
+        self.preview_scroll_max = 0.0;
+        self.preview_scroll_measured = false;
+    }
+
     pub fn invalidate_snapshot(&mut self) {
         self.snapshot_dirty = true;
     }
@@ -303,6 +363,8 @@ impl AppState {
         self.subview = None;
         self.completion = None;
         self.calc_error = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.reload_commands_if_changed();
         self.windows = self.host.list_windows();
         // Enforce retention on each summon; pinned entries are exempt.
@@ -342,6 +404,8 @@ impl AppState {
         self.panel_open = false;
         self.subview = None;
         self.completion = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.host.set_visible(false, tx);
     }
 
@@ -382,6 +446,8 @@ impl AppState {
         self.panel_open = false;
         self.subview = None;
         self.completion = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.visible_signal.store(false, Ordering::Release);
     }
 
@@ -527,6 +593,8 @@ impl AppState {
         self.panel_open = false;
         self.subview = None;
         self.completion = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
     }
@@ -561,6 +629,7 @@ impl AppState {
         {
             self.selected = index;
             self.completion = None;
+            self.reset_preview_scroll();
             if self.panel_open {
                 self.panel_selected = 0;
             }
@@ -584,6 +653,7 @@ impl AppState {
         let next = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
         self.selected = next;
         self.completion = None;
+        self.reset_preview_scroll();
         self.recompute_completion();
         self.refresh_panel_actions();
         tx.scroll_into_view(self.anchor_key(next));
@@ -601,6 +671,8 @@ impl AppState {
         self.selected = 0;
         self.notice = None;
         self.completion = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);
@@ -702,6 +774,8 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.completion = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);

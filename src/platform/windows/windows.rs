@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::path::Path;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -23,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::WindowEntry;
+use crate::platform::windows::version::{file_description, humanize_process_stem};
 
 const TITLE_LIMIT: usize = 512;
 const CLASS_LIMIT: usize = 256;
@@ -164,38 +164,15 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
-fn process_stem(pid: u32) -> String {
-    // SAFETY: OpenProcess returns an owned handle closed immediately after the query.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return String::new();
-        }
-        let mut buf = [0u16; IMAGE_LIMIT];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
-        let _ = CloseHandle(handle);
-        if ok == 0 || len == 0 {
-            return String::new();
-        }
-        let s = wide_to_string(&buf[..(len as usize).min(buf.len())]);
-        Path::new(&s)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or_default()
-            .to_owned()
-    }
-}
-
-/// Friendly label for a process executable stem.
+/// Friendly label for a process executable stem (fallback when no version resource exists).
 pub fn friendly_process_name(stem: &str) -> String {
     let lower = stem.to_ascii_lowercase();
     let pretty = match lower.as_str() {
-        "code" => "Code",
-        "msedge" => "Edge",
-        "chrome" => "Chrome",
-        "firefox" => "Firefox",
-        "explorer" => "Explorer",
+        "code" => "Visual Studio Code",
+        "msedge" => "Microsoft Edge",
+        "chrome" => "Google Chrome",
+        "firefox" => "Mozilla Firefox",
+        "explorer" => "Windows Explorer",
         "windowsterminal" => "Windows Terminal",
         "applicationframehost" => "Windows app",
         "notepad" => "Notepad",
@@ -209,9 +186,33 @@ pub fn friendly_process_name(stem: &str) -> String {
         "taskmgr" => "Task Manager",
         "mstsc" => "Remote Desktop",
         "snippingtool" | "screensketch" => "Snipping Tool",
-        _ => return stem.to_owned(),
+        _ => return humanize_process_stem(stem),
     };
     pretty.to_owned()
+}
+
+/// Resolve the display name and executable icon key for a process.
+fn app_label_for_pid(pid: u32) -> (String, Option<String>) {
+    let image = process_image_path(pid);
+    let stem = image
+        .as_ref()
+        .and_then(|path| path.file_stem())
+        .and_then(|stem| stem.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    if stem.eq_ignore_ascii_case("ApplicationFrameHost") {
+        // UWP frame host: the generic process icon is misleading; keep the neutral fallback.
+        return ("Windows app".to_owned(), None);
+    }
+    let label = image
+        .as_ref()
+        .and_then(|path| file_description(path))
+        .unwrap_or_else(|| friendly_process_name(&stem));
+    let icon_key = image
+        .as_ref()
+        .map(|path| format!("exe:{}", super::shortcut::canonical_path_key(path)))
+        .or_else(|| (!stem.is_empty()).then(|| format!("exe:{}", stem.to_ascii_lowercase())));
+    (label, icon_key)
 }
 
 /// Enumerate switchable top-level windows in Z-order (front to back).
@@ -226,26 +227,18 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
         let _ = EnumWindows(Some(enum_window_proc), data_ptr as LPARAM);
     }
     let mut entries = Vec::with_capacity(data.windows.len());
-    let mut labels: HashMap<u32, String> = HashMap::new();
+    let mut labels: HashMap<u32, (String, Option<String>)> = HashMap::new();
     for raw in &data.windows {
-        let app = if let Some(label) = labels.get(&raw.pid) {
-            label.clone()
-        } else {
-            let stem = process_stem(raw.pid);
-            let label = if stem.is_empty() {
-                String::new()
-            } else {
-                friendly_process_name(&stem)
-            };
-            labels.insert(raw.pid, label.clone());
-            label
-        };
+        let (app, icon_key) = labels
+            .entry(raw.pid)
+            .or_insert_with(|| app_label_for_pid(raw.pid));
         entries.push(WindowEntry {
             hwnd: raw.hwnd,
             title: raw.title.clone(),
-            app,
+            app: app.clone(),
             pid: raw.pid,
             minimized: raw.minimized,
+            icon_key: icon_key.clone(),
         });
     }
     entries
@@ -487,10 +480,14 @@ mod tests {
 
     #[test]
     fn friendly_process_names_cover_common_apps() {
-        assert_eq!(friendly_process_name("Code"), "Code");
-        assert_eq!(friendly_process_name("msedge"), "Edge");
+        assert_eq!(friendly_process_name("Code"), "Visual Studio Code");
+        assert_eq!(friendly_process_name("msedge"), "Microsoft Edge");
         assert_eq!(friendly_process_name("ApplicationFrameHost"), "Windows app");
-        assert_eq!(friendly_process_name("explorer"), "Explorer");
+        assert_eq!(friendly_process_name("explorer"), "Windows Explorer");
+        assert_eq!(
+            friendly_process_name("opencode-desktop"),
+            "Opencode Desktop"
+        );
         assert_eq!(friendly_process_name("SomeCustomApp"), "SomeCustomApp");
     }
 
