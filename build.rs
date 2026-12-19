@@ -17,15 +17,17 @@ fn find_rc_exe() -> Option<PathBuf> {
         .collect();
     versions.sort();
     versions.reverse();
-    let arch = if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") {
-        "x86"
-    } else {
-        "x64"
+    let preferred_arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86") => "x86",
+        _ => "x64",
     };
     for v in versions {
-        let candidate = v.join(arch).join("rc.exe");
-        if candidate.is_file() {
-            return Some(candidate);
+        for arch in [preferred_arch, "x64", "x86"] {
+            let candidate = v.join(arch).join("rc.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None

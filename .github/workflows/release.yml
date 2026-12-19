@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     name: Build (${{ matrix.arch }})
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -19,9 +19,11 @@ jobs:
           - target: x86_64-pc-windows-msvc
             arch: x64
             platform_key: windows-x86_64
-          - target: i686-pc-windows-msvc
-            arch: x86
-            platform_key: windows-i686
+            runner: windows-latest
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+            platform_key: windows-aarch64
+            runner: windows-11-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -105,8 +107,8 @@ jobs:
 
           X64_FILE=$(jq -r '.filename' artifacts/windows-x86_64.json)
           X64_SHA=$(jq -r '.sha256' artifacts/windows-x86_64.json)
-          X86_FILE=$(jq -r '.filename' artifacts/windows-i686.json)
-          X86_SHA=$(jq -r '.sha256' artifacts/windows-i686.json)
+          ARM64_FILE=$(jq -r '.filename' artifacts/windows-aarch64.json)
+          ARM64_SHA=$(jq -r '.sha256' artifacts/windows-aarch64.json)
 
           cat > release/latest.json <<EOF
           {
@@ -118,9 +120,9 @@ jobs:
                 "url": "${BASE_URL}/${X64_FILE}",
                 "sha256": "${X64_SHA}"
               },
-              "windows-i686": {
-                "url": "${BASE_URL}/${X86_FILE}",
-                "sha256": "${X86_SHA}"
+              "windows-aarch64": {
+                "url": "${BASE_URL}/${ARM64_FILE}",
+                "sha256": "${ARM64_SHA}"
               }
             }
           }

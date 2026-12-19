@@ -78,7 +78,7 @@ ctrl_enter_action = "paste" # "paste" | "put_in_search_bar"
 
 ## Releases & Auto-Updates
 
-- Pushing a `v*` tag (for example `v0.3.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `x86_64-pc-windows-msvc` (`x64`) and `i686-pc-windows-msvc` (`x86`) release executables, packages per-user NSIS installers via [`installer/installer.nsi`](installer/installer.nsi) (`$LOCALAPPDATA\Runecall`, no UAC prompt, Start Menu shortcut, Add/Remove Programs, clean uninstall), computes SHA-256 digests, generates `latest.json` and `SHA256SUMS.txt`, and publishes a GitHub Release.
+- Pushing a `v*` tag (for example `v0.3.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `x86_64-pc-windows-msvc` (`x64`) and `aarch64-pc-windows-msvc` (`arm64`) release executables, packages per-user NSIS installers via [`installer/installer.nsi`](installer/installer.nsi) (`$LOCALAPPDATA\Runecall`, no UAC prompt, Start Menu shortcut, Add/Remove Programs, clean uninstall), computes SHA-256 digests, generates `latest.json` and `SHA256SUMS.txt`, and publishes a GitHub Release.
 - Tags containing `-` (for example `v0.3.0-beta.1`) are published as pre-releases so `/releases/latest/download/latest.json` continues serving the latest stable version.
 - When `auto_update = true` (default), Runecall checks GitHub Releases 15 seconds after startup (retrying once after 30 seconds). You can also trigger checks manually via **Settings -> General -> Check for updates**.
 - Local Cargo builds (`debug` builds or executables running under `\target\debug\` / `\target\release\`) automatically skip self-updating so dev binaries are never overwritten.

@@ -16,11 +16,11 @@ const MANIFEST_URL: &str = "https://github.com/nerhZ/Runecall/releases/latest/do
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const PLATFORM_KEY: &str = "windows-x86_64";
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-const PLATFORM_KEY: &str = "windows-i686";
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+const PLATFORM_KEY: &str = "windows-aarch64";
 #[cfg(all(
     target_os = "windows",
-    not(any(target_arch = "x86_64", target_arch = "x86"))
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 const PLATFORM_KEY: &str = "windows-unknown";
 
