@@ -198,6 +198,8 @@ pub struct AppState {
     pending_selection: Option<String>,
     /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
     pub tab_switch_anim: bool,
+    pub update_checking: bool,
+    pub update_status: Option<String>,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
@@ -334,6 +336,8 @@ impl AppState {
             pending_reset: true,
             pending_selection: None,
             tab_switch_anim: false,
+            update_checking: false,
+            update_status: None,
             freeze_clock: false,
             now: now_unix(),
         }
@@ -2591,6 +2595,47 @@ impl AppState {
         }
     }
 
+    pub fn toggle_auto_update(&mut self) {
+        self.settings.auto_update = !self.settings.auto_update;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+    }
+
+    pub fn check_for_updates(&mut self, _tx: &mut Tx) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_status = Some("Checking GitHub Releases...".to_owned());
+        self.host.check_for_updates(true);
+    }
+
+    pub fn finish_update_check(&mut self, result: crate::updater::UpdateCheckResult, tx: &mut Tx) {
+        self.update_checking = false;
+        match result {
+            crate::updater::UpdateCheckResult::UpToDate(ver) => {
+                self.update_status = Some(format!("Up to date (v{ver})"));
+            }
+            crate::updater::UpdateCheckResult::SkippedLocalBuild => {
+                self.update_status = Some("Skipped on local Cargo build".to_owned());
+            }
+            crate::updater::UpdateCheckResult::AlreadyChecking => {
+                self.update_status = Some("Update check already running...".to_owned());
+            }
+            crate::updater::UpdateCheckResult::Installing(ver) => {
+                self.update_status = Some(format!("Installing v{ver}..."));
+                self.host
+                    .show_hud("Updating Runecall", &format!("Restarting into v{ver}"));
+                let _ = tx;
+                self.host.quit();
+            }
+            crate::updater::UpdateCheckResult::Failed(err) => {
+                self.update_status = Some(format!("Update failed: {err}"));
+            }
+        }
+    }
+
     pub fn remove_alias(&mut self, id: &str) {
         if self.local.aliases.remove(id).is_some() {
             self.persist_local();
@@ -2821,6 +2866,7 @@ impl AppState {
         to_save.web_fallback = self.settings.web_fallback;
         to_save.run_command_fallback = self.settings.run_command_fallback;
         to_save.reduced_motion = self.settings.reduced_motion;
+        to_save.auto_update = self.settings.auto_update;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
         crate::config::save_settings(&path, &to_save).err()
     }

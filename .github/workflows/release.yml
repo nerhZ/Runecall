@@ -1,0 +1,138 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+            platform_key: windows-x86_64
+          - target: i686-pc-windows-msvc
+            arch: x86
+            platform_key: windows-i686
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set version from tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            sed -i "s/^version = .*/version = \"${VERSION}\"/" Cargo.toml
+            echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+            echo "Cargo.toml version -> ${VERSION}"
+          else
+            VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+            echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+            echo "Not a tag ref (${GITHUB_REF_NAME}); using repository version ${VERSION}"
+          fi
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build release binary (${{ matrix.target }})
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Build NSIS installer and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PATH:/c/Program Files (x86)/NSIS"
+          INSTALLER="Runecall_${VERSION}_${{ matrix.arch }}-setup.exe"
+          mkdir -p dist-installer
+          makensis \
+            "-DVERSION=${VERSION}" \
+            "-DARCH=${{ matrix.arch }}" \
+            "-DSRC_EXE=..\\target\\${{ matrix.target }}\\release\\runecall.exe" \
+            installer/installer.nsi
+          HASH=$(sha256sum "dist-installer/${INSTALLER}" | awk '{print $1}')
+          echo "${HASH}  ${INSTALLER}" > "dist-installer/${INSTALLER}.sha256"
+          cat > "dist-installer/${{ matrix.platform_key }}.json" <<EOF
+          {
+            "platform_key": "${{ matrix.platform_key }}",
+            "filename": "${INSTALLER}",
+            "sha256": "${HASH}"
+          }
+          EOF
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runecall-${{ matrix.arch }}
+          path: dist-installer/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Write latest.json and SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+
+          mkdir -p release
+          cp artifacts/*-setup.exe release/
+          cat artifacts/*.sha256 > release/SHA256SUMS.txt
+
+          X64_FILE=$(jq -r '.filename' artifacts/windows-x86_64.json)
+          X64_SHA=$(jq -r '.sha256' artifacts/windows-x86_64.json)
+          X86_FILE=$(jq -r '.filename' artifacts/windows-i686.json)
+          X86_SHA=$(jq -r '.sha256' artifacts/windows-i686.json)
+
+          cat > release/latest.json <<EOF
+          {
+            "version": "${VERSION}",
+            "notes": "See https://github.com/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}",
+            "pub_date": "${PUB_DATE}",
+            "platforms": {
+              "windows-x86_64": {
+                "url": "${BASE_URL}/${X64_FILE}",
+                "sha256": "${X64_SHA}"
+              },
+              "windows-i686": {
+                "url": "${BASE_URL}/${X86_FILE}",
+                "sha256": "${X86_SHA}"
+              }
+            }
+          }
+          EOF
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          # Tags containing a hyphen (e.g. v0.3.0-beta.1) are marked as pre-releases so
+          # /releases/latest/ continues pointing to the latest stable release.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            release/*-setup.exe
+            release/latest.json
+            release/SHA256SUMS.txt

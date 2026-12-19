@@ -506,10 +506,12 @@ fn decode_mozlz4(data: &[u8]) -> Option<Vec<u8>> {
 
 fn gecko_engine_url_template(json: &serde_json::Value) -> Option<String> {
     let meta = json.get("metaData")?;
-    let engine_id = meta
-        .get("defaultEngineId")
-        .or_else(|| meta.get("appDefaultEngineId"))
-        .and_then(|v| v.as_str())?;
+    let str_field = |k| {
+        meta.get(k)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+    };
+    let engine_id = str_field("defaultEngineId").or_else(|| str_field("appDefaultEngineId"))?;
     let id_lower = engine_id.to_ascii_lowercase();
 
     // Prefer an explicit URL template stored on the engine entry (custom/OpenSearch engines).
@@ -526,9 +528,43 @@ fn gecko_engine_url_template(json: &serde_json::Value) -> Option<String> {
             }
             if let Some(tpl) = u.get("template").and_then(|v| v.as_str())
                 && (tpl.starts_with("https://") || tpl.starts_with("http://"))
-                && tpl.contains("{searchTerms}")
             {
-                return Some(tpl.to_owned());
+                if tpl.contains("{searchTerms}") {
+                    return Some(tpl.to_owned());
+                }
+                if let Some(params) = u.get("params").and_then(|v| v.as_array()) {
+                    let mut pairs = Vec::new();
+                    let mut has_search_terms = false;
+                    for p in params {
+                        let Some(name) = p.get("name").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let Some(val) = p.get("value").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let encoded_name = crate::search::url::encode_component(name);
+                        let encoded_val = if val == "{searchTerms}" {
+                            has_search_terms = true;
+                            "{searchTerms}".to_owned()
+                        } else if val.contains("{searchTerms}") {
+                            has_search_terms = true;
+                            val.split("{searchTerms}")
+                                .map(crate::search::url::encode_component)
+                                .collect::<Vec<_>>()
+                                .join("{searchTerms}")
+                        } else {
+                            crate::search::url::encode_component(val)
+                        };
+                        pairs.push(format!("{encoded_name}={encoded_val}"));
+                    }
+                    if has_search_terms {
+                        let sep = if tpl.contains('?') { '&' } else { '?' };
+                        return Some(format!("{tpl}{sep}{}", pairs.join("&")));
+                    }
+                }
             }
         }
     }
@@ -575,22 +611,20 @@ fn read_gecko_search_url(exe_name: &str, query: &str) -> Option<String> {
     Some(template.replace("{searchTerms}", &encoded))
 }
 
+fn window_matches_browser_exe(w: &crate::model::WindowEntry, exe_name: &str) -> bool {
+    let exe_lower = exe_name.to_ascii_lowercase();
+    if let Some(key) = &w.icon_key {
+        let k = key.to_ascii_lowercase();
+        return k.ends_with(&format!("\\{exe_lower}")) || k.ends_with(&format!("/{exe_lower}"));
+    }
+    let stem = exe_lower.strip_suffix(".exe").unwrap_or(&exe_lower);
+    w.app.eq_ignore_ascii_case(stem)
+}
+
 fn is_browser_window_open(exe_name: &str) -> bool {
-    let stem = exe_name
-        .strip_suffix(".exe")
-        .unwrap_or(exe_name)
-        .to_ascii_lowercase();
     super::windows::list_windows(std::process::id())
         .into_iter()
-        .any(|w| {
-            if let Some(key) = &w.icon_key {
-                let k = key.to_ascii_lowercase();
-                if k.ends_with(&format!("\\{exe_name}")) || k.ends_with(&format!("/{exe_name}")) {
-                    return true;
-                }
-            }
-            w.app.to_ascii_lowercase().contains(&stem)
-        })
+        .any(|w| window_matches_browser_exe(&w, exe_name))
 }
 
 /// Search the web using the default browser's own search engine without forcing a new window.
@@ -820,6 +854,66 @@ Default=1
             gecko_engine_url_template(&custom).as_deref(),
             Some("https://example.com/s?q={searchTerms}")
         );
+
+        // `null` or empty `defaultEngineId` falls back cleanly to `appDefaultEngineId`.
+        for val in [serde_json::Value::Null, serde_json::json!("")] {
+            let fallback = serde_json::json!({
+                "metaData": { "defaultEngineId": val, "appDefaultEngineId": "google" }
+            });
+            assert_eq!(
+                gecko_engine_url_template(&fallback).as_deref(),
+                Some("https://www.google.com/search?q={searchTerms}")
+            );
+        }
+
+        // OpenSearch `_urls[].params` appends query parameters when template has no placeholder.
+        let params_engine: serde_json::Value = serde_json::json!({
+            "metaData": { "defaultEngineId": "os-engine" },
+            "engines": [{
+                "id": "os-engine",
+                "_urls": [{
+                    "type": "text/html",
+                    "template": "https://example.com/search",
+                    "params": [
+                        { "name": "q", "value": "{searchTerms}" },
+                        { "name": "src", "value": "zen bar" }
+                    ]
+                }]
+            }]
+        });
+        assert_eq!(
+            gecko_engine_url_template(&params_engine).as_deref(),
+            Some("https://example.com/search?q={searchTerms}&src=zen%20bar")
+        );
+    }
+
+    #[test]
+    fn browser_window_matching_avoids_substring_false_positives() {
+        let mk = |app: &str, icon_key: Option<&str>| crate::model::WindowEntry {
+            hwnd: 1,
+            title: "Title".into(),
+            app: app.into(),
+            pid: 10,
+            minimized: false,
+            icon_key: icon_key.map(str::to_owned),
+        };
+        assert!(!window_matches_browser_exe(
+            &mk("Calculator", Some(r"exe:c:\windows\system32\calc.exe")),
+            "tor.exe"
+        ));
+        assert!(!window_matches_browser_exe(
+            &mk("Ryzen Master", Some(r"exe:c:\program files\amd\ryzen.exe")),
+            "zen.exe"
+        ));
+        assert!(!window_matches_browser_exe(
+            &mk("Calculator", None),
+            "tor.exe"
+        ));
+        assert!(window_matches_browser_exe(
+            &mk("Zen", Some(r"exe:c:\program files\zen browser\zen.exe")),
+            "zen.exe"
+        ));
+        assert!(window_matches_browser_exe(&mk("Zen", None), "zen.exe"));
     }
 
     #[test]

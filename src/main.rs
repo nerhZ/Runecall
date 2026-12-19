@@ -20,6 +20,7 @@ mod snippets;
 mod theme;
 mod transforms;
 mod tray;
+mod updater;
 mod usage;
 mod view;
 mod watcher;
@@ -57,6 +58,9 @@ fn main() {
     let headless = rune::is_headless();
     if !headless && !rune::single_instance("dev.rune.runecall") {
         return;
+    }
+    if !headless {
+        updater::cleanup_temp_installers();
     }
 
     // Headless snapshots and scripts use deterministic fixtures and never touch user files.
@@ -297,6 +301,9 @@ fn main() {
             config::reload_commands_if_changed(&mut state);
             state.start_initial_index();
             state.start_file_index();
+            if state.settings.auto_update {
+                state.host.check_for_updates(false);
+            }
         }
         state
     });

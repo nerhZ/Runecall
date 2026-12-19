@@ -529,6 +529,15 @@ impl UiHost for RealHost {
             });
     }
 
+    fn check_for_updates(&self, manual: bool) {
+        let handle = self.handle.clone();
+        crate::updater::spawn_update_check(manual, move |result| {
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_update_check(result, tx);
+            });
+        });
+    }
+
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
         let slot = match target {
             HotkeyTarget::Main => &self.main_shortcut_id,

@@ -1,4 +1,5 @@
 /target
+/dist-installer
 *.pdb
 *.log
 cargo-*.log

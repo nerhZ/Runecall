@@ -2595,13 +2595,21 @@ fn settings_evaluation_tab(s: &AppState) -> El {
 fn settings_general_tab(s: &AppState) -> El {
     let reload_button = small_button("settings-reload", "Reload apps & commands", false)
         .on_press(|s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx));
+    let update_label = if s.update_checking {
+        "Checking..."
+    } else {
+        "Check for updates"
+    };
+    let update_button = small_button("settings-check-updates", update_label, false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.check_for_updates(tx));
 
     let mut actions = row()
         .w_full()
         .gap(8.0)
         .pt(4.0)
         .flex_wrap()
-        .child(reload_button);
+        .child(reload_button)
+        .child(update_button);
     if !s.clipboard.is_empty() {
         actions = actions.child(
             small_button("settings-clear-clipboard", "Clear clipboard…", false)
@@ -2674,8 +2682,25 @@ fn settings_general_tab(s: &AppState) -> El {
             s.settings.reduced_motion,
             |s, _tx| s.toggle_reduced_motion(),
         ))
+        .child(settings_toggle_row(
+            "toggle-auto-update",
+            "Auto-update on startup",
+            "Check GitHub Releases on boot and install newer versions automatically.",
+            s.settings.auto_update,
+            |s, _tx| s.toggle_auto_update(),
+        ))
         .child(section_label("Actions"))
         .child(actions)
+        .child(
+            text(
+                s.update_status
+                    .clone()
+                    .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
+            )
+            .font(theme::style(10.5, 480.0))
+            .color(FAINT)
+            .pt(2.0),
+        )
 }
 
 fn settings_guide_tab() -> El {

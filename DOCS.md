@@ -56,6 +56,8 @@ include_start_menu_noise = false
 file_search_roots = ["C:/dev", "C:/Users/you/Documents"]
 web_fallback = true
 run_command_fallback = false
+reduced_motion = false
+auto_update = true
 
 [evaluation]
 syntax_highlighting = true
@@ -73,6 +75,15 @@ ctrl_enter_action = "paste" # "paste" | "put_in_search_bar"
 - Hotkeys use Rune shortcut syntax and require a modifier (`alt`, `ctrl`, `shift`, `win`) or an `F1`–`F24`/Print Screen key. Both hotkeys rebind live from Settings without restarting.
 - Unknown keys in `config.toml` are rejected with a non-fatal banner issue and defaults are used.
 - `run_command_fallback` stays `false` by default so typing never executes shell commands implicitly.
+
+## Releases & Auto-Updates
+
+- Pushing a `v*` tag (for example `v0.3.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds `x86_64-pc-windows-msvc` (`x64`) and `i686-pc-windows-msvc` (`x86`) release executables, packages per-user NSIS installers via [`installer/installer.nsi`](installer/installer.nsi) (`$LOCALAPPDATA\Runecall`, no UAC prompt, Start Menu shortcut, Add/Remove Programs, clean uninstall), computes SHA-256 digests, generates `latest.json` and `SHA256SUMS.txt`, and publishes a GitHub Release.
+- Tags containing `-` (for example `v0.3.0-beta.1`) are published as pre-releases so `/releases/latest/download/latest.json` continues serving the latest stable version.
+- When `auto_update = true` (default), Runecall checks GitHub Releases 15 seconds after startup (retrying once after 30 seconds). You can also trigger checks manually via **Settings -> General -> Check for updates**.
+- Local Cargo builds (`debug` builds or executables running under `\target\debug\` / `\target\release\`) automatically skip self-updating so dev binaries are never overwritten.
+- Updates download the NSIS installer to `%TEMP%\Runecall-<version>-setup.exe` strictly over HTTPS from Runecall's GitHub Releases host, verify SHA-256 against `latest.json`, launch it silently with `/S`, and exit cleanly while the installer stops any lingering instance, replaces `runecall.exe`, and relaunches it. Leftover temp installers are cleaned up on startup.
+- Note: SHA-256 protects against corrupted or truncated downloads, but is not a substitute for detached asymmetric signing (such as minisign with an offline keypair).
 
 ---
 

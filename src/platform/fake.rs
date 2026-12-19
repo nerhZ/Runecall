@@ -424,4 +424,6 @@ impl UiHost for FakeHost {
     }
 
     fn refresh_currency(&self, _cache_path: PathBuf, _now_unix: u64, _force: bool) {}
+
+    fn check_for_updates(&self, _manual: bool) {}
 }

@@ -54,6 +54,9 @@ run_command_fallback = false
 
 # Set to true to turn off typing, list, and panel animations (animations are enabled by default).
 reduced_motion = false
+
+# Check GitHub Releases on startup and install newer releases automatically.
+auto_update = true
 "#;
 
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
@@ -343,7 +346,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -353,6 +356,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.web_fallback,
         settings.run_command_fallback,
         settings.reduced_motion,
+        settings.auto_update,
         eval.syntax_highlighting,
         eval.enable_color_conversion,
         eval.enable_weather,
@@ -1178,6 +1182,7 @@ mod tests {
             web_fallback: false,
             run_command_fallback: true,
             reduced_motion: true,
+            auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&paths.settings, &changed).unwrap();
@@ -1547,6 +1552,7 @@ text = "   "
             web_fallback: false,
             run_command_fallback: true,
             reduced_motion: true,
+            auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&path, &settings).unwrap();

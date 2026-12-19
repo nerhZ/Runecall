@@ -5,6 +5,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Single source of truth for the application version, derived from `Cargo.toml`.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Which slice of the command deck is currently shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -618,6 +621,8 @@ pub struct Settings {
     pub run_command_fallback: bool,
     /// Disable typing, list, and panel animations when true (animations are enabled by default).
     pub reduced_motion: bool,
+    /// Check GitHub Releases on startup and install updates automatically.
+    pub auto_update: bool,
     /// Unified evaluation engine settings (`[evaluation]`).
     pub evaluation: crate::eval::EngineConfig,
 }
@@ -634,6 +639,7 @@ impl Default for Settings {
             web_fallback: true,
             run_command_fallback: false,
             reduced_motion: false,
+            auto_update: true,
             evaluation: crate::eval::EngineConfig::default(),
         }
     }

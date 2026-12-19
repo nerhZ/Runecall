@@ -88,4 +88,6 @@ pub trait UiHost {
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String>;
     /// Refresh cached FX/crypto currency rates in the background (`force` ignores TTL).
     fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
+    /// Check GitHub Releases for a newer version (`manual` reports up-to-date/errors to the UI).
+    fn check_for_updates(&self, manual: bool);
 }
