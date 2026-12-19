@@ -10,8 +10,8 @@ use crate::app::{AppState, EscLayer, StateInit, StatePaths};
 use crate::clipboard::ClipboardStore;
 use crate::fixtures;
 use crate::model::{
-    Catalog, ClipKind, LaunchTarget, LocalPrefs, Modal, NoticeTone, PanelAction, RowKind, Scope,
-    Settings, SubView, WindowEntry,
+    Catalog, ClipKind, CommandEntry, LaunchTarget, LocalPrefs, Modal, NoticeTone, PanelAction,
+    Quicklink, RowKind, Scope, Settings, SubView, WindowEntry,
 };
 use crate::platform::fake::FakeHost;
 use crate::theme;
@@ -241,6 +241,110 @@ fn typed_urls_and_quicklinks_launch_correct_urls() {
     assert!(!rt.state.visible);
 }
 
+fn add_repo_search_quicklink(rt: &mut Runtime<AppState>) {
+    rt.update(|s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:repo-search".into(),
+            name: "Repo Search".into(),
+            subtitle: "Search inside a GitHub repository".into(),
+            keywords: vec!["ghrepo".into()],
+            target: LaunchTarget::Url("https://github.com/".into()),
+            quicklink: Some(Quicklink {
+                pattern: "ghrepo {owner} {repo} {query}".into(),
+                url_template: "https://github.com/{owner}/{repo}/search?q={query}".into(),
+            }),
+        });
+        s.invalidate_snapshot();
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn multi_argument_quicklinks_show_inline_bar_and_cycle_with_tab() {
+    let (mut rt, host) = runtime();
+    add_repo_search_quicklink(&mut rt);
+
+    paste(&mut rt, "ghrepo rust-lang");
+    assert_eq!(rt.state.results[0].title, "Repo Search");
+    assert!(rt.find("quicklink-args").is_some());
+    assert!(rt.find("quicklink-arg-0").is_some());
+    assert!(rt.find("quicklink-arg-1").is_some());
+    assert!(rt.find("quicklink-arg-2").is_some());
+    assert_eq!(rt.state.quicklink_context().unwrap().active, Some(0));
+
+    // Enter on an incomplete quicklink does not launch; it opens the next argument.
+    send(&mut rt, key(Key::Enter));
+    assert!(host.launches().is_empty());
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "ghrepo rust-lang ");
+    assert_eq!(rt.state.quicklink_context().unwrap().active, Some(1));
+
+    paste(&mut rt, "runecall");
+    assert_eq!(
+        rt.state.quicklink_context().unwrap().input.values,
+        vec!["rust-lang", "runecall", ""]
+    );
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, "ghrepo rust-lang runecall ");
+    assert_eq!(rt.state.quicklink_context().unwrap().active, Some(2));
+
+    paste(&mut rt, "find docs");
+    assert_eq!(rt.state.query.text, "ghrepo rust-lang runecall find docs");
+    assert_eq!(rt.state.quicklink_context().unwrap().active, Some(2));
+    assert_eq!(
+        rt.state.quicklink_context().unwrap().input.values[2],
+        "find docs"
+    );
+
+    // Shift+Tab selects the previous argument range in the query.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    let context = rt.state.quicklink_context().unwrap();
+    assert_eq!(context.active, Some(1));
+    let repo_range = context.input.ranges[1].clone();
+    assert_eq!(rt.state.query.anchor, repo_range.start);
+    assert_eq!(rt.state.query.focus, repo_range.end);
+    assert_eq!(&rt.state.query.text[repo_range], "runecall");
+
+    send(&mut rt, key(Key::Enter));
+    match host.launches().last() {
+        Some(LaunchTarget::Url(url)) => assert_eq!(
+            url,
+            "https://github.com/rust-lang/runecall/search?q=find%20docs"
+        ),
+        other => panic!("unexpected launch target {other:?}"),
+    }
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn incomplete_quicklink_selected_by_title_prompts_for_keyword_arguments() {
+    let (mut rt, host) = runtime();
+    add_repo_search_quicklink(&mut rt);
+    paste(&mut rt, "repo search");
+    rt.update(|s, _| {
+        if let Some(index) = s.results.iter().position(|r| r.title == "Repo Search") {
+            s.selected = index;
+            s.refresh_overlays();
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(host.launches().is_empty());
+    assert_eq!(rt.state.query.text, "ghrepo ");
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.quicklink_context().unwrap().active, Some(0));
+    assert_eq!(rt.state.quicklink_context().unwrap().input.values[0], "");
+}
+
 #[test]
 fn calculator_runs_inline_and_copies_formatted_result() {
     let (mut rt, host) = runtime();
@@ -293,12 +397,19 @@ fn tab_cycles_scopes_without_rewriting_the_query() {
     assert_eq!(rt.state.query.text, "vis");
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
 
-    // Typing a quicklink keyword followed by Tab switches scope rather than completing it.
+    // Quicklinks with argument placeholders use Tab to enter their argument flow instead.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "gh");
+    assert_eq!(rt.state.results[0].kind, RowKind::Quicklink);
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
-    assert_eq!(rt.state.query.text, "gh");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "gh ");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(
+        rt.state.query.text, "gh ",
+        "Tab does not add extra whitespace"
+    );
 }
 
 #[test]

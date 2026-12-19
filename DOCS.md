@@ -114,6 +114,11 @@ name = "GitHub Search"
 keywords = ["gh", "git"]
 action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
 
+[[commands]]
+name = "GitHub Repo Search"
+keywords = ["ghrepo"]
+action = { type = "quicklink", pattern = "ghrepo {owner} {repo} {query}", url = "https://github.com/{owner}/{repo}/search?q={query}" }
+
 [[snippets]]
 name = "Today's date"
 keyword = ";date"
@@ -128,7 +133,8 @@ text = "Best,\nAlex{cursor}"
 - **`url`** accepts `http://` and `https://` only.
 - **`app`** opens executables, documents, or folders through Windows shell associations (or spawned detached when `args` are non-empty).
 - **`script`** spawns detached with `CREATE_NO_WINDOW` and null stdio.
-- **`quicklink`** accepts `http(s)` templates or local paths (rejecting other URL schemes such as `file://`). `{query}` is URL-encoded for web URLs; `{clipboard}` expands to the latest text clip.
+- **`quicklink`** accepts `http(s)` templates or local paths (rejecting other URL schemes such as `file://`). Patterns are `<keyword>` optionally followed by named placeholders such as `ghrepo {owner} {repo} {query}`. Each placeholder except the last consumes one whitespace-delimited token; the final placeholder consumes the remaining text (preserving the legacy `{query}` behaviour, including spaces). URL template placeholders must match the pattern; each value is URL-encoded for web URLs and kept raw for local paths. `{clipboard}` is also allowed in the template and expands to the latest text clip (URL-encoded for web URLs).
+- While a parameterized quicklink is selected, an inline argument bar appears below the header. `Tab` / `Shift+Tab` selects the next/previous argument range in the query field (creating the separating space for a missing argument when needed), and clicking a pill selects that argument. Pressing `Enter` with missing arguments focuses the first missing value instead of launching an incomplete URL; selecting a quicklink by title jumps to `<keyword> ` to start filling arguments. `Esc` still clears/closes in the usual unwind order.
 - **`[[snippets]]`** support `{date}` (`YYYY-MM-DD`), `{time}` (`HH:MM`), `{clipboard}`, and `{cursor}` (places the caret after pasting). Escape literal braces with `{{` / `}}`.
 
 ---
@@ -192,6 +198,7 @@ src/
   theme.rs                       Carbon Quiet linear-sRGB palette, layout tokens, typography, motion
   model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
   prefs.rs                       versioned state.json persistence (pins, hidden IDs, custom aliases)
+  quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
   catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
   clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
@@ -287,7 +294,7 @@ cargo build --release
 
 - [ ] `Alt+Space` toggles on the pointer monitor at the fixed top anchor across monitors/DPI scales; live hotkey rebinding in Settings works without restart.
 - [ ] Windows 11 Acrylic renders with clean contrast; disabling transparency falls back cleanly.
-- [ ] Start Menu apps, packaged apps, scripts, quicklinks (`{query}`, `{clipboard}`, local paths), and snippets launch/paste properly.
+- [ ] Start Menu apps, packaged apps, scripts, quicklinks (`{query}`, named placeholders, `{clipboard}`, local paths), and snippets launch/paste properly.
 - [ ] Windows scope lists real windows, restores minimized windows, snaps windows (Left/Right/Top/Bottom/Maximize/Center/Next/Prev Display), and confirms Kill Process.
 - [ ] Clipboard history captures text, URLs, CSS colors, and images; transforms and Save as Snippet work; denylisted/excluded apps are skipped; `Enter` pastes vs `Ctrl+Enter` copies.
 - [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.

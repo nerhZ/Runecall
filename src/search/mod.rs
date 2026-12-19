@@ -1513,49 +1513,53 @@ fn quicklink_match(
     Some(score * 0.8 * input.usage.boost(&command.id, input.now))
 }
 
-/// Extract the argument portion after the quicklink keyword, if present.
-pub fn quicklink_argument<'a>(pattern: &str, query: &'a str) -> Option<&'a str> {
-    let keyword = pattern.split_whitespace().next()?;
-    let trimmed = query.trim_start();
-    if trimmed.len() < keyword.len() || !trimmed.is_char_boundary(keyword.len()) {
-        return None;
-    }
-    let (head, rest) = trimmed.split_at(keyword.len());
-    if !head.eq_ignore_ascii_case(keyword) {
-        return None;
-    }
-    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(rest.trim_start())
-}
-
 fn quicklink_row(
     command: &CommandEntry,
     link: &crate::model::Quicklink,
     query: &str,
     clipboard_text: &str,
 ) -> ResultRow {
-    let argument = quicklink_argument(&link.pattern, query).unwrap_or("");
     let is_local = matches!(command.target, LaunchTarget::App { .. });
+    let pattern = crate::quicklink::parse_pattern(&link.pattern).ok();
+    let parsed = pattern
+        .as_ref()
+        .and_then(|pattern| crate::quicklink::parse_input_with(pattern, query));
+    let values = parsed
+        .as_ref()
+        .map(|input| input.values.as_slice())
+        .unwrap_or(&[]);
+    let expanded = pattern
+        .as_ref()
+        .and_then(|pattern| {
+            crate::quicklink::expand_template(&link.url_template, |name| {
+                let value = if name == "clipboard" {
+                    clipboard_text.to_owned()
+                } else {
+                    let index = pattern.placeholders.iter().position(|p| p == name)?;
+                    values.get(index).cloned().unwrap_or_default()
+                };
+                Some(if is_local {
+                    value
+                } else {
+                    url::encode_component(&value)
+                })
+            })
+            .ok()
+        })
+        .unwrap_or_else(|| link.url_template.clone());
     let target = if is_local {
-        let expanded = link
-            .url_template
-            .replace("{query}", argument)
-            .replace("{clipboard}", clipboard_text);
         LaunchTarget::App {
             path: std::path::PathBuf::from(expanded),
             args: Vec::new(),
         }
     } else {
-        let expanded = expand_quicklink(&link.url_template, argument)
-            .replace("{clipboard}", &url::encode_component(clipboard_text));
         LaunchTarget::Url(expanded)
     };
-    let subtitle = if argument.is_empty() {
-        link.pattern.clone()
-    } else {
-        format!("{} · {}", command.name, argument)
+    let subtitle = match (&pattern, &parsed) {
+        (Some(pattern), Some(input)) if pattern.has_arguments() && input.is_complete() => {
+            input.values.join(" ")
+        }
+        _ => link.pattern.clone(),
     };
     ResultRow::new(
         command.id.clone(),
@@ -1567,12 +1571,6 @@ fn quicklink_row(
             target,
         },
     )
-}
-
-/// Expand `{query}` in a quicklink URL template, percent-encoding the argument.
-pub fn expand_quicklink(template: &str, argument: &str) -> String {
-    let encoded = url::encode_component(argument);
-    template.replace("{query}", &encoded)
 }
 
 /// True when a window title already ends with the owning app's display name, so showing the
@@ -2759,9 +2757,9 @@ mod tests {
             } => assert_eq!(url, "https://github.com/search?q=rust%20lang"),
             other => panic!("unexpected action {other:?}"),
         }
-        assert_eq!(quicklink_argument("gh {query}", "gh foo"), Some("foo"));
-        assert_eq!(quicklink_argument("gh {query}", "github"), None);
-        assert_eq!(quicklink_argument("gh {query}", "中"), None);
+        assert_eq!(crate::quicklink::query_rest("gh", "gh foo"), Some(" foo"));
+        assert_eq!(crate::quicklink::query_rest("gh", "github"), None);
+        assert_eq!(crate::quicklink::query_rest("gh", "?"), None);
         let by_title = f.run("github search", Scope::All);
         let gh_rows: Vec<_> = by_title
             .rows
@@ -2778,10 +2776,51 @@ mod tests {
             !f.run("file", Scope::All).rows.is_empty(),
             "bare 'file' must not hijack Scope::All"
         );
-        assert_eq!(
-            expand_quicklink("https://x.test/?q={query}", "a&b"),
-            "https://x.test/?q=a%26b"
+        let encoded = crate::quicklink::expand_template("https://x.test/?q={query}", |name| {
+            (name == "query").then(|| crate::search::url::encode_component("a&b"))
+        })
+        .unwrap();
+        assert_eq!(encoded, "https://x.test/?q=a%26b");
+    }
+
+    #[test]
+    fn multi_placeholder_quicklinks_expand_each_argument() {
+        let mut f = Fixture::default();
+        f.catalog.commands.push(
+            command(
+                "GitHub Repo Search",
+                "Search inside a repository",
+                &["ghrepo"],
+                LaunchTarget::Url("https://github.com/".into()),
+            )
+            .with_quicklink(
+                "ghrepo {owner} {repo} {query}",
+                "https://github.com/{owner}/{repo}/search?q={query}&ref=main",
+            ),
         );
+        let out = f.run("ghrepo rust-lang runecall find docs", Scope::All);
+        assert_eq!(out.rows[0].kind, RowKind::Quicklink);
+        assert_eq!(out.rows[0].title, "GitHub Repo Search");
+        assert_eq!(out.rows[0].subtitle, "rust-lang runecall find docs");
+        match &out.rows[0].action {
+            Action::Launch {
+                target: LaunchTarget::Url(url),
+                ..
+            } => assert_eq!(
+                url,
+                "https://github.com/rust-lang/runecall/search?q=find%20docs&ref=main"
+            ),
+            other => panic!("unexpected action {other:?}"),
+        }
+
+        let partial = f.run("ghrepo rust-lang", Scope::All);
+        assert_eq!(partial.rows[0].kind, RowKind::Quicklink);
+        assert_eq!(partial.rows[0].subtitle, "ghrepo {owner} {repo} {query}");
+        let parsed =
+            crate::quicklink::parse_input("ghrepo {owner} {repo} {query}", "ghrepo rust-lang")
+                .unwrap();
+        assert!(!parsed.is_complete());
+        assert_eq!(parsed.missing_index(), Some(1));
     }
 
     #[test]

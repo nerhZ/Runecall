@@ -90,6 +90,9 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 # keywords = ["gh"]
 # action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
 #
+# Multi-argument quicklinks use named placeholders; Tab/Shift+Tab cycles arguments:
+# action = { type = "quicklink", pattern = "ghrepo {owner} {repo} {query}", url = "https://github.com/{owner}/{repo}/search?q={query}" }
+#
 # [[snippets]]
 # name = "Today's date"
 # keyword = ";date"
@@ -821,32 +824,26 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             if raw_pattern.is_empty() {
                 return Err("pattern is required (for example \"gh {query}\")".to_owned());
             }
-            let mut parts = raw_pattern.split_whitespace();
-            let keyword = parts.next().unwrap_or_default();
-            if keyword.is_empty() || keyword.contains('{') || keyword.contains('}') {
-                return Err(format!("invalid quicklink pattern `{raw_pattern}`"));
-            }
-            let rest: Vec<&str> = parts.collect();
-            if !rest.is_empty() && rest != ["{query}"] {
-                return Err(format!(
-                    "quicklink pattern `{raw_pattern}` must be `<keyword>` or `<keyword> {{query}}`"
-                ));
-            }
+            let parsed_pattern = crate::quicklink::parse_pattern(&raw_pattern)?;
             let template = url.unwrap_or_default().trim().to_owned();
             if template.is_empty() {
                 return Err("url is required".to_owned());
             }
-            if !template.contains("{query}") && !rest.is_empty() {
-                return Err(
-                    "quicklink url must contain {query} when the pattern takes arguments"
-                        .to_owned(),
-                );
+            let template_placeholders = crate::quicklink::template_placeholders(&template)
+                .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+            for name in &template_placeholders {
+                if name != "clipboard" && !parsed_pattern.placeholders.contains(name) {
+                    return Err(format!(
+                        "quicklink url placeholder {{{name}}} must appear in the pattern"
+                    ));
+                }
             }
-            if template.contains("{query}") && rest.is_empty() {
-                return Err(
-                    "quicklink pattern must include {query} when the url contains {query}"
-                        .to_owned(),
-                );
+            for name in &parsed_pattern.placeholders {
+                if !template_placeholders.contains(name) {
+                    return Err(format!(
+                        "quicklink url must contain {{{name}}} when the pattern takes arguments"
+                    ));
+                }
             }
             let has_scheme = template.contains("://");
             let is_local_path = !has_scheme
@@ -854,9 +851,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                     || template.starts_with(r"\\")
                     || template.starts_with('/'));
             let target = if has_scheme {
-                let probe = template
-                    .replace("{query}", "probe")
-                    .replace("{clipboard}", "probe");
+                let probe =
+                    crate::quicklink::expand_template(&template, |_| Some("probe".to_owned()))
+                        .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
                 let parsed = Url::parse(&probe)
                     .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
                 if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
@@ -876,10 +873,19 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         .to_owned(),
                 );
             };
-            let normalized_pattern = if rest.is_empty() {
-                keyword.to_owned()
+            let normalized_pattern = if parsed_pattern.placeholders.is_empty() {
+                parsed_pattern.keyword.clone()
             } else {
-                format!("{keyword} {{query}}")
+                format!(
+                    "{} {}",
+                    parsed_pattern.keyword,
+                    parsed_pattern
+                        .placeholders
+                        .iter()
+                        .map(|name| format!("{{{name}}}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
             };
             quicklink = Some(crate::model::Quicklink {
                 pattern: normalized_pattern,
@@ -1536,6 +1542,54 @@ text = "   "
         assert!(joined.contains("quicklink url") || joined.contains("http:// or https://"));
         assert!(joined.contains("quicklink pattern"));
         assert!(joined.contains("snippet #3") && joined.contains("text cannot be empty"));
+    }
+
+    #[test]
+    fn multi_placeholder_quicklinks_validate_and_roundtrip() {
+        let raw = r#"
+[[commands]]
+name = "Repo Search"
+action = { type = "quicklink", pattern = "ghrepo {owner} {repo} {query}", url = "https://github.com/{owner}/{repo}/search?q={query}" }
+
+[[commands]]
+name = "Unknown placeholder"
+action = { type = "quicklink", pattern = "x {query}", url = "https://example.com/?q={query}&p={page}" }
+
+[[commands]]
+name = "Duplicate placeholder"
+action = { type = "quicklink", pattern = "dup {a} {a}", url = "https://example.com/{a}" }
+
+[[commands]]
+name = "Unused pattern arg"
+action = { type = "quicklink", pattern = "unused {a}", url = "https://example.com" }
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.commands.len(), 1, "issues: {:?}", parsed.issues);
+        let link = parsed.commands[0]
+            .quicklink
+            .as_ref()
+            .expect("quicklink field populated");
+        assert_eq!(link.pattern, "ghrepo {owner} {repo} {query}");
+        assert_eq!(
+            link.url_template,
+            "https://github.com/{owner}/{repo}/search?q={query}"
+        );
+        let joined = parsed.issues.join("\n");
+        assert!(joined.contains("must appear in the pattern"));
+        assert!(joined.contains("duplicate placeholder"));
+        assert!(joined.contains("must contain {a}"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let reloaded = parse_commands(&fs::read_to_string(&path).unwrap());
+        assert_eq!(reloaded.commands.len(), 1, "issues: {:?}", reloaded.issues);
+        let reloaded_link = reloaded.commands[0].quicklink.as_ref().unwrap();
+        assert_eq!(reloaded_link.pattern, "ghrepo {owner} {repo} {query}");
+        assert_eq!(
+            reloaded_link.url_template,
+            "https://github.com/{owner}/{repo}/search?q={query}"
+        );
     }
 
     #[test]

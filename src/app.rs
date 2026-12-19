@@ -100,6 +100,14 @@ pub enum EscLayer {
     None,
 }
 
+/// State derived from the selected quicklink for the inline argument bar and Tab cycling.
+#[derive(Clone, Debug)]
+pub struct QuicklinkContext {
+    pub pattern: crate::quicklink::Pattern,
+    pub input: crate::quicklink::ParsedInput,
+    pub active: Option<usize>,
+}
+
 pub struct AppState {
     pub host: Box<dyn UiHost>,
     pub clipboard: Arc<ClipboardStore>,
@@ -831,6 +839,133 @@ impl AppState {
         self.results.get(self.selected)
     }
 
+    /// Active quicklink argument context when the selected row is a quicklink whose keyword
+    /// begins the current query.
+    pub fn quicklink_context(&self) -> Option<QuicklinkContext> {
+        let row = self.selected_row()?;
+        if row.kind != RowKind::Quicklink {
+            return None;
+        }
+        let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
+        let link = command.quicklink.as_ref()?;
+        let pattern = crate::quicklink::parse_pattern(&link.pattern).ok()?;
+        if !pattern.has_arguments() {
+            return None;
+        }
+        let input = crate::quicklink::parse_input_with(&pattern, &self.query.text)?;
+        let active =
+            crate::quicklink::active_arg_index(&input, self.query.anchor, self.query.focus);
+        Some(QuicklinkContext {
+            pattern,
+            input,
+            active,
+        })
+    }
+
+    /// Select an argument range in the query field (or position the caret for a missing value).
+    pub fn focus_quicklink_arg(&mut self, index: usize, tx: &mut Tx) -> bool {
+        let Some(context) = self.quicklink_context() else {
+            return false;
+        };
+        let Some(range) = context.input.ranges.get(index).cloned() else {
+            return false;
+        };
+        if range.is_empty() {
+            let mut appended = false;
+            if !self.query.text.is_empty() && !self.query.text.ends_with(char::is_whitespace) {
+                self.query.text.push(' ');
+                appended = true;
+            }
+            let end = self.query.text.len();
+            self.query.anchor = end;
+            self.query.focus = end;
+            tx.focus("query", false);
+            if appended {
+                self.query.focused = true;
+                self.on_query_changed(tx);
+            }
+            return true;
+        }
+        self.query.anchor = range.start;
+        self.query.focus = range.end;
+        tx.focus("query", false);
+        true
+    }
+
+    /// `Tab` / `Shift+Tab` through the active quicklink's argument placeholders.
+    pub fn cycle_quicklink_arg(&mut self, backwards: bool, tx: &mut Tx) -> bool {
+        let Some(context) = self.quicklink_context() else {
+            return false;
+        };
+        let count = context.pattern.placeholders.len();
+        if count == 0 {
+            return false;
+        }
+        let active = context.active.unwrap_or(0).min(count - 1);
+        let first_missing = context.input.missing_index();
+        let target = if backwards {
+            if active > 0 {
+                active - 1
+            } else if first_missing.is_none() {
+                count - 1
+            } else {
+                active
+            }
+        } else if let Some(missing) = first_missing {
+            if active < missing {
+                (active + 1).min(missing)
+            } else {
+                missing
+            }
+        } else {
+            (active + 1) % count
+        };
+        self.focus_quicklink_arg(target, tx)
+    }
+
+    /// Block launching an incomplete parameterized quicklink: focus its first missing argument,
+    /// or move a fuzzy title match into the keyword's argument flow.
+    fn handle_incomplete_quicklink_submit(&mut self, tx: &mut Tx) -> bool {
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        if row.kind != RowKind::Quicklink {
+            return false;
+        }
+        let Some(command) = self.catalog.commands.iter().find(|cmd| cmd.id == row.id) else {
+            return false;
+        };
+        let Some(link) = command.quicklink.as_ref() else {
+            return false;
+        };
+        let Ok(pattern) = crate::quicklink::parse_pattern(&link.pattern) else {
+            return false;
+        };
+        if !pattern.has_arguments() {
+            return false;
+        }
+        if let Some(input) = crate::quicklink::parse_input_with(&pattern, &self.query.text) {
+            if input.is_complete() {
+                return false;
+            }
+            let missing = input.missing_index().unwrap_or(0);
+            self.focus_quicklink_arg(missing, tx);
+            return true;
+        }
+        let text = format!("{} ", pattern.keyword);
+        self.query = TextEdit::new(text);
+        self.query.focused = true;
+        self.query.anchor = self.query.text.len();
+        self.query.focus = self.query.text.len();
+        self.on_query_changed(tx);
+        if self.quicklink_context().is_some() {
+            self.focus_quicklink_arg(0, tx);
+        } else {
+            tx.focus("query", false);
+        }
+        true
+    }
+
     fn previous_row_id(&self) -> Option<String> {
         self.results.get(self.selected).map(|row| row.id.clone())
     }
@@ -1315,6 +1450,9 @@ impl AppState {
         match action {
             PanelAction::Primary => {
                 self.panel_open = false;
+                if row.kind == RowKind::Quicklink && self.handle_incomplete_quicklink_submit(tx) {
+                    return;
+                }
                 self.run_action(row.id, row.action, tx);
             }
             PanelAction::TogglePin => {
@@ -1680,6 +1818,9 @@ impl AppState {
         }
         if self.panel_open {
             self.activate_panel(tx);
+            return;
+        }
+        if self.handle_incomplete_quicklink_submit(tx) {
             return;
         }
         let Some(row) = self.results.get(self.selected).cloned() else {
@@ -3390,6 +3531,15 @@ impl AppState {
                 Key::Delete => return self.delete_selected_clip(tx),
                 _ => {}
             }
+        }
+        if ev.key == Key::Tab
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.alt
+            && self.quicklink_context().is_some()
+        {
+            self.cycle_quicklink_arg(ev.mods.shift, tx);
+            return true;
         }
         match &ev.key {
             Key::Up => {

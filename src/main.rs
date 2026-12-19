@@ -15,6 +15,7 @@ mod hud;
 mod model;
 mod platform;
 mod prefs;
+mod quicklink;
 mod search;
 mod snippets;
 mod theme;

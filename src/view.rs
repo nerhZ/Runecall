@@ -87,6 +87,7 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .radius(CARD_RADIUS)
         .clip_rounded(CARD_RADIUS)
         .child(header(s))
+        .children(quicklink_arg_bar(s))
         .child(scope_bar(s))
         .child(el().h(1.0).w_full().fill(BORDER_FAINT))
         .children(issue_banners(s))
@@ -627,6 +628,106 @@ fn scope_bar(s: &AppState) -> El {
         );
     }
     bar
+}
+
+fn quicklink_arg_bar(s: &AppState) -> Option<El> {
+    let context = s.quicklink_context()?;
+    let mut bar = row()
+        .key("quicklink-args")
+        .role("group")
+        .label("Quicklink arguments")
+        .w_full()
+        .h(34.0)
+        .px(16.0)
+        .gap(6.0)
+        .center_y()
+        .fill(Color::WHITE.alpha(0.018))
+        .child(
+            row()
+                .h(22.0)
+                .px(7.0)
+                .radius(6.0)
+                .center()
+                .fill(theme::alpha(theme::GREEN, 0.10))
+                .border(1.0, theme::alpha(theme::GREEN, 0.28))
+                .child(
+                    text(context.pattern.keyword.clone())
+                        .font(theme::style(10.5, 650.0))
+                        .color(theme::GREEN_SOFT),
+                ),
+        );
+    for (index, label) in context.pattern.placeholders.iter().enumerate() {
+        let value = context.input.values.get(index).cloned().unwrap_or_default();
+        let missing = value.is_empty();
+        let active = context.active == Some(index);
+        let fill = if active {
+            theme::alpha(theme::ORANGE, 0.10)
+        } else if missing {
+            Color::WHITE.alpha(0.015)
+        } else {
+            Color::WHITE.alpha(0.04)
+        };
+        let border = if active {
+            theme::alpha(theme::ORANGE, 0.62)
+        } else if missing {
+            BORDER_FAINT
+        } else {
+            theme::SELECTION_BORDER
+        };
+        let mut pill = row()
+            .key(format!("quicklink-arg-{index}"))
+            .role("button")
+            .label(if missing {
+                format!("Argument {label}, empty")
+            } else {
+                format!("Argument {label}: {value}")
+            })
+            .h(23.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(6.0)
+            .center_y()
+            .grow(1.0)
+            .min_w(0.0)
+            .fill(fill)
+            .border(1.0, border)
+            .hover_fill(if active {
+                fill
+            } else {
+                Color::WHITE.alpha(0.07)
+            })
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                let _ = s.focus_quicklink_arg(index, tx);
+            })
+            .child(
+                text(format!("{{{label}}}"))
+                    .font(theme::style(9.5, 650.0))
+                    .color(if active {
+                        theme::ORANGE_SOFT
+                    } else if missing {
+                        FAINT
+                    } else {
+                        theme::GREEN_SOFT
+                    }),
+            );
+        if !missing {
+            pill = pill.child(
+                text(value)
+                    .font(theme::style(11.5, 500.0))
+                    .color(if active {
+                        Color::WHITE
+                    } else {
+                        theme::alpha(INK, 0.9)
+                    })
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0),
+            );
+        }
+        bar = bar.child(pill);
+    }
+    Some(bar)
 }
 
 fn scope_tab(s: &AppState, scope: Scope) -> El {
@@ -3995,7 +4096,12 @@ fn footer(s: &AppState) -> El {
             hints = hints.child(footer_hint("Ctrl+K", "Actions"));
         }
         let esc = esc_label(s);
-        hints = hints.child(footer_hint("Tab", "Scope")).child(
+        let tab_label = if s.quicklink_context().is_some() {
+            "Args"
+        } else {
+            "Scope"
+        };
+        hints = hints.child(footer_hint("Tab", tab_label)).child(
             el().key(format!("footer-esc-{esc}"))
                 .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Esc", esc)),
