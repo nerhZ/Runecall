@@ -1,15 +1,21 @@
 param(
     [string]$Exe = "target\debug\runecall.exe",
-    [string]$OutDir = "target\snapshots",
-    [double]$Scale = 2
+    [string]$OutDir = "",
+    [double]$Scale = 2,
+    [switch]$Readme,
+    [switch]$Build
 )
 
-if (-not (Test-Path $Exe)) {
-    throw "Build first: cargo build (missing $Exe)"
-}
-New-Item -ItemType Directory -Force $OutDir | Out-Null
+$readmeScenes = @(
+    "default",
+    "search",
+    "clipboard",
+    "calc",
+    "action-panel",
+    "settings"
+)
 
-$scenes = @(
+$allScenes = @(
     "default",
     "search",
     "calc",
@@ -38,12 +44,34 @@ $scenes = @(
     "error-notice"
 )
 
+if ($Readme) {
+    $scenes = $readmeScenes
+    if (-not $OutDir) { $OutDir = "docs\images" }
+} else {
+    $scenes = $allScenes
+    if (-not $OutDir) { $OutDir = "target\snapshots" }
+}
+
 # Rune writes its render summary to stderr. Windows PowerShell 5.1 turns native stderr into
 # error records when $ErrorActionPreference is Stop, so keep it Continue and check exit codes
 # plus the output file explicitly.
 $previous = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
 try {
+    if ($Build) {
+        $global:LASTEXITCODE = 0
+        & cargo build
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+            throw "cargo build failed (exit $code)"
+        }
+    }
+
+    if (-not (Test-Path $Exe)) {
+        throw "Build first: cargo build (missing $Exe)"
+    }
+    New-Item -ItemType Directory -Force $OutDir | Out-Null
+
     foreach ($scene in $scenes) {
         $out = Join-Path $OutDir "$scene.png"
         Remove-Item $out -ErrorAction SilentlyContinue

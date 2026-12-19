@@ -50,7 +50,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, and **Clipboard** |
+| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`) |
 | `Ctrl+K` | Open the Action Panel (pin, set alias, transform, swap units, view history…) |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
 | `Ctrl+,` | Open Settings |

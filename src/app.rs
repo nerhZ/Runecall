@@ -897,11 +897,24 @@ impl AppState {
         self.set_clip_filter(self.clip_filter.next(), tx);
     }
 
+    pub fn available_scopes(&self) -> Vec<Scope> {
+        let has_files = !self.settings.file_search_roots.is_empty() || !self.files.is_empty();
+        Scope::ALL
+            .into_iter()
+            .filter(|&scope| scope != Scope::Files || has_files)
+            .collect()
+    }
+
     pub fn cycle_scope(&mut self, backwards: bool, tx: &mut Tx) {
+        let scopes = self.available_scopes();
+        if scopes.is_empty() {
+            return;
+        }
+        let pos = scopes.iter().position(|&s| s == self.scope).unwrap_or(0);
         let next = if backwards {
-            self.scope.previous()
+            scopes[(pos + scopes.len() - 1) % scopes.len()]
         } else {
-            self.scope.next()
+            scopes[(pos + 1) % scopes.len()]
         };
         self.set_scope(next, tx);
     }
@@ -3309,7 +3322,7 @@ impl AppState {
                 _ => {}
             }
         }
-        if let Some(scope) = scope_shortcut(ev) {
+        if let Some(scope) = scope_shortcut(ev, &self.available_scopes()) {
             self.set_scope(scope, tx);
             return true;
         }
@@ -3428,18 +3441,18 @@ fn ctrl_char(ev: &KeyEvent) -> Option<char> {
     }
 }
 
-/// `Alt+1..3` (and the older `Ctrl+1..3` alias) jump directly to a scope.
-fn scope_shortcut(ev: &KeyEvent) -> Option<Scope> {
+/// `Alt+1..N` (and the older `Ctrl+1..N` alias) jump directly to the Nth visible scope tab.
+fn scope_shortcut(ev: &KeyEvent, scopes: &[Scope]) -> Option<Scope> {
     let ch = match &ev.key {
         Key::Command(c) => *c,
         Key::Text(t) if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd => t.chars().next()?,
         _ => return None,
     };
-    match ch {
-        '1' => Some(Scope::All),
-        '2' => Some(Scope::Windows),
-        '3' => Some(Scope::Clipboard),
-        _ => None,
+    let idx = ch.to_digit(10)? as usize;
+    if idx >= 1 {
+        scopes.get(idx - 1).copied()
+    } else {
+        None
     }
 }
 

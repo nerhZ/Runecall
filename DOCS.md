@@ -259,7 +259,10 @@ cargo run -- --scene default --snap target\snapshot.png --size 728x608 --scale 2
 cargo run -- --scene clipboard-preview --tree target\tree.json
 cargo run -- --script scripts\demo.json --snap target\demo.png --size 752x632 --scale 2
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
+
+`scripts\snapshots.ps1` renders all 26 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
 
 ---
 

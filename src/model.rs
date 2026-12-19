@@ -15,23 +15,45 @@ pub enum Scope {
     All,
     Windows,
     Clipboard,
+    System,
+    Files,
+    Commands,
+    Emoji,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 3] = [Scope::All, Scope::Windows, Scope::Clipboard];
+    pub const ALL: [Scope; 7] = [
+        Scope::All,
+        Scope::Windows,
+        Scope::Clipboard,
+        Scope::System,
+        Scope::Files,
+        Scope::Commands,
+        Scope::Emoji,
+    ];
 
+    #[cfg(test)]
     pub const fn index(self) -> usize {
         match self {
             Scope::All => 0,
             Scope::Windows => 1,
             Scope::Clipboard => 2,
+            Scope::System => 3,
+            Scope::Files => 4,
+            Scope::Commands => 5,
+            Scope::Emoji => 6,
         }
     }
 
+    #[cfg(test)]
     pub const fn from_index(index: usize) -> Self {
         match index {
             1 => Scope::Windows,
             2 => Scope::Clipboard,
+            3 => Scope::System,
+            4 => Scope::Files,
+            5 => Scope::Commands,
+            6 => Scope::Emoji,
             _ => Scope::All,
         }
     }
@@ -41,6 +63,10 @@ impl Scope {
             Scope::All => "All",
             Scope::Windows => "Windows",
             Scope::Clipboard => "Clipboard",
+            Scope::System => "System",
+            Scope::Files => "Files",
+            Scope::Commands => "Commands",
+            Scope::Emoji => "Emoji",
         }
     }
 
@@ -49,15 +75,21 @@ impl Scope {
             Scope::All => "all",
             Scope::Windows => "windows",
             Scope::Clipboard => "clipboard",
+            Scope::System => "system",
+            Scope::Files => "files",
+            Scope::Commands => "commands",
+            Scope::Emoji => "emoji",
         }
     }
 
+    #[cfg(test)]
     pub const fn next(self) -> Self {
-        Self::from_index((self.index() + 1) % 3)
+        Self::from_index((self.index() + 1) % Self::ALL.len())
     }
 
+    #[cfg(test)]
     pub const fn previous(self) -> Self {
-        Self::from_index((self.index() + 2) % 3)
+        Self::from_index((self.index() + Self::ALL.len() - 1) % Self::ALL.len())
     }
 }
 
@@ -1418,8 +1450,12 @@ mod tests {
     fn scope_cycles_both_ways() {
         assert_eq!(Scope::All.next(), Scope::Windows);
         assert_eq!(Scope::Windows.next(), Scope::Clipboard);
-        assert_eq!(Scope::Clipboard.next(), Scope::All);
-        assert_eq!(Scope::All.previous(), Scope::Clipboard);
+        assert_eq!(Scope::Clipboard.next(), Scope::System);
+        assert_eq!(Scope::System.next(), Scope::Files);
+        assert_eq!(Scope::Files.next(), Scope::Commands);
+        assert_eq!(Scope::Commands.next(), Scope::Emoji);
+        assert_eq!(Scope::Emoji.next(), Scope::All);
+        assert_eq!(Scope::All.previous(), Scope::Emoji);
         for scope in Scope::ALL {
             assert_eq!(Scope::from_index(scope.index()), scope);
         }

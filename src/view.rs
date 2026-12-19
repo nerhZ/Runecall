@@ -182,11 +182,106 @@ fn clipboard_glyph(size: f32, color: Color) -> El {
         )
 }
 
+/// Crisp vector sliders glyph for the System tab (distinct from the Settings cog).
+fn system_glyph(size: f32, color: Color) -> El {
+    let track_w = size;
+    let track_h = (size * 0.12).clamp(1.2, 1.8);
+    let knob = (size * 0.30).round().max(3.5);
+    let slider = |knob_left: f32| {
+        el().size(track_w, knob)
+            .child(
+                el().pin(Some(0.0), Some((knob - track_h) * 0.5), Some(0.0), None)
+                    .h(track_h)
+                    .radius(track_h * 0.5)
+                    .fill(theme::alpha(color, 0.55)),
+            )
+            .child(
+                el().pin(Some(knob_left), Some(0.0), None, None)
+                    .size(knob, knob)
+                    .radius(knob * 0.5)
+                    .fill(color),
+            )
+    };
+    col()
+        .size(size, size)
+        .justify_center()
+        .gap((size * 0.16).max(2.0))
+        .child(slider((track_w - knob) * 0.22))
+        .child(slider((track_w - knob) * 0.78))
+}
+
+/// Crisp vector folder glyph for the Files tab.
+fn files_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.10).clamp(1.1, 1.5);
+    let tab_w = (size * 0.44).round();
+    let tab_h = (size * 0.22).round().max(3.0);
+    let body_top = (size * 0.24).round();
+    el().size(size, size)
+        .child(
+            el().pin(Some(0.0), Some(body_top * 0.45), None, None)
+                .size(tab_w, tab_h)
+                .radius(1.5)
+                .fill(color),
+        )
+        .child(
+            el().pin(Some(0.0), Some(body_top), Some(0.0), Some(0.0))
+                .radius(2.2)
+                .fill(theme::SURFACE_RAISED)
+                .border(stroke, color),
+        )
+}
+
+/// Crisp vector command glyph (`>_`) for the Commands tab.
+fn commands_glyph(size: f32, color: Color) -> El {
+    text(">_").font(theme::style(size, 750.0)).color(color)
+}
+
+/// Crisp vector smiley glyph for the Emoji tab.
+fn emoji_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.10).clamp(1.1, 1.5);
+    let eye = (size * 0.13).max(1.8);
+    let eye_top = (size * 0.30).round();
+    let eye_inset = (size * 0.27).round();
+    let smile_w = (size * 0.42).round();
+    let smile_top = (size * 0.62).round();
+    let smile_h = stroke.max(1.2);
+    el().size(size, size)
+        .radius(size * 0.5)
+        .border(stroke, color)
+        .child(
+            el().pin(Some(eye_inset), Some(eye_top), None, None)
+                .size(eye, eye)
+                .radius(eye * 0.5)
+                .fill(color),
+        )
+        .child(
+            el().pin(None, Some(eye_top), Some(eye_inset), None)
+                .size(eye, eye)
+                .radius(eye * 0.5)
+                .fill(color),
+        )
+        .child(
+            el().pin(
+                Some((size - smile_w) * 0.5),
+                Some(smile_top),
+                Some((size - smile_w) * 0.5),
+                None,
+            )
+            .h(smile_h)
+            .radius(smile_h * 0.5)
+            .fill(color),
+        )
+}
+
 fn scope_icon(scope: Scope, color: Color) -> El {
     match scope {
         Scope::All => text(">").font(theme::style(15.5, 750.0)).color(color),
         Scope::Windows => windows_glyph(13.0, color),
         Scope::Clipboard => clipboard_glyph(15.0, color),
+        Scope::System => system_glyph(14.0, color),
+        Scope::Files => files_glyph(14.0, color),
+        Scope::Commands => commands_glyph(12.5, color),
+        Scope::Emoji => emoji_glyph(15.0, color),
     }
 }
 
@@ -196,6 +291,10 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::All => "Search apps, windows, clipboard, or calculate...",
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
+        Scope::System => "Search system commands & window snapping...",
+        Scope::Files => "Search indexed files...",
+        Scope::Commands => "Search custom commands, quicklinks & snippets...",
+        Scope::Emoji => "Search emojis & symbols (Enter pastes)...",
     }
 }
 
@@ -291,8 +390,9 @@ fn brand_mark(s: &AppState) -> El {
                 theme::ORANGE
             }
         }
-        Scope::Windows => theme::GREEN,
-        Scope::Clipboard => theme::ORANGE_SOFT,
+        Scope::Windows | Scope::System => theme::GREEN,
+        Scope::Clipboard | Scope::Emoji => theme::ORANGE_SOFT,
+        Scope::Files | Scope::Commands => CYAN,
     };
     let border_color = if has_eval {
         theme::alpha(theme::ORANGE, 0.52)
@@ -487,10 +587,12 @@ fn header(s: &AppState) -> El {
 
 fn scope_bar(s: &AppState) -> El {
     let mut tabs = row().role("tablist").gap(2.0).center_y();
-    for scope in Scope::ALL {
+    for scope in s.available_scopes() {
         tabs = tabs.child(scope_tab(s, scope));
     }
-    let show_file_scan = file_index::file_prefix_len(&s.query.text).is_some() && s.files_loading;
+    let show_file_scan = (s.scope == Scope::Files
+        || file_index::file_prefix_len(&s.query.text).is_some())
+        && s.files_loading;
     let status = if show_file_scan {
         Some(("Indexing files…", CYAN))
     } else if s.apps_loading {
@@ -528,6 +630,24 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         Scope::All => 0,
         Scope::Windows => s.window_count,
         Scope::Clipboard => s.clipboard_count,
+        Scope::System => {
+            crate::search::system_command_count(s.paused, !s.clipboard.is_empty(), &s.local.hidden)
+        }
+        Scope::Files => s.files.len(),
+        Scope::Commands => {
+            let hidden = &s.local.hidden;
+            s.catalog
+                .commands
+                .iter()
+                .filter(|c| !hidden.iter().any(|h| h == &c.id))
+                .count()
+                + s.catalog
+                    .snippets
+                    .iter()
+                    .filter(|sn| !hidden.iter().any(|h| h == &sn.id))
+                    .count()
+        }
+        Scope::Emoji => crate::emoji::EMOJIS.len(),
     };
     let show_count = scope != Scope::All && count > 0;
     let label_color = if active { Color::WHITE } else { MUTED };
@@ -537,8 +657,8 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         .label(format!("{} scope", scope.label()))
         .a11y_selected(active)
         .h(26.0)
-        .px(10.0)
-        .gap(6.0)
+        .px(8.0)
+        .gap(4.5)
         .radius(7.0)
         .center_y()
         .fill(if active {
@@ -2795,7 +2915,7 @@ fn settings_guide_tab() -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(guide_key_row("Tab / Alt+1-3", "Switch scope"))
+        .child(guide_key_row("Tab / Alt+1-7", "Switch scope"))
         .child(guide_key_row("Ctrl+T", "Filter clipboard type"))
         .child(guide_key_row("Ctrl+Del", "Delete clipboard item"))
         .child(guide_key_row("Ctrl+,", "Open Settings"))
@@ -3654,6 +3774,26 @@ fn empty_state(s: &AppState) -> El {
                     )
                 }
             }
+            Scope::System => (
+                "S",
+                "No matching system command".to_owned(),
+                "Try lock, sleep, dark mode, mute, snap, or flush dns.".to_owned(),
+            ),
+            Scope::Files => (
+                "F",
+                "No indexed files match".to_owned(),
+                "Configure folders in Settings -> Library to index files.".to_owned(),
+            ),
+            Scope::Commands => (
+                "C",
+                "No custom commands yet".to_owned(),
+                "Add commands, quicklinks, or snippets in Settings -> Library.".to_owned(),
+            ),
+            Scope::Emoji => (
+                "E",
+                "No matching emoji".to_owned(),
+                "Try rocket, check, arrow, heart, or currency names.".to_owned(),
+            ),
         }
     };
 

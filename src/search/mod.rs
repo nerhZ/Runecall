@@ -185,33 +185,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             lower_raw.strip_prefix("em ")
         };
         if let Some(q) = emoji_needle {
-            let mut items = crate::emoji::search(q);
-            items.sort_by(|a, b| {
-                let ha = input.usage.hotness(&format!("emoji:{}", a.name), input.now);
-                let hb = input.usage.hotness(&format!("emoji:{}", b.name), input.now);
-                hb.total_cmp(&ha)
-            });
-            let rows = items
-                .into_iter()
-                .take(input.max_rows)
-                .map(|item| {
-                    ResultRow::new(
-                        format!("emoji:{}", item.name),
-                        RowKind::Emoji,
-                        format!("{}  {}", item.ch, item.name),
-                        item.keywords,
-                        Action::PasteEmoji {
-                            ch: item.ch.to_owned(),
-                            name: item.name.to_owned(),
-                        },
-                    )
-                    .in_section(Section::Top)
-                })
-                .collect();
-            return SearchOutput {
-                rows,
-                calc_error: None,
-            };
+            return emoji_search_output(input, q);
         }
         if let Some(rest) = lower_raw.strip_prefix("calc ")
             && rest.trim().is_empty()
@@ -317,6 +291,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     match input.scope {
         Scope::Clipboard if needle.is_empty() => {
             return clipboard_list_output(input, input.paused, has_clips);
+        }
+        Scope::Files => {
+            return file_search_with_needle(input, raw_query);
+        }
+        Scope::Emoji => {
+            return emoji_search_output(input, raw_query);
         }
         Scope::Windows if needle.is_empty() => {
             let mut rows: Vec<ResultRow> = input
@@ -460,7 +440,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
         }
     }
-    if matches!(input.scope, Scope::All) && allow_commands {
+    if matches!(input.scope, Scope::All | Scope::Commands) && allow_commands {
         for command in &input.catalog.commands {
             if command.quicklink.is_some() {
                 continue;
@@ -502,7 +482,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
         }
     }
-    if matches!(input.scope, Scope::All) && allow_snippets {
+    if matches!(input.scope, Scope::All | Scope::Commands) && allow_snippets {
         for snippet in &input.catalog.snippets {
             if input.hidden.iter().any(|h| h == &snippet.id) {
                 continue;
@@ -543,7 +523,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
         }
     }
-    if matches!(input.scope, Scope::All) && allow_commands {
+    if matches!(input.scope, Scope::All | Scope::Commands) && allow_commands {
         // Quicklinks match by pattern prefix, not just by title.
         for command in &input.catalog.commands {
             let Some(link) = &command.quicklink else {
@@ -658,7 +638,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    if matches!(input.scope, Scope::All) && allow_builtins {
+    if matches!(input.scope, Scope::All | Scope::System) && allow_builtins {
         for builtin in builtin_candidates(input.paused, has_clips) {
             if input.hidden.iter().any(|h| h == &builtin.id) {
                 continue;
@@ -1258,8 +1238,42 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     rows
 }
 
+fn emoji_search_output(input: &SearchInput<'_>, query: &str) -> SearchOutput {
+    let mut items = crate::emoji::search(query);
+    items.sort_by(|a, b| {
+        let ha = input.usage.hotness(&format!("emoji:{}", a.name), input.now);
+        let hb = input.usage.hotness(&format!("emoji:{}", b.name), input.now);
+        hb.total_cmp(&ha)
+    });
+    let rows = items
+        .into_iter()
+        .take(input.max_rows)
+        .map(|item| {
+            ResultRow::new(
+                format!("emoji:{}", item.name),
+                RowKind::Emoji,
+                format!("{}  {}", item.ch, item.name),
+                item.keywords,
+                Action::PasteEmoji {
+                    ch: item.ch.to_owned(),
+                    name: item.name.to_owned(),
+                },
+            )
+            .in_section(Section::Top)
+        })
+        .collect();
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
 fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
     let raw_needle = file_index::file_query_needle(raw_query).unwrap_or("");
+    file_search_with_needle(input, raw_needle)
+}
+
+fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchOutput {
     let needle_storage = compact_query(raw_needle);
     let needle: &str = &needle_storage;
     if input.files.is_empty() {
@@ -1677,6 +1691,14 @@ fn system_builtin(
         keywords,
         alias: None,
     }
+}
+
+/// Count visible built-in system commands (excluding hidden IDs) for the `System` tab badge.
+pub fn system_command_count(paused: bool, has_clips: bool, hidden: &[String]) -> usize {
+    builtin_candidates(paused, has_clips)
+        .into_iter()
+        .filter(|b| !hidden.iter().any(|h| h == &b.id))
+        .count()
 }
 
 fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
@@ -3226,5 +3248,37 @@ mod tests {
         assert!(defaults.clipboard_denylist.is_empty());
         assert!(parse_hex_color("#abcdef").is_some());
         let _ = LocalPrefs::default();
+    }
+
+    #[test]
+    fn new_scope_tabs_return_only_their_items_in_requested_order() {
+        assert_eq!(
+            Scope::ALL,
+            [
+                Scope::All,
+                Scope::Windows,
+                Scope::Clipboard,
+                Scope::System,
+                Scope::Files,
+                Scope::Commands,
+                Scope::Emoji,
+            ]
+        );
+        let f = Fixture::default();
+        let sys = f.run("", Scope::System);
+        assert!(!sys.rows.is_empty());
+        assert!(sys.rows.iter().all(|r| r.kind == RowKind::Action));
+        let cmds = f.run("", Scope::Commands);
+        assert!(!cmds.rows.is_empty());
+        assert!(cmds.rows.iter().all(|r| matches!(
+            r.kind,
+            RowKind::Command | RowKind::Quicklink | RowKind::Snippet
+        )));
+        let emojis = f.run("rocket", Scope::Emoji);
+        assert!(!emojis.rows.is_empty());
+        assert_eq!(emojis.rows[0].kind, RowKind::Emoji);
+        assert!(emojis.rows[0].title.contains('🚀'));
+        let files = f.run("", Scope::Files);
+        assert!(files.rows.iter().all(|r| r.kind == RowKind::File));
     }
 }
