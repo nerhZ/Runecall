@@ -3735,12 +3735,14 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
         .child(guide_key_row("Ctrl+Space", "Select multiple files"))
+        .child(guide_key_row("Enter / Esc", "Confirm / cancel dialog"))
         .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .child(guide_key_row("Tab / Alt+1-7", "Switch scope"))
+        .child(guide_key_row("Tab / Arrows", "Switch dialog buttons"))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
             "Parent / Back / Forward path",
@@ -4964,6 +4966,7 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         .border(1.0, border)
         .hover_fill(hover)
         .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
         .child(
             text(label)
                 .font(theme::style(12.5, 600.0))
@@ -4980,14 +4983,17 @@ fn confirm_dialog(
     on_confirm: fn(&mut AppState, &mut Tx),
 ) -> El {
     let cancel = dialog_button("modal-cancel", "Cancel", false)
-        .autofocus()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
-    let confirm = dialog_button(confirm_key, confirm_label, true).on_press(on_confirm);
+    let confirm = dialog_button(confirm_key, confirm_label, true)
+        .autofocus()
+        .default_button()
+        .on_press(on_confirm);
     let dialog = col()
         .key(key)
         .role("dialog")
         .label(title.to_owned())
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
         .w(376.0)
         .padding(20.0)
         .gap(12.0)
@@ -5156,6 +5162,8 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_rename_file(tx))
         .child(
             text("Rename")
@@ -5167,6 +5175,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .role("dialog")
         .label(format!("Rename {old_name}"))
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
         .w(400.0)
         .padding(20.0)
         .gap(12.0)
@@ -5279,6 +5288,8 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_create_entry(tx))
         .child(
             text("Create")
@@ -5290,6 +5301,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .role("dialog")
         .label(format!("{title} in {}", parent.display()))
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
         .w(440.0)
         .padding(20.0)
         .gap(12.0)
@@ -5420,6 +5432,8 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_move_path(tx))
         .child(
             text("Move")
@@ -5431,6 +5445,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .role("dialog")
         .label(heading.clone())
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
         .w(440.0)
         .padding(20.0)
         .gap(12.0)
@@ -5547,6 +5562,8 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_set_alias(tx))
         .child(
             text("Save")
@@ -5558,6 +5575,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .role("dialog")
         .label(format!("Set alias for {item_label}"))
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
         .w(376.0)
         .padding(20.0)
         .gap(12.0)

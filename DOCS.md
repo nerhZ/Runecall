@@ -334,10 +334,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **251 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **253 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
 - Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, geometry, overflow scrollbars, springs, and accessibility roles.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -353,6 +353,7 @@ cargo build --release
 - [ ] Tray menu (`Open Runecall`, `Settings`, `Quit Runecall`) and **Start with Windows** toggle work.
 - [ ] `f ` file search indexes Desktop, Documents, Downloads, and extra folders; cached results appear immediately on restart; live create/rename/delete updates the index; opening files/folders/terminal works; toggling **File search** off hides the Files scope and stops watching.
 - [ ] Direct path browsing (`C:\`, `C:/...`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up, Alt+Left/Right walks path history; Ctrl+Space multi-selects rows; New Folder/File (Ctrl+Shift+N / Ctrl+Alt+N) validates and creates entries; Copy/Cut/Paste between folders (Ctrl+Shift+V or Paste Files Here) copies/moves files and folders with collision handling; selected files/folders preview text, images, and folder counts; Copy File pastes a real file in Explorer; Rename Folder/File validates/renames; Move File/Folder and Recycle Bin support single and batch actions, validate destinations, and never overwrite.
+- [ ] Every modal is keyboard-first: Enter confirms/saves (or activates the focused button), Escape cancels, Tab/Shift+Tab and arrow keys move between dialog buttons, and Space activates the focused button.
 ---
 
 ## Known Limitations

@@ -1138,7 +1138,7 @@ fn kill_process_requires_confirmation_and_then_terminates() {
         Modal::KillProcess { pid: 4424, .. }
     ));
     assert!(rt.find("kill-dialog").is_some());
-    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    assert_eq!(rt.presented_focus_key(), Some("modal-kill"));
     assert!(
         host.killed_pids().is_empty(),
         "nothing is killed before confirming"
@@ -1157,7 +1157,8 @@ fn kill_process_requires_confirmation_and_then_terminates() {
         }
     });
     rt.frame(1.0 / 60.0);
-    tap_key(&mut rt, "modal-kill");
+    assert_eq!(rt.presented_focus_key(), Some("modal-kill"));
+    send(&mut rt, key(Key::Enter));
     assert_eq!(host.killed_pids(), vec![4424]);
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(
@@ -1250,14 +1251,15 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     rt.update(|s, tx| s.open_clear_modal(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::ClearClipboard);
-    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
     assert!(!rt.state.clipboard.is_empty());
 
     rt.update(|s, tx| s.open_clear_modal(tx));
     rt.frame(1.0 / 60.0);
-    tap_key(&mut rt, "modal-clear");
+    assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
+    send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.clipboard.len(), 0);
     assert_eq!(rt.state.modal, Modal::None);
     assert!(rt.state.visible);
@@ -2189,7 +2191,7 @@ fn recycle_modal_confirms_then_calls_host() {
     send(&mut rt, key(Key::Enter));
     assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
     assert!(rt.find("recycle-dialog").is_some());
-    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
     assert!(host.recycled_paths().is_empty());
 
     // Cancel leaves the file alone.
@@ -2197,12 +2199,13 @@ fn recycle_modal_confirms_then_calls_host() {
     assert_eq!(rt.state.modal, Modal::None);
     assert!(host.recycled_paths().is_empty());
 
-    // Reopen and confirm.
+    // Reopen and confirm with Enter.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "recycle");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
     send(&mut rt, key(Key::Enter));
-    tap_key(&mut rt, "modal-recycle");
+    assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
+    send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file]);
     assert_eq!(
@@ -2614,7 +2617,123 @@ fn tray_controls_still_work_hidden() {
     assert_eq!(rt.state.scope, Scope::Clipboard);
     assert_eq!(rt.state.modal, Modal::ClearClipboard);
     assert!(rt.find("clear-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
+}
+
+#[test]
+fn modal_keyboard_controls_confirm_navigate_and_cancel() {
+    // Confirm dialogs open with the primary button focused: Enter confirms, Tab moves to Cancel,
+    // Left/Right switch buttons, Space activates the focused button, and Escape cancels.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("trash.txt");
+    std::fs::write(&file, "bye").unwrap();
+    let (mut rt, host) = runtime();
+    let open_recycle = |rt: &mut Runtime<AppState>| {
+        rt.update(|s, tx| s.browse_folder(dir.path(), tx));
+        rt.frame(1.0 / 60.0);
+        send(rt, key(Key::Right));
+        paste(rt, "recycle");
+        send(rt, key(Key::Enter));
+    };
+
+    open_recycle(&mut rt);
+    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.recycled_paths(), vec![file.clone()]);
+
+    open_recycle(&mut rt);
+    send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.recycled_paths(), vec![file.clone()]);
+
+    open_recycle(&mut rt);
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
+    send(&mut rt, key(Key::Left));
+    send(&mut rt, key(Key::Text(" ".into())));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.recycled_paths(), vec![file]);
+
+    open_recycle(&mut rt);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+
+    // Destructive system confirmation also confirms with Enter.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.modal = Modal::ConfirmSystem(crate::model::SystemAction::EmptyRecycleBin);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("modal-system-confirm"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        host.system_actions(),
+        vec![crate::model::SystemAction::EmptyRecycleBin]
+    );
+}
+
+#[test]
+fn text_modals_support_keyboard_button_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "rename");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::RenameFile]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.presented_focus_key(), Some("rename-input"));
+    rt.update(|s, _| {
+        let focused = s.rename_draft.focused;
+        s.rename_draft = rune::TextEdit::new("renamed.txt");
+        s.rename_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("rename-save"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        host.renamed_paths(),
+        vec![(file.clone(), dir.path().join("renamed.txt"))]
+    );
+
+    // Alias modal: Tab reaches Clear/Cancel/Save and Enter activates the focused button.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "code");
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "alias");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::SetAlias]);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("alias-input"));
+    rt.update(|s, _| {
+        let focused = s.alias_draft.focused;
+        s.alias_draft = rune::TextEdit::new("vsc");
+        s.alias_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("alias-clear"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("alias-save"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.alias_for("app:visual-studio-code"),
+        Some("vsc")
+    );
+    assert!(host.launches().is_empty());
 }
 
 #[test]

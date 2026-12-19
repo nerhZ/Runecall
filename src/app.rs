@@ -1888,7 +1888,7 @@ impl AppState {
                 self.panel_open = false;
                 self.modal = Modal::KillProcess { pid: *pid, name };
                 self.notice = None;
-                tx.focus_when_shown("modal-cancel", true);
+                tx.focus_when_shown("modal-kill", true);
             }
             PanelAction::CopyOnly => {
                 self.panel_open = false;
@@ -2234,7 +2234,7 @@ impl AppState {
                 self.panel_open = false;
                 self.notice = None;
                 self.modal = Modal::ConfirmRecycle { paths, name };
-                tx.focus_when_shown("modal-cancel", true);
+                tx.focus_when_shown("modal-recycle", true);
             }
             PanelAction::ParentFolder => {
                 self.panel_open = false;
@@ -3577,7 +3577,7 @@ impl AppState {
                     self.modal = Modal::ConfirmSystem(sys);
                     self.panel_open = false;
                     self.notice = None;
-                    tx.focus_when_shown("modal-cancel", true);
+                    tx.focus_when_shown("modal-system-confirm", true);
                 } else {
                     self.execute_system_action(sys, tx);
                 }
@@ -4523,7 +4523,7 @@ impl AppState {
         self.modal = Modal::ClearClipboard;
         self.panel_open = false;
         self.notice = None;
-        tx.focus_when_shown("modal-cancel", true);
+        tx.focus_when_shown("modal-clear", true);
     }
 
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
