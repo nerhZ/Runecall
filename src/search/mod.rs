@@ -3592,9 +3592,9 @@ mod tests {
                 Scope::Windows,
                 Scope::Clipboard,
                 Scope::System,
-                Scope::Files,
                 Scope::Commands,
                 Scope::Emoji,
+                Scope::Files,
             ]
         );
         let f = Fixture::default();

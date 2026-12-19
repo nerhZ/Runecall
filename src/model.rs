@@ -16,9 +16,9 @@ pub enum Scope {
     Windows,
     Clipboard,
     System,
-    Files,
     Commands,
     Emoji,
+    Files,
 }
 
 impl Scope {
@@ -27,9 +27,9 @@ impl Scope {
         Scope::Windows,
         Scope::Clipboard,
         Scope::System,
-        Scope::Files,
         Scope::Commands,
         Scope::Emoji,
+        Scope::Files,
     ];
 
     #[cfg(test)]
@@ -39,9 +39,9 @@ impl Scope {
             Scope::Windows => 1,
             Scope::Clipboard => 2,
             Scope::System => 3,
-            Scope::Files => 4,
-            Scope::Commands => 5,
-            Scope::Emoji => 6,
+            Scope::Commands => 4,
+            Scope::Emoji => 5,
+            Scope::Files => 6,
         }
     }
 
@@ -51,9 +51,9 @@ impl Scope {
             1 => Scope::Windows,
             2 => Scope::Clipboard,
             3 => Scope::System,
-            4 => Scope::Files,
-            5 => Scope::Commands,
-            6 => Scope::Emoji,
+            4 => Scope::Commands,
+            5 => Scope::Emoji,
+            6 => Scope::Files,
             _ => Scope::All,
         }
     }
@@ -1689,11 +1689,11 @@ mod tests {
         assert_eq!(Scope::All.next(), Scope::Windows);
         assert_eq!(Scope::Windows.next(), Scope::Clipboard);
         assert_eq!(Scope::Clipboard.next(), Scope::System);
-        assert_eq!(Scope::System.next(), Scope::Files);
-        assert_eq!(Scope::Files.next(), Scope::Commands);
+        assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
-        assert_eq!(Scope::Emoji.next(), Scope::All);
-        assert_eq!(Scope::All.previous(), Scope::Emoji);
+        assert_eq!(Scope::Emoji.next(), Scope::Files);
+        assert_eq!(Scope::Files.next(), Scope::All);
+        assert_eq!(Scope::All.previous(), Scope::Files);
         for scope in Scope::ALL {
             assert_eq!(Scope::from_index(scope.index()), scope);
         }

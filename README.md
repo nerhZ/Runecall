@@ -54,7 +54,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files**, **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
+| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, and **Files** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
