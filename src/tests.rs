@@ -3738,3 +3738,97 @@ fn notes_scope_after_files_lists_searches_and_opens_notes() {
     assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
     assert_eq!(rt.presented_focus_key(), Some("notes-body"));
 }
+
+#[test]
+fn commands_are_discoverable_and_rank_above_clipboard() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["clip-demo-2".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+    });
+    paste(&mut rt, "my");
+    let ip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "builtin:public-ip")
+        .expect("typing my should surface the My IP command");
+    assert_eq!(rt.state.results[ip_index].title, "My IP");
+    assert_eq!(
+        rt.state.results[ip_index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::PublicIp)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        ip_index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+
+    for _ in 0..ip_index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "my ip");
+    assert!(
+        rt.state.results[0]
+            .eval
+            .as_ref()
+            .is_some_and(|e| e.is_loading())
+    );
+    rt.update(|s, _| {
+        s.live_eval = Some(
+            crate::eval::live::public_ip::parse_response("my ip", r#"{"ip":"203.0.113.7"}"#)
+                .unwrap(),
+        );
+        s.invalidate_snapshot();
+        s.set_query_text("my ip");
+    });
+    assert_eq!(rt.state.results[0].title, "203.0.113.7");
+    assert!(
+        rt.state.results.iter().all(|r| r.id != "builtin:public-ip"),
+        "exact lookup owns the result once the live card is active"
+    );
+
+    for (query, title) in [
+        ("tim", "Timer"),
+        ("stopw", "Stopwatch"),
+        ("pomo", "Pomodoro"),
+        ("hib", "Hibernate"),
+        ("sign", "Sign Out"),
+        ("caffeine", "Keep Awake (Caffeine)"),
+    ] {
+        let (mut rt, _) = runtime();
+        paste(&mut rt, query);
+        assert!(
+            rt.state.results.iter().any(|r| r.title == title),
+            "missing command {title} for query {query}: {:?}",
+            rt.state
+                .results
+                .iter()
+                .map(|r| r.title.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // Activating the Stopwatch command starts it immediately.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "stopw");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.title == "Stopwatch")
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.timers.stopwatch.running);
+    assert!(!rt.state.visible);
+}

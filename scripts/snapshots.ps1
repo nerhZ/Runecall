@@ -44,6 +44,7 @@ $allScenes = @(
     "error-notice",
     "timers",
     "gen",
+    "commands",
     "notes-scope",
     "notes",
     "notes-empty"

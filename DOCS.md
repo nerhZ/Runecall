@@ -194,6 +194,11 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Keyboard:** `Ctrl+N` creates a note and focuses the title; `Tab` / `Shift+Tab` cycles filter, title, and body; `Up` / `Down` in the filter selects notes; `Alt+Up` / `Alt+Down` switches notes while editing; `Ctrl+Del` opens the keyboard-first delete confirmation; `Ctrl+Enter` copies the current title and body; `Esc` leaves Notes and immediately flushes pending saves.
 - **Persistence & bounds:** DPAPI-encrypted `notes.json` (v1) stores active selection and notes with `created_at` / `updated_at`. Limits are 100 notes, 160 title characters, 5,000 body characters, and 500,000 total characters. Saves are flushed immediately on `Esc`, view close, window hide/close, and delete. Corrupt or newer-version files are reported at startup and left untouched.
 
+### Discoverable Commands
+- Partial command queries surface matching built-in commands in All and System scopes: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows **Hibernate**, `sign` shows **Sign Out**, `caffeine` or `keep aw` shows **Keep Awake**, and `gen` opens the full generator catalog.
+- **My IP** fills `my ip` and starts the keyless live lookup; **Timer** fills `timer ` for a duration; **Stopwatch** starts immediately; **Pomodoro** starts the default 25/5 cycle; system actions run directly (destructive actions still confirm first).
+- Command matches are ordered above clipboard results in query searches, including pinned clipboard entries; clipboard stays the final section.
+
 ### System Extras
 - **Keep Awake (Caffeine):** search `keep awake` or `caffeine` and toggle it from Runecall. A dedicated worker thread holds `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` so the PC does not sleep and the display stays on, releasing it when toggled off or when Runecall exits.
 - **Hibernate / Sign Out:** available in the System scope with confirmation dialogs (`SetSuspendState(true, false, false)` and `ExitWindowsEx(EWX_LOGOFF, 0)`). Restart and Shut Down keep their existing confirmations.
@@ -288,7 +293,7 @@ src/
   watcher.rs                     debounced notify watchers for commands.toml and indexed file roots
   usage.rs                       frecency ledger and capped boost
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
-  fixtures.rs                    deterministic scenes (31) for snapshots, scripted runs, and demo data
+  fixtures.rs                    deterministic scenes (32) for snapshots, scripted runs, and demo data
   eval/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
     generators.rs                UUID, password, lorem, hash, cron, and IPv4 CIDR generators
@@ -354,7 +359,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
 
-`scripts\snapshots.ps1` renders all 31 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
+`scripts\snapshots.ps1` renders all 32 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
 
 ---
 
@@ -367,10 +372,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **274 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **275 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, generator formats (UUID v4/v7, password policy, lorem, hash vectors, cron schedules, IPv4 CIDR), tokenizer, locale formatting, 90-day history, keyless weather/travel/public-IP parsers, and predictions + related options.
 - Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, discoverable command partial matches (`my` -> My IP, `tim` -> Timer, `stopw` -> Stopwatch, `pomo` -> Pomodoro, system commands) ordered above clipboard, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -389,6 +394,7 @@ cargo build --release
 - [ ] Every modal is keyboard-first: Enter confirms/saves (or activates the focused button), Escape cancels, Tab/Shift+Tab and arrow keys move between dialog buttons, and Space activates the focused button.
 - [ ] `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` start background timers; active rows show live values and Pause/Resume, Reset, Cancel, and Copy Label work; hiding the overlay still fires completion notifications; timers and stopwatch resume after restart from DPAPI-encrypted `timers.json`.
 - [ ] The Notes scope appears after Files and Alt+8 jumps to it; it lists Open Notes plus searchable note rows, and Enter on a note opens the editor focused on its body. `notes` also opens the named scratchpad; Ctrl+N creates, Tab cycles panes, typing autosaves, Esc/hide flush immediately, Alt+Up/Down switches, filter + arrows select, Ctrl+Del confirms delete, Ctrl+Enter copies, and `notes.json` reloads encrypted across restarts (corrupt/newer files stay untouched).
+- [ ] Partial command queries surface the closest command above clipboard results (including pinned clips): `my` shows My IP and Enter starts the live lookup; `tim` shows Timer, `stopw` shows Stopwatch, `pomo` shows Pomodoro, `hib` shows Hibernate, `sign` shows Sign Out, and `caffeine` shows Keep Awake.
 - [ ] `gen` lists UUID v4, UUID v7, Password, Lorem ipsum, SHA-256, MD5, Cron preview, and IPv4 CIDR; accepting a row fills the starter query (for example `gen pass` + Enter fills `password `); `uuid`, `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, `192.168.1.10/24`, and `my ip` render useful cards; Regenerate changes random results; CIDR copies the full subnet breakdown.
 - [ ] Keep Awake prevents sleep while toggled on and releases on exit; Hibernate and Sign Out prompt before acting; `my ip` returns a public address on a real network.
 ---

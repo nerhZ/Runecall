@@ -2159,6 +2159,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                     },
                 )
             }
+            Some(BuiltinAction::PublicIp) => ("IP".into(), CYAN),
+            Some(BuiltinAction::Timer) => ("T".into(), AMBER),
+            Some(BuiltinAction::Stopwatch) => ("S".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::Pomodoro) => ("P".into(), theme::ORANGE_SOFT),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {

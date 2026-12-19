@@ -30,6 +30,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
+- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows Hibernate, and more.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
@@ -87,7 +88,7 @@ Try typing any of these directly into Runecall:
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |
 | `hash sha256 hello` / `192.168.1.10/24` | Hash text or inspect an IPv4 CIDR block |
-| `my ip` | Live public IP lookup (keyless) |
+| `my` / `my ip` | Typing `my` surfaces **My IP** above clipboard; Enter starts the keyless live public IP lookup |
 | `em rocket` | Emoji & symbol picker |
 | `f report` | Search indexed files across Desktop, Documents, Downloads, and extra folders |
 | `cb ` / `win ` / `sys ` | Jump straight to Clipboard, Open Windows, or System commands |

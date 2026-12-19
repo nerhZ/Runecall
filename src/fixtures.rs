@@ -694,6 +694,13 @@ pub fn scene_gen(state: &mut AppState) {
     state.set_query_text("gen");
 }
 
+pub fn scene_commands(state: &mut AppState) {
+    apply_demo(state);
+    state.local.pinned = vec!["clip-demo-2".into()];
+    state.clipboard.set_pinned(&state.local.pinned);
+    state.set_query_text("my");
+}
+
 pub fn scene_notes_scope(state: &mut AppState) {
     apply_demo(state);
     state.notes = demo_notes();
@@ -756,6 +763,7 @@ pub const SCENES: &[Scene] = &[
     ("error-notice", scene_error_notice),
     ("timers", scene_timers),
     ("gen", scene_gen),
+    ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),
     ("notes", scene_notes),
     ("notes-empty", scene_notes_empty),

@@ -3715,6 +3715,18 @@ impl AppState {
             }
             BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
             BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
+            BuiltinAction::PublicIp => self.apply_query_prefix("my ip", tx),
+            BuiltinAction::Timer => self.apply_query_prefix("timer ", tx),
+            BuiltinAction::Stopwatch => {
+                self.run_timer_action(crate::timers::TimerAction::StartStopwatch, tx)
+            }
+            BuiltinAction::Pomodoro => self.run_timer_action(
+                crate::timers::TimerAction::StartPomodoro {
+                    focus_secs: 25 * 60,
+                    break_secs: 5 * 60,
+                },
+                tx,
+            ),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");

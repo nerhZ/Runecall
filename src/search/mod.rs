@@ -700,11 +700,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 let pinned = input.pinned.iter().any(|p| p == &clip.id);
                 let mut row = clip_row(clip, input.now).with_alias(alias_for(input, &clip.id));
                 row.pinned = pinned;
-                row.section = if pinned {
-                    Section::Pinned
-                } else {
-                    Section::Clipboard
-                };
+                // Clipboard results always trail non-clipboard results in query searches,
+                // including pinned clips, so command hits stay above clipboard.
+                row.section = Section::Clipboard;
                 candidates.push(Candidate {
                     row,
                     score: if pinned { score * 1.35 } else { score },
@@ -724,6 +722,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
             // Quicklinks already own their id when they matched above.
             if candidates.iter().any(|c| c.id == builtin.id) {
+                continue;
+            }
+            // The live Public IP card already owns exact `my ip` / `public ip` queries.
+            if input.scope == Scope::All
+                && builtin.id == "builtin:public-ip"
+                && input.live_eval.is_some()
+                && crate::eval::live::public_ip::parse_query(input.query.trim())
+            {
                 continue;
             }
             let exact_alias = is_exact_user_alias(&builtin.id, needle, input.aliases)
@@ -2469,6 +2475,67 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "text",
             "write",
         ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:public-ip".into(),
+        row: ResultRow::new(
+            "builtin:public-ip",
+            RowKind::Action,
+            "My IP",
+            "Look up your public IP address (also public ip)",
+            Action::Builtin(BuiltinAction::PublicIp),
+        ),
+        action: BuiltinAction::PublicIp,
+        keywords: &[
+            "my ip",
+            "public ip",
+            "what is my ip",
+            "my public ip",
+            "ip address",
+            "external ip",
+            "internet",
+            "network",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:timer".into(),
+        row: ResultRow::new(
+            "builtin:timer",
+            RowKind::Action,
+            "Timer",
+            "Start a countdown - type timer 15m tea",
+            Action::Builtin(BuiltinAction::Timer),
+        ),
+        action: BuiltinAction::Timer,
+        keywords: &["timer", "countdown", "alarm", "minutes", "hours"],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:stopwatch".into(),
+        row: ResultRow::new(
+            "builtin:stopwatch",
+            RowKind::Action,
+            "Stopwatch",
+            "Start counting elapsed time",
+            Action::Builtin(BuiltinAction::Stopwatch),
+        ),
+        action: BuiltinAction::Stopwatch,
+        keywords: &["stopwatch", "stop watch", "elapsed", "timer"],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:pomodoro".into(),
+        row: ResultRow::new(
+            "builtin:pomodoro",
+            RowKind::Action,
+            "Pomodoro",
+            "Start a 25 minute focus / 5 minute break cycle",
+            Action::Builtin(BuiltinAction::Pomodoro),
+        ),
+        action: BuiltinAction::Pomodoro,
+        keywords: &["pomodoro", "focus", "break", "timer", "tomato"],
         alias: None,
     });
     out.push(BuiltinCandidate {

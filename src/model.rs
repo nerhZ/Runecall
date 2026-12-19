@@ -518,6 +518,10 @@ pub enum BuiltinAction {
     OpenConfigFolder,
     OpenSettings,
     OpenNotes,
+    PublicIp,
+    Timer,
+    Stopwatch,
+    Pomodoro,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -533,6 +537,10 @@ impl BuiltinAction {
             BuiltinAction::OpenCommands
                 | BuiltinAction::OpenConfigFolder
                 | BuiltinAction::OpenSettings
+                | BuiltinAction::PublicIp
+                | BuiltinAction::Timer
+                | BuiltinAction::Stopwatch
+                | BuiltinAction::Pomodoro
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -624,6 +632,9 @@ impl Action {
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::OpenNotes) => "Open",
+            Action::Builtin(BuiltinAction::PublicIp) => "Look up",
+            Action::Builtin(BuiltinAction::Timer) => "Fill",
+            Action::Builtin(BuiltinAction::Stopwatch | BuiltinAction::Pomodoro) => "Start",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
