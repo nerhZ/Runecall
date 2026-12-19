@@ -295,7 +295,7 @@ fn scope_icon(scope: Scope, color: Color) -> El {
 /// Search placeholder and accessible field label for the active scope.
 pub fn placeholder_for(scope: Scope) -> &'static str {
     match scope {
-        Scope::All => "Search apps, windows, clipboard, or calculate...",
+        Scope::All => "Search apps, files, paths (C:\\ or ~/), windows, clipboard, or calculate...",
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
