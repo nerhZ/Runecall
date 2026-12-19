@@ -1,11 +1,11 @@
 //! Configuration files, `commands.toml` loading, and user-facing default templates.
 //!
-//! - Settings and launcher definitions live under `%APPDATA%\runekey\`.
+//! - Settings and launcher definitions live under `%APPDATA%\runecall\`.
 //! - The files are user-owned: missing files are created from templates, invalid files are never
 //!   overwritten, and problems are surfaced as non-fatal banner issues.
 
-pub const APP_DIR_NAME: &str = "runekey";
-const LEGACY_APP_DIR_NAME: &str = "rune-command";
+pub const APP_DIR_NAME: &str = "runecall";
+const LEGACY_APP_DIR_NAMES: &[&str] = &["runekeeper", "runekey", "rune-command"];
 
 use std::collections::HashSet;
 use std::fs;
@@ -22,10 +22,10 @@ use crate::app::{AppState, StatePaths};
 use crate::catalog::slugify;
 use crate::model::{CommandEntry, LaunchTarget, Settings};
 
-pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runekey settings.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runecall settings.
 # hotkey uses Rune shortcut syntax, for example:
 #   "alt+space", "ctrl+alt+space", "ctrl+shift+k", "win+alt+k"
-# Restart Runekey after changing either hotkey.
+# Restart Runecall after changing either hotkey.
 hotkey = "alt+space"
 
 # Optional global hotkey that opens directly into Clipboard History (e.g. "ctrl+shift+v").
@@ -53,7 +53,7 @@ web_fallback = true
 run_command_fallback = false
 "#;
 
-pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runekey custom launchers.
+pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 # Save this file, then choose "Reload commands & apps" (or reopen the overlay).
 # Each command needs a unique-feeling `name` and one `action`:
 #   { type = "url", url = "https://example.com" }
@@ -111,10 +111,10 @@ pub struct AppPaths {
 impl AppPaths {
     pub fn discover() -> Self {
         let bases = BaseDirs::new();
-        let config_override = std::env::var_os("RUNEKEY_CONFIG_DIR")
+        let config_override = std::env::var_os("RUNECALL_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        let data_override = std::env::var_os("RUNEKEY_DATA_DIR")
+        let data_override = std::env::var_os("RUNECALL_DATA_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let config_root = config_override.unwrap_or_else(|| {
@@ -162,7 +162,8 @@ impl AppPaths {
     }
 }
 
-/// Move a pre-rename `rune-command` config/data folder to `runekey` on first launch.
+/// Move a pre-rename config/data folder (`runekeeper`, `runekey`, or `rune-command`) to
+/// `runecall` on first launch.
 /// Returns `false` if a legacy folder exists and renaming it failed, so callers leave the target
 /// absent and retry on the next launch instead of stranding legacy data.
 fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
@@ -172,10 +173,13 @@ fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
     let Some(parent) = dir.parent() else {
         return true;
     };
-    let legacy = parent.join(LEGACY_APP_DIR_NAME);
-    if !legacy.is_dir() {
+    let Some(legacy) = LEGACY_APP_DIR_NAMES
+        .iter()
+        .map(|name| parent.join(name))
+        .find(|p| p.is_dir())
+    else {
         return true;
-    }
+    };
     if let Err(err) = fs::rename(&legacy, dir) {
         issues.push(format!(
             "Could not migrate {} to {}: {err}",
@@ -336,7 +340,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runekey settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -370,7 +374,7 @@ pub fn save_commands_file(
     let ts = |s: &str| toml::Value::String(s.to_owned()).to_string();
     let list =
         |items: &[String]| -> String { items.iter().map(|s| ts(s)).collect::<Vec<_>>().join(", ") };
-    let mut out = String::from("# Runekey custom commands, quicklinks, and snippets.\n");
+    let mut out = String::from("# Runecall custom commands, quicklinks, and snippets.\n");
     for cmd in commands {
         out.push_str("\n[[commands]]\n");
         out.push_str(&format!("name = {}\n", ts(&cmd.name)));

@@ -1,5 +1,5 @@
 param(
-    [string]$Exe = "target\debug\runekey.exe",
+    [string]$Exe = "target\debug\runecall.exe",
     [string]$OutDir = "target\snapshots",
     [double]$Scale = 2
 )

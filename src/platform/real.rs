@@ -69,13 +69,13 @@ impl RealHost {
         let icon_cache_dir = clipboard_path
             .as_ref()
             .and_then(|p| p.parent().map(|dir| dir.join("icon-cache")))
-            .unwrap_or_else(|| std::env::temp_dir().join("runekey-icon-cache"));
+            .unwrap_or_else(|| std::env::temp_dir().join("runecall-icon-cache"));
         let commands_watcher =
             commands_path.and_then(|path| {
                 match watcher::spawn_commands_watcher(handle.clone(), path) {
                     Ok(watcher) => Some(watcher),
                     Err(err) => {
-                        eprintln!("runekey: commands watcher: {err}");
+                        eprintln!("runecall: commands watcher: {err}");
                         None
                     }
                 }
@@ -255,7 +255,7 @@ impl UiHost for RealHost {
         let hud_for_thread = hud.clone();
         let seqs = Arc::clone(&self.hud_seq);
         let spawned = std::thread::Builder::new()
-            .name("runekey-hud".to_owned())
+            .name("runecall-hud".to_owned())
             .spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1700));
                 if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
@@ -299,7 +299,7 @@ impl UiHost for RealHost {
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.scan_in_flight);
         let spawned = std::thread::Builder::new()
-            .name("runekey-scan".to_owned())
+            .name("runecall-scan".to_owned())
             .spawn(move || {
                 let _reset = ResetFlag(in_flight);
                 let scan = catalog::scan_start_menu();
@@ -309,7 +309,7 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.scan_in_flight.store(false, Ordering::Release);
-            eprintln!("runekey: could not start Start Menu scan: {err}");
+            eprintln!("runecall: could not start Start Menu scan: {err}");
         }
     }
 
@@ -328,7 +328,7 @@ impl UiHost for RealHost {
         let pending_queue = Arc::clone(&self.icon_pending);
         let cache_dir = self.icon_cache_dir.clone();
         let spawned = std::thread::Builder::new()
-            .name("runekey-icons".to_owned())
+            .name("runecall-icons".to_owned())
             .spawn(move || {
                 let _reset = ResetFlag(in_flight);
                 let _com = icons::init_com_guard();
@@ -389,7 +389,7 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.icon_scan_in_flight.store(false, Ordering::Release);
-            eprintln!("runekey: could not start icon worker: {err}");
+            eprintln!("runecall: could not start icon worker: {err}");
         }
     }
 
@@ -417,7 +417,7 @@ impl UiHost for RealHost {
         let key_for_guard = key.clone();
         let key_for_thread = key.clone();
         let spawned = std::thread::Builder::new()
-            .name("runekey-clipimage".to_owned())
+            .name("runecall-clipimage".to_owned())
             .spawn(move || {
                 struct RemoveKey(Arc<Mutex<HashSet<String>>>, String);
                 impl Drop for RemoveKey {
@@ -463,7 +463,7 @@ impl UiHost for RealHost {
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.file_scan_in_flight);
         let spawned = std::thread::Builder::new()
-            .name("runekey-files".to_owned())
+            .name("runecall-files".to_owned())
             .spawn(move || {
                 let _reset = ResetFlag(in_flight);
                 let scan = crate::file_index::scan_file_roots(&roots);
@@ -473,7 +473,7 @@ impl UiHost for RealHost {
             });
         if let Err(err) = spawned {
             self.file_scan_in_flight.store(false, Ordering::Release);
-            eprintln!("runekey: could not start file indexer: {err}");
+            eprintln!("runecall: could not start file indexer: {err}");
         }
     }
 
@@ -505,7 +505,7 @@ impl UiHost for RealHost {
         }
         let handle = self.handle.clone();
         let _ = std::thread::Builder::new()
-            .name("runekey-currency".to_owned())
+            .name("runecall-currency".to_owned())
             .spawn(move || match crate::eval::currency::fetch_live(now_unix) {
                 Ok(rates) => {
                     let _ = rates.save_cache(&cache_path);

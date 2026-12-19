@@ -156,7 +156,7 @@ pub fn demo_windows() -> Vec<WindowEntry> {
     vec![
         WindowEntry {
             hwnd: 0x10a4,
-            title: "Runekey — Visual Studio Code".into(),
+            title: "Runecall — Visual Studio Code".into(),
             app: "Visual Studio Code".into(),
             pid: 4200,
             minimized: false,
@@ -485,10 +485,10 @@ pub fn scene_hidden_pinned(state: &mut AppState) {
 
 pub fn demo_files() -> Vec<FileEntry> {
     [
-        "C:/dev/runekey/src/main.rs",
-        "C:/dev/runekey/src/view.rs",
-        "C:/dev/runekey/README.md",
-        "C:/dev/runekey/scripts/snapshots.ps1",
+        "C:/dev/runecall/src/main.rs",
+        "C:/dev/runecall/src/view.rs",
+        "C:/dev/runecall/README.md",
+        "C:/dev/runecall/scripts/snapshots.ps1",
         "C:/dev/blog/2026/release-report.md",
         "C:/dev/blog/2026/report-notes.txt",
         "C:/dev/blog/2026/cover.png",

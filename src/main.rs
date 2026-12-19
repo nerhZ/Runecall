@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
-//! Runekey — a keyboard-first command overlay for Windows.
+//! Runecall — a keyboard-first command overlay for Windows.
 
 mod app;
 mod catalog;
@@ -55,7 +55,7 @@ fn window_options() -> WindowOptions {
 
 fn main() {
     let headless = rune::is_headless();
-    if !headless && !rune::single_instance("dev.rune.runekey") {
+    if !headless && !rune::single_instance("dev.rune.runecall") {
         return;
     }
 
@@ -80,7 +80,12 @@ fn main() {
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
         scenes: fixtures::SCENES,
-        ..AppSpec::new("Runekey", theme::WINDOW_SIZE, || unreachable!(), view::view)
+        ..AppSpec::new(
+            "Runecall",
+            theme::WINDOW_SIZE,
+            || unreachable!(),
+            view::view,
+        )
     };
     let mut app = App::new(spec)
         .window_options(window_options())
@@ -106,7 +111,7 @@ fn main() {
         shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
             if let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Main, &main_hk) {
                 let message = format!("{err}. Open Settings to choose another hotkey.");
-                eprintln!("runekey: {message}");
+                eprintln!("runecall: {message}");
                 s.startup_warning = Some(match s.startup_warning.take() {
                     Some(existing) => format!("{existing} · {message}"),
                     None => message,
@@ -116,7 +121,7 @@ fn main() {
                 && let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Clipboard, &clip_hk)
             {
                 let message = format!("Clipboard hotkey: {err}.");
-                eprintln!("runekey: {message}");
+                eprintln!("runecall: {message}");
                 s.startup_warning = Some(match s.startup_warning.take() {
                     Some(existing) => format!("{existing} · {message}"),
                     None => message,
@@ -126,9 +131,9 @@ fn main() {
     });
 
     let tray_tooltip = if hotkey_label.is_empty() {
-        "Runekey".to_owned()
+        "Runecall".to_owned()
     } else {
-        format!("Runekey — {hotkey_label}")
+        format!("Runecall — {hotkey_label}")
     };
     let (tray_slot, tray_warning): (TraySlot, Option<String>) = if headless {
         (Arc::new(Mutex::new(None)), None)
@@ -143,7 +148,7 @@ fn main() {
         None
     } else {
         Some(app.overlay(
-            rune::OverlaySpec::new("Runekey HUD", hud::HUD_SIZE, hud::hud_view).options(
+            rune::OverlaySpec::new("Runecall HUD", hud::HUD_SIZE, hud::hud_view).options(
                 rune::OverlayOptions {
                     placement: Some(hud::overlay_placement()),
                     display: rune::DisplayTarget::UnderPointer,

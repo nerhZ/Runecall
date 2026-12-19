@@ -16,7 +16,7 @@ pub fn get_text(url: &str) -> Result<String, String> {
             "5",
             "--fail",
             "--header",
-            "User-Agent: Runekey/0.2 (Windows command overlay)",
+            "User-Agent: Runecall/0.2 (Windows command overlay)",
             url,
         ])
         .stdin(Stdio::null())

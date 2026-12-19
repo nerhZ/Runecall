@@ -1,5 +1,5 @@
 [package]
-name = "runekey"
+name = "runecall"
 version = "0.2.0"
 edition = "2024"
 description = "A fast, keyboard-first command overlay for Windows, built with Rune."

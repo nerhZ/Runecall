@@ -1,0 +1,298 @@
+# Runecall Documentation
+
+Technical reference, configuration schemas, architecture, and developer guide for **Runecall**.
+Looking for the quick overview? Head back to [README.md](README.md).
+
+---
+
+## Table of Contents
+
+- [Data & Config Paths](#data--config-paths)
+- [Configuration (`config.toml`)](#configuration-configtoml)
+- [Custom Commands, Quicklinks & Snippets (`commands.toml`)](#custom-commands-quicklinks--snippets-commandstoml)
+- [Unified Evaluation Engine](#unified-evaluation-engine)
+- [Clipboard History & Privacy](#clipboard-history--privacy)
+- [Start Menu Filtering & File Search](#start-menu-filtering--file-search)
+- [Architecture](#architecture)
+- [Rune Specifics & Tooling](#rune-specifics--tooling)
+- [Verification & Testing](#verification--testing)
+- [Manual Windows Checklist](#manual-windows-checklist)
+- [Known Limitations](#known-limitations)
+
+---
+
+## Data & Config Paths
+
+On first launch, Runecall creates its configuration and local data directories automatically:
+
+| Path | Purpose |
+|---|---|
+| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search roots, and `[evaluation]` settings |
+| `%APPDATA%\runecall\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets |
+| `%LOCALAPPDATA%\runecall\clipboard.json` | Versioned (v2) clipboard history metadata and text (local plaintext) |
+| `%LOCALAPPDATA%\runecall\clipboard-images\` | Content-addressed PNGs (`img-<hash>.png`) for captured images |
+| `%LOCALAPPDATA%\runecall\eval_history.json` | 90-day evaluation engine history |
+| `%LOCALAPPDATA%\runecall\currency.json` | Cached fiat + crypto exchange rates (24h TTL) |
+| `%LOCALAPPDATA%\runecall\state.json` | Pinned IDs, hidden IDs, and custom user aliases |
+| `%LOCALAPPDATA%\runecall\usage.json` | Frecency counters |
+| `%LOCALAPPDATA%\runecall\icon-cache\` | Extracted Windows icon PNGs |
+
+**Legacy migration:** On first launch, if `%APPDATA%\runecall` or `%LOCALAPPDATA%\runecall` does not exist yet, Runecall automatically renames the first matching legacy folder from `["runekeeper", "runekey", "rune-command"]`, preserving existing config, commands, clipboard history, pins, usage, and icon cache.
+
+For isolated development or testing without touching your real data, set `RUNECALL_CONFIG_DIR` and `RUNECALL_DATA_DIR`; Runecall appends `\runecall` to each.
+
+---
+
+## Configuration (`config.toml`)
+
+All settings can be edited directly in **Settings (`Ctrl+,`)** without touching text files. Below is the underlying `config.toml` schema for reference or backup:
+
+```toml
+hotkey = "alt+space"
+clipboard_hotkey = ""
+clipboard_history = true
+clipboard_denylist = ["keepass", "1password", "bitwarden"]
+include_start_menu_noise = false
+file_search_roots = ["C:/dev", "C:/Users/you/Documents"]
+web_fallback = true
+run_command_fallback = false
+
+[evaluation]
+syntax_highlighting = true
+enable_color_conversion = true
+enable_weather = true
+enable_travel_time = true
+rem_base_px = 16
+locale = ""                # empty = auto-detect Windows user locale
+default_currency = ""      # empty = auto-detect from Windows locale (e.g. GBP, USD)
+default_time_zone = ""     # empty = system local time zone (or IANA e.g. Europe/London)
+default_location = ""      # empty = auto-locate via GeoJS for bare `weather`
+ctrl_enter_action = "paste" # "paste" | "put_in_search_bar"
+```
+
+- Hotkeys use Rune shortcut syntax and require a modifier (`alt`, `ctrl`, `shift`, `win`) or an `F1`–`F24`/Print Screen key. Both hotkeys rebind live from Settings without restarting.
+- Unknown keys in `config.toml` are rejected with a non-fatal banner issue and defaults are used.
+- `run_command_fallback` stays `false` by default so typing never executes shell commands implicitly.
+
+---
+
+## Custom Commands, Quicklinks & Snippets (`commands.toml`)
+
+Manage these through **Settings → Library**, or edit `commands.toml` directly (watched via `notify` with ~300 ms debounce; a broken edit retains the last-good catalog and surfaces the error in a banner):
+
+```toml
+[[commands]]
+name = "Open GitHub"
+subtitle = "Repositories and pull requests"
+keywords = ["git", "web"]
+action = { type = "url", url = "https://github.com" }
+
+[[commands]]
+name = "Deploy blog"
+subtitle = "Publish and purge cache"
+keywords = ["ship", "release"]
+action = { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/deploy.ps1"], cwd = "C:/dev/blog" }
+
+[[commands]]
+name = "Notepad"
+keywords = ["notes"]
+action = { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
+
+[[commands]]
+name = "GitHub Search"
+keywords = ["gh", "git"]
+action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
+
+[[snippets]]
+name = "Today's date"
+keyword = ";date"
+text = "{date}"
+
+[[snippets]]
+name = "Email sign-off"
+keyword = ";sig"
+text = "Best,\nAlex{cursor}"
+```
+
+- **`url`** accepts `http://` and `https://` only.
+- **`app`** opens executables, documents, or folders through Windows shell associations (or spawned detached when `args` are non-empty).
+- **`script`** spawns detached with `CREATE_NO_WINDOW` and null stdio.
+- **`quicklink`** accepts `http(s)` templates or local paths (rejecting other URL schemes such as `file://`). `{query}` is URL-encoded for web URLs; `{clipboard}` expands to the latest text clip.
+- **`[[snippets]]`** support `{date}` (`YYYY-MM-DD`), `{time}` (`HH:MM`), `{clipboard}`, and `{cursor}` (places the caret after pasting). Escape literal braces with `{{` / `}}`.
+
+---
+
+## Unified Evaluation Engine
+
+Root-search queries pass through a single synchronous entry point (`crate::eval::evaluate`) in priority order, returning `None` cleanly whenever normal app/command/file search should take over:
+
+1. **Colors & WCAG Contrast** (`src/eval/color.rs`) — Parses and converts `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, legacy & modern CSS4 `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `lab()`, `lch()`, `oklab()`, and `oklch()` in pure Rust. `contrast <fg> on <bg>` computes WCAG 2.1 luminance ratio (with alpha compositing) and returns `AAA`, `AA`, `AA Large`, or `Fail`.
+2. **Dates, Times & Time Zones** (`src/eval/datetime.rs`) — Handles `now`/`today`/`tomorrow`/`yesterday`/`time`, accent-folded cities & IATA airport codes (`time in São Paulo`, `time in JFK`, `5pm ldn in sf`), time diffs (`time diff Paris`), DST-aware offsets (`time in 4 hours in San Francisco`, `time in brisbane + 4 hours`), countdowns & arithmetic (`days until 31 Mar`, `August 5 + 5`, `3:45pm + 5`, `monday in 3 weeks`), ISO 8601 timestamps, Unix epoch conversions, timespans (`145 mins to timespan`), and work schedules (`55h in workdays`, `workhours in 2026`).
+3. **Currency & Crypto** (`src/eval/currency.rs`) — Fiat (`open.er-api.com`) + crypto (`CoinGecko`, keyless) cached in `currency.json` with offline baseline fallbacks. Supports shorthand (`USD1K`, `10K`), minor units (`cents`, `pence`, `sats`), compound rates (`8 dollars/hour in gbp`), and implicit conversion to the Windows locale currency (`40 usd`).
+4. **Units, CSS & Print Sizing** (`src/eval/units.rs`) — Physical units, affine temperature, print/PPI sizing (`2 inches in px at 72 ppi`), and bidirectional CSS `rem`/`em` ↔ `px` (using `rem_base_px`, default `16`).
+5. **Math & Expressions** (`src/eval/math.rs`) — Standard & typographic arithmetic, natural-language roots/powers (`square root of 625`, `2 power 10`, `5 squared`), percentages & discounts (`52% of 900`, `20% off 80`, `percentage difference between 40 and 50`), rounding (`3.14159 to nearest hundredth`), standard/reciprocal/inverse/hyperbolic trig (`sin`, `cos`, `tan`, `cot`, `csc`, `sec`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`), and number bases (`0x`/`0b`/`0o`, `255 to base 7`). Explicit mode starts with `=`.
+6. **Keyless Live Resolvers** (`src/eval/live/`) — Run on a dedicated worker thread (`runecall-live-eval`) with **250 ms debounce**, `AtomicU64` generation cancellation, Windows `curl.exe` (`CREATE_NO_WINDOW`, `--max-time 5`), and a 10-minute in-memory TTL cache (6h for IP geolocation):
+   - **Weather** (`weather.rs`) — Open-Meteo geocoding + forecast; bare `weather` and shortened `wea`..`weather` / `fore`..`forecast` auto-locate via GeoJS (or `default_location`). `"for"` is excluded so words like `Fortnite` never trigger network requests.
+   - **Travel Time** (`travel.rs`) — Nominatim geocoding + OSRM driving ETA/distance + Google Maps `OpenExternal` action.
+7. **Pre-emptive Predictions** (`src/eval/predict.rs`) — Surfaces default live cards on unambiguous short prefixes (`wea`, `tod`, `tom`, `yes`) and places related follow-up options directly below the active card (e.g. `weather in <city>`, `time in <city / airport>`, `tomorrow`, `days until <date>`, `contrast`, `oklch`).
+8. **Locale & History** (`locale.rs`, `history.rs`) — Windows locale lookup via `GetUserDefaultLocaleName` / `GetLocaleInfoEx` (`LOCALE_SDECIMAL`, `LOCALE_STHOUSAND`, `LOCALE_SINTLSYMBOL`, `LOCALE_SISO3166CTRYNAME`). Evaluation history persists for **90 days** in `eval_history.json`.
+9. **Syntax Highlighting** (`token.rs`) — Emits UTF-8-boundary-safe `EvalToken` byte ranges rendered via Rune's `Span` styling on both the result card and a `rich_shared` mirror behind the transparent-text header input (active only on eval/math expressions, toggleable in **Settings → Eval**).
+
+---
+
+## Clipboard History & Privacy
+
+- **Types:** plain text, URLs (`http://`/`https://`), CSS colors (shared parser with `eval::color`), and images (`CF_DIBV5`/`CF_DIB` → content-addressed PNGs).
+- **Caps:** 200 non-pinned entries, 30-day expiry, 16,000 characters per text entry, 60 non-pinned images, 8,192 px max dimension, 16 MP max area, 12 MB max PNG. **Pinned entries are exempt** from trimming.
+- **Deduplication:** identical text moves to the top; images hash to `img-<hash>.png`.
+- **Exclusions honored:** `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, `clipboard_denylist`, and Runecall's own copies.
+- **Storage note:** `clipboard.json` (v2) and `clipboard-images\` are stored unencrypted under `%LOCALAPPDATA%\runecall\` for the current Windows user.
+- **Polling:** checks `GetClipboardSequenceNumber()` every 400 ms and opens the clipboard only when the sequence changes.
+- **Paste verification:** captures the previous `HWND` before showing, restores and verifies it after hiding, and only then sends `Ctrl+V` (plus optional caret-left presses for `{cursor}`). Elevated/blocked targets keep the item copied and show a HUD notice instead of pasting blindly.
+- **Text transforms (`src/transforms.rs`):** `Ctrl+K` on text clips offers Uppercase, Lowercase, Title Case, Trim, Pretty/Minify JSON, URL Encode/Decode, and Base64 Encode/Decode, plus **Save as Snippet**.
+
+---
+
+## Start Menu Filtering & File Search
+
+### 3-Tier Start Menu Classification (`src/catalog.rs`)
+Shortcuts from `%APPDATA%` and `%PROGRAMDATA%` Start Menu plus packaged apps from `shell:AppsFolder` (`Get-StartApps`) are classified as:
+- **`App`** — Genuine user-facing apps shown in idle suggestions and normal queries.
+- **`Tool`** — Dev/admin/shell-wrapper/variant shortcuts (e.g., VS Command Prompts, ODBC, PowerShell ISE, Private Browsing). Hidden by default and revealed only on specific queries (`Private Browsing` requires `private`).
+- **`Noise`** — Docs, uninstallers, `.url` bookmarks, Startup items, and broken absolute targets. Hidden unless explicitly searched or `include_start_menu_noise = true`.
+
+Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedupe by URL; packaged apps dedupe by AUMID and name.
+
+### Opt-in File Search (`src/file_index.rs`)
+Configure `file_search_roots` in **Settings → Library** (or `config.toml`). A background worker indexes up to 20,000 files (depth 8, skipping dotfiles, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`). Search exclusively with the `f ` or `file ` prefix.
+
+---
+
+## Architecture
+
+```text
+src/
+  main.rs                        bootstrap: single instance, config/prefs, tray, HUD overlay, Rune App wiring
+  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals
+  view.rs                        pure Rune view: Carbon Quiet header + highlight overlay, scope rail, virtualized rows,
+                                 eval card, split clipboard preview, Action Panel, 6-tab Settings, Eval History, modals
+  hud.rs                         non-activating Rune overlay toast surface
+  theme.rs                       Carbon Quiet linear-sRGB palette, layout tokens, typography, motion
+  model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
+  prefs.rs                       versioned state.json persistence (pins, hidden IDs, custom aliases)
+  config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
+  catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
+  clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
+  file_index.rs                  bounded opt-in background file index scanner + prefix helpers
+  snippets.rs                    snippet placeholder expansion and cursor offset calculation
+  transforms.rs                  clipboard text transforms (case, JSON, URL, Base64)
+  emoji.rs                       offline emoji & symbol dataset + keyword search
+  watcher.rs                     debounced notify watcher for commands.toml
+  usage.rs                       frecency ledger and capped boost
+  tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
+  fixtures.rs                    deterministic scenes (26) for snapshots, scripted runs, and demo data
+  eval/
+    mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
+    token.rs                     UTF-8-safe tokenizer for live syntax highlighting
+    locale.rs                    Windows locale formatting & regional currency/unit defaults
+    history.rs                   90-day eval_history.json persistence
+    math.rs                      arithmetic, NL powers/roots, %, rounding, trig, number bases
+    units.rs                     physical units, temperature, print/PPI, CSS rem/em <-> px
+    currency.rs                  fiat + crypto cache & sync, shorthand, minor units, compound rates
+    datetime.rs                  keywords, airports/accent folding, diffs, DST offsets, countdowns, work schedules
+    color.rs                     CSS Color 4 parser/converter + WCAG 2.1 contrast checker
+    predict.rs                   pre-emptive command predictions & related follow-up options
+    live/
+      mod.rs                     debounced (250 ms), generation-cancelled worker + TTL cache
+      http.rs                    Windows curl.exe JSON GET helper
+      weather.rs                 Open-Meteo + GeoJS auto-location
+      travel.rs                  Nominatim + OSRM routing + Maps URL
+  search/
+    mod.rs                       ranked sections, aliases, emoji/calc/file routing, dynamic eval rows, highlights
+    worker.rs                    single-flight search thread with generation-based cancellation
+    url.rs                       typed URL detection and percent-encoding
+  platform/
+    mod.rs                       UiHost trait, IconRequest, clipboard commands
+    fake.rs                      recorded in-memory host for tests and headless runs
+    real.rs                      Rune window/placement, live hotkeys, background workers, HUD
+    windows/
+      shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers
+      windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
+      system.rs                  power/Recycle Bin/dark mode/mute/DNS/IP/startup registry/user locale
+      clipboard.rs               Win32 text/image capture/copy, DIB conversion, exclusions, worker
+      icons.rs                   IShellItemImageFactory + GDI alpha icon extraction, PNG cache
+      shortcut.rs                .lnk target resolution via IShellLinkW/IPersistFile
+      version.rs                 executable FileDescription/ProductName + fallbacks
+      input.rs                   verified foreground restore + SendInput Ctrl+V / caret-left
+  tests.rs                       Rune Runtime interaction, geometry, a11y, spring, hotkey, and modal tests
+```
+
+Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comments; the rest of the crate compiles under `#![deny(unsafe_code)]`.
+
+---
+
+## Rune Specifics & Tooling
+
+- **Pinned revision:** `Cargo.toml` pins `anomalyco/rune` to commit `a3ee6e60f9da099e7ece4c3818b48068deb6b7d6` with `Cargo.lock` committed.
+- **Windows stack reserve:** `build.rs` passes `/STACK:8388608` to MSVC because Rune's debug DirectComposition window setup exceeds the default 1 MiB main-thread stack. Do not remove it.
+- **Overlay options:** Fixed **752×632 pt** (card 728×608 pt), `visible(false)`, `borderless(true)`, `transparent(true)`, `always_on_top(true)`, `resizable(false)`, `tool_window(true)`, anchored ~22% down the pointer monitor's work area.
+- **Material:** Uses `El::system_material(SystemMaterial::Popover)` for Windows 11 Acrylic behind the Carbon Quiet tint (`#0B0C0B` at 92%), with a solid tinted fallback when Acrylic is unavailable.
+- **Mixed-case fuzzy matching:** Pure-ASCII pairs are lowercased before passing to `nucleo-matcher 0.3` to avoid its mixed-case prefilter assertion edge case; highlight spans widen to grapheme clusters via `unicode-segmentation`.
+- **Headless snapshots & CLI:**
+
+```powershell
+rune doctor
+rune check
+cargo run -- --list-scenes
+cargo run -- --scene default --snap target\snapshot.png --size 752x632 --scale 2
+cargo run -- --scene clipboard-preview --tree target\tree.json
+cargo run -- --script scripts\demo.json --snap target\demo.png --size 752x632 --scale 2
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
+```
+
+---
+
+## Verification & Testing
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --quiet
+cargo build --release
+```
+
+`cargo test` runs **167 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+- Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, geometry, overflow scrollbars, springs, and accessibility roles.
+
+---
+
+## Manual Windows Checklist
+
+- [ ] `Alt+Space` toggles on the pointer monitor at the fixed top anchor across monitors/DPI scales; live hotkey rebinding in Settings works without restart.
+- [ ] Windows 11 Acrylic renders with clean contrast; disabling transparency falls back cleanly.
+- [ ] Start Menu apps, packaged apps, scripts, quicklinks (`{query}`, `{clipboard}`, local paths), and snippets launch/paste properly.
+- [ ] Windows scope lists real windows, restores minimized windows, snaps windows (Left/Right/Top/Bottom/Maximize/Center/Next/Prev Display), and confirms Kill Process.
+- [ ] Clipboard history captures text, URLs, CSS colors, and images; transforms and Save as Snippet work; denylisted/excluded apps are skipped; `Enter` pastes vs `Ctrl+Enter` copies.
+- [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.
+- [ ] Tray menu (`Open Runecall`, `Settings`, `Quit Runecall`) and **Start with Windows** toggle work.
+- [ ] `f ` file search indexes configured roots and opens files/folders/terminal.
+
+---
+
+## Known Limitations
+
+- **Windows-first:** OS integration targets Windows 10/11 (Acrylic requires Windows 11 + hardware DX12/DirectComposition).
+- **UIPI / Elevated windows:** A non-elevated Runecall cannot focus, paste into, or kill elevated processes; failed pastes keep the item copied and show a HUD notice.
+- **Plaintext local storage:** Clipboard history, eval history, prefs, usage, and config are unencrypted files under the current user's profile.
+- **Packaged-app discovery:** Relies on PowerShell `Get-StartApps`; if unavailable, classic `.lnk`/`.url` indexing still works.
+- **File search:** Opt-in, snapshot-based (rescanned on startup/reload), and restricted to `f ` / `file `.
+- **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
+- **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
+
+---
+
+## License
+
+MIT. Rune is © Anomaly and MIT-licensed; see the Rune repository for third-party notices.

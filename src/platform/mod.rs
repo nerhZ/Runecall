@@ -80,7 +80,7 @@ pub trait UiHost {
     fn run_system_action(&self, action: SystemAction) -> Result<String, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
-    /// Whether Runekey is configured to start automatically at sign-in.
+    /// Whether Runecall is configured to start automatically at sign-in.
     fn startup_enabled(&self) -> bool;
     /// Enable or disable auto-start at sign-in.
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String>;

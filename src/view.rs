@@ -2384,7 +2384,7 @@ fn settings_general_tab(s: &AppState) -> El {
             s,
             "hotkey-main",
             crate::model::HotkeyTarget::Main,
-            "Toggle Runekey",
+            "Toggle Runecall",
             "Global shortcut to summon or hide the launcher.",
             &s.settings.hotkey,
             false,
@@ -2402,7 +2402,7 @@ fn settings_general_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "toggle-startup",
             "Start with Windows",
-            "Launch Runekey automatically in the tray when you sign in.",
+            "Launch Runecall automatically in the tray when you sign in.",
             s.host.startup_enabled(),
             |s, _tx| s.toggle_startup(),
         ))
@@ -2443,7 +2443,7 @@ fn settings_guide_tab() -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(guide_key_row("Alt+Space", "Toggle Runekey"))
+        .child(guide_key_row("Alt+Space", "Toggle Runecall"))
         .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))

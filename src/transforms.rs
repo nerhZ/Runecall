@@ -265,11 +265,11 @@ mod tests {
     fn url_and_base64_roundtrip() {
         let enc = TextTransform::UrlEncode.apply("a b+c/d?").unwrap();
         assert_eq!(TextTransform::UrlDecode.apply(&enc).unwrap(), "a b+c/d?");
-        let b64 = TextTransform::Base64Encode.apply("hello runekey").unwrap();
-        assert_eq!(b64, "aGVsbG8gcnVuZWtleQ==");
+        let b64 = TextTransform::Base64Encode.apply("hello runecall").unwrap();
+        assert_eq!(b64, "aGVsbG8gcnVuZWNhbGw=");
         assert_eq!(
             TextTransform::Base64Decode.apply(&b64).unwrap(),
-            "hello runekey"
+            "hello runecall"
         );
         assert!(TextTransform::available_for(&b64).contains(&TextTransform::Base64Decode));
     }

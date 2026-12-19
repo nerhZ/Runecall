@@ -82,10 +82,10 @@ pub fn tray_icon() -> TrayIcon {
 /// Minimal tray menu: open the launcher, open Settings, or quit.
 pub fn tray_menu(_paused: bool) -> Vec<TrayItem> {
     vec![
-        TrayItem::action("open", "Open Runekey"),
+        TrayItem::action("open", "Open Runecall"),
         TrayItem::action("settings", "Settings"),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit Runekey"),
+        TrayItem::action("quit", "Quit Runecall"),
     ]
 }
 
@@ -93,7 +93,7 @@ pub fn tray_menu(_paused: bool) -> Vec<TrayItem> {
 pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Option<String>) {
     let slot: TraySlot = Arc::new(Mutex::new(None));
     let tray_app = app.handle();
-    let spec = TraySpec::new("dev.rune.runekey", "Runekey", tray_icon())
+    let spec = TraySpec::new("dev.rune.runecall", "Runecall", tray_icon())
         .tooltip(tooltip)
         .menu(tray_menu(paused));
     match Tray::new(spec, move |event| match event {

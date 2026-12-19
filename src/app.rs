@@ -1935,7 +1935,7 @@ impl AppState {
             return;
         };
         if let Err(err) = self.usage.save_file(path, self.now) {
-            eprintln!("runekey: usage: {err}");
+            eprintln!("runecall: usage: {err}");
         }
     }
 
@@ -1947,7 +1947,7 @@ impl AppState {
             return;
         };
         if let Err(err) = crate::prefs::save_file(path, &self.local) {
-            eprintln!("runekey: local state: {err}");
+            eprintln!("runecall: local state: {err}");
         }
     }
 
@@ -2015,7 +2015,7 @@ impl AppState {
             self.notice = Some(Notice::error(err));
         } else {
             let name = match target {
-                HotkeyTarget::Main => "Runekey",
+                HotkeyTarget::Main => "Runecall",
                 HotkeyTarget::Clipboard => "Clipboard History",
             };
             self.notice = Some(Notice::success(format!(
@@ -2267,9 +2267,9 @@ impl AppState {
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
                 self.notice = Some(Notice::success(if next {
-                    "Runekey will start with Windows"
+                    "Runecall will start with Windows"
                 } else {
-                    "Removed Runekey from Windows startup"
+                    "Removed Runecall from Windows startup"
                 }));
             }
             Err(err) => self.notice = Some(Notice::error(err)),

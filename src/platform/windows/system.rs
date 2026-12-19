@@ -67,7 +67,7 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         }
         SystemAction::EmptyRecycleBin => {
             // SAFETY: null owner and null root path empty all drives without prompting (caller
-            // already showed Runekey's confirmation dialog).
+            // already showed Runecall's confirmation dialog).
             let hr = unsafe {
                 SHEmptyRecycleBinW(
                     std::ptr::null_mut(),
@@ -284,9 +284,9 @@ fn local_ipv4() -> Result<String, String> {
 }
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE_NAME: &str = "Runekey";
+const RUN_VALUE_NAME: &str = "Runecall";
 
-/// Check whether Runekey is registered to launch automatically at Windows sign-in.
+/// Check whether Runecall is registered to launch automatically at Windows sign-in.
 pub fn startup_enabled() -> bool {
     let subkey = wide(RUN_SUBKEY);
     let name = wide(RUN_VALUE_NAME);

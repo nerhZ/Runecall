@@ -96,7 +96,7 @@ impl LiveEvalService {
         let latest = Arc::new(AtomicU64::new(0));
         let worker_latest = Arc::clone(&latest);
         std::thread::Builder::new()
-            .name("runekey-live-eval".to_owned())
+            .name("runecall-live-eval".to_owned())
             .spawn(move || worker_loop(rx, worker_latest, handle))
             .map_err(|err| format!("could not start live eval worker: {err}"))?;
         Ok(Self { tx, latest })

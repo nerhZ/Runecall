@@ -776,7 +776,7 @@ pub fn spawn_worker(
     let self_copies: SharedSelfCopies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let thread_self_copies = Arc::clone(&self_copies);
     let spawned = thread::Builder::new()
-        .name("runekey-clipboard".to_owned())
+        .name("runecall-clipboard".to_owned())
         .spawn(move || {
             worker_loop(
                 receiver,
@@ -790,7 +790,7 @@ pub fn spawn_worker(
             );
         });
     if let Err(err) = spawned {
-        eprintln!("runekey: could not start clipboard worker: {err}");
+        eprintln!("runecall: could not start clipboard worker: {err}");
     }
     ClipboardWorker {
         sender,
@@ -807,12 +807,12 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
     }
     let entries = store.read().entries.clone();
     if let Err(err) = save_file(path, &entries) {
-        eprintln!("runekey: clipboard: {err}");
+        eprintln!("runecall: clipboard: {err}");
         return;
     }
     let images_dir = images_dir_for(path);
     if let Err(err) = cleanup_orphan_images(&images_dir, &entries) {
-        eprintln!("runekey: clipboard images: {err}");
+        eprintln!("runecall: clipboard images: {err}");
     }
 }
 
@@ -988,7 +988,7 @@ fn poll_clipboard(
                     notify_changed(handle);
                 }
                 Ok(_) => {}
-                Err(err) => eprintln!("runekey: clipboard image: {err}"),
+                Err(err) => eprintln!("runecall: clipboard image: {err}"),
             }
         }
         Ok(Capture::Ignore) => {

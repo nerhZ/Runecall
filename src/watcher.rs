@@ -42,7 +42,7 @@ pub fn spawn_commands_watcher(
         let event = match event {
             Ok(event) => event,
             Err(err) => {
-                eprintln!("runekey: commands watcher error: {err}");
+                eprintln!("runecall: commands watcher error: {err}");
                 return;
             }
         };
@@ -66,7 +66,7 @@ pub fn spawn_commands_watcher(
         .map_err(|err| format!("could not watch {}: {err}", dir.display()))?;
 
     thread::Builder::new()
-        .name("runekey-watch".to_owned())
+        .name("runecall-watch".to_owned())
         .spawn(move || {
             while rx.recv().is_ok() {
                 let start = Instant::now();

@@ -1870,7 +1870,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "builtin:open-config-folder",
             RowKind::Action,
             "Open config folder",
-            "Show Runekey settings and commands",
+            "Show Runecall settings and commands",
             Action::Builtin(BuiltinAction::OpenConfigFolder),
         ),
         action: BuiltinAction::OpenConfigFolder,
@@ -1905,7 +1905,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         row: ResultRow::new(
             "builtin:quit",
             RowKind::Action,
-            "Quit Runekey",
+            "Quit Runecall",
             "Stop the overlay, clipboard watcher, and tray icon",
             Action::Builtin(BuiltinAction::Quit),
         ),
@@ -2235,7 +2235,7 @@ mod tests {
 
     fn windows() -> Vec<WindowEntry> {
         vec![
-            window(101, "Runekey — Visual Studio Code", "Code"),
+            window(101, "Runecall — Visual Studio Code", "Code"),
             window(202, "Rust Documentation — Microsoft Edge", "Edge"),
             window(303, "Windows Terminal", "WindowsTerminal"),
         ]
@@ -2686,7 +2686,7 @@ mod tests {
             assert!(!out.rows.is_empty(), "query {query} should find a command");
         }
         let out = f.run("quit", Scope::All);
-        assert_eq!(out.rows[0].title, "Quit Runekey");
+        assert_eq!(out.rows[0].title, "Quit Runecall");
         assert!(out.rows[0].action.destructive());
     }
 
@@ -3011,7 +3011,7 @@ mod tests {
     #[test]
     fn window_subtitles_hide_redundant_app_names_and_keep_minimized() {
         assert!(title_ends_with_app(
-            "Runekey — Visual Studio Code",
+            "Runecall — Visual Studio Code",
             "Visual Studio Code"
         ));
         assert!(title_ends_with_app("Windows Terminal", "Windows Terminal"));

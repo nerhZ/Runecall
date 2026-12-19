@@ -2,7 +2,7 @@
 //!
 //! Icons are resolved from `.lnk` targets with `IShellItemImageFactory::GetImage` (which returns
 //! a premultiplied-alpha bitmap), falling back to `SHGetFileInfoW` + GDI with mask-aware alpha.
-//! Results are stored as PNGs under `%LOCALAPPDATA%\runekey\icon-cache\`.
+//! Results are stored as PNGs under `%LOCALAPPDATA%\runecall\icon-cache\`.
 
 #![allow(unsafe_code)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
@@ -623,7 +623,7 @@ mod tests {
     #[test]
     fn extraction_rejects_missing_sources_without_panicking() {
         let _com = init_com_guard();
-        assert!(extract_icon(r"C:\definitely\missing\runekey-icon-test.exe", false).is_err());
+        assert!(extract_icon(r"C:\definitely\missing\runecall-icon-test.exe", false).is_err());
         assert!(extract_icon("shell:AppsFolder\\Definitely.Missing.App_123!App", true).is_err());
     }
 
@@ -632,7 +632,7 @@ mod tests {
         let _com = init_com_guard();
         // explorer.exe always exists on Windows; this exercises the shell image factory path.
         let png = cached_icon_png(
-            &std::env::temp_dir().join("runekey-icon-test-v2"),
+            &std::env::temp_dir().join("runecall-icon-test-v2"),
             r"C:\Windows\explorer.exe",
             false,
         )
@@ -655,7 +655,7 @@ mod tests {
         };
         let _com = init_com_guard();
         let source = path.to_string_lossy().into_owned();
-        let cache = std::env::temp_dir().join("runekey-icon-probe");
+        let cache = std::env::temp_dir().join("runecall-icon-probe");
         let png = cached_icon_png(&cache, &source, false).expect("probe icon");
         let (w, h, rgba) = decode_png(&png).unwrap();
         let alpha_at = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];
