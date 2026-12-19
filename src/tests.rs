@@ -11,8 +11,8 @@ use crate::app::{AppState, EscLayer, StateInit, StatePaths};
 use crate::clipboard::ClipboardStore;
 use crate::fixtures;
 use crate::model::{
-    Catalog, ClipKind, CommandEntry, LaunchTarget, LocalPrefs, Modal, NoticeTone, PanelAction,
-    Quicklink, RowKind, Scope, ScriptOutputMode, Settings, SubView, WindowEntry,
+    Catalog, ClipKind, CommandEntry, LaunchTarget, LocalPrefs, Modal, NewEntryKind, NoticeTone,
+    PanelAction, Quicklink, RowKind, Scope, ScriptOutputMode, Settings, SubView, WindowEntry,
 };
 use crate::platform::ScriptRunResult;
 use crate::platform::fake::FakeHost;
@@ -2810,6 +2810,361 @@ fn entrance_spring_and_theme_tokens_remain_intact() {
         (top_before - top_after).abs() < 0.1,
         "top anchor stays fixed"
     );
+}
+
+#[test]
+fn path_browsing_creates_new_folders_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+
+    // Ctrl+Shift+N opens the folder creation modal.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('n'),
+            Mods {
+                shift: true,
+                ..ctrl()
+            },
+        ),
+    );
+    assert!(matches!(
+        rt.state.modal,
+        Modal::CreateEntry {
+            kind: NewEntryKind::Folder,
+            ..
+        }
+    ));
+    assert!(rt.find("create-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("create-input"));
+
+    // Invalid names stay inline; the host is not called.
+    rt.update(|s, _| {
+        let focused = s.create_draft.focused;
+        s.create_draft = rune::TextEdit::new("bad/name");
+        s.create_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::CreateEntry { .. }));
+    assert!(
+        rt.state
+            .create_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cannot contain")
+    );
+    assert!(host.created_folders().is_empty());
+
+    // A valid folder calls the host and closes the modal.
+    rt.update(|s, _| {
+        let focused = s.create_draft.focused;
+        s.create_draft = rune::TextEdit::new("Project");
+        s.create_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.created_folders(), vec![dir.path().join("Project")]);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Created folder \"Project\"")
+    );
+
+    // Ctrl+Alt+N creates a new file.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('n'),
+            Mods {
+                alt: true,
+                ..ctrl()
+            },
+        ),
+    );
+    assert!(matches!(
+        rt.state.modal,
+        Modal::CreateEntry {
+            kind: NewEntryKind::File,
+            ..
+        }
+    ));
+    rt.update(|s, _| {
+        let focused = s.create_draft.focused;
+        s.create_draft = rune::TextEdit::new("notes.txt");
+        s.create_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.created_files(), vec![dir.path().join("notes.txt")]);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Created file \"notes.txt\"")
+    );
+
+    // Existing names are rejected before calling the host.
+    std::fs::create_dir(dir.path().join("Existing")).unwrap();
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('n'),
+            Mods {
+                shift: true,
+                ..ctrl()
+            },
+        ),
+    );
+    rt.update(|s, _| {
+        let focused = s.create_draft.focused;
+        s.create_draft = rune::TextEdit::new("Existing");
+        s.create_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::CreateEntry { .. }));
+    assert!(
+        rt.state
+            .create_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already exists")
+    );
+    assert_eq!(host.created_folders().len(), 1);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+}
+
+#[test]
+fn path_browsing_copy_cut_and_paste_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dst = dir.path().join("dst");
+    let dest_cut = dir.path().join("dest-cut");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::create_dir(&dst).unwrap();
+    std::fs::create_dir(&dest_cut).unwrap();
+    let file = src.join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    std::fs::write(dst.join("keep.txt"), "keep").unwrap();
+    let (mut rt, host) = runtime();
+
+    paste(&mut rt, &crate::path_browse::dir_query(&src));
+    assert_eq!(rt.state.results[0].title, "report.txt");
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "copy file");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
+    assert!(
+        rt.state
+            .file_clipboard
+            .as_ref()
+            .is_some_and(|clip| !clip.cut && clip.paths == vec![file.clone()])
+    );
+    assert!(!rt.state.visible);
+
+    // Reopen, navigate to dst, and paste a copy.
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, &crate::path_browse::dir_query(&dst));
+    assert!(rt.state.panel_actions.contains(&PanelAction::PasteFiles));
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "paste files");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::PasteFiles]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_paths().len(), 1);
+    assert!(crate::path_browse::same_path(
+        &host.copied_paths()[0].0,
+        &file
+    ));
+    assert!(
+        crate::path_browse::same_path(&host.copied_paths()[0].1, &dst.join("report.txt")),
+        "unexpected paste target: {:?}",
+        host.copied_paths()[0].1
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Pasted \"report.txt\"")
+    );
+    assert!(rt.state.file_clipboard.is_some());
+
+    // Copying again into the same folder automatically picks a unique name.
+    std::fs::write(dst.join("report.txt"), "existing").unwrap();
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "paste files");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_paths().len(), 2);
+    assert_eq!(
+        host.copied_paths()[1]
+            .1
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned()),
+        Some("report - Copy.txt".to_owned())
+    );
+
+    // Cut File stores a move clipboard without hiding; Ctrl+Shift+V moves it into the folder.
+    rt.update(|s, tx| s.browse_folder(&src, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "cut file");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CutFile]);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .file_clipboard
+            .as_ref()
+            .is_some_and(|clip| clip.cut && clip.paths == vec![file.clone()])
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.starts_with("Cut \"report.txt\""))
+    );
+
+    rt.update(|s, tx| s.browse_folder(&dest_cut, tx));
+    rt.frame(1.0 / 60.0);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('v'),
+            Mods {
+                shift: true,
+                ..ctrl()
+            },
+        ),
+    );
+    assert_eq!(
+        host.moved_paths(),
+        vec![(file.clone(), dest_cut.join("report.txt"))]
+    );
+    assert!(rt.state.file_clipboard.is_none());
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Moved \"report.txt\" here")
+    );
+}
+
+#[test]
+fn path_browsing_multi_select_batches_copy_move_and_recycle() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.path().join(name), name).unwrap();
+    }
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    assert_eq!(rt.state.results.len(), 3);
+
+    // Ctrl+Space toggles the current row; moving keeps the selection set.
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    assert_eq!(rt.state.multi_selected.len(), 1);
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    assert_eq!(rt.state.multi_selected.len(), 2);
+    assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy 2 Items");
+    assert_eq!(rt.state.panel_label(PanelAction::CutFile), "Cut 2 Items");
+    assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move 2 Items…");
+    assert_eq!(
+        rt.state.panel_label(PanelAction::RecycleFile),
+        "Move 2 Items to Recycle Bin"
+    );
+    assert!(!rt.state.panel_actions.contains(&PanelAction::RenameFile));
+
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "copy 2 items");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_files().len(), 1);
+    assert_eq!(host.copied_files()[0].len(), 2);
+    assert!(rt.state.multi_selected.is_empty());
+
+    // Batch move calls the host for every selected path.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    let dest = dir.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "relocate");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::MoveFile]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    rt.update(|s, _| {
+        let focused = s.move_draft.focused;
+        s.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.move_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.moved_paths().len(), 2);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.starts_with("Moved 2 items"))
+    );
+
+    // Batch recycle confirms once and recycles every selected path.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "recycle");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    tap_key(&mut rt, "modal-recycle");
+    assert_eq!(host.recycled_paths().len(), 2);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Moved 2 items to the Recycle Bin")
+    );
+}
+
+#[test]
+fn path_browsing_history_supports_back_forward_and_panel_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = a.join("b");
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("deep.txt"), "x").unwrap();
+    let (mut rt, _host) = runtime();
+    let root_query = crate::path_browse::dir_query(dir.path());
+    paste(&mut rt, &root_query);
+    assert_eq!(rt.state.results[0].title, "a");
+
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert!(rt.state.panel_actions.contains(&PanelAction::PathBack));
+    assert!(!rt.state.panel_actions.contains(&PanelAction::PathForward));
+
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
+    assert_eq!(rt.state.results[0].title, "deep.txt");
+
+    // Back goes to a/, forward returns to b/.
+    send(&mut rt, with_mods(Key::Left, Mods::ALT));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
+    send(&mut rt, with_mods(Key::Right, Mods::ALT));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
+
+    // Alt+Up also participates in history and supports walking back again.
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    send(&mut rt, with_mods(Key::Left, Mods::ALT));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
+
+    // Panel Back/Forward actions mirror the keyboard shortcuts.
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "back");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::PathBack]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
 }
 
 #[test]

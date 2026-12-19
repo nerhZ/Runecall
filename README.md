@@ -30,7 +30,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Automatic file search** - Desktop, Documents, and Downloads are indexed automatically in the background, with an on-disk cache for instant startup and live incremental updates as files are created, renamed, or removed. Search with `f ` or `file ` (type bare `f` for a hint); images, documents, and code rank ahead of generated blobs, and every indexed file stays searchable. Add extra folders or toggle indexing in Settings.
-- **Path browsing, previews & file actions** - Type an explicit path like `C:\` or `~/Downloads` to browse folders directly without using the background index. Enter/Tab drills into folders, Alt+Up goes to the parent, and selecting files or folders shows a bounded preview (text, images, folder counts) beside the Action Panel. Copy the real file (`CF_HDROP`), rename, move to another folder, or move it to the Recycle Bin.
+- **Path browsing, previews & file manager** - Type an explicit path like `C:\` or `~/Downloads` (forward slashes like `C:/dev` work too) to browse folders directly without using the background index. Enter/Tab drills into folders, Alt+Up goes to the parent, Alt+Left/Right walks path history, and selecting files or folders shows a bounded preview (text, images, folder counts) beside the Action Panel. Ctrl+Space multi-selects rows for batch copy/cut/move/recycle; copy files inside Runecall and paste them into another folder with Ctrl+Shift+V (or **Paste Files Here**), create folders/files inline with Ctrl+Shift+N / Ctrl+Alt+N, rename, move, or move to the Recycle Bin.
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
@@ -56,6 +56,10 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
 | `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, and **Files** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
+| `Alt+Left` / `Alt+Right` | Go back / forward through path history |
+| `Ctrl+Space` | Toggle multi-select while browsing a path |
+| `Ctrl+Shift+N` / `Ctrl+Alt+N` | Create a new folder / new file in the current path |
+| `Ctrl+Shift+V` | Paste copied or cut files into the current folder |
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
@@ -77,7 +81,7 @@ Try typing any of these directly into Runecall:
 | `em rocket` | Emoji & symbol picker |
 | `f report` | Search indexed files across Desktop, Documents, Downloads, and extra folders |
 | `cb ` / `win ` / `sys ` | Jump straight to Clipboard, Open Windows, or System commands |
-| `C:\` or `~/Downloads` | Browse a folder directly; Enter/Tab drills into folders and Alt+Up goes to the parent |
+| `C:\` or `C:/dev` | Browse a folder directly; drill in, go back/forward, multi-select, copy/paste, or create folders/files |
 | `=` | Explicit calculator mode (or recent evaluation history when empty) |
 
 ## Documentation

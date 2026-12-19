@@ -371,6 +371,18 @@ impl UiHost for RealHost {
         shell::rename_path(from, to)
     }
 
+    fn create_folder(&self, path: &Path) -> Result<(), String> {
+        shell::create_folder(path)
+    }
+
+    fn create_file(&self, path: &Path) -> Result<(), String> {
+        shell::create_file(path)
+    }
+
+    fn copy_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        shell::copy_path(from, to)
+    }
+
     fn move_path(&self, from: &Path, to: &Path) -> Result<(), String> {
         shell::move_path(from, to)
     }

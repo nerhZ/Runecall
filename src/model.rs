@@ -1420,14 +1420,41 @@ pub enum Modal {
         path: PathBuf,
         name: String,
     },
+    CreateEntry {
+        parent: PathBuf,
+        kind: NewEntryKind,
+    },
     MoveFile {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         name: String,
     },
     ConfirmRecycle {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         name: String,
     },
+}
+
+/// Kind of file-system entry created from the path browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewEntryKind {
+    Folder,
+    File,
+}
+
+impl NewEntryKind {
+    pub const fn noun(self) -> &'static str {
+        match self {
+            NewEntryKind::Folder => "folder",
+            NewEntryKind::File => "file",
+        }
+    }
+
+    pub const fn default_name(self) -> &'static str {
+        match self {
+            NewEntryKind::Folder => "New folder",
+            NewEntryKind::File => "New file.txt",
+        }
+    }
 }
 
 impl Modal {
@@ -1511,6 +1538,12 @@ pub enum PanelAction {
     OpenInTerminal,
     CopyPath,
     CopyFile,
+    CutFile,
+    PasteFiles,
+    NewFolder,
+    NewFile,
+    PathBack,
+    PathForward,
     RenameFile,
     MoveFile,
     RecycleFile,
@@ -1543,6 +1576,12 @@ impl PanelAction {
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
+            PanelAction::CutFile => "Cut File".to_owned(),
+            PanelAction::PasteFiles => "Paste Files Here".to_owned(),
+            PanelAction::NewFolder => "New Folder.".to_owned(),
+            PanelAction::NewFile => "New File.".to_owned(),
+            PanelAction::PathBack => "Back".to_owned(),
+            PanelAction::PathForward => "Forward".to_owned(),
             PanelAction::RenameFile => "Rename…".to_owned(),
             PanelAction::MoveFile => "Move To…".to_owned(),
             PanelAction::RecycleFile => "Move to Recycle Bin".to_owned(),
@@ -1583,6 +1622,12 @@ impl PanelAction {
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
             PanelAction::CopyPath => "copy path url title",
             PanelAction::CopyFile => "copy file folder clipboard paste actual",
+            PanelAction::CutFile => "cut file folder clipboard transfer",
+            PanelAction::PasteFiles => "paste files here drop transfer",
+            PanelAction::NewFolder => "new create folder directory mkdir",
+            PanelAction::NewFile => "new create file document",
+            PanelAction::PathBack => "back previous history navigate",
+            PanelAction::PathForward => "forward next history navigate",
             PanelAction::RenameFile => "rename name",
             PanelAction::MoveFile => "move relocate destination folder file",
             PanelAction::RecycleFile => "recycle delete remove trash bin",
@@ -1616,6 +1661,11 @@ impl PanelAction {
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
             PanelAction::OpenInTerminal => Some("Ctrl+Shift+T"),
             PanelAction::CopyPath => Some("Ctrl+Shift+C"),
+            PanelAction::NewFolder => Some("Ctrl+Shift+N"),
+            PanelAction::NewFile => Some("Ctrl+Alt+N"),
+            PanelAction::PathBack => Some("Alt+Left"),
+            PanelAction::PathForward => Some("Alt+Right"),
+            PanelAction::PasteFiles => Some("Ctrl+Shift+V"),
             PanelAction::ParentFolder => Some("Alt+Up"),
             PanelAction::TogglePin => Some("Ctrl+Shift+P"),
             PanelAction::ToggleHidden => Some("Ctrl+Shift+H"),

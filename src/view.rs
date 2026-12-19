@@ -14,8 +14,8 @@ use crate::app::{AppState, ListEntry};
 use crate::file_index;
 use crate::file_preview::FilePreviewContent;
 use crate::model::{
-    Action, BuiltinAction, ClipEntry, ClipKind, LaunchTarget, Modal, NoticeTone, ResultRow,
-    RowKind, Scope, SubView,
+    Action, BuiltinAction, ClipEntry, ClipKind, LaunchTarget, Modal, NewEntryKind, NoticeTone,
+    ResultRow, RowKind, Scope, SubView,
 };
 use crate::theme::{
     self, AMBER, BORDER_FAINT, BORDER_SOFT, CALC_CARD_HEIGHT, CARD_RADIUS, CARD_TINT, CYAN,
@@ -1695,6 +1695,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
+    let multi_checked = s.multi_selected.iter().any(|id| id == &row_data.id);
     let destructive = row_data.action.destructive();
     let accent = if destructive { ROSE } else { theme::ORANGE };
     let fill = if selected {
@@ -1819,6 +1820,23 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     // In Clipboard scope every row shares the same category and the left pane is narrow, so
     // the category label is omitted there to give titles and inline metadata more room.
     if s.scope != Scope::Clipboard {
+        if multi_checked {
+            row_el = row_el.child(
+                row()
+                    .key(format!("multi-check-{}", row_data.id))
+                    .h(14.0)
+                    .px(4.5)
+                    .radius(3.5)
+                    .center()
+                    .fill(theme::alpha(theme::ORANGE, 0.18))
+                    .border(1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .child(
+                        text("✓")
+                            .font(theme::style(8.5, 720.0))
+                            .color(theme::ORANGE_SOFT),
+                    ),
+            );
+        }
         if !matches!(row_data.action, Action::CompleteQuery { .. })
             && let Some(alias) = &row_data.alias
         {
@@ -3716,14 +3734,23 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
+        .child(guide_key_row("Ctrl+Space", "Select multiple files"))
         .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .child(guide_key_row("Tab / Alt+1-7", "Switch scope"))
+        .child(guide_key_row(
+            "Alt+Up / Alt+Left / Alt+Right",
+            "Parent / Back / Forward path",
+        ))
         .child(guide_key_row("Ctrl+T", "Filter clipboard type"))
         .child(guide_key_row("Ctrl+Del", "Delete clipboard item"))
+        .child(guide_key_row(
+            "Ctrl+Shift+N / Ctrl+Alt+N",
+            "New folder / file",
+        ))
         .child(guide_key_row("Alt+S / Ctrl+,", "Open Settings"))
         .child(guide_key_row("Ctrl+/ / Esc", "Guide / Back or hide"));
 
@@ -4605,7 +4632,12 @@ fn empty_state(s: &AppState) -> El {
             "▤",
             "No visible path entries".to_owned(),
             format!(
-                "No files or folders are shown for this path. Check \"{query}\", or press Alt+Up to go to its parent folder."
+                "No files or folders are shown for this path. Check \"{query}\", or press Alt+Up for the parent folder. Ctrl+Shift+N creates a folder, Ctrl+Alt+N creates a file.{}",
+                if s.file_clipboard.is_some() {
+                    " Ctrl+Shift+V pastes files here."
+                } else {
+                    ""
+                }
             ),
         )
     } else if s.subview.is_none()
@@ -4834,6 +4866,15 @@ fn footer(s: &AppState) -> El {
             }
             hints = hints.child(footer_hint("→", "Actions"));
         }
+        if s.selected_row().is_some_and(|row| {
+            matches!(
+                row.action,
+                Action::OpenFile { .. } | Action::BrowseFolder { .. }
+            )
+        }) && crate::path_browse::parse_path_query(&s.query.text).is_some()
+        {
+            hints = hints.child(footer_hint("Ctrl+Space", "Select"));
+        }
         let esc = esc_label(s);
         let tab_label = if s.invocation_context().is_some() {
             "Args"
@@ -4857,8 +4898,15 @@ fn footer(s: &AppState) -> El {
 
     let position = if s.results.is_empty() || s.subview.is_some() {
         String::new()
-    } else {
+    } else if s.multi_selected.is_empty() {
         format!("{} / {}", s.selected + 1, s.results.len())
+    } else {
+        format!(
+            "{} selected · {} / {}",
+            s.multi_selected.len(),
+            s.selected + 1,
+            s.results.len()
+        )
     };
 
     row()
@@ -5053,17 +5101,28 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         )),
         Modal::SetAlias { label, .. } => Some(alias_dialog(s, label)),
         Modal::RenameFile { name, .. } => Some(rename_dialog(s, name)),
-        Modal::MoveFile { name, .. } => Some(move_dialog(s, name)),
-        Modal::ConfirmRecycle { name, .. } => Some(confirm_dialog(
-            "recycle-dialog",
-            "Move to Recycle Bin?",
-            &format!(
-                "Move \"{name}\" to the Recycle Bin? You can restore it later from the Recycle Bin."
-            ),
-            "modal-recycle",
-            "Move to Recycle Bin",
-            |s, tx| s.confirm_recycle_path(tx),
-        )),
+        Modal::CreateEntry { parent, kind } => Some(create_entry_dialog(s, parent, *kind)),
+        Modal::MoveFile { paths, name } => Some(move_dialog(s, paths.len(), name)),
+        Modal::ConfirmRecycle { paths, name } => {
+            let body = if paths.len() == 1 {
+                format!(
+                    "Move \"{name}\" to the Recycle Bin? You can restore it later from the Recycle Bin."
+                )
+            } else {
+                format!(
+                    "Move {} items to the Recycle Bin? You can restore them later from the Recycle Bin.",
+                    paths.len()
+                )
+            };
+            Some(confirm_dialog(
+                "recycle-dialog",
+                "Move to Recycle Bin?",
+                &body,
+                "modal-recycle",
+                "Move to Recycle Bin",
+                |s, tx| s.confirm_recycle_path(tx),
+            ))
+        }
     }
 }
 
@@ -5189,10 +5248,152 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .child(dialog)
 }
 
-fn move_dialog(s: &AppState, old_name: &str) -> El {
+fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKind) -> El {
+    let title = format!("New {}", kind.noun());
+    let input = text_input(&s.create_draft, theme::style(15.0, 500.0))
+        .key("create-input")
+        .label(title.clone())
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder(kind.default_name(), MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.create_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.create_error = None)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_create_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_create_entry(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let save = row()
+        .key("create-save")
+        .role("button")
+        .label(format!("Create {}", kind.noun()))
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_create_entry(tx))
+        .child(
+            text("Create")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("create-dialog")
+        .role("dialog")
+        .label(format!("{title} in {}", parent.display()))
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .w(440.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(alias_badge(kind.noun()))
+                .child(
+                    text(title)
+                        .font(theme::style(15.0, 640.0))
+                        .color(INK)
+                        .truncate(),
+                ),
+        )
+        .child(
+            text(parent.display().to_string())
+                .font(theme::style(10.5, 450.0))
+                .color(FAINT)
+                .truncate(),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .children(s.create_error.as_ref().map(|error| {
+            text(error.clone())
+                .font(theme::style(11.5, 520.0))
+                .color(ROSE)
+                .wrap()
+        }))
+        .child(
+            text("Invalid Windows characters and existing names are rejected.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
+}
+
+fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
+    let heading = if count == 1 {
+        format!("Move \"{old_name}\"")
+    } else {
+        format!("Move {count} items")
+    };
     let input = text_input(&s.move_draft, theme::style(14.0, 500.0))
         .key("move-input")
-        .label(format!("Move {old_name} to folder"))
+        .label(if count == 1 {
+            format!("Move {old_name} to folder")
+        } else {
+            format!("Move {count} items to folder")
+        })
         .single_line()
         .w_full()
         .color(INK)
@@ -5228,7 +5429,7 @@ fn move_dialog(s: &AppState, old_name: &str) -> El {
     let dialog = col()
         .key("move-dialog")
         .role("dialog")
-        .label(format!("Move {old_name}"))
+        .label(heading.clone())
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
         .w(440.0)
         .padding(20.0)
@@ -5253,7 +5454,7 @@ fn move_dialog(s: &AppState, old_name: &str) -> El {
         )
         .child(
             row().gap(8.0).center_y().child(alias_badge("move")).child(
-                text(format!("Move \"{old_name}\""))
+                text(heading)
                     .font(theme::style(15.0, 640.0))
                     .color(INK)
                     .truncate(),
@@ -5277,7 +5478,11 @@ fn move_dialog(s: &AppState, old_name: &str) -> El {
                 .wrap()
         }))
         .child(
-            text("Enter an absolute destination folder. The item keeps its name and existing items are never overwritten.")
+            text(if count == 1 {
+                "Enter an absolute destination folder. The item keeps its name and existing items are never overwritten."
+            } else {
+                "Enter an absolute destination folder. Items keep their names and existing items are never overwritten."
+            })
                 .font(theme::style(11.5, 450.0))
                 .color(MUTED)
                 .wrap(),

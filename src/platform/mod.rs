@@ -132,6 +132,12 @@ pub trait UiHost {
     fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String>;
     /// Rename a file or folder on disk.
     fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Create a new directory at `path` (fails if it already exists).
+    fn create_folder(&self, path: &Path) -> Result<(), String>;
+    /// Create a new empty file at `path` (fails if it already exists).
+    fn create_file(&self, path: &Path) -> Result<(), String>;
+    /// Copy a file or folder to a new path without overwriting existing items.
+    fn copy_path(&self, from: &Path, to: &Path) -> Result<(), String>;
     /// Move a file or folder to a new path without overwriting existing items.
     fn move_path(&self, from: &Path, to: &Path) -> Result<(), String>;
     /// Move a file or folder to the Windows Recycle Bin.

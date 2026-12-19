@@ -783,6 +783,81 @@ pub fn rename_path(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(&from, &to).map_err(|err| format!("could not rename {}: {err}", from.display()))
 }
 
+/// Create a new directory at `path` (fails if it already exists).
+pub fn create_folder(path: &Path) -> Result<(), String> {
+    let clean = super::shortcut::strip_extended_prefix(path);
+    std::fs::create_dir(&clean)
+        .map_err(|err| format!("could not create folder {}: {err}", clean.display()))
+}
+
+/// Create a new empty file at `path` (fails if it already exists).
+pub fn create_file(path: &Path) -> Result<(), String> {
+    let clean = super::shortcut::strip_extended_prefix(path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&clean)
+        .map(|_| ())
+        .map_err(|err| format!("could not create file {}: {err}", clean.display()))
+}
+
+fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir(to).map_err(|err| format!("could not create {}: {err}", to.display()))?;
+    let read = std::fs::read_dir(from)
+        .map_err(|err| format!("could not read {}: {err}", from.display()))?;
+    for entry in read {
+        let entry = entry.map_err(|err| format!("could not read {}: {err}", from.display()))?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let file_type = entry
+            .file_type()
+            .map_err(|err| format!("could not inspect {}: {err}", src.display()))?;
+        if file_type.is_dir() {
+            copy_dir_recursive(&src, &dst)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src, &dst).map_err(|err| {
+                format!(
+                    "could not copy {} to {}: {err}",
+                    src.display(),
+                    dst.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy a file or folder to a new path without overwriting existing items.
+pub fn copy_path(from: &Path, to: &Path) -> Result<(), String> {
+    let from = super::shortcut::strip_extended_prefix(from);
+    let to = super::shortcut::strip_extended_prefix(to);
+    if !from.exists() {
+        return Err(format!("{} no longer exists", from.display()));
+    }
+    if to.exists() {
+        return Err(format!("{} already exists", to.display()));
+    }
+    if from.is_dir() {
+        match copy_dir_recursive(&from, &to) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&to);
+                Err(err)
+            }
+        }
+    } else if from.is_file() {
+        std::fs::copy(&from, &to).map(|_| ()).map_err(|err| {
+            format!(
+                "could not copy {} to {}: {err}",
+                from.display(),
+                to.display()
+            )
+        })
+    } else {
+        Err(format!("cannot copy {}", from.display()))
+    }
+}
+
 /// Move a file or folder to a new path. Uses rename on the same volume and falls back to the
 /// shell move handler for cross-volume moves. Never overwrites an existing destination.
 pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
@@ -893,6 +968,32 @@ mod tests {
             value,
             vec![b'r' as u16, b'u' as u16, b'n' as u16, b'e' as u16, 0]
         );
+    }
+
+    #[test]
+    fn create_and_copy_paths_work_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        create_folder(&folder).unwrap();
+        assert!(create_folder(&folder).is_err());
+
+        let file = folder.join("note.txt");
+        create_file(&file).unwrap();
+        assert!(create_file(&file).is_err());
+        std::fs::write(&file, "hello").unwrap();
+
+        let file_copy = dir.path().join("note-copy.txt");
+        copy_path(&file, &file_copy).unwrap();
+        assert_eq!(std::fs::read_to_string(&file_copy).unwrap(), "hello");
+        assert!(copy_path(&file, &file_copy).is_err());
+
+        let folder_copy = dir.path().join("folder-copy");
+        copy_path(&folder, &folder_copy).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder_copy.join("note.txt")).unwrap(),
+            "hello"
+        );
+        assert!(copy_path(&file, &dir.path().join("missing-parent/file.txt")).is_err());
     }
 
     #[test]

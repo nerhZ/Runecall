@@ -14,7 +14,7 @@ use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use crate::clipboard::ClipboardStore;
 use crate::model::{
     Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
-    LaunchTarget, LocalPrefs, Modal, Notice, PanelAction, ResultRow, RowKind, Scope,
+    LaunchTarget, LocalPrefs, Modal, NewEntryKind, Notice, PanelAction, ResultRow, RowKind, Scope,
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{
@@ -113,6 +113,13 @@ pub struct InvocationContext {
     pub active: Option<usize>,
 }
 
+/// Files copied or cut inside the path browser, ready to paste into another folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileClipboard {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
 fn command_invocation_pattern(command: &crate::model::CommandEntry) -> Option<&str> {
     if let Some(link) = &command.quicklink {
         Some(link.pattern.as_str())
@@ -191,8 +198,17 @@ pub struct AppState {
     pub alias_draft: TextEdit,
     pub rename_draft: TextEdit,
     pub rename_error: Option<String>,
+    pub create_draft: TextEdit,
+    pub create_error: Option<String>,
     pub move_draft: TextEdit,
     pub move_error: Option<String>,
+    /// Row IDs checked via `Ctrl+Space` for batch path-browser actions.
+    pub multi_selected: Vec<String>,
+    /// Internal file-manager clipboard populated by Copy/Cut File.
+    pub file_clipboard: Option<FileClipboard>,
+    /// Path-browser history stacks stored as query strings to preserve separator style.
+    pub path_back: Vec<String>,
+    pub path_forward: Vec<String>,
     pub scope: Scope,
     pub clip_filter: ClipFilter,
     pub selected: usize,
@@ -364,8 +380,14 @@ impl AppState {
             alias_draft: TextEdit::new(""),
             rename_draft: TextEdit::new(""),
             rename_error: None,
+            create_draft: TextEdit::new(""),
+            create_error: None,
             move_draft: TextEdit::new(""),
             move_error: None,
+            multi_selected: Vec::new(),
+            file_clipboard: None,
+            path_back: Vec::new(),
+            path_forward: Vec::new(),
             scope: Scope::All,
             clip_filter: ClipFilter::All,
             selected: 0,
@@ -659,6 +681,10 @@ impl AppState {
         self.calc_error = None;
         self.live_eval = None;
         self.live_eval_intent = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.reload_commands_if_changed();
@@ -722,6 +748,10 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.host.set_visible(false, tx);
@@ -786,6 +816,10 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.search_generation = self.search_generation.wrapping_add(1);
@@ -956,6 +990,9 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();
@@ -1169,6 +1206,9 @@ impl AppState {
         self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();
@@ -1298,6 +1338,9 @@ impl AppState {
         self.query.focused = true;
         self.notice = None;
         self.panel_open = false;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -1514,29 +1557,69 @@ impl AppState {
                 out.push(PanelAction::ShowEvalHistory);
             }
             Action::OpenFile { .. } => {
+                let path_browsing = self.is_path_browsing();
                 out.push(PanelAction::OpenFileLocation);
                 out.push(PanelAction::OpenFolder);
                 out.push(PanelAction::OpenInTerminal);
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
-                out.push(PanelAction::RenameFile);
+                if path_browsing {
+                    out.push(PanelAction::CutFile);
+                }
+                if !self.file_context_is_batch(row) {
+                    out.push(PanelAction::RenameFile);
+                }
                 out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
-                if self.browse_parent_target().is_some() {
+                if path_browsing {
+                    if self.file_clipboard.is_some() {
+                        out.push(PanelAction::PasteFiles);
+                    }
+                    out.push(PanelAction::NewFolder);
+                    out.push(PanelAction::NewFile);
+                    if self.browse_parent_target().is_some() {
+                        out.push(PanelAction::ParentFolder);
+                    }
+                    if !self.path_back.is_empty() {
+                        out.push(PanelAction::PathBack);
+                    }
+                    if !self.path_forward.is_empty() {
+                        out.push(PanelAction::PathForward);
+                    }
+                } else if self.browse_parent_target().is_some() {
                     out.push(PanelAction::ParentFolder);
                 }
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
             Action::BrowseFolder { .. } => {
+                let path_browsing = self.is_path_browsing();
                 if self.browse_parent_target().is_some() {
                     out.push(PanelAction::ParentFolder);
+                }
+                if path_browsing {
+                    if self.file_clipboard.is_some() {
+                        out.push(PanelAction::PasteFiles);
+                    }
+                    out.push(PanelAction::NewFolder);
+                    out.push(PanelAction::NewFile);
+                    if !self.path_back.is_empty() {
+                        out.push(PanelAction::PathBack);
+                    }
+                    if !self.path_forward.is_empty() {
+                        out.push(PanelAction::PathForward);
+                    }
                 }
                 out.push(PanelAction::OpenFolder);
                 out.push(PanelAction::OpenInTerminal);
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
-                out.push(PanelAction::RenameFile);
+                if path_browsing {
+                    out.push(PanelAction::CutFile);
+                }
+                if !self.file_context_is_batch(row) {
+                    out.push(PanelAction::RenameFile);
+                }
                 out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 out.push(PanelAction::TogglePin);
@@ -1601,10 +1684,23 @@ impl AppState {
                 _ => "Copy Path".to_owned(),
             },
             PanelAction::CopyFile => {
-                if matches!(row.action, Action::BrowseFolder { .. }) {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Copy {count} Items")
+                } else if matches!(row.action, Action::BrowseFolder { .. }) {
                     "Copy Folder".to_owned()
                 } else {
                     "Copy File".to_owned()
+                }
+            }
+            PanelAction::CutFile => {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Cut {count} Items")
+                } else if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Cut Folder".to_owned()
+                } else {
+                    "Cut File".to_owned()
                 }
             }
             PanelAction::RenameFile => {
@@ -1615,10 +1711,21 @@ impl AppState {
                 }
             }
             PanelAction::MoveFile => {
-                if matches!(row.action, Action::BrowseFolder { .. }) {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Move {count} Items…")
+                } else if matches!(row.action, Action::BrowseFolder { .. }) {
                     "Move Folder…".to_owned()
                 } else {
                     "Move File…".to_owned()
+                }
+            }
+            PanelAction::RecycleFile => {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Move {count} Items to Recycle Bin")
+                } else {
+                    "Move to Recycle Bin".to_owned()
                 }
             }
             PanelAction::OpenFolder => {
@@ -1992,27 +2099,78 @@ impl AppState {
                 self.copy_with_hud(&text, hud, tx);
             }
             PanelAction::CopyFile => {
-                let Some(path) = self.context_path(&row) else {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
                     self.notice = Some(Notice::error("No file or folder for this item"));
                     return;
-                };
+                }
                 self.panel_open = false;
-                match self.host.copy_files(std::slice::from_ref(&path)) {
+                match self.host.copy_files(&paths) {
                     Ok(()) => {
-                        let is_dir = matches!(row.action, Action::BrowseFolder { .. });
+                        let count = paths.len();
+                        self.file_clipboard = Some(FileClipboard { paths, cut: false });
+                        self.multi_selected.clear();
                         self.hide(tx);
-                        self.host.show_hud(
-                            if is_dir {
-                                "Copied folder"
-                            } else {
-                                "Copied file"
-                            },
-                            &row.title,
-                        );
+                        if count == 1 {
+                            let is_dir = matches!(row.action, Action::BrowseFolder { .. });
+                            self.host.show_hud(
+                                if is_dir {
+                                    "Copied folder"
+                                } else {
+                                    "Copied file"
+                                },
+                                &row.title,
+                            );
+                        } else {
+                            self.host.show_hud(&format!("Copied {count} items"), "");
+                        }
                     }
                     Err(err) => {
                         self.notice = Some(Notice::error(format!("Could not copy file: {err}")));
                     }
+                }
+            }
+            PanelAction::CutFile => {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to cut"));
+                    return;
+                }
+                self.panel_open = false;
+                let count = paths.len();
+                self.file_clipboard = Some(FileClipboard { paths, cut: true });
+                self.multi_selected.clear();
+                self.refresh_panel_actions();
+                self.notice = Some(Notice::info(if count == 1 {
+                    format!(
+                        "Cut \"{}\" - open a folder and choose Paste Files",
+                        row.title
+                    )
+                } else {
+                    format!("Cut {count} items - open a folder and choose Paste Files")
+                }));
+                tx.focus("query", false);
+            }
+            PanelAction::PasteFiles => {
+                self.panel_open = false;
+                self.paste_file_clipboard(tx);
+            }
+            PanelAction::NewFolder => {
+                self.start_create_entry(NewEntryKind::Folder, tx);
+            }
+            PanelAction::NewFile => {
+                self.start_create_entry(NewEntryKind::File, tx);
+            }
+            PanelAction::PathBack => {
+                self.panel_open = false;
+                if !self.navigate_path_history(false, tx) {
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::PathForward => {
+                self.panel_open = false;
+                if !self.navigate_path_history(true, tx) {
+                    tx.focus("query", false);
                 }
             }
             PanelAction::RenameFile => {
@@ -2038,37 +2196,44 @@ impl AppState {
                 tx.focus_when_shown("rename-input", false);
             }
             PanelAction::MoveFile => {
-                let Some(path) = self.context_path(&row) else {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
                     self.notice = Some(Notice::error("No file or folder to move"));
                     return;
+                }
+                let name = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| row.title.clone())
+                } else {
+                    format!("{} items", paths.len())
                 };
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| row.title.clone());
                 self.move_draft = TextEdit::new("");
                 self.move_draft.focused = true;
                 self.move_error = None;
                 self.panel_open = false;
                 self.notice = None;
-                self.modal = Modal::MoveFile {
-                    path,
-                    name: name.clone(),
-                };
+                self.modal = Modal::MoveFile { paths, name };
                 tx.focus_when_shown("move-input", false);
             }
             PanelAction::RecycleFile => {
-                let Some(path) = self.context_path(&row) else {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
                     self.notice = Some(Notice::error("No file or folder to remove"));
                     return;
+                }
+                let name = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| row.title.clone())
+                } else {
+                    format!("{} items", paths.len())
                 };
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| row.title.clone());
                 self.panel_open = false;
                 self.notice = None;
-                self.modal = Modal::ConfirmRecycle { path, name };
+                self.modal = Modal::ConfirmRecycle { paths, name };
                 tx.focus_when_shown("modal-cancel", true);
             }
             PanelAction::ParentFolder => {
@@ -2361,9 +2526,95 @@ impl AppState {
 
     // ---- Path browsing & file actions ------------------------------------------------------
 
+    /// Current folder when the query is a path-browsing directory listing.
+    fn path_browse_dir(&self) -> Option<PathBuf> {
+        if !matches!(self.scope, Scope::All | Scope::Files) {
+            return None;
+        }
+        let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
+        parsed.path.is_dir().then_some(parsed.path)
+    }
+
+    fn is_path_browsing(&self) -> bool {
+        self.path_browse_dir().is_some()
+    }
+
+    /// Paths targeted by a file/folder Action Panel action: the checked batch when the selected
+    /// row is part of a multi-selection, otherwise just the selected row.
+    fn context_paths(&self, row: &ResultRow) -> Vec<PathBuf> {
+        let single = match &row.action {
+            Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
+            _ => self.context_path(row),
+        };
+        let Some(single) = single else {
+            return Vec::new();
+        };
+        if matches!(
+            row.action,
+            Action::OpenFile { .. } | Action::BrowseFolder { .. }
+        ) && self.multi_selected.iter().any(|id| id == &row.id)
+        {
+            let paths: Vec<PathBuf> = self
+                .results
+                .iter()
+                .filter(|candidate| self.multi_selected.iter().any(|id| id == &candidate.id))
+                .filter_map(|candidate| match &candidate.action {
+                    Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect();
+            if !paths.is_empty() {
+                return paths;
+            }
+        }
+        vec![single]
+    }
+
+    fn file_context_is_batch(&self, row: &ResultRow) -> bool {
+        matches!(
+            row.action,
+            Action::OpenFile { .. } | Action::BrowseFolder { .. }
+        ) && self.multi_selected.iter().any(|id| id == &row.id)
+            && self.context_paths(row).len() > 1
+    }
+
+    /// Toggle the highlighted file/folder row in the multi-selection set (`Ctrl+Space`).
+    pub fn toggle_multi_select(&mut self, tx: &mut Tx) -> bool {
+        if self.modal.is_open()
+            || self.subview.is_some()
+            || self.panel_open
+            || !self.is_path_browsing()
+        {
+            return false;
+        }
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        if !matches!(
+            row.action,
+            Action::OpenFile { .. } | Action::BrowseFolder { .. }
+        ) {
+            return false;
+        }
+        let id = row.id.clone();
+        if let Some(pos) = self.multi_selected.iter().position(|item| item == &id) {
+            self.multi_selected.remove(pos);
+        } else {
+            self.multi_selected.push(id);
+        }
+        self.refresh_panel_actions();
+        let _ = tx;
+        true
+    }
+
     /// Navigate the query to a directory listing (keeps the current scope and focus).
     pub fn browse_folder(&mut self, path: &Path, tx: &mut Tx) {
         let text = crate::path_browse::dir_query_like(&self.query.text, path);
+        let same_query = self.query.text.trim() == text.trim();
+        if !same_query && crate::path_browse::parse_path_query(&self.query.text).is_some() {
+            self.path_back.push(self.query.text.clone());
+            self.path_forward.clear();
+        }
         self.set_query_text(&text);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);
@@ -2378,23 +2629,269 @@ impl AppState {
         true
     }
 
-    /// Recompute after a file/folder is renamed or removed, updating path queries appropriately.
-    fn refresh_after_path_change(&mut self, old_path: &Path, new_path: Option<&Path>, tx: &mut Tx) {
+    /// Walk the path-browser history stack (`forward=false` is Back, `forward=true` is Forward).
+    pub fn navigate_path_history(&mut self, forward: bool, tx: &mut Tx) -> bool {
+        let target = if forward {
+            self.path_forward.pop()
+        } else {
+            self.path_back.pop()
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        let current = self.query.text.clone();
+        if crate::path_browse::parse_path_query(&current).is_some() {
+            if forward {
+                self.path_back.push(current);
+            } else {
+                self.path_forward.push(current);
+            }
+        }
+        self.set_query_text(&target);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+        true
+    }
+
+    /// Open the New Folder / New File modal for the current path-browser directory.
+    pub fn start_create_entry(&mut self, kind: NewEntryKind, tx: &mut Tx) -> bool {
+        if self.modal.is_open() || self.subview.is_some() {
+            return false;
+        }
+        let Some(parent) = self.path_browse_dir() else {
+            return false;
+        };
+        let name = kind.default_name().to_owned();
+        self.create_draft = TextEdit::new(name.clone());
+        self.create_draft.anchor = 0;
+        self.create_draft.focus = name.len();
+        self.create_draft.focused = true;
+        self.create_error = None;
+        self.panel_open = false;
+        self.notice = None;
+        self.modal = Modal::CreateEntry { parent, kind };
+        tx.focus_when_shown("create-input", false);
+        true
+    }
+
+    pub fn handle_create_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::CreateEntry { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_create_entry(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_create_entry(&mut self, tx: &mut Tx) {
+        let Modal::CreateEntry { parent, kind } = self.modal.clone() else {
+            return;
+        };
+        let name = match crate::path_browse::validate_entry_name(&self.create_draft.text) {
+            Ok(name) => name,
+            Err(err) => {
+                self.create_error = Some(err);
+                return;
+            }
+        };
+        let target = parent.join(&name);
+        if target.exists() {
+            self.create_error = Some(format!("A file or folder named \"{name}\" already exists"));
+            return;
+        }
+        let result = match kind {
+            NewEntryKind::Folder => self.host.create_folder(&target),
+            NewEntryKind::File => self.host.create_file(&target),
+        };
+        match result {
+            Ok(()) => {
+                self.modal = Modal::None;
+                self.create_error = None;
+                self.notice = Some(Notice::success(format!(
+                    "Created {} \"{name}\"",
+                    kind.noun()
+                )));
+                let changes = vec![(target.clone(), Some(target))];
+                self.refresh_after_path_changes(&changes, tx);
+            }
+            Err(err) => {
+                self.create_error = Some(format!("Could not create {}: {err}", kind.noun()));
+            }
+        }
+    }
+
+    fn paste_file_clipboard(&mut self, tx: &mut Tx) {
+        let Some(clip) = self.file_clipboard.clone() else {
+            return;
+        };
+        let Some(dest) = self.path_browse_dir() else {
+            self.notice = Some(Notice::error("Open a folder path before pasting files"));
+            tx.focus("query", false);
+            return;
+        };
+        let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut planned: Vec<PathBuf> = Vec::new();
+        for path in &clip.paths {
+            if !path.exists() {
+                self.notice = Some(Notice::error(format!(
+                    "{} no longer exists",
+                    path.display()
+                )));
+                tx.focus("query", false);
+                return;
+            }
+            let Some(file_name) = path.file_name() else {
+                self.notice = Some(Notice::error(format!("Cannot paste {}", path.display())));
+                tx.focus("query", false);
+                return;
+            };
+            if clip.cut {
+                if path.is_dir() && path_contains(path, &dest) {
+                    self.notice = Some(Notice::error(format!(
+                        "Cannot move \"{}\" into itself",
+                        file_name.to_string_lossy()
+                    )));
+                    tx.focus("query", false);
+                    return;
+                }
+                if path
+                    .parent()
+                    .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
+                {
+                    self.notice = Some(Notice::error(format!(
+                        "\"{}\" is already in that folder",
+                        file_name.to_string_lossy()
+                    )));
+                    tx.focus("query", false);
+                    return;
+                }
+                let target = dest.join(file_name);
+                if target.exists()
+                    || planned
+                        .iter()
+                        .any(|planned| crate::path_browse::same_path(planned, &target))
+                {
+                    self.notice = Some(Notice::error(format!(
+                        "A file or folder named \"{}\" already exists in {}",
+                        file_name.to_string_lossy(),
+                        dest.display()
+                    )));
+                    tx.focus("query", false);
+                    return;
+                }
+                planned.push(target.clone());
+                targets.push((path.clone(), target));
+            } else {
+                let target = unique_copy_target(&dest, file_name, path.is_dir(), &planned);
+                planned.push(target.clone());
+                targets.push((path.clone(), target));
+            }
+        }
+        let mut changes = Vec::new();
+        let mut error = None;
+        for (source, target) in &targets {
+            let result = if clip.cut {
+                self.host.move_path(source, target)
+            } else {
+                self.host.copy_path(source, target)
+            };
+            match result {
+                Ok(()) => {
+                    if clip.cut {
+                        changes.push((source.clone(), Some(target.clone())));
+                    } else {
+                        changes.push((target.clone(), Some(target.clone())));
+                    }
+                }
+                Err(err) => {
+                    error = Some(err);
+                    break;
+                }
+            }
+        }
+        if let Some(err) = error {
+            self.notice = Some(Notice::error(format!("Could not paste: {err}")));
+            if clip.cut && !changes.is_empty() {
+                let moved: Vec<PathBuf> = changes.iter().map(|(old, _)| old.clone()).collect();
+                if let Some(clipboard) = self.file_clipboard.as_mut() {
+                    clipboard.paths.retain(|path| {
+                        !moved
+                            .iter()
+                            .any(|moved| crate::path_browse::same_path(path, moved))
+                    });
+                    if clipboard.paths.is_empty() {
+                        self.file_clipboard = None;
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                self.refresh_after_path_changes(&changes, tx);
+            } else {
+                tx.focus("query", false);
+            }
+            return;
+        }
+        let count = targets.len();
+        let first_name = targets
+            .first()
+            .and_then(|(source, target)| {
+                if clip.cut {
+                    source.file_name()
+                } else {
+                    target.file_name()
+                }
+            })
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "item".to_owned());
+        if clip.cut {
+            self.file_clipboard = None;
+        }
+        self.multi_selected.clear();
+        self.notice = Some(Notice::success(if clip.cut {
+            if count == 1 {
+                format!("Moved \"{first_name}\" here")
+            } else {
+                format!("Moved {count} items here")
+            }
+        } else if count == 1 {
+            format!("Pasted \"{first_name}\"")
+        } else {
+            format!("Pasted {count} items")
+        }));
+        self.refresh_after_path_changes(&changes, tx);
+    }
+
+    /// Recompute after file/folder changes (rename, create, move, paste, recycle), updating the
+    /// active path query and file index in one pass.
+    fn refresh_after_path_changes(&mut self, changes: &[(PathBuf, Option<PathBuf>)], tx: &mut Tx) {
         self.reset_file_preview();
-        if self.settings.file_search {
+        if self.settings.file_search && !changes.is_empty() {
             let roots = self.effective_file_roots();
-            let mut changed = vec![old_path.to_path_buf()];
-            if let Some(new_path) = new_path {
-                changed.push(new_path.to_path_buf());
+            let mut changed = Vec::new();
+            for (old_path, new_path) in changes {
+                changed.push(old_path.clone());
+                if let Some(new_path) = new_path {
+                    changed.push(new_path.clone());
+                }
             }
             if crate::file_index::apply_path_changes(&mut self.files, &roots, &changed) {
                 self.save_file_index_cache();
             }
         }
+        self.multi_selected.clear();
         let old_query = self.query.text.clone();
-        let path_query = crate::path_browse::parse_path_query(&old_query);
-        if let Some(parsed) = path_query
-            && crate::path_browse::same_path(&parsed.path, old_path)
+        if let Some(parsed) = crate::path_browse::parse_path_query(&old_query)
+            && let Some((old_path, new_path)) = changes
+                .iter()
+                .find(|(old_path, _)| crate::path_browse::same_path(&parsed.path, old_path))
         {
             if let Some(new_path) = new_path {
                 let text = crate::path_browse::file_query_like(&old_query, new_path);
@@ -2409,13 +2906,19 @@ impl AppState {
             tx.focus("query", false);
             return;
         }
-        if let Some(new_path) = new_path {
+        if let Some((_, Some(new_path))) = changes.last() {
             self.pending_selection =
-                Some(crate::model::FileEntry::from_path(new_path.to_path_buf()).id());
+                Some(crate::model::FileEntry::from_path(new_path.clone()).id());
         }
         self.invalidate_snapshot();
         self.recompute(false);
         tx.focus("query", false);
+    }
+
+    /// Recompute after a single file/folder change (kept as a wrapper for rename callers).
+    fn refresh_after_path_change(&mut self, old_path: &Path, new_path: Option<&Path>, tx: &mut Tx) {
+        let change = (old_path.to_path_buf(), new_path.map(Path::to_path_buf));
+        self.refresh_after_path_changes(&[change], tx);
     }
 
     pub fn handle_rename_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2493,7 +2996,7 @@ impl AppState {
     }
 
     pub fn confirm_move_path(&mut self, tx: &mut Tx) {
-        let Modal::MoveFile { path, name } = self.modal.clone() else {
+        let Modal::MoveFile { paths, name } = self.modal.clone() else {
             return;
         };
         let raw = self.move_draft.text.trim().to_owned();
@@ -2515,62 +3018,102 @@ impl AppState {
             self.move_error = Some(format!("Destination is not a folder: {raw}"));
             return;
         }
-        if path.is_dir() && path_contains(&path, &dest) {
-            self.move_error = Some("Cannot move a folder into itself".to_owned());
-            return;
-        }
-        let Some(file_name) = path.file_name() else {
-            self.move_error = Some("Cannot move this item".to_owned());
-            return;
-        };
-        if path
-            .parent()
-            .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
-        {
-            self.move_error = Some("Already in that folder".to_owned());
-            return;
-        }
-        let target = dest.join(file_name);
-        if target.exists() {
-            self.move_error = Some(format!(
-                "A file or folder named \"{}\" already exists in {}",
-                file_name.to_string_lossy(),
-                dest.display()
-            ));
-            return;
-        }
-        match self.host.move_path(&path, &target) {
-            Ok(()) => {
-                self.modal = Modal::None;
-                self.move_error = None;
-                self.notice = Some(Notice::success(format!(
-                    "Moved \"{name}\" to {}",
+        let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for path in &paths {
+            if path.is_dir() && path_contains(path, &dest) {
+                self.move_error = Some(format!(
+                    "Cannot move a folder into itself: {}",
+                    path.display()
+                ));
+                return;
+            }
+            let Some(file_name) = path.file_name() else {
+                self.move_error = Some("Cannot move this item".to_owned());
+                return;
+            };
+            if path
+                .parent()
+                .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
+            {
+                self.move_error = Some(format!(
+                    "\"{}\" is already in that folder",
+                    file_name.to_string_lossy()
+                ));
+                return;
+            }
+            let target = dest.join(file_name);
+            if target.exists() {
+                self.move_error = Some(format!(
+                    "A file or folder named \"{}\" already exists in {}",
+                    file_name.to_string_lossy(),
                     dest.display()
-                )));
-                self.refresh_after_path_change(&path, Some(&target), tx);
+                ));
+                return;
             }
-            Err(err) => {
-                self.move_error = Some(format!("Could not move: {err}"));
+            targets.push((path.clone(), target));
+        }
+        let mut changes = Vec::new();
+        for (path, target) in &targets {
+            match self.host.move_path(path, target) {
+                Ok(()) => changes.push((path.clone(), Some(target.clone()))),
+                Err(err) => {
+                    if changes.is_empty() {
+                        self.move_error = Some(format!("Could not move: {err}"));
+                    } else {
+                        self.modal = Modal::None;
+                        self.move_error = None;
+                        self.notice = Some(Notice::error(format!(
+                            "Moved {} of {} items; could not move {}: {err}",
+                            changes.len(),
+                            targets.len(),
+                            path.display()
+                        )));
+                        self.refresh_after_path_changes(&changes, tx);
+                    }
+                    return;
+                }
             }
         }
+        self.modal = Modal::None;
+        self.move_error = None;
+        let count = changes.len();
+        self.notice = Some(Notice::success(if count == 1 {
+            format!("Moved \"{name}\" to {}", dest.display())
+        } else {
+            format!("Moved {count} items to {}", dest.display())
+        }));
+        self.refresh_after_path_changes(&changes, tx);
     }
 
     pub fn confirm_recycle_path(&mut self, tx: &mut Tx) {
-        let Modal::ConfirmRecycle { path, name } = self.modal.clone() else {
+        let Modal::ConfirmRecycle { paths, name } = self.modal.clone() else {
             return;
         };
         self.modal = Modal::None;
-        match self.host.recycle_path(&path) {
-            Ok(()) => {
-                self.notice = Some(Notice::success(format!(
-                    "Moved \"{name}\" to the Recycle Bin"
-                )));
-                self.refresh_after_path_change(&path, None, tx);
+        let mut changes = Vec::new();
+        let mut failures = Vec::new();
+        for path in &paths {
+            match self.host.recycle_path(path) {
+                Ok(()) => changes.push((path.clone(), None)),
+                Err(err) => failures.push(format!("{}: {err}", path.display())),
             }
-            Err(err) => {
-                self.notice = Some(Notice::error(format!(
-                    "Could not move \"{name}\" to the Recycle Bin: {err}"
-                )));
+        }
+        if failures.is_empty() {
+            let count = changes.len();
+            self.notice = Some(Notice::success(if count == 1 {
+                format!("Moved \"{name}\" to the Recycle Bin")
+            } else {
+                format!("Moved {count} items to the Recycle Bin")
+            }));
+            self.refresh_after_path_changes(&changes, tx);
+        } else {
+            self.notice = Some(Notice::error(format!(
+                "Could not move \"{name}\" to the Recycle Bin: {}",
+                failures.join("; ")
+            )));
+            if !changes.is_empty() {
+                self.refresh_after_path_changes(&changes, tx);
+            } else {
                 tx.focus("query", false);
             }
         }
@@ -3201,6 +3744,9 @@ impl AppState {
         self.query.focused = true;
         self.selected = 0;
         self.notice = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();
@@ -3983,6 +4529,7 @@ impl AppState {
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
         self.modal = Modal::None;
         self.rename_error = None;
+        self.create_error = None;
         self.move_error = None;
         tx.focus("query", false);
     }
@@ -4442,6 +4989,7 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
+        self.multi_selected.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);
@@ -4470,11 +5018,35 @@ impl AppState {
             return self.handle_panel_filter_key(ev, tx);
         }
         if ev.mods.alt
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.shift
+            && (ev.key == Key::Left || ev.key == Key::Right)
+            && self.subview.is_none()
+            && self.navigate_path_history(ev.key == Key::Right, tx)
+        {
+            return true;
+        }
+        if ev.mods.alt
             && ev.key == Key::Up
             && self.subview.is_none()
             && self.modal == Modal::None
             && self.browse_parent_folder(tx)
         {
+            return true;
+        }
+        if let Some(kind) = new_entry_shortcut(ev) {
+            self.start_create_entry(kind, tx);
+            return true;
+        }
+        if ctrl_space_shortcut(ev) && self.toggle_multi_select(tx) {
+            return true;
+        }
+        if paste_files_shortcut(ev)
+            && self.path_browse_dir().is_some()
+            && self.file_clipboard.is_some()
+        {
+            self.paste_file_clipboard(tx);
             return true;
         }
         if ev.key == Key::Right
@@ -4600,6 +5172,26 @@ impl AppState {
             && self.panel_actions.contains(&PanelAction::ParentFolder)
         {
             self.run_panel_action(PanelAction::ParentFolder, tx);
+            return true;
+        }
+        if ev.mods.alt
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.shift
+            && ev.key == Key::Left
+            && self.panel_actions.contains(&PanelAction::PathBack)
+        {
+            self.run_panel_action(PanelAction::PathBack, tx);
+            return true;
+        }
+        if ev.mods.alt
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.shift
+            && ev.key == Key::Right
+            && self.panel_actions.contains(&PanelAction::PathForward)
+        {
+            self.run_panel_action(PanelAction::PathForward, tx);
             return true;
         }
         if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
@@ -4801,6 +5393,91 @@ fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
     let chord = parts.join("+");
     chord.parse::<rune::Shortcut>().ok()?;
     Some(chord)
+}
+
+fn unique_copy_target(
+    dest: &Path,
+    file_name: &std::ffi::OsStr,
+    is_dir: bool,
+    planned: &[PathBuf],
+) -> PathBuf {
+    let raw = file_name.to_string_lossy();
+    let original = dest.join(file_name);
+    if !original.exists()
+        && !planned
+            .iter()
+            .any(|planned| crate::path_browse::same_path(planned, &original))
+    {
+        return original;
+    }
+    let (stem, ext) = if is_dir {
+        (raw.into_owned(), String::new())
+    } else {
+        match raw.rfind('.') {
+            Some(dot) if dot > 0 => (raw[..dot].to_owned(), raw[dot..].to_owned()),
+            _ => (raw.into_owned(), String::new()),
+        }
+    };
+    for n in 1..=9999u32 {
+        let name = if n == 1 {
+            format!("{stem} - Copy{ext}")
+        } else {
+            format!("{stem} - Copy ({n}){ext}")
+        };
+        let candidate = dest.join(name);
+        if !candidate.exists()
+            && !planned
+                .iter()
+                .any(|planned| crate::path_browse::same_path(planned, &candidate))
+        {
+            return candidate;
+        }
+    }
+    dest.join(format!("{stem} - Copy{ext}"))
+}
+
+fn shortcut_char(ev: &KeyEvent) -> Option<char> {
+    match &ev.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
+        _ => None,
+    }
+}
+
+/// `Ctrl+Shift+N` starts New Folder; `Ctrl+Alt+N` starts New File.
+fn new_entry_shortcut(ev: &KeyEvent) -> Option<NewEntryKind> {
+    if !(ev.mods.ctrl || ev.mods.cmd) {
+        return None;
+    }
+    let ch = shortcut_char(ev)?;
+    if !ch.eq_ignore_ascii_case(&'n') {
+        return None;
+    }
+    if ev.mods.shift && !ev.mods.alt {
+        Some(NewEntryKind::Folder)
+    } else if ev.mods.alt && !ev.mods.shift {
+        Some(NewEntryKind::File)
+    } else {
+        None
+    }
+}
+
+fn ctrl_space_shortcut(ev: &KeyEvent) -> bool {
+    (ev.mods.ctrl || ev.mods.cmd)
+        && !ev.mods.alt
+        && !ev.mods.shift
+        && match &ev.key {
+            Key::Command(' ') => true,
+            Key::Text(t) => t == " ",
+            _ => false,
+        }
+}
+
+fn paste_files_shortcut(ev: &KeyEvent) -> bool {
+    (ev.mods.ctrl || ev.mods.cmd)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && shortcut_char(ev).is_some_and(|ch| ch.eq_ignore_ascii_case(&'v'))
 }
 
 fn path_contains(parent: &Path, child: &Path) -> bool {

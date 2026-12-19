@@ -20,6 +20,9 @@ struct FakeHostInner {
     admin_launches: RefCell<Vec<LaunchTarget>>,
     copied_files: RefCell<Vec<Vec<PathBuf>>>,
     renamed_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
+    created_folders: RefCell<Vec<PathBuf>>,
+    created_files: RefCell<Vec<PathBuf>>,
+    copied_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
     moved_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
     recycled_paths: RefCell<Vec<PathBuf>>,
     file_error: RefCell<Option<String>>,
@@ -150,6 +153,18 @@ impl FakeHost {
 
     pub fn renamed_paths(&self) -> Vec<(PathBuf, PathBuf)> {
         self.inner.renamed_paths.borrow().clone()
+    }
+
+    pub fn created_folders(&self) -> Vec<PathBuf> {
+        self.inner.created_folders.borrow().clone()
+    }
+
+    pub fn created_files(&self) -> Vec<PathBuf> {
+        self.inner.created_files.borrow().clone()
+    }
+
+    pub fn copied_paths(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.inner.copied_paths.borrow().clone()
     }
 
     pub fn moved_paths(&self) -> Vec<(PathBuf, PathBuf)> {
@@ -345,6 +360,39 @@ impl UiHost for FakeHost {
         }
         self.inner
             .renamed_paths
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    fn create_folder(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .created_folders
+            .borrow_mut()
+            .push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn create_file(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .created_files
+            .borrow_mut()
+            .push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn copy_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .copied_paths
             .borrow_mut()
             .push((from.to_path_buf(), to.to_path_buf()));
         Ok(())
