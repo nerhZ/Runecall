@@ -1,7 +1,7 @@
 //! Unified Instant Evaluation Engine.
 //!
 //! Single entry point (`evaluate`) routing root-search queries across deterministic local modules
-//! (Math, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Color/WCAG) and optional keyless
+//! (Math, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Colour/WCAG) and optional keyless
 //! async live resolvers (Weather, Travel Time).
 
 pub mod color;
@@ -46,7 +46,7 @@ impl EvalModule {
             EvalModule::Unit => "Unit",
             EvalModule::Currency => "Currency",
             EvalModule::DateTime => "Date & Time",
-            EvalModule::Color => "Color",
+            EvalModule::Color => "Colour",
             EvalModule::Generator => "Generator",
             EvalModule::Weather => "Weather",
             EvalModule::Travel => "Travel Time",
@@ -213,7 +213,7 @@ pub enum ResultAction {
     ShowHistory,
 }
 
-/// Normalized output returned by every evaluator (local or live).
+/// Normalised output returned by every evaluator (local or live).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvaluationResult {
     pub id: String,
@@ -331,7 +331,7 @@ impl<'a> EngineContext<'a> {
 
 /// Single synchronous entry point for root-search evaluation.
 ///
-/// Runs deterministic local evaluators in priority order so higher-specificity syntax (colors,
+/// Runs deterministic local evaluators in priority order so higher-specificity syntax (colours,
 /// contrast, dates/time zones, currency/crypto, units/CSS/print) resolves before general math.
 /// Returns `None` when the input should fall back cleanly to normal app/command/file search.
 pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
@@ -340,7 +340,7 @@ pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         return None;
     }
 
-    // 1. Colors & WCAG contrast.
+    // 1. Colours & WCAG contrast.
     if ctx.config.enable_color_conversion
         && let Some(result) = color::evaluate(trimmed, ctx)
     {

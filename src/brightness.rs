@@ -49,7 +49,7 @@ pub enum BrightnessQuery {
     Invalid(String),
 }
 
-/// Recognize `brightness` and its argument forms. Returns `None` for unrelated queries.
+/// Recognise `brightness` and its argument forms. Returns `None` for unrelated queries.
 pub fn parse_query(raw: &str) -> Option<BrightnessQuery> {
     let trimmed = raw.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);

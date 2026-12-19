@@ -588,7 +588,7 @@ impl AppState {
         }
     }
 
-    /// Mark cached search input stale after any catalog/runtime/prefs change.
+    /// Mark cached search input stale after any catalogue/runtime/prefs change.
     /// Record the main list viewport's scroll range, updating state only when it actually moved.
     pub fn update_list_scroll(&mut self, offset: f32, max: f32, viewport: f32) {
         let max = max.max(0.0);
@@ -5288,7 +5288,7 @@ impl AppState {
         self.copy_with_hud(&text, "Copied screen text", tx);
     }
 
-    // ---- Color picker / eyedropper ---------------------------------------------------------
+    // ---- Colour picker / eyedropper --------------------------------------------------------
 
     pub fn start_color_pick(&mut self, tx: &mut Tx) {
         self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
@@ -5994,7 +5994,7 @@ impl AppState {
         }
     }
 
-    // ---- Catalog / config reloads ------------------------------------------------------------
+    // ---- Catalogue / config reloads ----------------------------------------------------------
 
     fn reload_commands_if_changed(&mut self) {
         crate::config::reload_commands_if_changed(self);
@@ -6037,7 +6037,7 @@ impl AppState {
         self.commands_mtime = result.mtime;
         self.catalog.issues = result.issues.clone();
         // A syntax error / broken edit keeps the last-good commands and shows the parse issue;
-        // a deliberately empty but valid file still clears the catalog.
+        // a deliberately empty but valid file still clears the catalogue.
         let keep_last_good = result.parse_failed
             && !(self.catalog.commands.is_empty() && self.catalog.snippets.is_empty());
         if !keep_last_good {

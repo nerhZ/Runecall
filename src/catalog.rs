@@ -222,6 +222,7 @@ const NOISE_NAME_TERMS: &[&str] = &[
     "sample desktop apps",
     "sample uwp apps",
     "support center",
+    "support centre",
     "debuggable package manager",
 ];
 
@@ -461,7 +462,7 @@ fn parse_url_shortcut(raw: &str) -> Option<String> {
 }
 
 /// Canonical dedupe identity for a Start Menu shortcut: resolved target path + args for `.lnk`,
-/// URL for `.url`, falling back to the normalized folder/name key for unresolved shortcuts.
+/// URL for `.url`, falling back to the normalised folder/name key for unresolved shortcuts.
 fn shortcut_identity(
     path: &Path,
     extension: &str,

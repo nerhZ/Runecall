@@ -36,7 +36,7 @@ fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// Initialize COM for the calling thread with an RAII guard that calls `CoUninitialize` on drop.
+/// Initialise COM for the calling thread with an RAII guard that calls `CoUninitialize` on drop.
 pub fn init_com_guard() -> super::shortcut::ComGuard {
     super::shortcut::ComGuard::init_sta()
 }
@@ -183,7 +183,7 @@ pub fn extract_thumbnail(
 }
 
 /// Convert an owned 32-bit HBITMAP to RGBA. Shell image-factory bitmaps are premultiplied;
-/// GDI icon color bitmaps are straight-alpha/PARGB hybrids, handled by the caller flags.
+/// GDI icon colour bitmaps are straight-alpha/PARGB hybrids, handled by the caller flags.
 fn hbitmap_to_rgba(
     hbitmap: *mut c_void,
     premultiplied: bool,
@@ -389,11 +389,11 @@ fn icon_from_hicon(hicon: *mut c_void) -> Result<(u32, u32, Vec<u8>), String> {
         }
         let _guard = BitmapPair(color, mask);
         if color.is_null() {
-            return Err("icon has no color bitmap".to_owned());
+            return Err("icon has no colour bitmap".to_owned());
         }
         let (width, height, mut rgba) = hbitmap_to_rgba(color, false).or_else(|_| {
-            // Some legacy icons have an all-zero alpha channel in the color bitmap; recover
-            // their color data with the mask supplying shape.
+            // Some legacy icons have an all-zero alpha channel in the colour bitmap; recover
+            // their colour data with the mask supplying shape.
             hbitmap_to_rgba_unchecked(color)
         })?;
         let mask_bits = mask_to_rgba(mask, width as i32, height as i32);
@@ -427,7 +427,7 @@ fn icon_from_hicon(hicon: *mut c_void) -> Result<(u32, u32, Vec<u8>), String> {
     }
 }
 
-/// Read 32-bit color data ignoring alpha (used to recover legacy mask-only icons).
+/// Read 32-bit colour data ignoring alpha (used to recover legacy mask-only icons).
 fn hbitmap_to_rgba_unchecked(hbitmap: *mut c_void) -> Result<(u32, u32, Vec<u8>), String> {
     // SAFETY: hbitmap is an owned bitmap handle; all buffers are sized from BITMAP.
     unsafe {
@@ -529,7 +529,7 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// Decode an RGBA, RGB, indexed, or grayscale PNG into bounded RGBA8 pixels.
+/// Decode an RGBA, RGB, indexed, or greyscale PNG into bounded RGBA8 pixels.
 pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     const MAX_DIM: u32 = 8_192;
     const MAX_PIXELS: u64 = 16_000_000;
@@ -591,7 +591,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
             }
             out
         }
-        other => return Err(format!("unsupported PNG color type {other:?}")),
+        other => return Err(format!("unsupported PNG colour type {other:?}")),
     };
     if rgba.len() != expected_rgba {
         return Err("PNG decoded size mismatch".to_owned());

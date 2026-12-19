@@ -4037,13 +4037,13 @@ fn settings_evaluation_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "eval-opt-highlight",
             "Syntax highlighting",
-            "Color tokens in the search bar and evaluation card",
+            "Colour tokens in the search bar and evaluation card",
             e.syntax_highlighting,
             |s, _| s.toggle_eval_flag("highlight"),
         ))
         .child(settings_toggle_row(
             "eval-opt-color",
-            "Colors & WCAG contrast",
+            "Colours & WCAG contrast",
             "Parse hex, rgb, hsl, hwb, lab, lch, oklch and contrast queries",
             e.enable_color_conversion,
             |s, _| s.toggle_eval_flag("color"),
@@ -4216,7 +4216,7 @@ fn settings_general_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "toggle-clipboard",
             "Record clipboard history",
-            "Capture copied text, links, colors, and images locally.",
+            "Capture copied text, links, colours, and images locally.",
             !s.paused,
             |s, tx| s.toggle_clipboard(tx),
         ))
@@ -4293,7 +4293,7 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
         .child(guide_key_row("Ctrl+Space", "Select multiple files"))
-        .child(guide_key_row("Enter / Esc", "Confirm / cancel dialog"))
+        .child(guide_key_row("Enter / Esc", "Confirm / cancel dialogue"))
         .child(guide_key_row("Ctrl+N / Ctrl+Del", "New / delete note"))
         .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
@@ -4301,7 +4301,7 @@ fn settings_guide_tab() -> El {
         .min_w(0.0)
         .gap(4.0)
         .child(guide_key_row("Tab / Alt+1-8", "Switch scope"))
-        .child(guide_key_row("Tab / Arrows", "Switch dialog buttons"))
+        .child(guide_key_row("Tab / Arrows", "Switch dialogue buttons"))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
             "Parent / Back / Forward path",
@@ -4324,7 +4324,7 @@ fn settings_guide_tab() -> El {
         ("=2+2", "Explicit calc"),
         ("10 km to mi", "Unit convert"),
         ("100 usd to gbp", "Currency"),
-        ("#7c88ff to rgb", "Color convert"),
+        ("#7c88ff to rgb", "Colour convert"),
         ("14:30 utc to jst", "Time zone"),
         ("now to unix", "Timestamp"),
         ("timer 15m tea", "Timer"),
@@ -4333,7 +4333,7 @@ fn settings_guide_tab() -> El {
         ("output devices", "Audio devices"),
         ("now playing", "Media"),
         ("screen ocr", "Screen OCR"),
-        ("pick color", "Eyedropper"),
+        ("pick colour", "Eyedropper"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {
@@ -5274,7 +5274,7 @@ fn empty_state(s: &AppState) -> El {
                     (
                         "C",
                         "Nothing copied yet".to_owned(),
-                        "Copy text, a color, a link, or an image in any app and it will appear here."
+                        "Copy text, a colour, a link, or an image in any app and it will appear here."
                             .to_owned(),
                     )
                 }

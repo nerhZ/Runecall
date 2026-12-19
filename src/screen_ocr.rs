@@ -22,7 +22,7 @@ impl ScreenOcrOutcome {
     }
 }
 
-/// Recognize the supported full-screen OCR command keywords.
+/// Recognise the supported full-screen OCR command keywords.
 pub fn is_query(raw: &str) -> bool {
     let collapsed = raw
         .split_whitespace()
@@ -40,7 +40,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_screen_ocr_keywords() {
+    fn recognises_screen_ocr_keywords() {
         for query in [
             "ocr",
             "OCR",

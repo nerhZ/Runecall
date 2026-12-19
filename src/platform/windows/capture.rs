@@ -109,7 +109,7 @@ pub fn capture_rect_bgra(
         return Err(format!("The capture area is too large ({width}x{height})"));
     }
 
-    // SAFETY: all GDI outputs are initialized before use, handles are RAII-guarded, and the
+    // SAFETY: all GDI outputs are initialised before use, handles are RAII-guarded, and the
     // temporary bitmap selection is restored before GetDIBits and before guards drop.
     unsafe {
         let screen = ScreenDc::new()?;
@@ -170,7 +170,7 @@ pub fn capture_rect_bgra(
 
 /// Capture the monitor containing the pointer as opaque RGBA8 pixels in top-down order.
 pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
-    // SAFETY: all outputs are initialized stack structs; monitor queries are read-only.
+    // SAFETY: all outputs are initialised stack structs; monitor queries are read-only.
     let rect = unsafe {
         let mut point = POINT { x: 0, y: 0 };
         let monitor = if GetCursorPos(&mut point) != 0 {

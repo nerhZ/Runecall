@@ -450,7 +450,7 @@ fn main() {
 // 7. Metadata counts use thousands separators for readability.
 // 8. Source app appears in the uppercase header line with kind and age.
 // 9. No duplicate bold Text heading is rendered above the body.
-// 10. Footer shows Ctrl+Enter Copy for copy-only behavior.
+// 10. Footer shows Ctrl+Enter Copy for copy-only behaviour.
 "#;
     let long = ClipEntry::from_text("clip-long-code".into(), code.into(), NOW - 2 * 3600)
         .with_source_app(Some("Visual Studio Code".into()));

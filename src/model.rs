@@ -251,7 +251,7 @@ impl ClipFilter {
             ClipFilter::All => "All",
             ClipFilter::Text => "Text",
             ClipFilter::Url => "URL",
-            ClipFilter::Color => "Color",
+            ClipFilter::Color => "Colour",
             ClipFilter::Image => "Image",
             ClipFilter::Files => "Files",
         }
@@ -334,8 +334,8 @@ impl SystemAction {
             SystemAction::SnapRight => "Window: Right Half",
             SystemAction::SnapTop => "Window: Top Half",
             SystemAction::SnapBottom => "Window: Bottom Half",
-            SystemAction::MaximizeWindow => "Window: Maximize",
-            SystemAction::CenterWindow => "Window: Center",
+            SystemAction::MaximizeWindow => "Window: Maximise",
+            SystemAction::CenterWindow => "Window: Centre",
             SystemAction::NextDisplay => "Window: Move to Next Display",
             SystemAction::PreviousDisplay => "Window: Move to Previous Display",
         }
@@ -1037,7 +1037,7 @@ impl ClipKind {
         match self {
             ClipKind::Text => "Text",
             ClipKind::Url => "URL",
-            ClipKind::Color => "Color",
+            ClipKind::Color => "Colour",
             ClipKind::Image => "Image",
             ClipKind::Files => "Files",
         }
@@ -1319,7 +1319,7 @@ impl ClipEntry {
     }
 }
 
-/// Classify text as a color, URL, or plain text for clipboard and search display.
+/// Classify text as a colour, URL, or plain text for clipboard and search display.
 pub fn classify_text(text: &str) -> ClipKind {
     let trimmed = text.trim();
     if crate::eval::color::parse_any_color(trimmed).is_some() {
@@ -1887,7 +1887,7 @@ impl LocalPrefs {
         self.aliases.get(id).map(String::as_str)
     }
 
-    /// Assign or clear an alias for `id`. Normalized to trimmed lowercase.
+    /// Assign or clear an alias for `id`. Normalised to trimmed lowercase.
     /// Ensures one alias maps to at most one item ID.
     pub fn set_alias(&mut self, id: &str, raw_alias: &str) -> Option<String> {
         let normalized = raw_alias
@@ -1991,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn text_classification_detects_urls_colors_and_plain_text() {
+    fn text_classification_detects_urls_colours_and_plain_text() {
         assert_eq!(
             ClipEntry::from_text("a".into(), "#7c88ff".into(), 1).kind,
             ClipKind::Color

@@ -20,7 +20,7 @@ pub fn tokenize(input: &str) -> Vec<EvalToken> {
             continue;
         }
 
-        // Hex color literal (`#fff`, `#ff6363`, `#12F999aa`).
+        // Hex colour literal (`#fff`, `#ff6363`, `#12F999aa`).
         if ch == '#' {
             let start = i;
             i += ch_len;
@@ -181,13 +181,13 @@ fn classify_word(lower: &str) -> TokenKind {
         | "forecast" | "travel" | "drive" | "route" | "distance" | "is" | "what" | "the"
         | "timespan" | "workdays" | "workhours" | "hex" | "binary" | "bin" | "octal"
         | "decimal" => TokenKind::Keyword,
-        // Math & color functions.
+        // Math & colour functions.
         "sqrt" | "cbrt" | "abs" | "round" | "floor" | "ceil" | "sin" | "cos" | "tan" | "cot"
         | "csc" | "sec" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "ln"
         | "log" | "log2" | "log10" | "min" | "max" | "pow" | "pi" | "tau" | "e" => {
             TokenKind::Function
         }
-        // Color formats.
+        // Colour formats.
         "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch" => {
             TokenKind::Color
         }

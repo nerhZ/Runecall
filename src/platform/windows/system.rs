@@ -94,7 +94,7 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         }
         SystemAction::EmptyRecycleBin => {
             // SAFETY: null owner and null root path empty all drives without prompting (caller
-            // already showed Runecall's confirmation dialog).
+            // already showed Runecall's confirmation dialogue).
             let hr = unsafe {
                 SHEmptyRecycleBinW(
                     std::ptr::null_mut(),

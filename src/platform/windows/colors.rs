@@ -1,4 +1,4 @@
-//! Fullscreen eyedropper / color picker capture window.
+//! Fullscreen eyedropper / colour picker capture window.
 //!
 //! Captures the entire virtual desktop once with GDI, shows a borderless topmost window with
 //! the frozen screenshot and crosshair cursor, then samples the clicked pixel from the captured
@@ -148,7 +148,7 @@ pub fn pick_color() -> Result<Option<String>, String> {
         )
     };
     if width <= 0 || height <= 0 {
-        return Err("No active display was found for color picking".to_owned());
+        return Err("No active display was found for colour picking".to_owned());
     }
     let pixels = super::capture::capture_rect_bgra(left, top, width, height, MAX_PICK_PIXELS)
         .map_err(|err| format!("Could not capture the desktop: {err}"))?;
@@ -160,7 +160,7 @@ pub fn pick_color() -> Result<Option<String>, String> {
     };
 
     let class_name = wide("RunecallColorPicker");
-    let title = wide("Runecall Color Picker");
+    let title = wide("Runecall Colour Picker");
     // SAFETY: COM is unrelated; window class registration and creation happen on this thread,
     // and every handle/pointer stays valid through the message loop.
     unsafe {
@@ -197,7 +197,7 @@ pub fn pick_color() -> Result<Option<String>, String> {
             (&mut session as *mut PickSession) as *const c_void,
         );
         if hwnd.is_null() {
-            return Err("Could not create the color picker window".to_owned());
+            return Err("Could not create the colour picker window".to_owned());
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);

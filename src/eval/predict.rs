@@ -81,7 +81,7 @@ const TEMPLATES: &[Template] = &[
         prefer_top: true,
         enabled: weather_on,
     },
-    // Colors & WCAG contrast.
+    // Colours & WCAG contrast.
     Template {
         module: EvalModule::Color,
         trigger: "contrast",

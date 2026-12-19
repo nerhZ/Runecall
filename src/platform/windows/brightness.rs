@@ -41,7 +41,7 @@ impl Drop for PhysicalMonitors {
 
 /// The pointer monitor matches where Rune places the overlay (UnderPointer).
 fn target_monitor() -> HMONITOR {
-    // SAFETY: stack outputs are initialized and the monitor queries are read-only.
+    // SAFETY: stack outputs are initialised and the monitor queries are read-only.
     unsafe {
         let mut point = POINT { x: 0, y: 0 };
         if GetCursorPos(&mut point) != 0 {

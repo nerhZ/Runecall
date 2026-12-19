@@ -191,7 +191,7 @@ fn srgb_channel_to_linear(v: u8) -> f32 {
     }
 }
 
-/// Convert 8-bit sRGB (as stored in `#rrggbb` clipboard colors) to Rune's linear-light Color.
+/// Convert 8-bit sRGB (as stored in `#rrggbb` clipboard colours) to Rune's linear-light Color.
 pub fn from_srgb8(rgb: [u8; 3]) -> Color {
     Color {
         r: srgb_channel_to_linear(rgb[0]),

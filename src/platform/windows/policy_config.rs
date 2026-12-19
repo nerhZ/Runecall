@@ -75,7 +75,7 @@ impl Drop for PolicyConfig {
 
 fn create_policy_config() -> Result<PolicyConfig, String> {
     let mut raw: *mut c_void = std::ptr::null_mut();
-    // SAFETY: COM has been initialized on this thread by ComGuard. All GUIDs are static, the
+    // SAFETY: COM has been initialised on this thread by ComGuard. All GUIDs are static, the
     // out pointer is valid for the duration of the call, and a successful interface pointer is
     // owned by the returned guard.
     let hr = unsafe {

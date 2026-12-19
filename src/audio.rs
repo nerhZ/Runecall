@@ -134,7 +134,7 @@ pub enum AudioQuery {
     Invalid(String),
 }
 
-/// Recognize device-list and volume commands. Returns `None` for unrelated queries.
+/// Recognise device-list and volume commands. Returns `None` for unrelated queries.
 pub fn parse_query(raw: &str) -> Option<AudioQuery> {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() {

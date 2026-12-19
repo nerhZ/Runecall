@@ -25,7 +25,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
-  - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
+  - **Colours & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
@@ -33,15 +33,15 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Audio devices & volume** - `output devices` and `input devices` list active endpoints and switch the default on Enter; `volume` / `volume 30` / `volume up` / `volume down` / `volume mute` control the default output, with Action Panel controls for +/-10%, mute, 100%, 50%, and jumping straight to the device lists.
 - **Now Playing & media controls** - `now playing` shows the active Windows media session with live title, artist, album, app, and playback state; Enter toggles play/pause, and the Action Panel adds **Next Track**, **Previous Track**, and **Copy Track Info**. Transport commands `play`, `media pause`, `next`, and `previous` work directly; bare `pause` stays the clipboard-history toggle.
 - **Screen OCR** - Type `ocr`, `screen ocr`, or `capture screen text` to hide Runecall, capture the monitor under the pointer, and extract visible text locally with Windows OCR. Results open in a scrollable view with **Copy Text**, **Retry**, empty-text handling, and clear errors when OCR is unavailable. Enter copies and closes Runecall; Ctrl+Enter (or **Copy Text**) copies and keeps the view open.
-- **Color finder / eyedropper** - Type `eyedropper`, `pick color`, or `color picker` to freeze the full desktop with a crosshair cursor; left-click picks the pixel as `#rrggbb` and opens the existing color card with conversions and contrast suggestions. Escape or right-click cancels cleanly.
+- **Colour finder / eyedropper** - Type `eyedropper`, `pick colour`, `pick a colour`, or `colour picker` to freeze the full desktop with a crosshair cursor; left-click picks the pixel as `#rrggbb` and opens the existing colour card with conversions and contrast suggestions. American spellings (`pick color`, `pick a color`, and `color picker`) trigger the same search. Escape or right-click cancels cleanly.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
-- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows Brightness, `outp` / `inpu` / `volu` show the audio commands, `now p` shows **Now Playing**, `nex` / `previ` show **Next Track** / **Previous Track**, `screen o` shows **Screen OCR**, `eyed` shows **Pick Color**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
+- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows Brightness, `outp` / `inpu` / `volu` show the audio commands, `now p` shows **Now Playing**, `nex` / `previ` show **Next Track** / **Previous Track**, `screen o` shows **Screen OCR**, `eyed` shows **Pick Colour**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
-- **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
+- **Clipboard history** - Captures text, links, colours, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Automatic file search** - Desktop, Documents, and Downloads are indexed automatically in the background, with an on-disk cache for instant startup and live incremental updates as files are created, renamed, or removed. Search with `f ` or `file ` (type bare `f` for a hint); images, documents, and code rank ahead of generated blobs, and every indexed file stays searchable. Add extra folders or toggle indexing in Settings.
 - **Path browsing, previews & file manager** - Type an explicit path like `C:\` or `~/Downloads` (forward slashes like `C:/dev` work too) to browse folders directly without using the background index. Enter/Tab drills into folders, Alt+Up goes to the parent, Alt+Left/Right walks path history, and selecting files or folders shows a bounded preview (text, images, folder counts) beside the Action Panel. Ctrl+Space multi-selects rows for batch copy/cut/move/recycle; copy files inside Runecall and paste them into another folder with Ctrl+Shift+V (or **Paste Files Here**), create folders/files inline with Ctrl+Shift+N / Ctrl+Alt+N, rename, move, or move to the Recycle Bin.
-- **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
+- **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximise, Centre, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
@@ -60,7 +60,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 
 | Shortcut | Action |
 |---|---|
-| `Alt+Space` | Open or hide Runecall (customizable in Settings) |
+| `Alt+Space` | Open or hide Runecall (customisable in Settings) |
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
@@ -73,7 +73,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Ctrl+Shift+V` | Paste copied or cut files into the current folder |
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
-| `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
+| `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Colour, Image) |
 | `Alt+S` / `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |
 | `Esc` | Go back one step, clear query, or hide |
@@ -96,7 +96,7 @@ Try typing any of these directly into Runecall:
 | `now playing` | Show the active media session; Enter toggles play/pause and the Action Panel offers Next/Previous/Copy Info |
 | `play` / `media pause` / `next` / `previous` | Control the active media app (`play/pause` or `toggle` also work; bare `pause` still pauses clipboard history) |
 | `ocr` / `screen ocr` / `capture screen text` | Capture the monitor under the pointer and extract its visible text into a copyable Screen OCR view |
-| `eyedropper` / `pick color` | Pick a pixel from the desktop and open it as a `#rrggbb` color card (`pick colour`, `color picker`, and `colour pick` also work) |
+| `eyedropper` / `pick colour` / `pick a colour` | Pick a pixel from the desktop and open it as a `#rrggbb` colour card (`pick color`, `pick a color`, `color picker`, `colour picker`, `color pick`, and `colour pick` also work) |
 | `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |
@@ -112,6 +112,6 @@ Try typing any of these directly into Runecall:
 
 For configuration schemas (`config.toml`, `commands.toml`), data locations, clipboard privacy details, architecture, development tooling, testing, and known limitations, see **[DOCS.md](DOCS.md)**.
 
-## License
+## Licence
 
-MIT - see [LICENSE](LICENSE). Built with [Rune](https://github.com/anomalyco/rune) (© Anomaly, MIT).
+MIT licence - see [LICENSE](LICENSE). Built with [Rune](https://github.com/anomalyco/rune) (© Anomaly, MIT).

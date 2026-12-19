@@ -89,7 +89,7 @@ pub fn switchable(
     if tool && !app {
         return false;
     }
-    // Owned dialogs/popups stay out of the switcher unless they explicitly ask for a taskbar slot.
+    // Owned dialogues/popups stay out of the switcher unless they explicitly ask for a taskbar slot.
     if has_owner && !app {
         return false;
     }
@@ -244,7 +244,7 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
     entries
 }
 
-/// Bring a window to the foreground, restoring it first when minimized.
+/// Bring a window to the foreground, restoring it first when minimised.
 ///
 /// The overlay is still foreground when this runs, which lets `SetForegroundWindow` succeed
 /// without hacks; an `AttachThreadInput` fallback covers stricter foreground-lock cases.
@@ -370,7 +370,7 @@ pub fn top_anchor_margin(window_height: f32) -> f32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-    // SAFETY: all outputs are initialized stack structs; queries are read-only.
+    // SAFETY: all outputs are initialised stack structs; queries are read-only.
     unsafe {
         let mut point = POINT { x: 0, y: 0 };
         let monitor = if GetCursorPos(&mut point) != 0 {
@@ -451,7 +451,7 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
     }
 }
 
-/// Snap, maximize, center, or move `hwnd` to another display using monitor work areas.
+/// Snap, maximise, centre, or move `hwnd` to another display using monitor work areas.
 pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Result<String, String> {
     use crate::model::SystemAction;
     use windows_sys::Win32::Foundation::RECT;
@@ -471,7 +471,7 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
     if unsafe { IsWindow(hwnd) } == 0 {
         return Err("That window is no longer open".to_owned());
     }
-    // SAFETY: restores minimized/maximized windows so SetWindowPos takes effect reliably.
+    // SAFETY: restores minimised/maximised windows so SetWindowPos takes effect reliably.
     unsafe {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -497,7 +497,7 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
         if action == SystemAction::MaximizeWindow {
             ShowWindowAsync(hwnd, SW_MAXIMIZE);
             let _ = SetForegroundWindow(hwnd);
-            return Ok("Maximized window".to_owned());
+            return Ok("Maximised window".to_owned());
         }
 
         if matches!(
@@ -589,7 +589,7 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
                     w.top + (full_h - ch) / 2,
                     cw,
                     ch,
-                    "Centered window",
+                    "Centred window",
                 )
             }
             _ => return Err("Unsupported window action".to_owned()),
@@ -639,7 +639,7 @@ mod tests {
             "tool windows hidden"
         );
         assert!(
-            !ok(0, true, "App", false, 200, "Owned dialog"),
+            !ok(0, true, "App", false, 200, "Owned dialogue"),
             "owned windows hidden"
         );
         assert!(ok(
@@ -702,7 +702,7 @@ mod tests {
         eprintln!("switchable windows: {}", windows.len());
         for window in &windows {
             eprintln!(
-                "  hwnd={:#x} app={:?} minimized={} title={:?}",
+                "  hwnd={:#x} app={:?} minimised={} title={:?}",
                 window.hwnd, window.app, window.minimized, window.title
             );
         }

@@ -4,7 +4,7 @@
 //! Capture polls `GetClipboardSequenceNumber()` (cheap, lock-free) every ~400 ms; only when the
 //! sequence changes does it open the clipboard. Text (`CF_UNICODETEXT`) and images
 //! (`CF_DIBV5`/`CF_DIB`, stored as content-addressed PNGs) are supported. Privacy exclusion
-//! formats and a configurable process denylist are honored, and the app ignores writes from its
+//! formats and a configurable process denylist are honoured, and the app ignores writes from its
 //! own process / self-copy intents.
 
 #![allow(unsafe_code)]
@@ -297,7 +297,7 @@ fn read_unicode_text_open() -> Result<Option<String>, String> {
         if ptr.is_null() {
             return Err("could not lock clipboard text".to_owned());
         }
-        // Scan up to the first NUL terminator without creating a slice over uninitialized bytes
+        // Scan up to the first NUL terminator without creating a slice over uninitialised bytes
         // past the string end, and allow short strings inside oversized HGLOBAL blocks.
         let max_units = (byte_len / 2).min(crate::clipboard::MAX_CLIP_CHARS * 2 + 1);
         let mut units = Vec::with_capacity(max_units.min(1024));

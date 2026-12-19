@@ -35,7 +35,7 @@ fn data_flow(flow: AudioFlow) -> EDataFlow {
 }
 
 fn create_enumerator() -> Result<IMMDeviceEnumerator, String> {
-    // SAFETY: COM is initialized by the caller's ComGuard; MMDeviceEnumerator is the standard
+    // SAFETY: COM is initialised by the caller's ComGuard; MMDeviceEnumerator is the standard
     // in-process Core Audio class and the returned interface is an owned Rust wrapper.
     let enumerator: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
@@ -87,7 +87,7 @@ fn list_devices(
     flow: AudioFlow,
 ) -> Result<Vec<AudioDevice>, String> {
     let flow_code = data_flow(flow);
-    // SAFETY: Core Audio is initialized on this thread and the enumerator is live; returned
+    // SAFETY: Core Audio is initialised on this thread and the enumerator is live; returned
     // COM interfaces are owned wrappers.
     let collection = unsafe { enumerator.EnumAudioEndpoints(flow_code, DEVICE_STATE_ACTIVE) }
         .map_err(|err| format!("Could not list {} devices: {err}", flow.label()))?;
@@ -127,7 +127,7 @@ fn list_devices(
 }
 
 fn default_output(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice, String> {
-    // SAFETY: enumerator is live and COM is initialized; returns an owned endpoint wrapper.
+    // SAFETY: enumerator is live and COM is initialised; returns an owned endpoint wrapper.
     unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
         .map_err(|err| format!("No default audio output is available: {err}"))
 }

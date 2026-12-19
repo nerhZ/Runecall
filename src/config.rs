@@ -542,7 +542,7 @@ pub struct LoadedCommands {
 }
 
 /// Reload `commands.toml` only when its modification time changed since the last load.
-/// Keeps the last-good catalog on a TOML syntax error and refreshes icons when entries change.
+/// Keeps the last-good catalogue on a TOML syntax error and refreshes icons when entries change.
 pub fn reload_commands_if_changed(state: &mut AppState) {
     let Some(path) = state.paths.commands.clone() else {
         return;

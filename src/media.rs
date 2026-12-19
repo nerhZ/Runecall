@@ -184,7 +184,7 @@ pub enum MediaQuery {
     Previous,
 }
 
-/// Recognize Now Playing and transport commands. Returns `None` for unrelated queries.
+/// Recognise Now Playing and transport commands. Returns `None` for unrelated queries.
 pub fn parse_query(raw: &str) -> Option<MediaQuery> {
     let lower = raw.trim().to_ascii_lowercase();
     if lower.is_empty() {

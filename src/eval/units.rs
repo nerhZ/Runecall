@@ -186,8 +186,8 @@ fn is_css_unit(u: &str) -> bool {
 fn inches_per_print_unit(u: &str) -> Option<f64> {
     match u.to_ascii_lowercase().trim_end_matches('.') {
         "in" | "inch" | "inches" | "\"" => Some(1.0),
-        "cm" | "centimeter" | "centimeters" | "centimetre" => Some(1.0 / 2.54),
-        "mm" | "millimeter" | "millimeters" | "millimetre" => Some(1.0 / 25.4),
+        "cm" | "centimeter" | "centimeters" | "centimetre" | "centimetres" => Some(1.0 / 2.54),
+        "mm" | "millimeter" | "millimeters" | "millimetre" | "millimetres" => Some(1.0 / 25.4),
         "pt" | "point" | "points" => Some(1.0 / 72.0),
         "pc" | "pica" | "picas" => Some(1.0 / 6.0),
         _ => None,

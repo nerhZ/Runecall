@@ -8,12 +8,12 @@ use sha2::{Digest, Sha256};
 
 use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction};
 
-/// One row in the `gen` command catalog.
+/// One row in the `gen` command catalogue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeneratorCatalogEntry {
     pub title: &'static str,
     pub subtitle: &'static str,
-    /// Text placed in the query field when the catalog row is accepted.
+    /// Text placed in the query field when the catalogue row is accepted.
     pub fill: &'static str,
     pub keywords: &'static str,
 }
@@ -69,7 +69,7 @@ pub const CATALOG: &[GeneratorCatalogEntry] = &[
     },
 ];
 
-/// Recognize `gen`, `generator`, or `generators` (optionally with a filter after a space).
+/// Recognise `gen`, `generator`, or `generators` (optionally with a filter after a space).
 pub fn catalog_rest(query: &str) -> Option<&str> {
     let trimmed = query.trim_start();
     let lower = trimmed.to_ascii_lowercase();

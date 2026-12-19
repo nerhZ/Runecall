@@ -81,7 +81,7 @@ fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
             }
         });
     if let Err(err) = spawned {
-        eprintln!("runecall: could not start color picker worker: {err}");
+        eprintln!("runecall: could not start colour picker worker: {err}");
     }
     tx
 }
@@ -279,7 +279,7 @@ impl RealHost {
     }
 
     /// Restore the window that was foreground before the overlay appeared. Used before launches
-    /// so shell dialogs and newly opened apps follow the user's previous context.
+    /// so shell dialogues and newly opened apps follow the user's previous context.
     fn restore_for_launch(&self) {
         let previous = self.previous_foreground();
         if previous != 0 {
@@ -738,7 +738,7 @@ impl UiHost for RealHost {
     fn pick_screen_color(&self, generation: u64) -> Result<(), String> {
         self.color_picker_sender
             .send(generation)
-            .map_err(|_| "Color picker worker is unavailable".to_owned())
+            .map_err(|_| "Colour picker worker is unavailable".to_owned())
     }
 
     fn load_file_preview(&self, request: FilePreviewRequest) {

@@ -1,4 +1,4 @@
-//! Compact offline emoji and symbol catalog for the `em ` / `emoji ` picker.
+//! Compact offline emoji and symbol catalogue for the `em ` / `emoji ` picker.
 
 #[derive(Clone, Copy, Debug)]
 pub struct EmojiItem {
@@ -510,12 +510,12 @@ pub const EMOJIS: &[EmojiItem] = &[
     EmojiItem {
         ch: "⭐",
         name: "Star",
-        keywords: "favorite rate best star",
+        keywords: "favourite favorite rate best star",
     },
     EmojiItem {
         ch: "🌈",
         name: "Rainbow",
-        keywords: "color pride weather",
+        keywords: "colour color pride weather",
     },
     EmojiItem {
         ch: "🌧️",

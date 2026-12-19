@@ -2,7 +2,7 @@
 
 use url::Url;
 
-/// A normalized URL and its compact display label.
+/// A normalised URL and its compact display label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypedUrl {
     pub url: String,

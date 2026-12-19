@@ -1053,7 +1053,7 @@ fn action_panel_runs_as_administrator_and_handles_cancellation() {
 
     // UAC cancellation (host error) reopens with an error notice and keeps state usable.
     let (mut rt, host) = runtime();
-    host.set_admin_error(Some("The operation was canceled by the user (error 1223)"));
+    host.set_admin_error(Some("The operation was cancelled by the user (error 1223)"));
     paste(&mut rt, "visual");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     send(&mut rt, key(Key::Down));
@@ -1279,7 +1279,7 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
     assert!(rt.find("clip-preview").is_some());
     assert!(rt.find("clip-preview-body").is_some());
     assert_eq!(rt.state.selected_row().unwrap().id, "clip-demo-2");
-    // Color swatch.
+    // Colour swatch.
     let color_index = rt
         .state
         .results
@@ -1821,7 +1821,7 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "Fresh command");
 
-    // Broken edit: last-good catalog survives and the parse issue is surfaced.
+    // Broken edit: last-good catalogue survives and the parse issue is surfaced.
     std::fs::write(&commands, "commands = 7\n").unwrap();
     rt.update(|s, _| s.on_commands_file_changed());
     rt.frame(1.0 / 60.0);
@@ -1835,7 +1835,7 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
     assert!(!rt.state.catalog.issues.is_empty());
     assert!(rt.find("issues").is_some());
 
-    // Fixed file: issue clears and catalog updates.
+    // Fixed file: issue clears and catalogue updates.
     std::fs::write(&commands, "# intentionally empty\n").unwrap();
     rt.update(|s, _| s.on_commands_file_changed());
     rt.frame(1.0 / 60.0);
@@ -2539,7 +2539,7 @@ fn modal_outside_click_and_os_close_reset_state() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clear-dialog").is_some());
     assert_eq!(rt.state.modal, Modal::ClearClipboard);
-    // A point inside the card but outside the centered dialog dismisses it.
+    // A point inside the card but outside the centred dialogue dismisses it.
     rt.pointer_down(80.0, 90.0);
     rt.pointer_up(80.0, 90.0);
     rt.frame(1.0 / 60.0);
@@ -2625,7 +2625,7 @@ fn tray_controls_still_work_hidden() {
 
 #[test]
 fn modal_keyboard_controls_confirm_navigate_and_cancel() {
-    // Confirm dialogs open with the primary button focused: Enter confirms, Tab moves to Cancel,
+    // Confirm dialogues open with the primary button focused: Enter confirms, Tab moves to Cancel,
     // Left/Right switch buttons, Space activates the focused button, and Escape cancels.
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("trash.txt");
@@ -2873,7 +2873,7 @@ fn accessibility_tree_exposes_options_headings_panel_and_dialog() {
         node.role() == Role::ListBox && node.label().is_some_and(|l| l == "Actions")
     }));
 
-    // Clear-history modal exposes dialog and buttons.
+    // Clear-history modal exposes dialogue and buttons.
     rt.update(|s, tx| {
         s.set_scope(Scope::Clipboard, tx);
         s.open_clear_modal(tx);
@@ -3498,7 +3498,7 @@ fn named_notes_flow_keyboard_editing_saving_filtering_and_delete() {
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
 
-    // Ctrl+Del opens the keyboard-first delete dialog.
+    // Ctrl+Del opens the keyboard-first delete dialogue.
     send(&mut rt, with_mods(Key::Delete, ctrl()));
     assert!(matches!(rt.state.modal, Modal::DeleteNote { .. }));
     assert_eq!(rt.presented_focus_key(), Some("modal-note-delete"));
@@ -3555,7 +3555,7 @@ fn system_extras_confirm_and_execute_through_fake_host() {
     send(&mut rt, key(Key::Escape));
     assert!(host.system_actions().is_empty());
 
-    // Keep Awake toggles immediately without a confirmation dialog.
+    // Keep Awake toggles immediately without a confirmation dialogue.
     let (mut rt, host) = runtime();
     paste(&mut rt, "caffeine");
     assert!(rt.state.results[0].title.contains("Keep Awake"));
@@ -3686,7 +3686,7 @@ fn gen_catalog_lists_all_generators_and_fills_queries() {
     assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
     assert_eq!(rt.state.results[0].title.chars().count(), 24);
 
-    // Filtering after `gen` narrows the catalog.
+    // Filtering after `gen` narrows the catalogue.
     rt.state.set_query_text("gen cron");
     assert_eq!(rt.state.results.len(), 1);
     assert_eq!(rt.state.results[0].title, "Cron preview");
@@ -4883,13 +4883,15 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     ));
 }
 
-// ---- Phase B: color picker / eyedropper -------------------------------------------------------
+// ---- Phase B: colour picker / eyedropper ------------------------------------------------------
 
 #[test]
-fn color_picker_queries_pick_hex_and_open_color_card() {
+fn colour_picker_queries_pick_hex_and_open_colour_card() {
     let (mut rt, host) = runtime();
     for query in [
         "eyedropper",
+        "pick a color",
+        "pick a colour",
         "pick color",
         "pick colour",
         "color picker",
@@ -4900,8 +4902,17 @@ fn color_picker_queries_pick_hex_and_open_color_card() {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.results[0].title, "Pick Color",
-            "query {query:?} should map to Pick Color"
+            rt.state.results.len(),
+            1,
+            "query {query:?} should show one colour picker row"
+        );
+        assert_eq!(
+            rt.state.results[0].title, "Pick Colour",
+            "query {query:?} should map to Pick Colour"
+        );
+        assert!(
+            rt.state.results[0].subtitle.contains("colour card"),
+            "query {query:?} should use British spelling in the subtitle"
         );
         assert_eq!(
             rt.state.results[0].action,
@@ -4911,7 +4922,7 @@ fn color_picker_queries_pick_hex_and_open_color_card() {
         assert_eq!(rt.state.results[0].enter_hint(), "Pick");
     }
 
-    rt.update(|s, _| s.set_query_text("pick color"));
+    rt.update(|s, _| s.set_query_text("pick a color"));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
@@ -4927,7 +4938,7 @@ fn color_picker_queries_pick_hex_and_open_color_card() {
     let eval = rt.state.results[0]
         .eval
         .as_ref()
-        .expect("picked color should open the color evaluation card");
+        .expect("picked colour should open the colour evaluation card");
     assert_eq!(eval.module, crate::eval::EvalModule::Color);
     assert!(matches!(
         &eval.visual,
@@ -4958,8 +4969,8 @@ fn color_picker_queries_pick_hex_and_open_color_card() {
         .state
         .results
         .iter()
-        .position(|row| row.title == "Pick Color")
-        .expect("typing eyed should surface Pick Color");
+        .position(|row| row.title == "Pick Colour")
+        .expect("typing eyed should surface Pick Colour");
     assert_eq!(
         rt.state.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPicker)
@@ -4983,7 +4994,7 @@ fn color_picker_queries_pick_hex_and_open_color_card() {
 }
 
 #[test]
-fn color_picker_cancel_error_and_stale_generations() {
+fn colour_picker_cancel_error_and_stale_generations() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| s.set_query_text("eyedropper"));
     rt.frame(1.0 / 60.0);
@@ -4998,7 +5009,7 @@ fn color_picker_cancel_error_and_stale_generations() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
     assert_eq!(rt.state.query.text, "eyedropper");
-    assert_eq!(rt.state.results[0].title, "Pick Color");
+    assert_eq!(rt.state.results[0].title, "Pick Colour");
     assert!(rt.state.notice.is_none());
 
     // A stale completion from an earlier pick is ignored.
@@ -5029,7 +5040,7 @@ fn color_picker_cancel_error_and_stale_generations() {
     );
 
     // Immediate worker startup failure reopens with an error notice.
-    host.set_color_pick_error(Some("Color picker worker is unavailable"));
+    host.set_color_pick_error(Some("Colour picker worker is unavailable"));
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
@@ -5038,6 +5049,6 @@ fn color_picker_cancel_error_and_stale_generations() {
         rt.state
             .notice
             .as_ref()
-            .is_some_and(|notice| { notice.text.contains("Color picker worker is unavailable") })
+            .is_some_and(|notice| { notice.text.contains("Colour picker worker is unavailable") })
     );
 }

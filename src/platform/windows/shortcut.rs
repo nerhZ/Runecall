@@ -13,12 +13,12 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::core::GUID;
 
-/// Thread-scoped RAII COM initializer that balances `CoInitializeEx` with `CoUninitialize`.
+/// Thread-scoped RAII COM initialiser that balances `CoInitializeEx` with `CoUninitialize`.
 pub struct ComGuard(bool);
 
 impl ComGuard {
     pub fn init_sta() -> Self {
-        // SAFETY: initializes COM apartment state on the calling thread; dropped on the same thread.
+        // SAFETY: initialises COM apartment state on the calling thread; dropped on the same thread.
         let hr = unsafe {
             CoInitializeEx(
                 std::ptr::null(),
@@ -29,9 +29,9 @@ impl ComGuard {
         Self(hr >= 0)
     }
 
-    /// Initialize the calling thread in the multithreaded apartment (background WinRT workers).
+    /// Initialise the calling thread in the multithreaded apartment (background WinRT workers).
     pub fn init_mta() -> Self {
-        // SAFETY: initializes COM apartment state on the calling thread; dropped on the same thread.
+        // SAFETY: initialises COM apartment state on the calling thread; dropped on the same thread.
         let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
         // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
         Self(hr >= 0)
@@ -49,7 +49,7 @@ impl Drop for ComGuard {
     }
 }
 
-/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`) and normalize forward
+/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`) and normalise forward
 /// slashes into native separators so Shell, clipboard, and icon APIs accept the path.
 pub fn strip_extended_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
@@ -121,7 +121,7 @@ pub fn resolve_shortcut_target_and_args(path: &Path) -> Option<(PathBuf, String)
         return None;
     }
     let _com = ComGuard::init_sta();
-    // SAFETY: COM is initialized for this thread; every interface pointer is null-checked,
+    // SAFETY: COM is initialised for this thread; every interface pointer is null-checked,
     // released before returning, and all buffers live across the calls that use them.
     unsafe {
         let mut shell_link: *mut c_void = std::ptr::null_mut();
@@ -199,7 +199,7 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
     resolve_shortcut_target_and_args(path).map(|(target, _)| target)
 }
 
-/// Normalize a path into a stable, case-insensitive dedupe key.
+/// Normalise a path into a stable, case-insensitive dedupe key.
 pub fn canonical_path_key(path: &Path) -> String {
     let canonical = fs::canonicalize(path)
         .map(|p| strip_extended_prefix(&p))
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn strip_extended_prefix_normalizes_forward_slashes() {
+    fn strip_extended_prefix_normalises_forward_slashes() {
         assert_eq!(
             strip_extended_prefix(Path::new("C:/Temp/File.txt")),
             PathBuf::from(r"C:\Temp\File.txt")

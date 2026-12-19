@@ -234,7 +234,7 @@ pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result
             .collect(),
     };
     let bytes = serde_json::to_vec(&cache)
-        .map_err(|err| format!("Could not serialize file index cache: {err}"))?;
+        .map_err(|err| format!("Could not serialise file index cache: {err}"))?;
     crate::secure_store::write_encrypted(path, &bytes)
 }
 

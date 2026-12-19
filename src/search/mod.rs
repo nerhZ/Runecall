@@ -250,7 +250,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    // Generator catalog: typing `gen` lists every developer generator.
+    // Generator catalogue: typing `gen` lists every developer generator.
     if matches!(input.scope, Scope::All | Scope::Commands)
         && let Some(rest) = crate::eval::generators::catalog_rest(raw_query)
     {
@@ -272,7 +272,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         };
     }
 
-    // Color picker / eyedropper.
+    // Colour picker / eyedropper.
     if matches!(input.scope, Scope::All | Scope::System) && crate::color_picker::is_query(raw_query)
     {
         return SearchOutput {
@@ -1864,8 +1864,8 @@ fn color_picker_row() -> ResultRow {
     ResultRow::new(
         "color-picker",
         RowKind::Action,
-        "Pick Color",
-        "Pick a pixel from the screen and open it as a color card",
+        "Pick Colour",
+        "Pick a pixel from the screen and open it as a colour card",
         Action::Builtin(BuiltinAction::ColorPicker),
     )
     .in_section(Section::Top)
@@ -2584,14 +2584,14 @@ pub fn title_ends_with_app(title: &str, app: &str) -> bool {
     false
 }
 
-/// Clean inline subtitle for a window row: app label only when not redundant, plus `Minimized`.
+/// Clean inline subtitle for a window row: app label only when not redundant, plus `Minimised`.
 pub fn window_subtitle(window: &WindowEntry) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if !window.app.is_empty() && !title_ends_with_app(&window.title, &window.app) {
         parts.push(&window.app);
     }
     if window.minimized {
-        parts.push("Minimized");
+        parts.push("Minimised");
     }
     parts.join(" · ")
 }
@@ -2625,7 +2625,7 @@ fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
             }
         }
         ClipKind::Url => format!("URL · {age}"),
-        ClipKind::Color => format!("Color · {age}"),
+        ClipKind::Color => format!("Colour · {age}"),
         // The title already carries the dimensions for images.
         ClipKind::Image => age,
         ClipKind::Files => {
@@ -2665,10 +2665,15 @@ fn system_builtin(
     subtitle: &str,
     keywords: &'static [&'static str],
 ) -> BuiltinCandidate {
+    // Keep existing built-in IDs stable when a control's display label is localised.
+    let id_source = match action {
+        SystemAction::MaximizeWindow => "Window: Maximize",
+        SystemAction::CenterWindow => "Window: Center",
+        _ => action.title(),
+    };
     let id = format!(
         "builtin:sys:{}",
-        action
-            .title()
+        id_source
             .to_ascii_lowercase()
             .replace(|c: char| !c.is_ascii_alphanumeric(), "-")
             .trim_matches('-')
@@ -2862,13 +2867,17 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         system_builtin(
             SystemAction::MaximizeWindow,
-            "Maximize the active window",
-            &["maximize", "full", "window", "manage", "snap", "sys"],
+            "Maximise the active window",
+            &[
+                "maximize", "maximise", "full", "window", "manage", "snap", "sys",
+            ],
         ),
         system_builtin(
             SystemAction::CenterWindow,
-            "Center and size the active window",
-            &["center", "middle", "window", "manage", "snap", "sys"],
+            "Centre and size the active window",
+            &[
+                "center", "centre", "middle", "window", "manage", "snap", "sys",
+            ],
         ),
         system_builtin(
             SystemAction::NextDisplay,
@@ -3239,13 +3248,15 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         row: ResultRow::new(
             "builtin:color-picker",
             RowKind::Action,
-            "Pick Color",
+            "Pick Colour",
             "Eyedropper - pick a pixel from anywhere on the screen",
             Action::Builtin(BuiltinAction::ColorPicker),
         ),
         action: BuiltinAction::ColorPicker,
         keywords: &[
             "eyedropper",
+            "pick a color",
+            "pick a colour",
             "pick color",
             "pick colour",
             "color picker",
@@ -3897,7 +3908,7 @@ mod tests {
         assert!(out.rows.iter().all(|r| r.kind == RowKind::Clipboard));
         assert_eq!(out.rows[0].title, "git rebase -i HEAD~3");
         assert!(out.rows[1].subtitle.contains("2 lines"));
-        assert_eq!(out.rows[3].subtitle.split(' ').next(), Some("Color"));
+        assert_eq!(out.rows[3].subtitle.split(' ').next(), Some("Colour"));
 
         let out = f.run("edge", Scope::Windows);
         assert_eq!(out.rows[0].kind, RowKind::Window);
@@ -4633,7 +4644,7 @@ mod tests {
             out.rows[0].title
         );
 
-        // Unrecognized target falls back gracefully to normal search (no calculator row).
+        // Unrecognised target falls back gracefully to normal search (no calculator row).
         let out = f.run("10 km to zzz", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::Calculator));
         assert!(out.calc_error.is_none());
@@ -4757,7 +4768,7 @@ mod tests {
     }
 
     #[test]
-    fn window_subtitles_hide_redundant_app_names_and_keep_minimized() {
+    fn window_subtitles_hide_redundant_app_names_and_keep_minimised() {
         assert!(title_ends_with_app(
             "Runecall - Visual Studio Code",
             "Visual Studio Code"
@@ -4779,11 +4790,11 @@ mod tests {
         );
         assert_eq!(
             window_subtitle(&make("Weekly planning notes", "Notepad", true)),
-            "Notepad · Minimized"
+            "Notepad · Minimised"
         );
         assert_eq!(
             window_subtitle(&make("Release notes - Notepad", "Notepad", true)),
-            "Minimized"
+            "Minimised"
         );
         let row = window_row(&make("Windows Terminal", "Windows Terminal", false), false);
         assert_eq!(row.subtitle, "");
@@ -4791,6 +4802,49 @@ mod tests {
             row.icon_key.as_deref(),
             Some("exe:c:\\program files\\app.exe")
         );
+    }
+
+    #[test]
+    fn us_and_uk_spellings_return_the_same_results() {
+        let f = Fixture::default();
+        for (us, uk) in [
+            ("pick a color", "pick a colour"),
+            ("pick color", "pick colour"),
+            ("color picker", "colour picker"),
+            ("color pick", "colour pick"),
+        ] {
+            assert_eq!(
+                f.run(us, Scope::All).rows,
+                f.run(uk, Scope::All).rows,
+                "US {us:?} and UK {uk:?} should return the same search results"
+            );
+        }
+        for (us, uk) in [("center", "centre"), ("maximize", "maximise")] {
+            let us_rows = f.run(us, Scope::All).rows;
+            let uk_rows = f.run(uk, Scope::All).rows;
+            let find_command = |rows: &[ResultRow]| {
+                rows.iter()
+                    .find(|row| row.kind == RowKind::Action)
+                    .map(|row| {
+                        (
+                            row.id.clone(),
+                            row.title.clone(),
+                            row.subtitle.clone(),
+                            row.action.clone(),
+                        )
+                    })
+            };
+            let us_command = find_command(&us_rows);
+            let uk_command = find_command(&uk_rows);
+            assert!(
+                us_command.is_some(),
+                "US {us:?} should surface a command row"
+            );
+            assert_eq!(
+                us_command, uk_command,
+                "US {us:?} and UK {uk:?} should surface the same command row"
+            );
+        }
     }
 
     #[test]

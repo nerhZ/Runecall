@@ -1,4 +1,4 @@
-//! Module E: CSS Color 4 Parsing, Preview, Conversion & WCAG 2.1 Contrast Checker (local).
+//! Module E: CSS Colour 4 Parsing, Preview, Conversion & WCAG 2.1 Contrast Checker (local).
 //!
 //! Pure Rust, zero extra crates. Supports `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`,
 //! `rgb()`/`rgba()`, `hsl()`/`hsla()` (comma and modern space/slash syntax),
@@ -6,7 +6,7 @@
 
 use crate::eval::{EngineContext, EvalModule, EvaluationResult, VisualMetadata, WcagGrade};
 
-/// Parse any supported CSS Color 4 literal into 8-bit sRGBA `[r, g, b, a]`.
+/// Parse any supported CSS Colour 4 literal into 8-bit sRGBA `[r, g, b, a]`.
 pub fn parse_any_color(text: &str) -> Option<[u8; 4]> {
     let trimmed = text.trim();
     if trimmed.starts_with('#') {
@@ -68,7 +68,7 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
     }
 }
 
-/// Split CSS color function arguments supporting both legacy comma syntax and modern space/slash.
+/// Split CSS colour function arguments supporting both legacy comma syntax and modern space/slash.
 fn split_color_args(inner: &str) -> Option<(&str, &str, &str, Option<&str>)> {
     let s = inner.trim();
     if let Some((rgb_part, alpha_part)) = s.split_once('/') {
@@ -547,7 +547,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         ));
     }
 
-    // 3. Standalone color preview + conversions (`#ff6363`, `oklch(0.7 0.15 20)`).
+    // 3. Standalone colour preview + conversions (`#ff6363`, `oklch(0.7 0.15 20)`).
     if let Some(rgba) = parse_any_color(input) {
         let hex = format_color(rgba, "hex")?;
         let rgb = format_color(rgba, "rgb")?;

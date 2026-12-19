@@ -227,7 +227,7 @@ impl ClipboardStore {
         }
     }
 
-    /// Insert a captured `CF_HDROP` file/folder clip. Dedupes by the normalized path list.
+    /// Insert a captured `CF_HDROP` file/folder clip. Dedupes by the normalised path list.
     #[cfg(test)]
     pub fn upsert_files(&self, id: String, files: Vec<String>, copied_at: u64) -> UpsertOutcome {
         self.upsert_files_with_source(id, files, copied_at, None)
@@ -502,7 +502,7 @@ pub fn load_file_with_pins(
             entry.image_height = None;
             entry.files.clear();
             entry.ocr_text = None;
-            // Older files have no `kind`; recompute from content so URLs/colors become typed.
+            // Older files have no `kind`; recompute from content so URLs/colours become typed.
             entry.kind = classify_text(&entry.text);
             entry.lines = entry.text.lines().count().max(1) as u32;
             entry.chars = entry.text.chars().count();
@@ -740,7 +740,7 @@ mod tests {
     fn typed_text_entries_are_classified_and_images_upsert_dedupe() {
         let store = ClipboardStore::new(Vec::new());
         store.upsert("url".into(), "https://example.com".into(), 100);
-        store.upsert("color".into(), "#ff8800".into(), 100);
+        store.upsert("colour".into(), "#ff8800".into(), 100);
         assert_eq!(store.read().entries[0].kind, ClipKind::Color);
         assert_eq!(store.read().entries[1].kind, ClipKind::Url);
 

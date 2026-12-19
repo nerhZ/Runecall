@@ -97,9 +97,9 @@ pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
 
     let result = engine
         .RecognizeAsync(&bitmap)
-        .map_err(|err| format!("OCR recognize: {err}"))?
+        .map_err(|err| format!("OCR recognise: {err}"))?
         .get()
-        .map_err(|err| format!("OCR recognize: {err}"))?;
+        .map_err(|err| format!("OCR recognise: {err}"))?;
     let text = result
         .Text()
         .map_err(|err| format!("OCR text: {err}"))?

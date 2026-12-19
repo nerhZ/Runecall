@@ -67,7 +67,7 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
     row().key("hud-root").w_full().h_full().child(card)
 }
 
-/// Placement for the HUD: centered just above the taskbar on the active monitor.
+/// Placement for the HUD: centred just above the taskbar on the active monitor.
 pub fn overlay_placement() -> rune::OverlayPlacement {
     rune::OverlayPlacement::Edge {
         edge: rune::ScreenEdge::Bottom,
