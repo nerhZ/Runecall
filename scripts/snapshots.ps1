@@ -51,6 +51,8 @@ $allScenes = @(
     "media-none",
     "screen-ocr",
     "screen-ocr-empty",
+    "color-picker",
+    "picked-color",
     "gen",
     "commands",
     "notes-scope",

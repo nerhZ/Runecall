@@ -8,6 +8,7 @@ mod audio;
 mod brightness;
 mod catalog;
 mod clipboard;
+mod color_picker;
 mod config;
 mod emoji;
 mod eval;

@@ -137,6 +137,8 @@ struct FakeHostInner {
     ocr_requests: RefCell<Vec<OcrRequest>>,
     screen_ocr_requests: RefCell<Vec<u64>>,
     screen_ocr_error: RefCell<Option<String>>,
+    color_pick_requests: RefCell<Vec<u64>>,
+    color_pick_error: RefCell<Option<String>>,
     file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
     brightness: RefCell<Option<crate::brightness::BrightnessInfo>>,
@@ -363,6 +365,14 @@ impl FakeHost {
 
     pub fn set_screen_ocr_error(&self, message: Option<&str>) {
         *self.inner.screen_ocr_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn color_pick_requests(&self) -> Vec<u64> {
+        self.inner.color_pick_requests.borrow().clone()
+    }
+
+    pub fn set_color_pick_error(&self, message: Option<&str>) {
+        *self.inner.color_pick_error.borrow_mut() = message.map(str::to_owned);
     }
 
     pub fn file_preview_requests(&self) -> Vec<FilePreviewRequest> {
@@ -770,6 +780,14 @@ impl UiHost for FakeHost {
             return Err(message.clone());
         }
         self.inner.screen_ocr_requests.borrow_mut().push(generation);
+        Ok(())
+    }
+
+    fn pick_screen_color(&self, generation: u64) -> Result<(), String> {
+        if let Some(message) = self.inner.color_pick_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.color_pick_requests.borrow_mut().push(generation);
         Ok(())
     }
 

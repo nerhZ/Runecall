@@ -259,6 +259,7 @@ pub struct AppState {
     pub script_view: Option<ScriptViewState>,
     pub screen_ocr: Option<crate::screen_ocr::ScreenOcrOutcome>,
     screen_ocr_generation: u64,
+    color_pick_generation: u64,
     pub(crate) script_toasts: HashMap<u64, String>,
     pub(crate) script_run_seq: u64,
     pub notes: crate::notes::NoteStore,
@@ -475,6 +476,7 @@ impl AppState {
             script_view: None,
             screen_ocr: None,
             screen_ocr_generation: 0,
+            color_pick_generation: 0,
             script_toasts: HashMap::new(),
             script_run_seq: 0,
             notes,
@@ -3961,6 +3963,7 @@ impl AppState {
                 self.run_media_action(crate::media::MediaAction::Previous, tx)
             }
             BuiltinAction::ScreenOcr => self.start_screen_ocr(tx),
+            BuiltinAction::ColorPicker => self.start_color_pick(tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -5283,6 +5286,59 @@ impl AppState {
             return;
         };
         self.copy_with_hud(&text, "Copied screen text", tx);
+    }
+
+    // ---- Color picker / eyedropper ---------------------------------------------------------
+
+    pub fn start_color_pick(&mut self, tx: &mut Tx) {
+        self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
+        let generation = self.color_pick_generation;
+        self.notice = None;
+        self.hide(tx);
+        if let Err(err) = self.host.pick_screen_color(generation)
+            && generation == self.color_pick_generation
+        {
+            self.reopen_overlay_preserving(tx);
+            self.notice = Some(Notice::error(err));
+            tx.focus("query", false);
+        }
+    }
+
+    fn reopen_overlay_preserving(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.visible = true;
+            self.entered = true;
+            self.focused_once = false;
+            self.visible_signal.store(true, Ordering::Release);
+            self.host.set_visible(true, tx);
+        }
+    }
+
+    pub fn finish_color_pick(
+        &mut self,
+        generation: u64,
+        result: Result<Option<String>, String>,
+        tx: &mut Tx,
+    ) {
+        if generation != self.color_pick_generation {
+            return;
+        }
+        match result {
+            Ok(Some(hex)) => {
+                self.reopen_overlay_preserving(tx);
+                self.apply_query_prefix(&hex, tx);
+                self.notice = Some(Notice::success(format!("Picked {hex}")));
+            }
+            Ok(None) => {
+                self.reopen_overlay_preserving(tx);
+                tx.focus("query", false);
+            }
+            Err(err) => {
+                self.reopen_overlay_preserving(tx);
+                self.notice = Some(Notice::error(err));
+                tx.focus("query", false);
+            }
+        }
     }
 
     // ---- Named notes -----------------------------------------------------------------------

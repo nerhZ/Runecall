@@ -66,6 +66,26 @@ fn spawn_preview_worker(handle: AppHandle<AppState>) -> mpsc::Sender<FilePreview
     tx
 }
 
+fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
+    let (tx, rx) = mpsc::channel::<u64>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-color-picker".to_owned())
+        .spawn(move || {
+            while let Ok(generation) = rx.recv() {
+                // Let the Rune window finish hiding before capturing the desktop.
+                std::thread::sleep(Duration::from_millis(150));
+                let result = crate::platform::windows::colors::pick_color();
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_color_pick(generation, result, tx);
+                });
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start color picker worker: {err}");
+    }
+    tx
+}
+
 fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
     let (tx, rx) = mpsc::channel::<u64>();
     let spawned = std::thread::Builder::new()
@@ -167,6 +187,7 @@ pub struct RealHost {
     file_watcher: Mutex<Option<FileWatcher>>,
     ocr_sender: mpsc::Sender<OcrRequest>,
     screen_ocr_sender: mpsc::Sender<u64>,
+    color_picker_sender: mpsc::Sender<u64>,
     preview_sender: mpsc::Sender<FilePreviewRequest>,
     _commands_watcher: Option<CommandsWatcher>,
     hud: Option<OverlayHandle<crate::hud::HudState>>,
@@ -223,6 +244,7 @@ impl RealHost {
         };
         let ocr_sender = spawn_ocr_worker(handle.clone());
         let screen_ocr_sender = spawn_screen_ocr_worker(handle.clone());
+        let color_picker_sender = spawn_color_picker_worker(handle.clone());
         let preview_sender = spawn_preview_worker(handle.clone());
         Self {
             handle,
@@ -239,6 +261,7 @@ impl RealHost {
             file_watcher: Mutex::new(None),
             ocr_sender,
             screen_ocr_sender,
+            color_picker_sender,
             preview_sender,
             _commands_watcher: commands_watcher,
             hud,
@@ -710,6 +733,12 @@ impl UiHost for RealHost {
         self.screen_ocr_sender
             .send(generation)
             .map_err(|_| "Screen OCR worker is unavailable".to_owned())
+    }
+
+    fn pick_screen_color(&self, generation: u64) -> Result<(), String> {
+        self.color_picker_sender
+            .send(generation)
+            .map_err(|_| "Color picker worker is unavailable".to_owned())
     }
 
     fn load_file_preview(&self, request: FilePreviewRequest) {

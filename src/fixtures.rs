@@ -794,6 +794,17 @@ pub fn scene_screen_ocr_empty(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_color_picker(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("eyedropper");
+}
+
+pub fn scene_picked_color(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("#3a86ff");
+    state.notice = Some(crate::model::Notice::success("Picked #3a86ff"));
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -832,6 +843,8 @@ pub const SCENES: &[Scene] = &[
     ("media-none", scene_media_none),
     ("screen-ocr", scene_screen_ocr),
     ("screen-ocr-empty", scene_screen_ocr_empty),
+    ("color-picker", scene_color_picker),
+    ("picked-color", scene_picked_color),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

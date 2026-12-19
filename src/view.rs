@@ -2185,6 +2185,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::MediaNext) => (">".into(), MINT),
             Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
             Some(BuiltinAction::ScreenOcr) => ("OCR".into(), CYAN),
+            Some(BuiltinAction::ColorPicker) => ("●".into(), AMBER),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -4332,6 +4333,7 @@ fn settings_guide_tab() -> El {
         ("output devices", "Audio devices"),
         ("now playing", "Media"),
         ("screen ocr", "Screen OCR"),
+        ("pick color", "Eyedropper"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {

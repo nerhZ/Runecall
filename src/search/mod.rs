@@ -272,6 +272,15 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         };
     }
 
+    // Color picker / eyedropper.
+    if matches!(input.scope, Scope::All | Scope::System) && crate::color_picker::is_query(raw_query)
+    {
+        return SearchOutput {
+            rows: vec![color_picker_row()],
+            calc_error: None,
+        };
+    }
+
     // Media controls: Now Playing status and play/pause/next/previous transport commands.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = media_query_output(input, raw_query)
@@ -1851,6 +1860,18 @@ fn screen_ocr_row() -> ResultRow {
     .with_alias(Some("OCR".to_owned()))
 }
 
+fn color_picker_row() -> ResultRow {
+    ResultRow::new(
+        "color-picker",
+        RowKind::Action,
+        "Pick Color",
+        "Pick a pixel from the screen and open it as a color card",
+        Action::Builtin(BuiltinAction::ColorPicker),
+    )
+    .in_section(Section::Top)
+    .with_alias(Some("PICK".to_owned()))
+}
+
 fn media_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::media::parse_query(raw_query)?;
     let row = match input.media {
@@ -3210,6 +3231,30 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "text from screen",
             "scan screen",
             "copy text from screen",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:color-picker".into(),
+        row: ResultRow::new(
+            "builtin:color-picker",
+            RowKind::Action,
+            "Pick Color",
+            "Eyedropper - pick a pixel from anywhere on the screen",
+            Action::Builtin(BuiltinAction::ColorPicker),
+        ),
+        action: BuiltinAction::ColorPicker,
+        keywords: &[
+            "eyedropper",
+            "pick color",
+            "pick colour",
+            "color picker",
+            "colour picker",
+            "color pick",
+            "colour pick",
+            "eyedrop",
+            "screen color",
+            "screen colour",
         ],
         alias: None,
     });

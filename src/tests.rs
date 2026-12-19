@@ -4882,3 +4882,162 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
         Some(ScreenOcrOutcome::Error(message)) if message.contains("worker is unavailable")
     ));
 }
+
+// ---- Phase B: color picker / eyedropper -------------------------------------------------------
+
+#[test]
+fn color_picker_queries_pick_hex_and_open_color_card() {
+    let (mut rt, host) = runtime();
+    for query in [
+        "eyedropper",
+        "pick color",
+        "pick colour",
+        "color picker",
+        "colour picker",
+        "color pick",
+        "colour pick",
+    ] {
+        rt.update(|s, _| s.set_query_text(query));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.results[0].title, "Pick Color",
+            "query {query:?} should map to Pick Color"
+        );
+        assert_eq!(
+            rt.state.results[0].action,
+            crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPicker)
+        );
+        assert_eq!(rt.state.results[0].alias.as_deref(), Some("PICK"));
+        assert_eq!(rt.state.results[0].enter_hint(), "Pick");
+    }
+
+    rt.update(|s, _| s.set_query_text("pick color"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.color_pick_requests().len(), 1);
+    let generation = host.color_pick_requests()[0];
+    rt.update(|s, tx| {
+        s.finish_color_pick(generation, Ok(Some("#3a86ff".into())), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "#3a86ff");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    let eval = rt.state.results[0]
+        .eval
+        .as_ref()
+        .expect("picked color should open the color evaluation card");
+    assert_eq!(eval.module, crate::eval::EvalModule::Color);
+    assert!(matches!(
+        &eval.visual,
+        Some(crate::eval::VisualMetadata::ColorSwatch { hex, .. })
+            if hex.eq_ignore_ascii_case("#3a86ff")
+    ));
+    assert!(rt.presented("list-0").is_some());
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Picked #3a86ff")
+    );
+
+    // Partial query discovery ranks above a matching pinned clipboard entry.
+    rt.update(|s, _| {
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_text(
+                "clip-pick".into(),
+                "eyedropper helper".into(),
+                1,
+            )]);
+        s.local.pinned = vec!["clip-pick".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+        s.set_query_text("eyed");
+    });
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Pick Color")
+        .expect("typing eyed should surface Pick Color");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPicker)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.color_pick_requests().len(), 2);
+}
+
+#[test]
+fn color_picker_cancel_error_and_stale_generations() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.set_query_text("eyedropper"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    let first_generation = host.color_pick_requests()[0];
+    assert!(!rt.state.visible);
+
+    // Cancel reopens with the original query and no notice.
+    rt.update(|s, tx| {
+        s.finish_color_pick(first_generation, Ok(None), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "eyedropper");
+    assert_eq!(rt.state.results[0].title, "Pick Color");
+    assert!(rt.state.notice.is_none());
+
+    // A stale completion from an earlier pick is ignored.
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    let second_generation = host.color_pick_requests()[1];
+    assert!(second_generation > first_generation);
+    rt.update(|s, tx| {
+        s.finish_color_pick(first_generation, Ok(Some("#000000".into())), tx);
+    });
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.query.text, "eyedropper");
+    rt.update(|s, tx| {
+        s.finish_color_pick(
+            second_generation,
+            Err("Could not capture the desktop".into()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "eyedropper");
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("Could not capture the desktop"))
+    );
+
+    // Immediate worker startup failure reopens with an error notice.
+    host.set_color_pick_error(Some("Color picker worker is unavailable"));
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "eyedropper");
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| { notice.text.contains("Color picker worker is unavailable") })
+    );
+}

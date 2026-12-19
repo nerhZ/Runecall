@@ -1,8 +1,8 @@
-//! GDI capture of the monitor containing the pointer.
+//! GDI capture helpers for pointer-monitor OCR and full-desktop eyedropper capture.
 //!
-//! Used by full-screen OCR (and reusable by future capture tools). Capture targets the monitor
-//! under the pointer, matching where Rune anchors the overlay. Every GDI object is wrapped in an
-//! RAII guard so early returns release DCs and bitmaps cleanly.
+//! Every GDI object is wrapped in a RAII guard so early returns release DCs and bitmaps
+//! cleanly. Capture buffers are 32-bit top-down BGRX pixels; callers that need RGBA convert
+//! explicitly.
 
 #![allow(unsafe_code)]
 
@@ -90,57 +90,28 @@ impl Drop for CaptureBitmap {
     }
 }
 
-/// Capture the monitor containing the pointer as opaque RGBA8 pixels in top-down order.
-pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
+/// Capture a screen rectangle as top-down 32-bit BGRX pixels from `(left, top)`.
+pub fn capture_rect_bgra(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    max_pixels: u64,
+) -> Result<Vec<u8>, String> {
+    if width <= 0 || height <= 0 {
+        return Err("The capture area has no pixels".to_owned());
+    }
+    if width > MAX_CAPTURE_DIMENSION || height > MAX_CAPTURE_DIMENSION {
+        return Err(format!("The capture area is too large ({width}x{height})"));
+    }
+    let pixels = u64::from(width as u32) * u64::from(height as u32);
+    if pixels > max_pixels {
+        return Err(format!("The capture area is too large ({width}x{height})"));
+    }
+
     // SAFETY: all GDI outputs are initialized before use, handles are RAII-guarded, and the
     // temporary bitmap selection is restored before GetDIBits and before guards drop.
     unsafe {
-        let mut point = POINT { x: 0, y: 0 };
-        let monitor = if GetCursorPos(&mut point) != 0 {
-            MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
-        } else {
-            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
-        };
-        if monitor.is_null() {
-            return Err("No active display was found for capture".to_owned());
-        }
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            rcMonitor: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            rcWork: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            dwFlags: 0,
-        };
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return Err("Could not query the display under the pointer".to_owned());
-        }
-        let rect = info.rcMonitor;
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
-        if width <= 0 || height <= 0 {
-            return Err("The display under the pointer has no capturable area".to_owned());
-        }
-        if width > MAX_CAPTURE_DIMENSION || height > MAX_CAPTURE_DIMENSION {
-            return Err(format!(
-                "The display is too large to capture ({width}x{height})"
-            ));
-        }
-        let pixels = u64::from(width as u32) * u64::from(height as u32);
-        if pixels > MAX_CAPTURE_PIXELS {
-            return Err(format!(
-                "The display is too large to capture ({width}x{height})"
-            ));
-        }
-
         let screen = ScreenDc::new()?;
         let dc = MemDc::new(screen.0)?;
         let bitmap = CaptureBitmap::new(screen.0, width, height)?;
@@ -155,8 +126,8 @@ pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
             width,
             height,
             screen.0,
-            rect.left,
-            rect.top,
+            left,
+            top,
             SRCCOPY | CAPTUREBLT,
         );
         // Always restore the previous object so the bitmap is not selected when GetDIBits runs
@@ -193,10 +164,53 @@ pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
         if rows == 0 {
             return Err("Could not read the captured screen pixels".to_owned());
         }
-        for pixel in buffer.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
-        Ok((width as u32, height as u32, buffer))
+        Ok(buffer)
     }
+}
+
+/// Capture the monitor containing the pointer as opaque RGBA8 pixels in top-down order.
+pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
+    // SAFETY: all outputs are initialized stack structs; monitor queries are read-only.
+    let rect = unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        let monitor = if GetCursorPos(&mut point) != 0 {
+            MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
+        };
+        if monitor.is_null() {
+            return Err("No active display was found for capture".to_owned());
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            rcWork: RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return Err("Could not query the display under the pointer".to_owned());
+        }
+        info.rcMonitor
+    };
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    if width <= 0 || height <= 0 {
+        return Err("The display under the pointer has no capturable area".to_owned());
+    }
+    let mut buffer = capture_rect_bgra(rect.left, rect.top, width, height, MAX_CAPTURE_PIXELS)?;
+    for pixel in buffer.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    Ok((width as u32, height as u32, buffer))
 }

@@ -203,6 +203,9 @@ pub trait UiHost {
     /// Capture the pointer monitor and run OCR off-thread; completion calls
     /// `AppState::finish_screen_ocr` with the same generation.
     fn run_screen_ocr(&self, generation: u64) -> Result<(), String>;
+    /// Open the fullscreen eyedropper off-thread; completion calls
+    /// `AppState::finish_color_pick` with the picked hex, cancellation, or an error.
+    fn pick_screen_color(&self, generation: u64) -> Result<(), String>;
     /// Build a bounded file/folder preview off-thread; completion calls
     /// `AppState::finish_file_preview`.
     fn load_file_preview(&self, request: FilePreviewRequest);

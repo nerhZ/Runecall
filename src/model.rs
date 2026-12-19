@@ -540,6 +540,7 @@ pub enum BuiltinAction {
     MediaNext,
     MediaPrevious,
     ScreenOcr,
+    ColorPicker,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -568,6 +569,7 @@ impl BuiltinAction {
                 | BuiltinAction::MediaNext
                 | BuiltinAction::MediaPrevious
                 | BuiltinAction::ScreenOcr
+                | BuiltinAction::ColorPicker
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -676,6 +678,7 @@ impl Action {
             Action::Builtin(BuiltinAction::MediaNext) => "Next",
             Action::Builtin(BuiltinAction::MediaPrevious) => "Previous",
             Action::Builtin(BuiltinAction::ScreenOcr) => "Capture",
+            Action::Builtin(BuiltinAction::ColorPicker) => "Pick",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
