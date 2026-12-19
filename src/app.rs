@@ -196,6 +196,8 @@ pub struct AppState {
     snapshot_dirty: bool,
     pending_reset: bool,
     pending_selection: Option<String>,
+    /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
+    pub tab_switch_anim: bool,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
@@ -331,6 +333,7 @@ impl AppState {
             snapshot_dirty: true,
             pending_reset: true,
             pending_selection: None,
+            tab_switch_anim: false,
             freeze_clock: false,
             now: now_unix(),
         }
@@ -551,6 +554,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.tab_switch_anim = false;
         self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -611,6 +615,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.tab_switch_anim = false;
         self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -677,6 +682,14 @@ impl AppState {
         }
     }
 
+    fn animate_if_enabled(&self, tx: &mut Tx) {
+        if self.settings.reduced_motion {
+            tx.instant();
+        } else {
+            tx.animated();
+        }
+    }
+
     /// Called on the UI thread when the search worker finishes a generation.
     pub fn finish_search(
         &mut self,
@@ -688,7 +701,7 @@ impl AppState {
         if generation != self.search_generation {
             return; // stale result
         }
-        tx.animated();
+        self.animate_if_enabled(tx);
         let reset = self.pending_reset;
         self.apply_search_output(output, reset, true, &snapshot);
     }
@@ -764,10 +777,11 @@ impl AppState {
     }
 
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
-        tx.animated();
+        self.animate_if_enabled(tx);
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.tab_switch_anim = false;
         self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -847,6 +861,7 @@ impl AppState {
             return;
         }
         self.scope = scope;
+        self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
         self.reset_list_scroll();
@@ -863,6 +878,7 @@ impl AppState {
             return;
         }
         self.clip_filter = filter;
+        self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
         self.reset_list_scroll();
@@ -2112,7 +2128,8 @@ impl AppState {
 
     /// Fill a section alias or converter example into the search box and jump to `All` scope.
     pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
-        tx.animated();
+        self.animate_if_enabled(tx);
+        self.tab_switch_anim = false;
         self.subview = None;
         self.panel_open = false;
         self.modal = Modal::None;
@@ -2258,7 +2275,7 @@ impl AppState {
                 return;
             }
         }
-        tx.animated();
+        self.animate_if_enabled(tx);
         match result {
             Ok(mut eval_res) => {
                 eval_res.raw_input = self.query.text.clone();
@@ -2571,6 +2588,13 @@ impl AppState {
         self.recompute(false);
     }
 
+    pub fn toggle_reduced_motion(&mut self) {
+        self.settings.reduced_motion = !self.settings.reduced_motion;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+    }
+
     pub fn remove_alias(&mut self, id: &str) {
         if self.local.aliases.remove(id).is_some() {
             self.persist_local();
@@ -2800,6 +2824,7 @@ impl AppState {
         to_save.include_start_menu_noise = self.settings.include_start_menu_noise;
         to_save.web_fallback = self.settings.web_fallback;
         to_save.run_command_fallback = self.settings.run_command_fallback;
+        to_save.reduced_motion = self.settings.reduced_motion;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
         crate::config::save_settings(&path, &to_save).err()
     }
@@ -3149,6 +3174,7 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
+        self.tab_switch_anim = false;
         self.recording_hotkey = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();

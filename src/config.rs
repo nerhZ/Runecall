@@ -51,6 +51,9 @@ web_fallback = true
 
 # Offer a "run command" fallback row. Off by default so typing never executes implicitly.
 run_command_fallback = false
+
+# Set to true to turn off typing, list, and panel animations (animations are enabled by default).
+reduced_motion = false
 "#;
 
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
@@ -340,7 +343,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -349,6 +352,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         list(&settings.file_search_roots),
         settings.web_fallback,
         settings.run_command_fallback,
+        settings.reduced_motion,
         eval.syntax_highlighting,
         eval.enable_color_conversion,
         eval.enable_weather,
@@ -1173,6 +1177,7 @@ mod tests {
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,
+            reduced_motion: true,
             evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&paths.settings, &changed).unwrap();
@@ -1541,6 +1546,7 @@ text = "   "
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,
+            reduced_motion: true,
             evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&path, &settings).unwrap();

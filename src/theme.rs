@@ -235,6 +235,9 @@ pub const SELECTION_TINT: Color = Color {
 pub const ENTER_SPRINGS: SpringPair = SpringPair::new(Spring::new(0.50, 0.0), Spring::NONE);
 pub const ROW_MOTION: Spring = Spring::new(0.32, 0.0);
 pub const CARD_MOTION: Spring = Spring::new(0.36, 0.0);
+/// Crisp, non-jelly springs for scope/settings/filter tab switching.
+pub const TAB_MOTION: Spring = Spring::new(0.14, 0.0);
+pub const TAB_ENTER_SPRINGS: SpringPair = SpringPair::new(Spring::new(0.18, 0.0), Spring::NONE);
 
 #[cfg(test)]
 mod tests {

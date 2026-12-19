@@ -2,6 +2,7 @@
 //! preview, Action Panel, settings sub-views, modal, and footer.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
@@ -24,6 +25,33 @@ use crate::theme::{
 
 pub const QUERY_KEY: &str = "query";
 
+thread_local! {
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+}
+
+struct MotionGuard(bool);
+
+impl MotionGuard {
+    fn enter(reduced: bool) -> Self {
+        let prev = REDUCED_MOTION.replace(reduced);
+        Self(prev)
+    }
+}
+
+impl Drop for MotionGuard {
+    fn drop(&mut self) {
+        REDUCED_MOTION.set(self.0);
+    }
+}
+
+fn reduced_motion() -> bool {
+    REDUCED_MOTION.get()
+}
+
+fn spring_or_none(s: Spring) -> Spring {
+    if reduced_motion() { Spring::NONE } else { s }
+}
+
 /// Input handler installed on the search field.
 pub fn on_query_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.handle_query_key(ev, tx)
@@ -31,12 +59,21 @@ pub fn on_query_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Root view function passed to `AppSpec`.
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+    let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
     if !s.visible {
         return el().key("root").w_full().h_full();
     }
 
-    let lift = if s.entered { 0.0 } else { ENTRANCE_LIFT };
-    let opacity = if s.entered { 1.0 } else { 0.0 };
+    let lift = if s.entered || s.settings.reduced_motion {
+        0.0
+    } else {
+        ENTRANCE_LIFT
+    };
+    let opacity = if s.entered || s.settings.reduced_motion {
+        1.0
+    } else {
+        0.0
+    };
 
     let content = col()
         .key("content")
@@ -71,11 +108,11 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .system_material(SystemMaterial::Popover)
         .fill(CARD_TINT)
         .border(1.0, BORDER_SOFT)
-        .motion(Spring::new(0.22, 0.0))
+        .motion(spring_or_none(Spring::new(0.22, 0.0)))
         .offset(0.0, lift)
-        .offset_motion(ENTRANCE_RISE)
+        .offset_motion(spring_or_none(ENTRANCE_RISE))
         .opacity(opacity)
-        .opacity_motion(ENTRANCE_FADE)
+        .opacity_motion(spring_or_none(ENTRANCE_FADE))
         .child(content);
 
     let mut root = row()
@@ -161,11 +198,33 @@ fn scroll_fade_wrap(
 }
 
 fn enter_anim(dx: f32, dy: f32) -> Transition {
+    if reduced_motion() {
+        return Transition::none();
+    }
     Transition::asymmetric(
         Transition::offset(dx, dy).combined(Transition::opacity()),
         Transition::none(),
     )
     .springs(theme::ENTER_SPRINGS)
+}
+
+fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
+    if reduced_motion() {
+        return Transition::none();
+    }
+    Transition::asymmetric(
+        Transition::offset(dx, dy).combined(Transition::opacity()),
+        Transition::none(),
+    )
+    .springs(theme::TAB_ENTER_SPRINGS)
+}
+
+fn row_enter_anim(s: &AppState, dy: f32) -> Transition {
+    if s.tab_switch_anim {
+        tab_enter_anim(0.0, dy.min(2.0))
+    } else {
+        enter_anim(0.0, dy)
+    }
 }
 
 fn brand_mark(s: &AppState) -> El {
@@ -194,7 +253,7 @@ fn brand_mark(s: &AppState) -> El {
         .radius(9.0)
         .fill(theme::SURFACE_RAISED)
         .border(1.0, border_color)
-        .motion(theme::CARD_MOTION)
+        .motion(spring_or_none(theme::CARD_MOTION))
         .shadow(
             2.0,
             10.0,
@@ -219,16 +278,18 @@ fn brand_mark(s: &AppState) -> El {
                 .radius(2.5)
                 .fill(dot_color)
                 .scale(if typing { 1.25 } else { 1.0 })
-                .scale_motion(Spring::new(0.30, 0.22))
-                .transition(
+                .scale_motion(spring_or_none(Spring::new(0.30, 0.22)))
+                .transition(if reduced_motion() {
+                    Transition::none()
+                } else {
                     Transition::asymmetric(
                         Transition::scale(0.65)
                             .allow_small_scale()
                             .combined(Transition::opacity()),
                         Transition::none(),
                     )
-                    .springs(theme::ENTER_SPRINGS),
-                ),
+                    .springs(theme::ENTER_SPRINGS)
+                }),
         )
 }
 
@@ -449,12 +510,12 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(theme::CARD_MOTION)
+        .motion(spring_or_none(theme::TAB_MOTION))
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_scope(scope, tx))
         .child(
             text(scope.label())
-                .font(theme::style(12.0, if active { 650.0 } else { 500.0 }))
+                .font(theme::style(12.0, 600.0))
                 .color(label_color),
         );
     if show_count {
@@ -750,7 +811,7 @@ fn list_scrollbar(s: &AppState) -> El {
 
 fn list_entry_el(s: &AppState, entry_index: usize) -> El {
     match s.entries.get(entry_index) {
-        Some(ListEntry::Header { section }) => section_header(*section),
+        Some(ListEntry::Header { section }) => section_header(s, *section),
         Some(ListEntry::Row(row_index)) => match s.results.get(*row_index) {
             Some(result) if result.kind == RowKind::Calculator => calc_card(s, *row_index, result),
             Some(result) if s.scope == Scope::Clipboard && result.kind == RowKind::Clipboard => {
@@ -804,12 +865,12 @@ fn clip_filter_bar(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
-                .motion(theme::CARD_MOTION)
+                .motion(spring_or_none(theme::TAB_MOTION))
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_clip_filter(filter, tx))
                 .child(
                     text(filter.label())
-                        .font(theme::style(10.0, if active { 650.0 } else { 500.0 }))
+                        .font(theme::style(10.0, 600.0))
                         .color(if active { INK } else { MUTED }),
                 ),
         );
@@ -823,7 +884,7 @@ fn clip_filter_bar(s: &AppState) -> El {
         .child(el().w_full().h(1.0).fill(BORDER_FAINT))
 }
 
-fn section_header(section: crate::model::Section) -> El {
+fn section_header(s: &AppState, section: crate::model::Section) -> El {
     let mut header = row()
         .key(format!("section-{}", section.label()))
         .w_full()
@@ -833,7 +894,7 @@ fn section_header(section: crate::model::Section) -> El {
         .center_y()
         .role("heading")
         .label(section.label())
-        .transition(enter_anim(0.0, 4.0))
+        .transition(row_enter_anim(s, 4.0))
         .child(
             text("$")
                 .font(theme::style(10.0, 700.0))
@@ -1028,16 +1089,20 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             b: 0.008,
             a: 1.0,
         })
-        .motion(theme::CARD_MOTION)
-        .transition(
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .transition(if reduced_motion() {
+            Transition::none()
+        } else if s.tab_switch_anim {
+            tab_enter_anim(0.0, 2.0)
+        } else {
             Transition::asymmetric(
                 Transition::offset(0.0, 8.0)
                     .combined(Transition::scale(0.985))
                     .combined(Transition::opacity()),
                 Transition::none(),
             )
-            .springs(theme::ENTER_SPRINGS),
-        )
+            .springs(theme::ENTER_SPRINGS)
+        })
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -1189,8 +1254,8 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(theme::ROW_MOTION)
-        .transition(enter_anim(0.0, 5.0))
+        .motion(spring_or_none(theme::ROW_MOTION))
+        .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -1278,8 +1343,8 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(theme::ROW_MOTION)
-        .transition(enter_anim(0.0, 5.0))
+        .motion(spring_or_none(theme::ROW_MOTION))
+        .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -1803,7 +1868,7 @@ fn action_panel(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.055)
                 })
-                .motion(theme::ROW_MOTION)
+                .motion(spring_or_none(theme::ROW_MOTION))
                 .preserve_focus_on_press(true)
                 .on_hover(move |s: &mut AppState| s.hover_panel(index))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
@@ -1973,7 +2038,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         } else {
             Color::WHITE.alpha(0.11)
         })
-        .motion(theme::CARD_MOTION)
+        .motion(spring_or_none(theme::CARD_MOTION))
         .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
 }
 
@@ -2187,12 +2252,12 @@ fn settings_view(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
-                .motion(theme::CARD_MOTION)
+                .motion(spring_or_none(theme::TAB_MOTION))
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
                 .child(
                     text(tab.label())
-                        .font(theme::style(11.5, if active { 640.0 } else { 500.0 }))
+                        .font(theme::style(11.5, 600.0))
                         .color(if active { INK } else { MUTED }),
                 ),
         );
@@ -2233,7 +2298,7 @@ fn settings_view(s: &AppState) -> El {
                 .child(
                     el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
                         .w_full()
-                        .transition(enter_anim(0.0, 5.0))
+                        .transition(tab_enter_anim(0.0, 3.0))
                         .child(content),
                 ),
             s.settings_scroll_offset,
@@ -2608,6 +2673,13 @@ fn settings_general_tab(s: &AppState) -> El {
             "Offer a Run “…” row (executes only when explicitly selected).",
             s.settings.run_command_fallback,
             |s, _tx| s.toggle_run_command_fallback(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-reduced-motion",
+            "Reduced motion",
+            "Remove typing, list, and panel animations.",
+            s.settings.reduced_motion,
+            |s, _tx| s.toggle_reduced_motion(),
         ))
         .child(section_label("Actions"))
         .child(actions)
@@ -3658,7 +3730,7 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         .fill(fill)
         .border(1.0, border)
         .hover_fill(hover)
-        .motion(theme::CARD_MOTION)
+        .motion(spring_or_none(theme::CARD_MOTION))
         .child(
             text(label)
                 .font(theme::style(12.5, 600.0))
@@ -3828,7 +3900,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
-        .motion(theme::CARD_MOTION)
+        .motion(spring_or_none(theme::CARD_MOTION))
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_set_alias(tx))
         .child(
             text("Save")

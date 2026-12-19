@@ -615,6 +615,8 @@ pub struct Settings {
     pub web_fallback: bool,
     /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
     pub run_command_fallback: bool,
+    /// Disable typing, list, and panel animations when true (animations are enabled by default).
+    pub reduced_motion: bool,
     /// Unified evaluation engine settings (`[evaluation]`).
     pub evaluation: crate::eval::EngineConfig,
 }
@@ -630,6 +632,7 @@ impl Default for Settings {
             file_search_roots: Vec::new(),
             web_fallback: true,
             run_command_fallback: false,
+            reduced_motion: false,
             evaluation: crate::eval::EngineConfig::default(),
         }
     }
