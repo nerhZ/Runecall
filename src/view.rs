@@ -490,9 +490,9 @@ fn header(s: &AppState) -> El {
         input = input.active_descendant(key);
     }
 
-    // Approximate visual width in logical points inside the ~608 pt header input slot
-    // (window 752 - 24 inset - 32 padding - 32 brand - 32 settings - 24 gaps).
-    const QUERY_VIEWPORT_PT: f32 = 600.0;
+    // Approximate visual width in logical points inside the header input slot
+    // (window 960 - 32 padding - 32 brand - 32 settings - 24 gaps).
+    const QUERY_VIEWPORT_PT: f32 = 840.0;
     let total_width = estimate_query_width_pt(&s.query.text);
     let caret_byte = clamp_char_boundary(&s.query.text, s.query.focus);
     let caret_width = estimate_query_width_pt(&s.query.text[..caret_byte]);
@@ -899,13 +899,7 @@ fn body(s: &AppState) -> El {
     if let Some(subview) = s.subview {
         return row_el.child(subview_body(s, subview)).key("body");
     }
-    if s.panel_open {
-        row_el = row_el
-            .child(col().grow(1.0).min_w(0.0).h_full().child(main_pane(s)))
-            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
-            .child(action_panel(s));
-        return row_el;
-    }
+    let panel_visible = s.selected_row().is_some();
     if s.scope == Scope::Clipboard {
         let list_pane = col()
             .w(SPLIT_LIST_WIDTH)
@@ -919,9 +913,24 @@ fn body(s: &AppState) -> El {
             .child(list_pane)
             .child(el().w(1.0).h_full().fill(BORDER_FAINT))
             .child(clipboard_preview(s));
+        if panel_visible {
+            row_el = row_el
+                .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+                .child(action_panel(s));
+        }
         return row_el;
     }
-    row_el.child(main_pane(s))
+    if s.results.is_empty() {
+        return row_el.child(main_pane(s));
+    }
+    let main = col().grow(1.0).min_w(0.0).h_full().child(main_pane(s));
+    if panel_visible {
+        return row_el
+            .child(main)
+            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(action_panel(s));
+    }
+    row_el.child(main)
 }
 
 fn main_pane(s: &AppState) -> El {
@@ -2078,24 +2087,86 @@ fn color_rgb(text: &str) -> Option<[u8; 4]> {
 // ---- Action Panel ----------------------------------------------------------------------------
 
 fn action_panel(s: &AppState) -> El {
+    let focused = s.panel_open;
     let selected_title = s
         .selected_row()
         .map(|r| r.title.clone())
         .unwrap_or_default();
-    let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
-        .key("panel-filter")
-        .label("Filter actions")
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(INK)
-        .placeholder("Filter actions...", FAINT)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
-        .on_edit(|s: &mut AppState| &mut s.panel_filter)
-        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
-        .on_input_key(on_panel_filter_key);
-    if s.panel_selected < s.panel_actions.len() {
-        filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
+    let filter_control = if focused {
+        let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
+            .key("panel-filter")
+            .label("Filter actions")
+            .single_line()
+            .grow(1.0)
+            .min_w(0.0)
+            .color(INK)
+            .placeholder("Filter actions...", FAINT)
+            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .on_edit(|s: &mut AppState| &mut s.panel_filter)
+            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
+            .on_input_key(on_panel_filter_key);
+        if s.panel_selected < s.panel_actions.len() {
+            filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
+        }
+        row()
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .radius(7.0)
+            .center_y()
+            .fill(Color::WHITE.alpha(0.035))
+            .border(1.0, BORDER_SOFT)
+            .child(filter)
+    } else {
+        row()
+            .key("panel-filter-hint")
+            .role("button")
+            .label("Focus action panel (Right arrow)")
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .radius(7.0)
+            .center_y()
+            .fill(Color::WHITE.alpha(0.035))
+            .border(1.0, BORDER_SOFT)
+            .hover_fill(Color::WHITE.alpha(0.06))
+            .preserve_focus_on_press(true)
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                let _ = s.open_panel(tx);
+            })
+            .child(
+                text("Filter actions...")
+                    .font(theme::style(11.5, 460.0))
+                    .color(FAINT),
+            )
+    };
+
+    let mut header = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(
+            text("$")
+                .font(theme::style(10.0, 700.0))
+                .color(theme::PROMPT_GREEN),
+        )
+        .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT))
+        .child(el().grow(1.0));
+    if !focused {
+        header = header.child(
+            row()
+                .h(16.0)
+                .px(4.0)
+                .radius(4.0)
+                .center()
+                .fill(theme::SURFACE_RAISED)
+                .border(1.0, theme::SELECTION_BORDER)
+                .child(
+                    text("→")
+                        .font(theme::style(9.0, 650.0))
+                        .color(theme::KEYCAP_TEXT),
+                ),
+        );
     }
 
     let mut actions = col()
@@ -2114,7 +2185,7 @@ fn action_panel(s: &AppState) -> El {
         );
     }
     for (index, action) in s.panel_actions.iter().copied().enumerate() {
-        let selected = index == s.panel_selected;
+        let selected = focused && index == s.panel_selected;
         let destructive = action.destructive();
         let accent = if destructive { ROSE } else { theme::ORANGE };
         let label = s.panel_label(action);
@@ -2232,35 +2303,14 @@ fn action_panel(s: &AppState) -> El {
             b: 0.002,
             a: 0.88,
         })
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(
-                    text("$")
-                        .font(theme::style(10.0, 700.0))
-                        .color(theme::PROMPT_GREEN),
-                )
-                .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT)),
-        )
+        .child(header)
         .child(
             text(selected_title)
                 .font(theme::style(13.0, 620.0))
                 .color(INK)
                 .truncate(),
         )
-        .child(
-            row()
-                .w_full()
-                .h(28.0)
-                .px(8.0)
-                .radius(7.0)
-                .center_y()
-                .fill(Color::WHITE.alpha(0.035))
-                .border(1.0, BORDER_SOFT)
-                .child(filter),
-        )
+        .child(filter_control)
         .child(el().h(2.0))
         .child(scroll_fade_wrap(
             "panel-fade-wrap",
@@ -3293,7 +3343,7 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
-        .child(guide_key_row("Ctrl+K", "Actions (type to filter)"));
+        .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
         .min_w(0.0)
@@ -4254,7 +4304,7 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Type", "Filter"))
             .child(footer_hint("↑↓", "Select"))
             .child(footer_hint("Enter", "Run"))
-            .child(footer_hint("Esc", "Close"));
+            .child(footer_hint("← / Esc", "Back"));
     } else if s.subview.is_some() {
         if s.subview == Some(SubView::ScriptOutput) {
             let running = s
@@ -4290,7 +4340,7 @@ fn footer(s: &AppState) -> El {
                         .child(footer_hint("Ctrl+Enter", "Copy")),
                 );
             }
-            hints = hints.child(footer_hint("Ctrl+K", "Actions"));
+            hints = hints.child(footer_hint("→", "Actions"));
         }
         let esc = esc_label(s);
         let tab_label = if s.invocation_context().is_some() {

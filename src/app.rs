@@ -921,6 +921,9 @@ impl AppState {
         self.animate_if_enabled(tx);
         self.notice = None;
         self.panel_open = false;
+        self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
         self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
@@ -1355,7 +1358,7 @@ impl AppState {
             self.panel_selected = previous
                 .and_then(|action| self.panel_actions.iter().position(|a| *a == action))
                 .unwrap_or(0);
-        } else if self.panel_selected >= self.panel_actions.len() {
+        } else {
             self.panel_selected = 0;
         }
     }
@@ -3781,6 +3784,15 @@ impl AppState {
         if self.panel_open {
             return self.handle_panel_filter_key(ev, tx);
         }
+        if ev.key == Key::Right
+            && !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
+            && self.query.anchor == self.query.focus
+            && (self.query.text.is_empty() || self.query.focus == self.query.text.len())
+            && self.selected_row().is_some()
+            && self.open_panel(tx)
+        {
+            return true;
+        }
         if ev.key == Key::Escape {
             self.handle_escape(tx);
             return true;
@@ -3887,6 +3899,10 @@ impl AppState {
                 }
                 Key::PageDown => {
                     self.move_panel(5, tx);
+                    return true;
+                }
+                Key::Left if !ev.mods.shift && self.panel_filter.text.is_empty() => {
+                    self.close_panel(tx);
                     return true;
                 }
                 Key::Tab => return true,

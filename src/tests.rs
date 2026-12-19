@@ -771,6 +771,113 @@ fn esc_clears_query_before_hiding_in_all_scope() {
 // ---- Action Panel ----------------------------------------------------------------------------
 
 #[test]
+fn action_panel_is_always_visible_and_right_arrow_focuses_it() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_open);
+    assert!(rt.find("action-panel").is_some(), "panel is always visible");
+    assert!(rt.find("panel-0").is_some());
+    assert!(rt.find("panel-filter-hint").is_some());
+    assert!(rt.find("panel-filter").is_none());
+    assert_eq!(rt.state.panel_actions[0], PanelAction::Primary);
+
+    // Right arrow at the end of the query enters the visible action rail.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    assert!(rt.find("panel-filter").is_some());
+    assert!(rt.find("panel-filter-hint").is_none());
+
+    // Left with an empty filter returns to results without hiding the panel.
+    send(&mut rt, key(Key::Left));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.state.visible);
+    assert!(rt.find("action-panel").is_some());
+
+    // Ctrl+K still toggles focus into/out of the panel.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "copy");
+    assert!(
+        rt.state
+            .panel_actions
+            .iter()
+            .all(|action| *action != PanelAction::Primary)
+    );
+    send(&mut rt, key(Key::Left));
+    assert!(
+        rt.state.panel_open,
+        "Left edits the filter while it contains text"
+    );
+    assert_eq!(rt.state.panel_filter.text, "copy");
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.find("action-panel").is_some());
+
+    // Clicking the unfocused filter hint enters the panel as well.
+    tap_key(&mut rt, "panel-filter-hint");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+}
+
+#[test]
+fn right_arrow_only_enters_action_panel_at_query_end() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual code");
+    rt.update(|s, _| {
+        s.query.anchor = 2;
+        s.query.focus = 2;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.panel_open, "Right inside query moves the caret");
+    assert_eq!(rt.state.query.focus, 3);
+    assert_eq!(rt.state.query.text, "visual code");
+
+    // A selection also keeps normal text editing behaviour.
+    rt.update(|s, _| {
+        s.query.anchor = 0;
+        s.query.focus = 6;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.panel_open);
+
+    rt.update(|s, _| {
+        let end = s.query.text.len();
+        s.query.anchor = end;
+        s.query.focus = end;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+}
+
+#[test]
+fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert!(rt.find("clip-preview").is_some());
+    assert!(rt.find("action-panel").is_some());
+    assert!(!rt.state.panel_open);
+
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    assert!(rt.find("clip-preview").is_some());
+    assert!(rt.find("action-panel").is_some());
+
+    send(&mut rt, key(Key::Left));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+}
+
+#[test]
 fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "visual");

@@ -27,6 +27,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
   - **Live weather & travel time (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`
+- **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
@@ -52,7 +53,8 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
 | `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink/script arguments when one is active |
-| `Ctrl+K` | Open the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
+| `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
+| `←` / `Esc` | Return from the Action Panel to results, or go back one step |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |
@@ -66,7 +68,7 @@ Try typing any of these directly into Runecall:
 |---|---|
 | `wea` | Local live weather + `weather in <city>` right below |
 | `40 usd` | Converted into your local currency |
-| `10ft in m` | `3.048 m` (with `Swap Units` in `Ctrl+K`) |
+| `10ft in m` | `3.048 m` (with `Swap Units` in the Action Panel) |
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
 | `em rocket` | Emoji & symbol picker |

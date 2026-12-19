@@ -8,7 +8,7 @@ use rune::{Color, Spring, SpringPair, TextStyle};
 
 /// Outer window size in logical points. Fits the card flush with zero outer padding so no
 /// clipped rectangular shadow halo appears around rounded corners on Windows.
-pub const WINDOW_SIZE: (f32, f32) = (728.0, 608.0);
+pub const WINDOW_SIZE: (f32, f32) = (960.0, 608.0);
 pub const PANEL_INSET: f32 = 0.0;
 pub const CARD_RADIUS: f32 = 18.0;
 
@@ -21,7 +21,8 @@ pub const CALC_CARD_HEIGHT: f32 = 56.0;
 pub const SECTION_HEIGHT: f32 = 24.0;
 pub const ICON_SIZE: f32 = 24.0;
 pub const SPLIT_LIST_WIDTH: f32 = 328.0;
-pub const PANEL_WIDTH: f32 = 238.0;
+/// Persistent contextual Action Panel rail shown beside results (and clipboard preview).
+pub const PANEL_WIDTH: f32 = 264.0;
 
 // Core inks (sRGB #F0F0EC, #8C918B, #5E635D, #B8BDB7).
 pub const INK: Color = Color {

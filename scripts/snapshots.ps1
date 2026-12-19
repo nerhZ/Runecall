@@ -76,7 +76,7 @@ try {
         $out = Join-Path $OutDir "$scene.png"
         Remove-Item $out -ErrorAction SilentlyContinue
         $global:LASTEXITCODE = 0
-        & $Exe --scene $scene --snap $out --size 728x608 --scale $Scale 2>$null | Out-Null
+        & $Exe --scene $scene --snap $out --size 960x608 --scale $Scale 2>$null | Out-Null
         $code = $LASTEXITCODE
         if ($code -ne 0 -or -not (Test-Path $out)) {
             throw "Snapshot failed for scene '$scene' (exit $code)"

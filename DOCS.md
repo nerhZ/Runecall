@@ -176,8 +176,8 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Storage note:** `clipboard.json` (v2) and `clipboard-images\` are stored unencrypted under `%LOCALAPPDATA%\runecall\` for the current Windows user.
 - **Polling:** checks `GetClipboardSequenceNumber()` every 400 ms and opens the clipboard only when the sequence changes.
 - **Paste verification:** captures the previous `HWND` before showing, restores and verifies it after hiding, and only then sends `Ctrl+V` (plus optional caret-left presses for `{cursor}`). Elevated/blocked targets keep the item copied and show a HUD notice instead of pasting blindly.
-- **Action Panel (`Ctrl+K`):** focuses a type-to-filter field that matches action labels and keywords; `↑↓`/`Ctrl+N`/`Ctrl+P` navigate and `Enter` runs the selected action. Direct shortcuts are shown as keycaps when available: `Ctrl+Enter` copy-only, `Ctrl+Shift+C` copy path/URL/title, `Ctrl+Shift+E` reveal in Explorer, `Ctrl+Shift+T` open in terminal, `Ctrl+Shift+Enter` run as administrator, `Ctrl+Shift+P` pin, `Ctrl+Shift+H` hide, `Ctrl+Shift+V` paste as plain text, and `Ctrl+Del` delete the clipboard item. `Esc` or `Ctrl+K` closes the panel and returns focus to the query.
-- **Text transforms (`src/transforms.rs`):** `Ctrl+K` on text clips offers Uppercase, Lowercase, Title Case, camelCase, PascalCase, snake_case, kebab-case, Trim, Pretty/Minify JSON, URL Encode/Decode, Base64 Encode/Decode, Sort Lines A-Z, Dedupe Lines, JWT Header + Payload decode, SHA-256, and MD5, plus **Save as Snippet**. Contextual transforms only appear when relevant to the text.
+- **Action Panel (`→` / `Ctrl+K`):** Always visible beside results (and beside the clipboard list + preview) with contextual actions for the selected row. Press `→` at the end of the query or `Ctrl+K` to focus it; in the clipboard split view both the preview and action rail remain visible. When focused, the filter field matches action labels and keywords; `↑↓`/`Ctrl+N`/`Ctrl+P` navigate and `Enter` runs the selected action. `←` with an empty filter, `Esc`, or `Ctrl+K` returns focus to the query while the panel remains visible. Direct shortcuts are shown as keycaps when available (and work while the panel is focused): `Ctrl+Enter` copy-only, `Ctrl+Shift+C` copy path/URL/title, `Ctrl+Shift+E` reveal in Explorer, `Ctrl+Shift+T` open in terminal, `Ctrl+Shift+Enter` run as administrator, `Ctrl+Shift+P` pin, `Ctrl+Shift+H` hide, `Ctrl+Shift+V` paste as plain text, and `Ctrl+Del` delete the clipboard item. `Right` enters the panel only when the query caret is at the end with no selection; otherwise it moves the caret normally.
+- **Text transforms (`src/transforms.rs`):** The Action Panel on text clips offers Uppercase, Lowercase, Title Case, camelCase, PascalCase, snake_case, kebab-case, Trim, Pretty/Minify JSON, URL Encode/Decode, Base64 Encode/Decode, Sort Lines A-Z, Dedupe Lines, JWT Header + Payload decode, SHA-256, and MD5, plus **Save as Snippet**. Contextual transforms only appear when relevant to the text.
 
 ---
 
@@ -265,7 +265,7 @@ Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comme
 
 - **Pinned revision:** `Cargo.toml` pins `anomalyco/rune` to commit `a3ee6e60f9da099e7ece4c3818b48068deb6b7d6` with `Cargo.lock` committed.
 - **Windows stack reserve:** `build.rs` passes `/STACK:8388608` to MSVC because Rune's debug DirectComposition window setup exceeds the default 1 MiB main-thread stack. Do not remove it.
-- **Overlay options:** Fixed **752×632 pt** (card 728×608 pt), `visible(false)`, `borderless(true)`, `transparent(true)`, `always_on_top(true)`, `resizable(false)`, `tool_window(true)`, anchored ~22% down the pointer monitor's work area.
+- **Overlay options:** Fixed **960×608 pt**, `visible(false)`, `borderless(true)`, `transparent(true)`, `always_on_top(true)`, `resizable(false)`, `tool_window(true)`, anchored ~22% down the pointer monitor's work area.
 - **Material:** Uses `El::system_material(SystemMaterial::Popover)` for Windows 11 Acrylic behind the Carbon Quiet tint (`#0B0C0B` at 92%), with a solid tinted fallback when Acrylic is unavailable.
 - **Mixed-case fuzzy matching:** Pure-ASCII pairs are lowercased before passing to `nucleo-matcher 0.3` to avoid its mixed-case prefilter assertion edge case; highlight spans widen to grapheme clusters via `unicode-segmentation`.
 - **Headless snapshots & CLI:**
@@ -274,9 +274,9 @@ Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comme
 rune doctor
 rune check
 cargo run -- --list-scenes
-cargo run -- --scene default --snap target\snapshot.png --size 728x608 --scale 2
+cargo run -- --scene default --snap target\snapshot.png --size 960x608 --scale 2
 cargo run -- --scene clipboard-preview --tree target\tree.json
-cargo run -- --script scripts\demo.json --snap target\demo.png --size 752x632 --scale 2
+cargo run -- --script scripts\demo.json --snap target\demo.png --size 960x608 --scale 2
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
@@ -294,7 +294,7 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **167 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **202 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
 - Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, config roundtrips, and legacy migration.
 - Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, geometry, overflow scrollbars, springs, and accessibility roles.
