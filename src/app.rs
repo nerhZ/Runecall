@@ -274,6 +274,8 @@ pub struct AppState {
     _timer_service: Option<crate::timers::TimerService>,
     pub brightness: crate::brightness::BrightnessState,
     brightness_query_active: bool,
+    pub audio: crate::audio::AudioState,
+    audio_query_active: bool,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
     pub lib_mode: LibAddMode,
@@ -481,6 +483,8 @@ impl AppState {
             _timer_service: timer_service,
             brightness: crate::brightness::BrightnessState::Unknown,
             brightness_query_active: false,
+            audio: crate::audio::AudioState::Unknown,
+            audio_query_active: false,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
             lib_mode: LibAddMode::None,
@@ -730,6 +734,7 @@ impl AppState {
             timers: self.timers.clone(),
             notes: self.notes.clone(),
             brightness: self.brightness.clone(),
+            audio: self.audio.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -929,6 +934,7 @@ impl AppState {
             return;
         }
         self.refresh_brightness_for_query();
+        self.refresh_audio_for_query();
         self.invalidate_snapshot();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
@@ -939,6 +945,7 @@ impl AppState {
 
     fn recompute_sync(&mut self, reset_selection: bool) {
         self.refresh_brightness_for_query();
+        self.refresh_audio_for_query();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         let snapshot = self.build_snapshot();
@@ -1692,6 +1699,22 @@ impl AppState {
                     out.push(PanelAction::BrightnessHalf);
                 }
             }
+            Action::Audio(audio_action) => {
+                if !matches!(
+                    audio_action,
+                    crate::audio::AudioAction::SwitchDevice { .. }
+                        | crate::audio::AudioAction::OpenSoundSettings
+                ) && !matches!(self.audio, crate::audio::AudioState::Unavailable(_))
+                {
+                    out.push(PanelAction::VolumeUp);
+                    out.push(PanelAction::VolumeDown);
+                    out.push(PanelAction::VolumeMute);
+                    out.push(PanelAction::VolumeMax);
+                    out.push(PanelAction::VolumeHalf);
+                    out.push(PanelAction::AudioOutputs);
+                    out.push(PanelAction::AudioInputs);
+                }
+            }
             Action::OpenNote { .. } => {}
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
@@ -1917,6 +1940,10 @@ impl AppState {
                 .and_then(|e| e.external_url())
                 .map(|(_, label)| label.to_owned())
                 .unwrap_or_else(|| "Open in Browser".to_owned()),
+            PanelAction::VolumeMute => match &self.audio {
+                crate::audio::AudioState::Ready(info) if info.muted => "Unmute".to_owned(),
+                _ => "Mute".to_owned(),
+            },
             PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
             _ => action.label().to_owned(),
         }
@@ -2192,6 +2219,34 @@ impl AppState {
                     crate::brightness::BrightnessAction::Set { percent: 50 },
                     tx,
                 );
+            }
+            PanelAction::VolumeUp => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: 10 }, tx);
+            }
+            PanelAction::VolumeDown => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: -10 }, tx);
+            }
+            PanelAction::VolumeMute => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::ToggleMute, tx);
+            }
+            PanelAction::VolumeMax => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 100 }, tx);
+            }
+            PanelAction::VolumeHalf => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 50 }, tx);
+            }
+            PanelAction::AudioOutputs => {
+                self.panel_open = false;
+                self.apply_query_prefix("output devices", tx);
+            }
+            PanelAction::AudioInputs => {
+                self.panel_open = false;
+                self.apply_query_prefix("input devices", tx);
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
@@ -2739,6 +2794,9 @@ impl AppState {
             }
             Action::Brightness(action) => {
                 self.run_brightness_action(action, tx);
+            }
+            Action::Audio(action) => {
+                self.run_audio_action(action, tx);
             }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
@@ -3814,6 +3872,9 @@ impl AppState {
                 tx,
             ),
             BuiltinAction::Brightness => self.apply_query_prefix("brightness", tx),
+            BuiltinAction::AudioOutputs => self.apply_query_prefix("output devices", tx),
+            BuiltinAction::AudioInputs => self.apply_query_prefix("input devices", tx),
+            BuiltinAction::Volume => self.apply_query_prefix("volume", tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -4808,6 +4869,143 @@ impl AppState {
                 self.brightness = crate::brightness::BrightnessState::Unsupported(err.clone());
                 self.notice = Some(Notice::error(err));
             }
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+        tx.focus("query", false);
+    }
+
+    // ---- Audio devices & volume ------------------------------------------------------------
+
+    fn refresh_audio_for_query(&mut self) {
+        let active = matches!(self.scope, Scope::All | Scope::System)
+            && crate::audio::parse_query(&self.query.text).is_some();
+        if active && !self.audio_query_active {
+            self.read_audio();
+        }
+        self.audio_query_active = active;
+    }
+
+    fn read_audio(&mut self) {
+        self.audio = match self.host.read_audio() {
+            Ok(info) => crate::audio::AudioState::Ready(info),
+            Err(err) => crate::audio::AudioState::Unavailable(err),
+        };
+    }
+
+    fn audio_current(&mut self) -> Option<crate::audio::AudioInfo> {
+        if let crate::audio::AudioState::Ready(info) = &self.audio {
+            return Some(info.clone());
+        }
+        self.read_audio();
+        match &self.audio {
+            crate::audio::AudioState::Ready(info) => Some(info.clone()),
+            _ => None,
+        }
+    }
+
+    fn apply_audio_volume(&mut self, percent: u8) -> bool {
+        match self.host.set_audio_volume(percent.min(100)) {
+            Ok(info) => {
+                let message = format!("Volume set to {}%", info.volume);
+                self.audio = crate::audio::AudioState::Ready(info);
+                self.notice = Some(Notice::success(message));
+                true
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+                false
+            }
+        }
+    }
+
+    fn apply_audio_mute(&mut self, muted: bool) -> bool {
+        match self.host.set_audio_mute(muted) {
+            Ok(info) => {
+                let message = if info.muted {
+                    "Volume muted"
+                } else {
+                    "Volume unmuted"
+                };
+                self.audio = crate::audio::AudioState::Ready(info);
+                self.notice = Some(Notice::success(message));
+                true
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+                false
+            }
+        }
+    }
+
+    pub fn run_audio_action(&mut self, action: crate::audio::AudioAction, tx: &mut Tx) {
+        use crate::audio::AudioAction;
+        use crate::audio::AudioState;
+        match action {
+            AudioAction::OpenSoundSettings => {
+                self.execute_system_action(SystemAction::SoundSettings, tx);
+                return;
+            }
+            AudioAction::Refresh => {
+                self.read_audio();
+                self.notice = match &self.audio {
+                    AudioState::Unavailable(err) => Some(Notice::error(err.clone())),
+                    _ => None,
+                };
+                self.invalidate_snapshot();
+                self.recompute(false);
+                tx.focus("query", false);
+                return;
+            }
+            _ => {}
+        }
+        let succeeded = match action {
+            AudioAction::SwitchDevice { flow, id, name } => {
+                match self.host.set_default_audio_device(flow, &id) {
+                    Ok(info) => {
+                        self.audio = AudioState::Ready(info);
+                        self.notice =
+                            Some(Notice::success(format!("{} set to {name}", flow.title())));
+                        true
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(err));
+                        false
+                    }
+                }
+            }
+            AudioAction::SetVolume { percent } => self.apply_audio_volume(percent),
+            AudioAction::AdjustVolume { delta } => match self.audio_current() {
+                Some(current) => {
+                    let target = crate::audio::apply_delta(current.volume, delta);
+                    self.apply_audio_volume(target)
+                }
+                None => {
+                    if let AudioState::Unavailable(err) = &self.audio {
+                        self.notice = Some(Notice::error(err.clone()));
+                    } else {
+                        self.notice = Some(Notice::error("Current volume is unavailable"));
+                    }
+                    false
+                }
+            },
+            AudioAction::SetMute { muted } => self.apply_audio_mute(muted),
+            AudioAction::ToggleMute => match self.audio_current() {
+                Some(current) => self.apply_audio_mute(!current.muted),
+                None => {
+                    if let AudioState::Unavailable(err) = &self.audio {
+                        self.notice = Some(Notice::error(err.clone()));
+                    } else {
+                        self.notice = Some(Notice::error("Current volume is unavailable"));
+                    }
+                    false
+                }
+            },
+            AudioAction::OpenSoundSettings | AudioAction::Refresh => unreachable!("handled above"),
+        };
+        if !succeeded {
+            // Refresh endpoints after a failed action so removed or stale devices disappear.
+            self.read_audio();
         }
         self.invalidate_snapshot();
         self.recompute(false);

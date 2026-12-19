@@ -30,8 +30,9 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
 - **Display brightness** - Type `bright` or `brightness` to see the current level, then use `brightness 50`, `brightness up`, `brightness down`, or Action Panel controls (+10%, -10%, 100%, 50%). Unsupported external or virtual displays show a clear message with an **Open Display Settings** action.
+- **Audio devices & volume** - `output devices` and `input devices` list active endpoints and switch the default on Enter; `volume` / `volume 30` / `volume up` / `volume down` / `volume mute` control the default output, with Action Panel controls for +/-10%, mute, 100%, 50%, and jumping straight to the device lists.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
-- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
+- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows Brightness, `outp` / `inpu` / `volu` show the audio commands, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
@@ -87,6 +88,8 @@ Try typing any of these directly into Runecall:
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
 | `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
 | `brightness` / `brightness 50` | Show or set the display under the pointer; `brightness up` / `brightness down` adjust by 10% |
+| `volume` / `volume 30` | Show or set the default output volume; `volume up` / `volume down` / `volume mute` / `volume unmute` also work |
+| `output devices` / `input devices` | List active playback or recording endpoints; Enter or **Set as Default** switches the default device |
 | `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |

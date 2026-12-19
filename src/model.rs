@@ -115,6 +115,7 @@ pub enum RowKind {
     File,
     Timer,
     Brightness,
+    Audio,
     Note,
     Generator,
     Fallback,
@@ -137,6 +138,7 @@ impl RowKind {
             RowKind::File => "File",
             RowKind::Timer => "Timer",
             RowKind::Brightness => "Display",
+            RowKind::Audio => "Audio",
             RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
@@ -159,6 +161,7 @@ impl RowKind {
             RowKind::File => 9,
             RowKind::Timer => 0,
             RowKind::Brightness => 0,
+            RowKind::Audio => 0,
             RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
@@ -526,6 +529,9 @@ pub enum BuiltinAction {
     Stopwatch,
     Pomodoro,
     Brightness,
+    AudioOutputs,
+    AudioInputs,
+    Volume,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -546,6 +552,9 @@ impl BuiltinAction {
                 | BuiltinAction::Stopwatch
                 | BuiltinAction::Pomodoro
                 | BuiltinAction::Brightness
+                | BuiltinAction::AudioOutputs
+                | BuiltinAction::AudioInputs
+                | BuiltinAction::Volume
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -586,6 +595,7 @@ pub enum Action {
     },
     Timer(crate::timers::TimerAction),
     Brightness(crate::brightness::BrightnessAction),
+    Audio(crate::audio::AudioAction),
     OpenNote {
         id: String,
     },
@@ -630,6 +640,7 @@ impl Action {
             | Action::PasteEmoji { .. } => "Paste",
             Action::Timer(action) => action.primary_verb(),
             Action::Brightness(action) => action.primary_verb(),
+            Action::Audio(action) => action.primary_verb(),
             Action::OpenNote { .. } => "Open",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
@@ -643,6 +654,8 @@ impl Action {
             Action::Builtin(BuiltinAction::Timer) => "Fill",
             Action::Builtin(BuiltinAction::Stopwatch | BuiltinAction::Pomodoro) => "Start",
             Action::Builtin(BuiltinAction::Brightness) => "Show",
+            Action::Builtin(BuiltinAction::AudioOutputs | BuiltinAction::AudioInputs) => "List",
+            Action::Builtin(BuiltinAction::Volume) => "Show",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1653,6 +1666,13 @@ pub enum PanelAction {
     BrightnessDown,
     BrightnessMax,
     BrightnessHalf,
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
+    VolumeMax,
+    VolumeHalf,
+    AudioOutputs,
+    AudioInputs,
     Regenerate,
 }
 
@@ -1699,6 +1719,13 @@ impl PanelAction {
             PanelAction::BrightnessDown => "Brightness Down 10%".to_owned(),
             PanelAction::BrightnessMax => "Brightness 100%".to_owned(),
             PanelAction::BrightnessHalf => "Brightness 50%".to_owned(),
+            PanelAction::VolumeUp => "Volume Up 10%".to_owned(),
+            PanelAction::VolumeDown => "Volume Down 10%".to_owned(),
+            PanelAction::VolumeMute => "Mute".to_owned(),
+            PanelAction::VolumeMax => "Volume 100%".to_owned(),
+            PanelAction::VolumeHalf => "Volume 50%".to_owned(),
+            PanelAction::AudioOutputs => "Output Devices".to_owned(),
+            PanelAction::AudioInputs => "Input Devices".to_owned(),
             PanelAction::Regenerate => "Regenerate".to_owned(),
         }
     }
@@ -1760,6 +1787,15 @@ impl PanelAction {
             }
             PanelAction::BrightnessMax => "brightness bright screen display maximum max full 100",
             PanelAction::BrightnessHalf => "brightness bright screen display half 50",
+            PanelAction::VolumeUp => "volume sound audio increase raise up louder 10",
+            PanelAction::VolumeDown => "volume sound audio decrease lower down quieter 10",
+            PanelAction::VolumeMute => "volume sound audio mute unmute silence toggle",
+            PanelAction::VolumeMax => "volume sound audio maximum max full 100",
+            PanelAction::VolumeHalf => "volume sound audio half 50",
+            PanelAction::AudioOutputs => {
+                "output devices speakers headphones audio sound playback switch"
+            }
+            PanelAction::AudioInputs => "input devices microphone mic recording audio sound switch",
             PanelAction::Regenerate => "regenerate reroll refresh random new",
         }
     }

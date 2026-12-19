@@ -4,6 +4,7 @@
 //! Runecall - a keyboard-first command overlay for Windows.
 
 mod app;
+mod audio;
 mod brightness;
 mod catalog;
 mod clipboard;

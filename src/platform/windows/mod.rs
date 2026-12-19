@@ -1,9 +1,11 @@
+pub mod audio;
 pub mod brightness;
 pub mod clipboard;
 pub mod dpapi;
 pub mod icons;
 pub mod input;
 pub mod ocr;
+pub mod policy_config;
 pub mod random;
 pub mod shell;
 pub mod shortcut;

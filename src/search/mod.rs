@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::audio::{AudioAction, AudioDevice, AudioFlow, AudioInfo, AudioQuery, AudioState};
 use crate::brightness::{BrightnessAction, BrightnessQuery, BrightnessState};
 use crate::clipboard::MAX_SEARCH_CHARS;
 use crate::file_index;
@@ -74,6 +75,7 @@ pub struct SearchInput<'a> {
     pub timers: &'a TimerState,
     pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
+    pub audio: &'a AudioState,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -100,6 +102,7 @@ pub struct SearchSnapshot {
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
+    pub audio: AudioState,
 }
 
 impl SearchSnapshot {
@@ -128,6 +131,7 @@ impl SearchSnapshot {
             timers: &self.timers,
             notes: &self.notes,
             brightness: &self.brightness,
+            audio: &self.audio,
         }
     }
 }
@@ -252,6 +256,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // Display brightness: status, set, and relative adjustments for the pointer display.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = brightness_query_output(input, raw_query)
+    {
+        return output;
+    }
+
+    // Audio endpoints and volume: device lists, status, set, adjust, and mute commands.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(output) = audio_query_output(input, raw_query)
     {
         return output;
     }
@@ -1809,6 +1820,256 @@ fn brightness_unavailable_subtitle(message: &str) -> String {
     }
 }
 
+fn audio_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
+    let query = crate::audio::parse_query(raw_query)?;
+    let rows: Vec<ResultRow> = match &query {
+        AudioQuery::Invalid(message) => vec![ResultRow::new(
+            "audio:invalid",
+            RowKind::Audio,
+            "Audio",
+            message.clone(),
+            Action::CompleteQuery {
+                query: "volume ".to_owned(),
+            },
+        )],
+        _ => match input.audio {
+            AudioState::Unavailable(message) => {
+                let title = match query {
+                    AudioQuery::OutputDevices | AudioQuery::InputDevices => {
+                        "Audio devices unavailable"
+                    }
+                    _ => "Volume unavailable",
+                };
+                vec![ResultRow::new(
+                    "audio:unavailable",
+                    RowKind::Audio,
+                    title,
+                    audio_unavailable_subtitle(message),
+                    Action::Audio(AudioAction::OpenSoundSettings),
+                )]
+            }
+            AudioState::Unknown => vec![audio_unknown_row(&query)],
+            AudioState::Ready(info) => match &query {
+                AudioQuery::OutputDevices => audio_device_rows(info, AudioFlow::Output),
+                AudioQuery::InputDevices => audio_device_rows(info, AudioFlow::Input),
+                AudioQuery::Status => vec![audio_volume_status_row(info)],
+                AudioQuery::SetVolume { percent } => {
+                    vec![audio_volume_set_row(info, *percent)]
+                }
+                AudioQuery::AdjustVolume { delta } => {
+                    vec![audio_volume_adjust_row(info, *delta)]
+                }
+                AudioQuery::SetMute { muted } => vec![audio_volume_mute_row(info, *muted)],
+                AudioQuery::Invalid(_) => unreachable!("invalid handled above"),
+            },
+        },
+    };
+    Some(SearchOutput {
+        rows: rows
+            .into_iter()
+            .map(|row| row.in_section(Section::Top))
+            .collect(),
+        calc_error: None,
+    })
+}
+
+fn audio_unavailable_subtitle(message: &str) -> String {
+    let trimmed = message.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        "Audio is unavailable - Enter opens Sound Settings".to_owned()
+    } else {
+        format!("{trimmed} - Enter opens Sound Settings")
+    }
+}
+
+fn audio_adjust_title(delta: i16) -> String {
+    let step = delta.unsigned_abs();
+    if delta >= 0 {
+        format!("Volume up {step}%")
+    } else {
+        format!("Volume down {step}%")
+    }
+}
+
+fn audio_unknown_row(query: &AudioQuery) -> ResultRow {
+    match query {
+        AudioQuery::OutputDevices => ResultRow::new(
+            "audio:output:refresh",
+            RowKind::Audio,
+            "Output devices",
+            "Press Enter to refresh audio devices",
+            Action::Audio(AudioAction::Refresh),
+        ),
+        AudioQuery::InputDevices => ResultRow::new(
+            "audio:input:refresh",
+            RowKind::Audio,
+            "Input devices",
+            "Press Enter to refresh audio devices",
+            Action::Audio(AudioAction::Refresh),
+        ),
+        AudioQuery::Status => ResultRow::new(
+            "audio:volume:status",
+            RowKind::Audio,
+            "Volume",
+            "Current level unavailable - Enter to refresh",
+            Action::Audio(AudioAction::Refresh),
+        ),
+        AudioQuery::SetVolume { percent } => ResultRow::new(
+            format!("audio:volume:set:{percent}"),
+            RowKind::Audio,
+            format!("Set volume to {percent}%"),
+            "Current level unavailable",
+            Action::Audio(AudioAction::SetVolume { percent: *percent }),
+        ),
+        AudioQuery::AdjustVolume { delta } => ResultRow::new(
+            format!("audio:volume:adjust:{delta}"),
+            RowKind::Audio,
+            audio_adjust_title(*delta),
+            "Current level unavailable",
+            Action::Audio(AudioAction::AdjustVolume { delta: *delta }),
+        ),
+        AudioQuery::SetMute { muted } => {
+            let title = if *muted {
+                "Mute volume"
+            } else {
+                "Unmute volume"
+            };
+            ResultRow::new(
+                format!("audio:volume:mute:{muted}"),
+                RowKind::Audio,
+                title,
+                "Current level unavailable",
+                Action::Audio(AudioAction::SetMute { muted: *muted }),
+            )
+        }
+        AudioQuery::Invalid(_) => unreachable!("invalid handled above"),
+    }
+}
+
+fn audio_device_rows(info: &AudioInfo, flow: AudioFlow) -> Vec<ResultRow> {
+    let devices: Vec<&AudioDevice> = info
+        .devices(flow)
+        .iter()
+        .filter(|device| !device.id.trim().is_empty())
+        .collect();
+    if devices.is_empty() {
+        let (title, subtitle) = match flow {
+            AudioFlow::Output => ("No output devices", "No active playback devices were found"),
+            AudioFlow::Input => ("No input devices", "No active recording devices were found"),
+        };
+        return vec![ResultRow::new(
+            format!("audio:{}:none", flow.key()),
+            RowKind::Audio,
+            title,
+            subtitle,
+            Action::Audio(AudioAction::Refresh),
+        )];
+    }
+    devices
+        .into_iter()
+        .map(|device| {
+            let name = if device.name.trim().is_empty() {
+                format!("{} device", flow.title())
+            } else {
+                device.name.clone()
+            };
+            let subtitle = if device.is_default {
+                format!("Current default {}", flow.label())
+            } else {
+                format!("{} device", flow.title())
+            };
+            ResultRow::new(
+                format!("audio:{}:{}", flow.key(), device.id),
+                RowKind::Audio,
+                name.clone(),
+                subtitle,
+                Action::Audio(AudioAction::SwitchDevice {
+                    flow,
+                    id: device.id.clone(),
+                    name,
+                }),
+            )
+        })
+        .collect()
+}
+
+fn audio_volume_status_row(info: &AudioInfo) -> ResultRow {
+    let output = info.default_output_name().unwrap_or("Default output");
+    ResultRow::new(
+        "audio:volume:status",
+        RowKind::Audio,
+        info.volume_title(),
+        format!("{output} - Ctrl+K for controls or type volume 30"),
+        Action::Audio(AudioAction::Refresh),
+    )
+}
+
+fn audio_volume_set_row(info: &AudioInfo, percent: u8) -> ResultRow {
+    let subtitle = if percent == info.volume {
+        if info.muted {
+            format!("Already at {percent}% (muted)")
+        } else {
+            format!("Already at {percent}%")
+        }
+    } else if info.muted {
+        format!("Current {}% (muted)", info.volume)
+    } else {
+        format!("Current {}%", info.volume)
+    };
+    ResultRow::new(
+        format!("audio:volume:set:{percent}"),
+        RowKind::Audio,
+        format!("Set volume to {percent}%"),
+        subtitle,
+        Action::Audio(AudioAction::SetVolume { percent }),
+    )
+}
+
+fn audio_volume_adjust_row(info: &AudioInfo, delta: i16) -> ResultRow {
+    let target = crate::audio::apply_delta(info.volume, delta);
+    let current = if info.muted {
+        format!("{}% (muted)", info.volume)
+    } else {
+        format!("{}%", info.volume)
+    };
+    ResultRow::new(
+        format!("audio:volume:adjust:{delta}"),
+        RowKind::Audio,
+        audio_adjust_title(delta),
+        format!("Current {current} -> {target}%"),
+        Action::Audio(AudioAction::AdjustVolume { delta }),
+    )
+}
+
+fn audio_volume_mute_row(info: &AudioInfo, muted: bool) -> ResultRow {
+    let (title, subtitle) = if muted {
+        (
+            "Mute volume",
+            if info.muted {
+                format!("Already muted at {}%", info.volume)
+            } else {
+                format!("Current {}%", info.volume)
+            },
+        )
+    } else {
+        (
+            "Unmute volume",
+            if info.muted {
+                format!("Currently muted at {}%", info.volume)
+            } else {
+                format!("Already on at {}%", info.volume)
+            },
+        )
+    };
+    ResultRow::new(
+        format!("audio:volume:mute:{muted}"),
+        RowKind::Audio,
+        title,
+        subtitle,
+        Action::Audio(AudioAction::SetMute { muted }),
+    )
+}
+
 fn timer_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::timers::parse_query(raw_query)?;
     let mut rows = Vec::new();
@@ -2678,6 +2939,71 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         alias: None,
     });
     out.push(BuiltinCandidate {
+        id: "builtin:audio-outputs".into(),
+        row: ResultRow::new(
+            "builtin:audio-outputs",
+            RowKind::Action,
+            "Output Devices",
+            "List active speakers and headphones and switch the default output",
+            Action::Builtin(BuiltinAction::AudioOutputs),
+        ),
+        action: BuiltinAction::AudioOutputs,
+        keywords: &[
+            "output devices",
+            "output device",
+            "outputs",
+            "output",
+            "speakers",
+            "headphones",
+            "playback",
+            "audio",
+            "sound",
+            "default output",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:audio-inputs".into(),
+        row: ResultRow::new(
+            "builtin:audio-inputs",
+            RowKind::Action,
+            "Input Devices",
+            "List microphones and recording inputs and switch the default input",
+            Action::Builtin(BuiltinAction::AudioInputs),
+        ),
+        action: BuiltinAction::AudioInputs,
+        keywords: &[
+            "input devices",
+            "input device",
+            "inputs",
+            "input",
+            "microphone",
+            "microphones",
+            "mic",
+            "recording",
+            "audio",
+            "sound",
+            "default input",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:volume".into(),
+        row: ResultRow::new(
+            "builtin:volume",
+            RowKind::Action,
+            "Volume",
+            "Check or set output volume - type volume 30, up, down, mute",
+            Action::Builtin(BuiltinAction::Volume),
+        ),
+        action: BuiltinAction::Volume,
+        keywords: &[
+            "volume", "sound", "audio", "mute", "unmute", "speaker", "speakers", "louder",
+            "quieter",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
         row: ResultRow::new(
             "builtin:open-commands",
@@ -3114,6 +3440,7 @@ mod tests {
         timers: crate::timers::TimerState,
         notes: crate::notes::NoteStore,
         brightness: BrightnessState,
+        audio: AudioState,
     }
 
     impl Default for Fixture {
@@ -3140,6 +3467,27 @@ mod tests {
                     percent: 60,
                     min: 0,
                     max: 100,
+                }),
+                audio: AudioState::Ready(AudioInfo {
+                    outputs: vec![
+                        AudioDevice {
+                            id: "out:speakers".into(),
+                            name: "Speakers".into(),
+                            is_default: true,
+                        },
+                        AudioDevice {
+                            id: "out:headphones".into(),
+                            name: "Headphones".into(),
+                            is_default: false,
+                        },
+                    ],
+                    inputs: vec![AudioDevice {
+                        id: "in:microphone".into(),
+                        name: "Microphone".into(),
+                        is_default: true,
+                    }],
+                    volume: 60,
+                    muted: false,
                 }),
             }
         }
@@ -3171,6 +3519,7 @@ mod tests {
                 timers: &self.timers,
                 notes: &self.notes,
                 brightness: &self.brightness,
+                audio: &self.audio,
             })
         }
     }
@@ -3847,6 +4196,7 @@ mod tests {
             timers: &f.timers,
             notes: &f.notes,
             brightness: &f.brightness,
+            audio: &f.audio,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -3986,6 +4336,7 @@ mod tests {
             timers: f.timers.clone(),
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
+            audio: f.audio.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);

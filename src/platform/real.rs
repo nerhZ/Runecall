@@ -22,7 +22,9 @@ use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{brightness, icons, input, shell, system, windows as win_windows};
+use crate::platform::windows::{
+    audio, brightness, icons, input, shell, system, windows as win_windows,
+};
 use crate::platform::{
     ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
     ScriptRunRequest, ScriptRunResult, UiHost,
@@ -844,6 +846,26 @@ impl UiHost for RealHost {
 
     fn set_brightness(&self, percent: u8) -> Result<crate::brightness::BrightnessInfo, String> {
         brightness::set(percent)
+    }
+
+    fn read_audio(&self) -> Result<crate::audio::AudioInfo, String> {
+        audio::snapshot()
+    }
+
+    fn set_default_audio_device(
+        &self,
+        flow: crate::audio::AudioFlow,
+        id: &str,
+    ) -> Result<crate::audio::AudioInfo, String> {
+        audio::set_default_device(flow, id)
+    }
+
+    fn set_audio_volume(&self, percent: u8) -> Result<crate::audio::AudioInfo, String> {
+        audio::set_volume(percent)
+    }
+
+    fn set_audio_mute(&self, muted: bool) -> Result<crate::audio::AudioInfo, String> {
+        audio::set_mute(muted)
     }
 
     fn startup_enabled(&self) -> bool {

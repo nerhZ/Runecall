@@ -2108,6 +2108,17 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
         RowKind::File => ("▤".into(), CYAN),
         RowKind::Timer => ("T".into(), AMBER),
         RowKind::Brightness => ("BR".into(), AMBER),
+        RowKind::Audio => match &row_data.action {
+            Action::Audio(crate::audio::AudioAction::SwitchDevice {
+                flow: crate::audio::AudioFlow::Output,
+                ..
+            }) => ("O".into(), CYAN),
+            Action::Audio(crate::audio::AudioAction::SwitchDevice {
+                flow: crate::audio::AudioFlow::Input,
+                ..
+            }) => ("I".into(), VIOLET),
+            _ => ("V".into(), AMBER),
+        },
         RowKind::Note => ("N".into(), CYAN),
         RowKind::Generator => ("G".into(), theme::ORANGE_SOFT),
         RowKind::Action => match row_data.action.builtin() {
@@ -2165,6 +2176,9 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::Stopwatch) => ("S".into(), theme::GREEN_SOFT),
             Some(BuiltinAction::Pomodoro) => ("P".into(), theme::ORANGE_SOFT),
             Some(BuiltinAction::Brightness) => ("BR".into(), AMBER),
+            Some(BuiltinAction::AudioOutputs) => ("O".into(), CYAN),
+            Some(BuiltinAction::AudioInputs) => ("I".into(), VIOLET),
+            Some(BuiltinAction::Volume) => ("V".into(), AMBER),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -4172,6 +4186,8 @@ fn settings_guide_tab() -> El {
         ("now to unix", "Timestamp"),
         ("timer 15m tea", "Timer"),
         ("brightness", "Brightness"),
+        ("volume 30", "Volume"),
+        ("output devices", "Audio devices"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {

@@ -6,10 +6,63 @@ use std::rc::Rc;
 
 use rune::Tx;
 
+use crate::audio::{AudioDevice, AudioFlow, AudioInfo};
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
     ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest, ScriptRunRequest, UiHost,
 };
+
+#[derive(Clone, Debug)]
+struct FakeAudioState {
+    outputs: Vec<AudioDevice>,
+    inputs: Vec<AudioDevice>,
+    volume: u8,
+    muted: bool,
+}
+
+impl Default for FakeAudioState {
+    fn default() -> Self {
+        Self {
+            outputs: vec![
+                AudioDevice {
+                    id: "out:speakers".into(),
+                    name: "Speakers (Realtek Audio)".into(),
+                    is_default: true,
+                },
+                AudioDevice {
+                    id: "out:headphones".into(),
+                    name: "Headphones".into(),
+                    is_default: false,
+                },
+            ],
+            inputs: vec![
+                AudioDevice {
+                    id: "in:microphone".into(),
+                    name: "Microphone Array (Realtek Audio)".into(),
+                    is_default: true,
+                },
+                AudioDevice {
+                    id: "in:line".into(),
+                    name: "Line In".into(),
+                    is_default: false,
+                },
+            ],
+            volume: 60,
+            muted: false,
+        }
+    }
+}
+
+impl FakeAudioState {
+    fn info(&self) -> AudioInfo {
+        AudioInfo {
+            outputs: self.outputs.clone(),
+            inputs: self.inputs.clone(),
+            volume: self.volume,
+            muted: self.muted,
+        }
+    }
+}
 
 #[derive(Default)]
 struct FakeHostInner {
@@ -62,6 +115,12 @@ struct FakeHostInner {
     brightness_error: RefCell<Option<String>>,
     brightness_sets: RefCell<Vec<u8>>,
     brightness_reads: Cell<u32>,
+    audio: RefCell<Option<FakeAudioState>>,
+    audio_error: RefCell<Option<String>>,
+    audio_default_calls: RefCell<Vec<(AudioFlow, String)>>,
+    audio_volume_sets: RefCell<Vec<u8>>,
+    audio_mute_sets: RefCell<Vec<bool>>,
+    audio_reads: Cell<u32>,
     script_runs: RefCell<Vec<ScriptRunRequest>>,
     cancelled_scripts: RefCell<Vec<u64>>,
     script_run_error: RefCell<Option<String>>,
@@ -306,6 +365,51 @@ impl FakeHost {
 
     pub fn brightness_reads(&self) -> u32 {
         self.inner.brightness_reads.get()
+    }
+
+    fn fake_audio(&self) -> FakeAudioState {
+        self.inner.audio.borrow().clone().unwrap_or_default()
+    }
+
+    pub fn audio_info(&self) -> AudioInfo {
+        self.fake_audio().info()
+    }
+
+    /// Replace the fake audio devices and volume state.
+    pub fn set_audio_state(
+        &self,
+        outputs: Vec<AudioDevice>,
+        inputs: Vec<AudioDevice>,
+        volume: u8,
+        muted: bool,
+    ) {
+        *self.inner.audio.borrow_mut() = Some(FakeAudioState {
+            outputs,
+            inputs,
+            volume: volume.min(100),
+            muted,
+        });
+    }
+
+    /// Simulate a missing Core Audio stack or access failure for read and write calls.
+    pub fn set_audio_error(&self, message: Option<&str>) {
+        *self.inner.audio_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn audio_default_calls(&self) -> Vec<(AudioFlow, String)> {
+        self.inner.audio_default_calls.borrow().clone()
+    }
+
+    pub fn audio_volume_sets(&self) -> Vec<u8> {
+        self.inner.audio_volume_sets.borrow().clone()
+    }
+
+    pub fn audio_mute_sets(&self) -> Vec<bool> {
+        self.inner.audio_mute_sets.borrow().clone()
+    }
+
+    pub fn audio_reads(&self) -> u32 {
+        self.inner.audio_reads.get()
     }
 
     pub fn script_runs(&self) -> Vec<ScriptRunRequest> {
@@ -654,6 +758,69 @@ impl UiHost for FakeHost {
         let mut info = self.brightness_info();
         info.percent = percent;
         *self.inner.brightness.borrow_mut() = Some(info);
+        Ok(info)
+    }
+
+    fn read_audio(&self) -> Result<AudioInfo, String> {
+        self.inner.audio_reads.set(self.inner.audio_reads.get() + 1);
+        if let Some(message) = self.inner.audio_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        Ok(self.audio_info())
+    }
+
+    fn set_default_audio_device(&self, flow: AudioFlow, id: &str) -> Result<AudioInfo, String> {
+        if let Some(message) = self.inner.audio_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .audio_default_calls
+            .borrow_mut()
+            .push((flow, id.to_owned()));
+        let mut state = self.fake_audio();
+        let devices = match flow {
+            AudioFlow::Output => &mut state.outputs,
+            AudioFlow::Input => &mut state.inputs,
+        };
+        let mut found = false;
+        for device in devices.iter_mut() {
+            let matched = device.id == id;
+            found |= matched;
+            device.is_default = matched;
+        }
+        if !found {
+            return Err(format!(
+                "That {} device is no longer available",
+                flow.label()
+            ));
+        }
+        let info = state.info();
+        *self.inner.audio.borrow_mut() = Some(state);
+        Ok(info)
+    }
+
+    fn set_audio_volume(&self, percent: u8) -> Result<AudioInfo, String> {
+        if let Some(message) = self.inner.audio_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let percent = percent.min(100);
+        self.inner.audio_volume_sets.borrow_mut().push(percent);
+        let mut state = self.fake_audio();
+        state.volume = percent;
+        let info = state.info();
+        *self.inner.audio.borrow_mut() = Some(state);
+        Ok(info)
+    }
+
+    fn set_audio_mute(&self, muted: bool) -> Result<AudioInfo, String> {
+        if let Some(message) = self.inner.audio_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.audio_mute_sets.borrow_mut().push(muted);
+        let mut state = self.fake_audio();
+        state.muted = muted;
+        let info = state.info();
+        *self.inner.audio.borrow_mut() = Some(state);
         Ok(info)
     }
 

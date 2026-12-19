@@ -195,6 +195,14 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Unsupported displays:** external and virtual displays usually do not expose software brightness control. The row shows **Brightness unavailable** with a clear unsupported message, hides brightness controls, and Enter opens Windows Display Settings; Runecall never silently falls back to a different monitor. Other adapter failures show an error notice and the same fallback.
 - **Host boundary:** `UiHost::read_brightness` and `UiHost::set_brightness` keep all Win32 calls in the Windows adapter; `FakeHost` defaults to 60% on a 0 to 100 range, records `set_brightness` calls, increments read counts, and can simulate unsupported displays.
 
+### Audio Devices & Volume (`src/audio.rs`, `src/platform/windows/audio.rs`, `src/platform/windows/policy_config.rs`)
+- **Commands:** `output devices` (also `outputs`, `playback devices`) lists active playback endpoints; `input devices` (also `inputs`, `microphones`, `recording devices`) lists active capture endpoints. `volume` shows the default output level and mute state (Enter refreshes); `volume 35` / `volume 35%` sets it; `volume up` / `volume down` adjust by 10% with an optional step; `volume mute` / `volume unmute` set the mute state. Invalid inputs show a hint row. Partial queries such as `outp`, `inpu`, and `volu` surface **Output Devices**, **Input Devices**, and **Volume** above clipboard results.
+- **Rows & controls:** audio rows use the **Audio** category. Device rows show the friendly endpoint name, mark the current default, and use **Set as Default** on Enter or the Action Panel Primary action. Volume rows keep the overlay open, update in place, and show a confirmation notice. The Action Panel offers **Volume Up 10%**, **Volume Down 10%**, **Mute/Unmute** (label follows the cached state), **Volume 100%**, **Volume 50%**, **Output Devices**, and **Input Devices**; the device entries fill the matching list query.
+- **Windows API:** `IMMDeviceEnumerator::EnumAudioEndpoints(DEVICE_STATE_ACTIVE)` finds active render/capture endpoints, `IPropertyStore` + `PKEY_Device_FriendlyName` resolves friendly names, and `IAudioEndpointVolume` reads/writes `GetMasterVolumeLevelScalar` / `SetMasterVolumeLevelScalar` and `GetMute` / `SetMute` on the default output. Endpoint IDs and property strings are converted while releasing COM task allocations; PROPVARIANTs are cleared after use.
+- **Default device switching:** the undocumented `IPolicyConfig` COM interface is isolated in `policy_config.rs` with a raw vtable and explicit `SAFETY` comments. `SetDefaultEndpoint` is called for console, multimedia, and communications roles so all Windows apps follow the switch; every role is attempted even if one returns an error, and the wrapper reports a clear failure if creation or any role update fails.
+- **Unavailable state:** when Core Audio or policy configuration fails, audio queries show **Volume unavailable** / **Audio devices unavailable** with the failure reason, hide audio controls, and Enter opens Windows Sound Settings.
+- **Host boundary:** `UiHost::read_audio`, `set_default_audio_device`, `set_audio_volume`, and `set_audio_mute` keep COM calls in the Windows adapter. `FakeHost` provides two outputs, two inputs, 60% volume, records every switch/volume/mute call, counts reads, and can simulate an unavailable audio stack.
+
 ### Named Notes Scratchpad (`src/notes.rs`)
 - **Open:** the **Notes** scope sits after **Files** in the scope rail (`Alt+8`), listing **Open Notes** followed by note rows you can search by title or body; select a note and press Enter to edit it. You can also type `note`, `notes`, or `scratchpad` (also available as **Open Notes** in the System scope). The Notes sub-view opens the active or most recent note and focuses the body; an empty store shows a clear **New Note** action.
 - **Layout:** split pane with a filter field and note list (title, snippet, updated age) on the left, and an editable title, metadata line, and multiline body on the right. Drafts autosave with a short debounce and show a **Saved locally** / **Saving...** badge.
@@ -202,7 +210,7 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Persistence & bounds:** DPAPI-encrypted `notes.json` (v1) stores active selection and notes with `created_at` / `updated_at`. Limits are 100 notes, 160 title characters, 5,000 body characters, and 500,000 total characters. Saves are flushed immediately on `Esc`, view close, window hide/close, and delete. Corrupt or newer-version files are reported at startup and left untouched.
 
 ### Discoverable Commands
-- Partial command queries surface matching built-in commands in All and System scopes: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows **Brightness**, `hib` shows **Hibernate**, `sign` shows **Sign Out**, `caffeine` or `keep aw` shows **Keep Awake**, and `gen` opens the full generator catalog.
+- Partial command queries surface matching built-in commands in All and System scopes: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows **Brightness**, `outp` shows **Output Devices**, `inpu` shows **Input Devices**, `volu` shows **Volume**, `hib` shows **Hibernate**, `sign` shows **Sign Out**, `caffeine` or `keep aw` shows **Keep Awake**, and `gen` opens the full generator catalog.
 - **My IP** fills `my ip` and starts the keyless live lookup; **Timer** fills `timer ` for a duration; **Stopwatch** starts immediately; **Pomodoro** starts the default 25/5 cycle; system actions run directly (destructive actions still confirm first).
 - Command matches are ordered above clipboard results in query searches, including pinned clipboard entries; clipboard stays the final section.
 
@@ -287,6 +295,7 @@ src/
   notes.rs                       named scratchpad notes, filtering, bounded limits, DPAPI notes.json persistence
   timers.rs                      countdown timers, stopwatch, Pomodoro phases, background timer pulse, DPAPI timers.json
   brightness.rs                  display brightness query parsing, range conversion, cached state, and actions
+  audio.rs                       audio device/volume query parsing, endpoint formatting, cached state, actions
   quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
   secure_store.rs                DPAPI-encrypted local file envelope with plaintext migration support
@@ -301,7 +310,7 @@ src/
   watcher.rs                     debounced notify watchers for commands.toml and indexed file roots
   usage.rs                       frecency ledger and capped boost
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
-  fixtures.rs                    deterministic scenes (34) for snapshots, scripted runs, and demo data
+  fixtures.rs                    deterministic scenes (36) for snapshots, scripted runs, and demo data
   eval/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
     generators.rs                UUID, password, lorem, hash, cron, and IPv4 CIDR generators
@@ -333,6 +342,8 @@ src/
       windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
       system.rs                  power/hibernate/sign out/Keep Awake/Recycle Bin/dark mode/mute/DNS/IP/startup/locale/beep
       brightness.rs              dxva2 monitor brightness read/write, physical monitor cleanup, pointer monitor targeting
+      audio.rs                   Core Audio active endpoint enumeration, friendly names, master volume/mute, snapshots
+      policy_config.rs           isolated undocumented IPolicyConfig COM wrapper for default endpoint switching
       random.rs                  BCryptGenRandom wrapper for OS-backed generator randomness
       clipboard.rs               Win32 text/image/CF_HDROP capture/copy, DIB conversion, exclusions, encrypted image store, worker
       dpapi.rs                   CryptProtectData/CryptUnprotectData wrapper for local encryption at rest
@@ -368,7 +379,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
 
-`scripts\snapshots.ps1` renders all 34 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
+`scripts\snapshots.ps1` renders all 36 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
 
 ---
 
@@ -381,10 +392,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **281 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **286 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, generator formats (UUID v4/v7, password policy, lorem, hash vectors, cron schedules, IPv4 CIDR), tokenizer, locale formatting, 90-day history, keyless weather/travel/public-IP parsers, and predictions + related options.
-- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, brightness query parsing/range conversion/clamping, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, discoverable command partial matches (`my` -> My IP, `tim` -> Timer, `stopw` -> Stopwatch, `pomo` -> Pomodoro, system commands) ordered above clipboard, Alt+Up/Alt+Down section jumping and wrapping while preserving Alt+Up path-parent behavior, brightness status/set/adjust/panel controls, partial-query discovery above clipboard, and unsupported-display fallback, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, brightness query parsing/range conversion/clamping, audio device/volume query parsing and clamping, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, discoverable command partial matches (`my` -> My IP, `tim` -> Timer, `stopw` -> Stopwatch, `pomo` -> Pomodoro, system commands) ordered above clipboard, Alt+Up/Alt+Down section jumping and wrapping while preserving Alt+Up path-parent behavior, brightness status/set/adjust/panel controls, partial-query discovery above clipboard, and unsupported-display fallback, audio device switching/volume/mute/panel controls, audio partial-query discovery, and unavailable-audio fallback, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -408,6 +419,7 @@ cargo build --release
 - [ ] `gen` lists UUID v4, UUID v7, Password, Lorem ipsum, SHA-256, MD5, Cron preview, and IPv4 CIDR; accepting a row fills the starter query (for example `gen pass` + Enter fills `password `); `uuid`, `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, `192.168.1.10/24`, and `my ip` render useful cards; Regenerate changes random results; CIDR copies the full subnet breakdown.
 - [ ] Keep Awake prevents sleep while toggled on and releases on exit; Hibernate and Sign Out prompt before acting; `my ip` returns a public address on a real network.
 - [ ] `brightness` and `bright` show the current display's level; `brightness 50`, `brightness up` / `brightness down`, and Action Panel controls update the display under the pointer and keep the overlay open. An external or virtual display showing the unsupported message offers Enter -> Display Settings without changing another display.
+- [ ] `output devices` / `input devices`, partial discovery (`outp`, `inpu`, `volu`), and Action Panel **Output Devices** / **Input Devices** list real active endpoints with friendly names; Enter or **Set as Default** changes the Windows default for that flow (including the Windows Sound Settings default). `volume`, `volume 30`, `volume up` / `volume down`, `volume mute` / `volume unmute`, and Action Panel controls update Windows output volume and mute immediately; unavailable audio shows Sound Settings on Enter.
 ---
 
 ## Known Limitations
@@ -423,6 +435,7 @@ cargo build --release
 - **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, ipify, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
 - **Timer notifications:** Completion alerts use the non-activating Runecall HUD toast plus the Windows notification beep; they are not stored in the Windows Action Center, and the timer worker runs while the Runecall process is alive.
 - **Brightness:** Uses the high-level monitor configuration API, which typically works on internal laptop panels. External and virtual displays usually need monitor buttons, DDC/CI (not implemented), or Windows Display Settings and show a clear unsupported message; Runecall does not silently redirect the command to another monitor.
+- **Audio:** Default-device switching relies on the undocumented `IPolicyConfig` COM interface, so a future Windows build could change or remove it; Runecall reports a clear error instead of crashing. Switching sets the console, multimedia, and communications roles together. Volume and mute control the default output's master endpoint only (no per-app mixer, per-channel balance, or microphone gain), and device lists refresh when entering an audio query or pressing Refresh rather than through hot-plug notifications.
 - **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
 
 ---

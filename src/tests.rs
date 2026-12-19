@@ -4056,3 +4056,322 @@ fn brightness_unsupported_display_shows_message_and_opens_display_settings() {
         vec![crate::model::SystemAction::DisplaySettings]
     );
 }
+
+// ---- Phase B: audio devices and volume -------------------------------------------------------
+
+#[test]
+fn audio_queries_switch_devices_control_volume_and_mute() {
+    use crate::audio::{AudioAction, AudioFlow};
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "volume");
+    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
+    assert_eq!(rt.state.results[0].title, "Volume 60%");
+    assert!(
+        rt.state.results[0]
+            .subtitle
+            .contains("Speakers (Realtek Audio)")
+    );
+    assert_eq!(host.audio_reads(), 1);
+    for action in [
+        PanelAction::VolumeUp,
+        PanelAction::VolumeDown,
+        PanelAction::VolumeMute,
+        PanelAction::VolumeMax,
+        PanelAction::VolumeHalf,
+        PanelAction::AudioOutputs,
+        PanelAction::AudioInputs,
+    ] {
+        assert!(
+            rt.state.panel_actions.contains(&action),
+            "missing panel action {action:?}"
+        );
+    }
+
+    // Action Panel: increase volume by 10%.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "up");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::VolumeUp]);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.audio_volume_sets(), vec![70]);
+    assert_eq!(rt.state.results[0].title, "Volume 70%");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Volume set to 70%")
+    );
+
+    // Explicit set query applies on Enter and updates the row in place.
+    rt.update(|s, _| s.set_query_text("volume 35"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Set volume to 35%");
+    assert_eq!(rt.state.results[0].subtitle, "Current 70%");
+    assert_eq!(rt.state.results[0].enter_hint(), "Set");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.audio_volume_sets(), vec![70, 35]);
+    assert_eq!(rt.state.results[0].subtitle, "Already at 35%");
+    assert_eq!(host.audio_reads(), 1);
+
+    // Relative query previews the target and applies the step.
+    rt.update(|s, _| s.set_query_text("volume down 10%"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Volume down 10%");
+    assert_eq!(rt.state.results[0].subtitle, "Current 35% -> 25%");
+    assert_eq!(rt.state.results[0].enter_hint(), "Apply");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.audio_volume_sets(), vec![70, 35, 25]);
+    assert_eq!(rt.state.results[0].subtitle, "Current 25% -> 15%");
+
+    // Mute from the Action Panel; the label flips to Unmute.
+    rt.update(|s, _| s.set_query_text("volume"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Volume 25%");
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "mute");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::VolumeMute]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.audio_mute_sets(), vec![true]);
+    assert_eq!(rt.state.results[0].title, "Volume 25% - Muted");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Volume muted")
+    );
+    assert_eq!(rt.state.panel_label(PanelAction::VolumeMute), "Unmute");
+
+    // Explicit unmute query applies and updates its target preview.
+    rt.update(|s, _| s.set_query_text("volume unmute"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Unmute volume");
+    assert_eq!(rt.state.results[0].subtitle, "Currently muted at 25%");
+    assert_eq!(rt.state.results[0].enter_hint(), "Unmute");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.audio_mute_sets(), vec![true, false]);
+    assert_eq!(rt.state.results[0].subtitle, "Already on at 25%");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Volume unmuted")
+    );
+
+    // Output devices list marks the default and switches on Enter.
+    rt.update(|s, _| s.set_query_text("output devices"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
+    assert_eq!(rt.state.results[0].subtitle, "Current default output");
+    assert_eq!(rt.state.results[1].title, "Headphones");
+    assert_eq!(rt.state.results[1].subtitle, "Output device");
+    assert_eq!(rt.state.results[1].enter_hint(), "Set as Default");
+    assert!(matches!(
+        rt.state.results[1].action,
+        crate::model::Action::Audio(AudioAction::SwitchDevice {
+            flow: AudioFlow::Output,
+            ..
+        })
+    ));
+    let headphones = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Headphones")
+        .unwrap();
+    for _ in 0..headphones {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.audio_default_calls(),
+        vec![(AudioFlow::Output, "out:headphones".to_owned())]
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Output set to Headphones")
+    );
+    let state = match &rt.state.audio {
+        crate::audio::AudioState::Ready(info) => info.clone(),
+        other => panic!("expected ready audio state, got {other:?}"),
+    };
+    assert!(
+        state
+            .outputs
+            .iter()
+            .find(|device| device.id == "out:headphones")
+            .unwrap()
+            .is_default
+    );
+    assert!(
+        !state
+            .outputs
+            .iter()
+            .find(|device| device.id == "out:speakers")
+            .unwrap()
+            .is_default
+    );
+
+    // Input devices switch the default capture endpoint too.
+    rt.update(|s, _| s.set_query_text("input devices"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(
+        rt.state.results[0].title,
+        "Microphone Array (Realtek Audio)"
+    );
+    assert_eq!(rt.state.results[0].subtitle, "Current default input");
+    let line_in = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Line In")
+        .unwrap();
+    for _ in 0..line_in {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.audio_default_calls(),
+        vec![
+            (AudioFlow::Output, "out:headphones".to_owned()),
+            (AudioFlow::Input, "in:line".to_owned()),
+        ]
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Input set to Line In")
+    );
+
+    // Action Panel jumps from volume controls to the endpoint lists.
+    rt.update(|s, _| s.set_query_text("volume"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "output");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::AudioOutputs]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "output devices");
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
+}
+
+#[test]
+fn audio_partial_queries_discover_commands_above_clipboard() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["clip-demo-2".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+    });
+    paste(&mut rt, "volu");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Volume")
+        .expect("typing volu should surface the Volume command");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::Volume)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "volume");
+    assert_eq!(rt.state.results[0].title, "Volume 60%");
+
+    rt.update(|s, _| s.set_query_text("outp"));
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Output Devices")
+        .expect("typing outp should surface Output Devices");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::AudioOutputs)
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "output devices");
+    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
+
+    rt.update(|s, _| s.set_query_text("inpu"));
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Input Devices")
+        .expect("typing inpu should surface Input Devices");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::AudioInputs)
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "input devices");
+    assert_eq!(
+        rt.state.results[0].title,
+        "Microphone Array (Realtek Audio)"
+    );
+}
+
+#[test]
+fn audio_unavailable_shows_message_and_opens_sound_settings() {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    host.set_audio_error(Some("Could not access Windows audio devices: COM error"));
+    let (state, host) = state_with(host, fixtures::demo_windows());
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    rt.update(|s, _| s.set_query_text("volume"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
+    assert_eq!(rt.state.results[0].title, "Volume unavailable");
+    assert_eq!(rt.state.results[0].enter_hint(), "Open");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert!(host.audio_volume_sets().is_empty());
+    assert!(host.audio_mute_sets().is_empty());
+
+    rt.update(|s, _| s.set_query_text("output devices"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
+    assert_eq!(rt.state.results[0].title, "Audio devices unavailable");
+    assert!(
+        rt.state.results[0]
+            .subtitle
+            .contains("Could not access Windows audio devices")
+    );
+    assert!(
+        rt.state.results[0]
+            .subtitle
+            .contains("Enter opens Sound Settings")
+    );
+    assert_eq!(host.audio_reads(), 1);
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(
+        host.system_actions(),
+        vec![crate::model::SystemAction::SoundSettings]
+    );
+}

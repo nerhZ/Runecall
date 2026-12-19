@@ -214,6 +214,18 @@ pub trait UiHost {
     fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String>;
     /// Set the brightness (0 to 100 percent) of the display under the pointer.
     fn set_brightness(&self, percent: u8) -> Result<crate::brightness::BrightnessInfo, String>;
+    /// Read active audio endpoints plus the default output's master volume and mute state.
+    fn read_audio(&self) -> Result<crate::audio::AudioInfo, String>;
+    /// Switch the default endpoint for the given flow and return the refreshed audio snapshot.
+    fn set_default_audio_device(
+        &self,
+        flow: crate::audio::AudioFlow,
+        id: &str,
+    ) -> Result<crate::audio::AudioInfo, String>;
+    /// Set the default output's master volume (0 to 100 percent) and return the snapshot.
+    fn set_audio_volume(&self, percent: u8) -> Result<crate::audio::AudioInfo, String>;
+    /// Set the default output's mute state and return the refreshed snapshot.
+    fn set_audio_mute(&self, muted: bool) -> Result<crate::audio::AudioInfo, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
     /// Whether Runecall is configured to start automatically at sign-in.
