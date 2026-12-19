@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Tx};
 use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::System::DataExchange::{
     EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -250,21 +251,22 @@ pub enum Capture {
     Ignore,
 }
 
-/// Human-friendly label for the app that owns the clipboard, when one is set and queryable.
-fn owner_app_display() -> Option<String> {
+fn owner_process_id() -> Option<u32> {
     // SAFETY: queries only; the owner HWND and pid are treated as opaque values.
-    let pid = unsafe {
+    unsafe {
         let owner: HWND = GetClipboardOwner();
         if owner.is_null() {
             return None;
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(owner, &mut pid);
-        pid
-    };
-    if pid == 0 {
-        return None;
+        (pid != 0).then_some(pid)
     }
+}
+
+/// Human-friendly label for the app that owned the clipboard, resolved outside the clipboard lock
+/// because version lookups can touch disk.
+fn owner_app_display_for_pid(pid: u32) -> Option<String> {
     let path = super::windows::process_image_path(pid)?;
     let stem = path
         .file_stem()
@@ -343,8 +345,12 @@ fn read_handle_bytes(handle: HGLOBAL, max: usize) -> Option<Vec<u8>> {
     }
 }
 
-fn read_image_open() -> Option<(u32, u32, Vec<u8>)> {
-    // Prefer CF_DIBV5 (alpha-aware), fall back to CF_DIB.
+/// Copy raw DIB payloads while the clipboard is open. Decoding happens after the lock is
+/// released so a large image cannot keep the clipboard blocked.
+fn read_image_candidates_open() -> Vec<Vec<u8>> {
+    let mut candidates = Vec::new();
+    // Prefer CF_DIBV5 (alpha-aware); only fall back to CF_DIB when V5 is unavailable or its
+    // read fails, so delayed rendering never synthesises a second full bitmap under the lock.
     for format in [CF_DIBV5, CF_DIB] {
         // SAFETY: clipboard is open; query/read only.
         unsafe {
@@ -352,15 +358,13 @@ fn read_image_open() -> Option<(u32, u32, Vec<u8>)> {
                 continue;
             }
             let handle: HGLOBAL = GetClipboardData(format);
-            let Some(bytes) = read_handle_bytes(handle, MAX_DIB_BYTES) else {
-                continue;
-            };
-            if let Ok(image) = dib_to_rgba(&bytes) {
-                return Some(image);
+            if let Some(bytes) = read_handle_bytes(handle, MAX_DIB_BYTES) {
+                candidates.push(bytes);
+                break;
             }
         }
     }
-    None
+    candidates
 }
 
 /// Convert a packed DIB (`BITMAPINFOHEADER` or newer, no BITMAPFILEHEADER) to RGBA8.
@@ -444,9 +448,16 @@ fn dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let palette_bytes = (clr_used as usize)
         .checked_mul(4)
         .ok_or("DIB palette overflow")?;
-    let offset = header_size + extra_masks + palette_bytes;
+    let offset = header_size
+        .checked_add(extra_masks)
+        .and_then(|value| value.checked_add(palette_bytes))
+        .ok_or("DIB header overflow")?;
     let bytes_per_pixel = usize::from(bpp / 8);
-    let stride = (width as usize * bytes_per_pixel + 3) & !3usize;
+    let stride = (width as usize)
+        .checked_mul(bytes_per_pixel)
+        .and_then(|value| value.checked_add(3))
+        .map(|value| value & !3usize)
+        .ok_or("DIB stride overflow")?;
     let pixel_bytes = stride
         .checked_mul(height as usize)
         .ok_or("DIB size overflow")?;
@@ -534,6 +545,28 @@ pub fn file_copy_token(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+fn decode_ansi_path(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    // SAFETY: `bytes` is a live slice and the first call queries the required UTF-16 length.
+    let Ok(len) = i32::try_from(bytes.len()) else {
+        return String::new();
+    };
+    unsafe {
+        let units = MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0);
+        if units <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; units as usize];
+        let written = MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, buf.as_mut_ptr(), units);
+        if written <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..written as usize])
+    }
+}
+
 /// Parse a raw `DROPFILES`/`CF_HDROP` payload (wide or ANSI path list) into paths.
 fn parse_dropfiles(bytes: &[u8]) -> Vec<String> {
     if bytes.len() < 20 {
@@ -577,7 +610,10 @@ fn parse_dropfiles(bytes: &[u8]) -> Vec<String> {
             if offset == start {
                 break;
             }
-            paths.push(String::from_utf8_lossy(&data[start..offset]).into_owned());
+            let decoded = decode_ansi_path(&data[start..offset]);
+            if !decoded.is_empty() {
+                paths.push(decoded);
+            }
             if offset >= data.len() {
                 break;
             }
@@ -618,36 +654,59 @@ fn read_hdrop_open() -> Option<Vec<String>> {
     (!files.is_empty()).then_some(files)
 }
 
-/// Read an eligible capture. Opens and closes the clipboard around the check.
-pub fn read_clipboard_capture(denylist: &[String]) -> Result<Capture, String> {
-    let _guard = open_clipboard()?;
-    read_capture_open(denylist)
+enum RawCapture {
+    Text(String),
+    ImageCandidates(Vec<Vec<u8>>),
+    Files(Vec<String>),
+    Ignore,
 }
 
-/// Read clipboard content if it is eligible for history capture. Callers open the clipboard first.
-fn read_capture_open(denylist_names: &[String]) -> Result<Capture, String> {
-    if owned_by_this_process() || clipboard_excluded() {
-        return Ok(Capture::Ignore);
+/// Read an eligible capture. The clipboard is held open only while copying raw handles/data;
+/// DIB conversion and owner-app version lookups happen after the lock is released.
+pub fn read_clipboard_capture(denylist: &[String]) -> Result<Capture, String> {
+    let (raw, owner_pid) = {
+        let _guard = open_clipboard()?;
+        if owned_by_this_process()
+            || clipboard_excluded()
+            || denylisted(owner_process_name().as_deref(), denylist)
+        {
+            (RawCapture::Ignore, None)
+        } else {
+            let owner_pid = owner_process_id();
+            let raw = if let Some(files) = read_hdrop_open() {
+                RawCapture::Files(files)
+            } else if let Some(text) = read_unicode_text_open()? {
+                RawCapture::Text(text)
+            } else {
+                let candidates = read_image_candidates_open();
+                if candidates.is_empty() {
+                    RawCapture::Ignore
+                } else {
+                    RawCapture::ImageCandidates(candidates)
+                }
+            };
+            (raw, owner_pid)
+        }
+    };
+    let source_app = owner_pid.and_then(owner_app_display_for_pid);
+    match raw {
+        RawCapture::Files(files) => Ok(Capture::Files { files, source_app }),
+        RawCapture::Text(text) => Ok(Capture::Text { text, source_app }),
+        RawCapture::ImageCandidates(candidates) => {
+            for bytes in candidates {
+                if let Ok((width, height, rgba)) = dib_to_rgba(&bytes) {
+                    return Ok(Capture::Image {
+                        width,
+                        height,
+                        rgba,
+                        source_app,
+                    });
+                }
+            }
+            Ok(Capture::Ignore)
+        }
+        RawCapture::Ignore => Ok(Capture::Ignore),
     }
-    if denylisted(owner_process_name().as_deref(), denylist_names) {
-        return Ok(Capture::Ignore);
-    }
-    let source_app = owner_app_display();
-    if let Some(files) = read_hdrop_open() {
-        return Ok(Capture::Files { files, source_app });
-    }
-    if let Some(text) = read_unicode_text_open()? {
-        return Ok(Capture::Text { text, source_app });
-    }
-    if let Some((width, height, rgba)) = read_image_open() {
-        return Ok(Capture::Image {
-            width,
-            height,
-            rgba,
-            source_app,
-        });
-    }
-    Ok(Capture::Ignore)
 }
 
 fn alloc_global(bytes: &[u8]) -> Option<HGLOBAL> {
@@ -1031,6 +1090,12 @@ fn store_image_capture(
     if !target.exists() {
         crate::secure_store::write_encrypted(&target, &png)
             .map_err(|err| format!("could not store image: {err}"))?;
+    } else if let Ok(raw) = std::fs::read(&target)
+        && !crate::secure_store::is_encrypted(&raw)
+    {
+        // A legacy plaintext image with the same content hash must still be migrated.
+        crate::secure_store::write_encrypted(&target, &png)
+            .map_err(|err| format!("could not migrate stored image: {err}"))?;
     }
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)

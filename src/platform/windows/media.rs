@@ -5,9 +5,9 @@
 //! (and slowly while hidden), executes commands off the UI thread, and delivers snapshots and
 //! command results through the existing `AppHandle::update` pattern.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -98,12 +98,6 @@ fn snapshot_inner() -> Result<Option<MediaInfo>, String> {
     Ok(Some(read_session(&session)))
 }
 
-/// Read the current SMTC session synchronously. `Ok(None)` means no active session.
-pub fn snapshot() -> Result<Option<MediaInfo>, String> {
-    let _com = super::shortcut::ComGuard::init_sta();
-    snapshot_inner()
-}
-
 fn command_inner(action: MediaAction) -> Result<(), String> {
     if action == MediaAction::Refresh {
         return Ok(());
@@ -139,20 +133,30 @@ enum MediaWorkerRequest {
 /// Handle to the background SMTC polling and command worker owned by `RealHost`.
 pub struct MediaWorker {
     tx: Sender<MediaWorkerRequest>,
+    cache: Arc<Mutex<Option<MediaState>>>,
 }
 
 impl MediaWorker {
     pub fn spawn(handle: AppHandle<AppState>, visible: Arc<AtomicBool>) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel();
+        let cache: Arc<Mutex<Option<MediaState>>> = Arc::new(Mutex::new(None));
+        let worker_cache = Arc::clone(&cache);
         thread::Builder::new()
             .name("runecall-media".to_owned())
-            .spawn(move || worker_loop(rx, handle, visible))
+            .spawn(move || worker_loop(rx, handle, visible, worker_cache))
             .map_err(|err| format!("could not start media worker: {err}"))?;
-        Ok(Self { tx })
+        Ok(Self { tx, cache })
     }
 
     pub fn refresh(&self) {
         let _ = self.tx.send(MediaWorkerRequest::Refresh);
+    }
+
+    pub fn cached(&self) -> Option<MediaState> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
     }
 
     pub fn command(&self, action: MediaAction) -> Result<(), String> {
@@ -162,7 +166,13 @@ impl MediaWorker {
     }
 }
 
-fn deliver_snapshot(handle: &AppHandle<AppState>, last: &mut Option<MediaState>, next: MediaState) {
+fn deliver_snapshot(
+    handle: &AppHandle<AppState>,
+    last: &mut Option<MediaState>,
+    cache: &Mutex<Option<MediaState>>,
+    next: MediaState,
+) {
+    *cache.lock().unwrap_or_else(|err| err.into_inner()) = Some(next.clone());
     if last.as_ref() == Some(&next) {
         return;
     }
@@ -177,20 +187,32 @@ fn worker_loop(
     rx: Receiver<MediaWorkerRequest>,
     handle: AppHandle<AppState>,
     visible: Arc<AtomicBool>,
+    cache: Arc<Mutex<Option<MediaState>>>,
 ) {
     let _com = super::shortcut::ComGuard::init_mta();
     let mut last: Option<MediaState> = None;
-    deliver_snapshot(&handle, &mut last, state_from_snapshot(snapshot_inner()));
+    deliver_snapshot(
+        &handle,
+        &mut last,
+        &cache,
+        state_from_snapshot(snapshot_inner()),
+    );
     let mut hidden_ticks = 0u32;
     loop {
         match rx.recv_timeout(POLL_INTERVAL) {
             Ok(MediaWorkerRequest::Refresh) => {
-                deliver_snapshot(&handle, &mut last, state_from_snapshot(snapshot_inner()));
+                deliver_snapshot(
+                    &handle,
+                    &mut last,
+                    &cache,
+                    state_from_snapshot(snapshot_inner()),
+                );
                 hidden_ticks = 0;
             }
             Ok(MediaWorkerRequest::Command(action)) => {
                 let result = command_inner(action);
                 let state = state_from_snapshot(snapshot_inner());
+                *cache.lock().unwrap_or_else(|err| err.into_inner()) = Some(state.clone());
                 last = Some(state.clone());
                 let handle = handle.clone();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
@@ -201,12 +223,22 @@ fn worker_loop(
             Err(RecvTimeoutError::Timeout) => {
                 if visible.load(Ordering::Acquire) {
                     hidden_ticks = 0;
-                    deliver_snapshot(&handle, &mut last, state_from_snapshot(snapshot_inner()));
+                    deliver_snapshot(
+                        &handle,
+                        &mut last,
+                        &cache,
+                        state_from_snapshot(snapshot_inner()),
+                    );
                 } else {
                     hidden_ticks = hidden_ticks.wrapping_add(1);
                     if hidden_ticks >= HIDDEN_POLL_TICKS {
                         hidden_ticks = 0;
-                        deliver_snapshot(&handle, &mut last, state_from_snapshot(snapshot_inner()));
+                        deliver_snapshot(
+                            &handle,
+                            &mut last,
+                            &cache,
+                            state_from_snapshot(snapshot_inner()),
+                        );
                     }
                 }
             }

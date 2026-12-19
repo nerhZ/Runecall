@@ -978,6 +978,20 @@ fn action_panel_direct_shortcuts_run_available_actions() {
     assert_eq!(host.admin_launches().len(), 1);
     assert!(!rt.state.visible);
 
+    // Adding Alt must not trigger RunAsAdmin.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let ctrl_alt_shift = Mods {
+        alt: true,
+        shift: true,
+        ..ctrl()
+    };
+    send(&mut rt, with_mods(Key::Enter, ctrl_alt_shift));
+    assert!(host.admin_launches().is_empty());
+    assert!(rt.state.panel_open);
+    assert!(rt.state.visible);
+
     // Ctrl+Enter in the panel copies a clipboard item without pasting.
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
@@ -3610,7 +3624,9 @@ fn notes_flush_immediately_on_escape_hide_and_respect_read_only_files() {
         s.notes_writable = false;
         s.notes_dirty = true;
     });
-    rt.update(|s, _| s.flush_notes());
+    rt.update(|s, _| {
+        s.flush_notes();
+    });
     assert_eq!(std::fs::read(&notes_path).unwrap(), sentinel);
 }
 
@@ -3940,7 +3956,8 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.brightness_sets(), vec![70, 42]);
     assert_eq!(rt.state.results[0].subtitle, "Already at 42%");
-    assert_eq!(host.brightness_reads(), 1);
+    // Initial query read + re-read before the relative Action Panel adjustment.
+    assert_eq!(host.brightness_reads(), 2);
 
     // Relative query previews the target and applies the step.
     rt.update(|s, _| s.set_query_text("brightness down 10%"));
@@ -3957,7 +3974,8 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "Brightness 32%");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(host.brightness_reads(), 2);
+    // Initial, panel adjust, relative adjust, and explicit status refresh.
+    assert_eq!(host.brightness_reads(), 4);
     assert_eq!(rt.state.results[0].title, "Brightness 32%");
 
     // Max panel action sets 100% and clamps relative previews.
@@ -4110,7 +4128,8 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_volume_sets(), vec![70, 35]);
     assert_eq!(rt.state.results[0].subtitle, "Already at 35%");
-    assert_eq!(host.audio_reads(), 1);
+    // Initial query read + re-read before the relative Action Panel adjustment.
+    assert_eq!(host.audio_reads(), 2);
 
     // Relative query previews the target and applies the step.
     rt.update(|s, _| s.set_query_text("volume down 10%"));
@@ -4438,7 +4457,7 @@ fn media_now_playing_and_transport_controls_update_live() {
     );
 
     // Exact transport queries update state in place.
-    rt.update(|s, _| s.set_query_text("play"));
+    rt.update(|s, _| s.set_query_text("media play"));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "Play");
     assert_eq!(rt.state.results[0].subtitle, "Midnight City - M83 (Paused)");
@@ -4467,7 +4486,7 @@ fn media_now_playing_and_transport_controls_update_live() {
         Some("Paused")
     );
 
-    rt.update(|s, _| s.set_query_text("previous"));
+    rt.update(|s, _| s.set_query_text("media previous"));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(
@@ -5051,4 +5070,588 @@ fn colour_picker_cancel_error_and_stale_generations() {
             .as_ref()
             .is_some_and(|notice| { notice.text.contains("Colour picker worker is unavailable") })
     );
+}
+
+#[test]
+fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    crate::config::save_settings(&config_path, &Settings::default()).unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.paths.settings = Some(config_path.clone()));
+
+    rt.update(|s, _| s.toggle_eval_flag("highlight"));
+    assert!(!rt.state.settings.evaluation.syntax_highlighting);
+    let mut issues = Vec::new();
+    let persisted = crate::config::load_settings(&config_path, &mut issues);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(!persisted.evaluation.syntax_highlighting);
+
+    rt.update(|s, _| {
+        s.rem_base_draft = rune::TextEdit::new("NaN");
+        s.apply_eval_settings();
+    });
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.tone == NoticeTone::Error)
+    );
+    assert_eq!(rt.state.settings.evaluation.rem_base_px, 16.0);
+
+    rt.update(|s, _| {
+        s.rem_base_draft = rune::TextEdit::new("20");
+        s.apply_eval_settings();
+    });
+    assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
+    let persisted = crate::config::load_settings(&config_path, &mut issues);
+    assert_eq!(persisted.evaluation.rem_base_px, 20.0);
+    assert!(!persisted.evaluation.syntax_highlighting);
+}
+
+#[test]
+fn action_panel_filter_never_auto_closes_and_actions_reset_panel_state() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "code");
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+
+    paste(&mut rt, "zzzz-no-action");
+    assert!(
+        rt.state.panel_open,
+        "empty filter match must keep panel open"
+    );
+    assert!(rt.state.panel_actions.is_empty());
+    rt.update(|s, _| s.recompute(false));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.panel_open,
+        "background recompute must not dismiss panel"
+    );
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.panel_filter.text.is_empty());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "pin");
+    assert!(!rt.state.panel_actions.is_empty());
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.panel_filter.text.is_empty());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn query_shift_ctrl_shortcuts_do_not_trigger_plain_ctrl_actions() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "code");
+    let selected_id = rt.state.results[rt.state.selected].id.clone();
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('p'),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state.selected, 0,
+        "Ctrl+Shift+P must not move selection up"
+    );
+    assert!(
+        rt.state.local.pinned.iter().any(|id| id == &selected_id),
+        "Ctrl+Shift+P should pin the selected row"
+    );
+}
+
+#[test]
+fn settings_subview_blocks_file_and_scope_keybindings() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.txt");
+    std::fs::write(&source, "x").unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.set_query_text(&crate::path_browse::dir_query(dir.path()));
+        s.file_clipboard = Some(crate::app::FileClipboard {
+            paths: vec![source.clone()],
+            cut: false,
+        });
+        s.selected = 0;
+        s.refresh_overlays();
+    });
+    rt.frame(1.0 / 60.0);
+    let query_before = rt.state.query.text.clone();
+    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.frame(1.0 / 60.0);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('v'),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    send(&mut rt, key(Key::Tab));
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, query_before);
+    assert!(host.copied_paths().is_empty());
+    assert!(host.moved_paths().is_empty());
+    assert!(rt.state.visible);
+}
+
+#[test]
+fn notes_edit_invalidates_search_results_when_returning_to_all() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "notes");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    paste(&mut rt, "notes alpha");
+    send(&mut rt, key(Key::Tab));
+    paste(&mut rt, "unique body text");
+    send(&mut rt, key(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "notes");
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.kind == RowKind::Note && row.title.contains("notes alpha")),
+        "edited note should be searchable immediately after closing Notes"
+    );
+}
+
+#[test]
+fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_query_text("weather");
+        let stale_generation = s.live_eval_generation;
+        s.hide(tx);
+        let fake = crate::eval::EvaluationResult::new(
+            crate::eval::EvalModule::Weather,
+            "weather",
+            "weather",
+            "Should not appear",
+            "Should not appear",
+            None,
+            Vec::new(),
+        );
+        s.finish_live_eval(stale_generation, "weather".into(), Ok(fake), tx);
+        assert!(!s.visible);
+        assert!(s.live_eval.is_none());
+    });
+    rt.update(|s, tx| {
+        s.visible = true;
+        s.live_eval = Some(crate::eval::EvaluationResult::new(
+            crate::eval::EvalModule::Weather,
+            "weather",
+            "weather",
+            "Loading",
+            "",
+            None,
+            Vec::new(),
+        ));
+        s.clear_query(tx);
+        assert!(s.live_eval.is_none());
+    });
+}
+
+#[test]
+fn emoji_scope_alt_six_searches_and_pastes_selected_emoji() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("6".into()), Mods::ALT));
+    assert_eq!(rt.state.scope, Scope::Emoji);
+    paste(&mut rt, "rocket");
+    assert!(!rt.state.results.is_empty());
+    assert_eq!(rt.state.results[0].kind, RowKind::Emoji);
+    let ch = match &rt.state.results[0].action {
+        crate::model::Action::PasteEmoji { ch, .. } => ch.clone(),
+        other => panic!("unexpected emoji action: {other:?}"),
+    };
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied(), vec![ch.clone()]);
+    assert_eq!(host.pasted(), vec![(ch, 0)]);
+}
+
+#[test]
+fn quicklink_argument_pills_select_argument_ranges_on_click() {
+    let (mut rt, _host) = runtime();
+    add_repo_search_quicklink(&mut rt);
+    paste(&mut rt, "ghrepo rust-lang");
+    send(&mut rt, key(Key::Enter));
+    paste(&mut rt, "runecall");
+    send(&mut rt, key(Key::Tab));
+    paste(&mut rt, "find docs");
+    tap_key(&mut rt, "quicklink-arg-1");
+    let context = rt.state.quicklink_context().unwrap();
+    assert_eq!(context.active, Some(1));
+    let range = context.input.ranges[1].clone();
+    assert_eq!(rt.state.query.anchor, range.start);
+    assert_eq!(rt.state.query.focus, range.end);
+    assert_eq!(&rt.state.query.text[range], "runecall");
+}
+
+#[test]
+fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_dir = tempfile::tempdir().unwrap();
+    let source = source_dir.path().join("source.txt");
+    std::fs::write(&source, "x").unwrap();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.set_query_text(&crate::path_browse::dir_query(dest_dir.path()));
+        s.file_clipboard = Some(crate::app::FileClipboard {
+            paths: vec![source.clone()],
+            cut: false,
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('v'),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        host.copied_paths(),
+        vec![(source.clone(), dest_dir.path().join("source.txt"))]
+    );
+
+    // Copying a folder into itself is rejected before reaching the host.
+    let sub = dir.path().join("self-folder");
+    std::fs::create_dir(&sub).unwrap();
+    rt.update(|s, _| {
+        s.set_query_text(&crate::path_browse::dir_query(&sub));
+        s.file_clipboard = Some(crate::app::FileClipboard {
+            paths: vec![sub.clone()],
+            cut: false,
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command('v'),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("into itself"))
+    );
+    assert_eq!(host.copied_paths().len(), 1);
+}
+
+#[test]
+fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    tap_key(&mut rt, "settings-tab-eval");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    for _ in 0..12 {
+        rt.wheel(480.0, 320.0, -300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    tap_key(&mut rt, "eval-save");
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "Settings button clicks must preserve query focus"
+    );
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, None);
+}
+
+#[test]
+fn stopwatch_and_pomodoro_ui_flows_start_and_hide() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "stopwatch");
+    assert!(
+        rt.state.results[0]
+            .title
+            .to_ascii_lowercase()
+            .contains("stopwatch")
+    );
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert!(rt.state.timers.stopwatch.running);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, _)| title.contains("Timer started"))
+    );
+
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "pomodoro");
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert!(
+        rt.state
+            .timers
+            .timers
+            .iter()
+            .any(|timer| matches!(timer.kind, crate::timers::TimerKind::Pomodoro { .. }))
+    );
+    assert!(
+        host.huds()
+            .iter()
+            .filter(|(title, _)| title.contains("Timer started"))
+            .count()
+            >= 2
+    );
+}
+
+#[test]
+fn all_fixture_scenes_render_without_panicking() {
+    for (name, scene) in fixtures::SCENES {
+        let host = FakeHost::with_windows(fixtures::demo_windows());
+        let (mut state, _host) = state_with(host, fixtures::demo_windows());
+        scene(&mut state);
+        state.visible = true;
+        let mut rt = Runtime::new(
+            state,
+            view::view,
+            theme::WINDOW_SIZE,
+            Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+        );
+        let _ = rt.frame(0.0);
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("root").is_some(),
+            "scene {name} did not render a root"
+        );
+    }
+}
+
+#[test]
+fn empty_clipboard_keeps_filter_bar_and_returns_to_all() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.clipboard.clear();
+        s.set_scope(Scope::Clipboard, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.results.is_empty());
+    assert!(rt.find("clip-filter-bar").is_some());
+    tap_key(&mut rt, "clip-filter-image");
+    assert_eq!(rt.state.clip_filter, crate::model::ClipFilter::Image);
+    assert!(rt.state.results.is_empty());
+    assert!(
+        rt.find("clip-filter-bar").is_some(),
+        "empty filtered clipboard must keep the filter bar reachable"
+    );
+    tap_key(&mut rt, "clip-filter-all");
+    assert_eq!(rt.state.clip_filter, crate::model::ClipFilter::All);
+}
+
+#[test]
+fn failed_note_delete_save_preserves_error_and_retry_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        // A directory path cannot be overwritten as a file, forcing the save to fail.
+        s.paths.notes = Some(dir.path().to_path_buf());
+        s.open_subview(SubView::Notes, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    paste(&mut rt, "Doomed");
+    send(&mut rt, with_mods(Key::Delete, ctrl()));
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.notes.notes.is_empty());
+    let notice = rt.state.notice.as_ref().expect("save error notice");
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(notice.text.contains("Could not save notes"));
+    assert!(
+        rt.state.notes_dirty,
+        "failed delete save stays dirty for retry"
+    );
+    assert_eq!(rt.state.notes_save_delay, 5);
+}
+
+#[test]
+fn subview_and_same_scope_switch_reset_action_panel_filter() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "path");
+    assert_eq!(rt.state.panel_filter.text, "path");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyPath]);
+
+    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.panel_filter.text.is_empty());
+    assert_eq!(rt.state.panel_selected, 0);
+
+    rt.update(|s, tx| {
+        s.close_subview(tx);
+        s.open_panel(tx);
+        s.panel_filter = rune::TextEdit::new("path");
+        s.on_panel_filter_changed(tx);
+    });
+    assert!(rt.state.panel_open);
+    let scope = rt.state.scope;
+    rt.update(|s, tx| s.set_scope(scope, tx));
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.panel_filter.text.is_empty());
+    assert_eq!(rt.state.panel_selected, 0);
+    assert!(
+        rt.state.panel_actions.len() > 1,
+        "panel actions refresh after closing the filtered panel"
+    );
+}
+
+#[test]
+fn timer_action_ticks_other_timers_and_respects_frozen_clock() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.freeze_clock = false;
+        s.timers = crate::timers::TimerState::default();
+        let now = crate::app::now_unix();
+        s.now = now;
+        s.timer_last_tick = now.saturating_sub(10);
+        let _active = s.timers.start_countdown("Active", 100, now);
+        let paused = s.timers.start_countdown("Paused", 100, now).unwrap();
+        assert!(s.timers.pause(&paused.id));
+        s.run_timer_action(crate::timers::TimerAction::Resume { id: paused.id }, tx);
+        let active = s
+            .timers
+            .timers
+            .iter()
+            .find(|timer| timer.label == "Active")
+            .unwrap();
+        assert!(
+            active.remaining_secs <= 91,
+            "elapsed seconds on other timers must not be dropped, got {}",
+            active.remaining_secs
+        );
+        assert!(s.timer_last_tick >= now);
+
+        s.freeze_clock = true;
+        s.timer_last_tick = 123;
+        let paused_id = s
+            .timers
+            .timers
+            .iter()
+            .find(|timer| timer.label == "Paused")
+            .unwrap()
+            .id
+            .clone();
+        s.run_timer_action(crate::timers::TimerAction::Pause { id: paused_id }, tx);
+        assert_eq!(s.timer_last_tick, 123);
+    });
+}
+
+#[test]
+fn background_search_auto_close_restores_query_focus() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(!rt.state.query.focused);
+    let generation = rt.state.search_generation_for_test();
+    rt.update(|s, tx| {
+        s.finish_search(
+            generation,
+            crate::search::SearchOutput::default(),
+            Arc::new(crate::search::SearchSnapshot::default()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.query.focused);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn clip_filter_closes_action_panel_and_restores_query_focus() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(!rt.state.query.focused);
+    rt.update(|s, tx| s.set_clip_filter(crate::model::ClipFilter::Files, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.panel_filter.text.is_empty());
+    assert!(rt.state.query.focused);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn forced_live_eval_refresh_rejects_older_generation_responses() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_query_text("public ip");
+        s.maybe_schedule_live_eval();
+        let first_generation = s.live_eval_generation;
+        assert!(s.live_eval.is_some());
+        // Same-intent typing refresh keeps the generation so an in-flight request stays valid.
+        s.maybe_schedule_live_eval();
+        assert_eq!(s.live_eval_generation, first_generation);
+
+        s.refresh_public_ip(tx);
+        let refresh_generation = s.live_eval_generation;
+        assert!(refresh_generation > first_generation);
+
+        let stale = crate::eval::EvaluationResult::new(
+            crate::eval::EvalModule::PublicIp,
+            "public ip",
+            "public ip",
+            "198.51.100.1",
+            "198.51.100.1",
+            None,
+            Vec::new(),
+        );
+        s.finish_live_eval(first_generation, "public ip".into(), Ok(stale), tx);
+        assert!(
+            s.live_eval
+                .as_ref()
+                .is_some_and(|result| result.is_loading()),
+            "stale response must not overwrite the forced refresh placeholder"
+        );
+        let fresh =
+            crate::eval::live::public_ip::parse_response("public ip", r#"{"ip":"203.0.113.7"}"#)
+                .unwrap();
+        s.finish_live_eval(refresh_generation, "public ip".into(), Ok(fresh), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "203.0.113.7");
 }

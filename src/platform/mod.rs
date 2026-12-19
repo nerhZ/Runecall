@@ -44,21 +44,15 @@ pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
 }
 
 /// Non-Windows fallback used only for cross-platform compilation; production targets Windows.
+/// Reads from the OS entropy device instead of a wall-clock-derived hash.
 #[cfg(not(windows))]
 pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
-    use std::hash::{Hash, Hasher};
-    let mut state = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ (std::process::id() as u64).rotate_left(17);
-    for byte in buf {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        state.hash(&mut h);
-        *byte = (h.finish() & 0xff) as u8;
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-    }
-    Ok(())
+    use std::io::Read;
+    let mut source = std::fs::File::open("/dev/urandom")
+        .map_err(|err| format!("secure random source is unavailable: {err}"))?;
+    source
+        .read_exact(buf)
+        .map_err(|err| format!("could not read secure random bytes: {err}"))
 }
 
 /// Load a bounded thumbnail (decoded RGBA pixels) for a previewed image file.
@@ -76,11 +70,41 @@ pub fn load_image_thumbnail(
     None
 }
 
+/// Pure classification of OneDrive cloud reparse tags (`IO_REPARSE_TAG_CLOUD` through `_F`).
+pub fn is_cloud_reparse_tag(tag: u32) -> bool {
+    (tag & 0xFFFF_0FFF) == 0x9000_001A
+}
+
+/// True when `path` is a OneDrive Files-On-Demand cloud reparse point rather than a symlink,
+/// junction, or device reparse. Indexing and browsing may list these without hydrating them.
+pub fn is_cloud_reparse_point(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        windows::reparse::reparse_tag(path).is_some_and(is_cloud_reparse_tag)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Background file-index scan request. `generation` lets the app discard stale results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileScanRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    /// Encrypted cache target saved by the background worker (never on the UI thread).
+    pub cache_path: Option<PathBuf>,
+}
+
+/// Background incremental file-index update request for watcher/mutation batches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileWatchRequest {
+    pub generation: u64,
+    pub roots: Vec<PathBuf>,
+    pub changed: Vec<PathBuf>,
+    pub cache_path: PathBuf,
 }
 
 /// Background OCR request for one stored clipboard image.
@@ -138,6 +162,8 @@ pub enum ClipboardCommand {
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
+    /// Keep host-owned overlay surfaces such as the HUD aligned with reduced-motion settings.
+    fn set_reduced_motion(&self, _reduced: bool) {}
     /// Schedule the spring entrance once the first shown frame has committed.
     ///
     /// Returns `true` when the host will set `entered` asynchronously; `false` lets the state
@@ -151,6 +177,9 @@ pub trait UiHost {
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String>;
     /// Open a file or document through the Windows shell association.
     fn open_path(&self, path: &Path) -> Result<(), String>;
+    /// Read-only filesystem probes routed through the host so headless tests stay deterministic.
+    fn path_exists(&self, path: &Path) -> bool;
+    fn path_is_dir(&self, path: &Path) -> bool;
     fn focus_window(&self, hwnd: isize) -> Result<(), String>;
     /// Put one or more real files/folders on the clipboard as `CF_HDROP`.
     fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String>;
@@ -197,6 +226,10 @@ pub trait UiHost {
     /// Sync the live file watcher and scan roots off-thread; completion calls
     /// `AppState::finish_file_index_for`. An empty root list disables the watcher.
     fn refresh_files(&self, request: FileScanRequest);
+    /// Apply an incremental watcher/mutation batch off-thread against the encrypted cache and
+    /// deliver the updated file list via `AppState::finish_file_watch_for`. Returns `true` when
+    /// the host accepted the async work; `false` lets headless/test hosts apply synchronously.
+    fn apply_file_watch(&self, request: FileWatchRequest) -> bool;
     /// Extract text from a stored clipboard image off-thread; completion calls
     /// `AppState::finish_clipboard_ocr`.
     fn run_ocr(&self, request: OcrRequest);
@@ -232,8 +265,9 @@ pub trait UiHost {
     fn set_audio_volume(&self, percent: u8) -> Result<crate::audio::AudioInfo, String>;
     /// Set the default output's mute state and return the refreshed snapshot.
     fn set_audio_mute(&self, muted: bool) -> Result<crate::audio::AudioInfo, String>;
-    /// Read the active SMTC media session. `Ok(None)` means nothing is playing.
-    fn read_media(&self) -> Result<Option<crate::media::MediaInfo>, String>;
+    /// Trigger an off-thread media refresh and return the latest cached SMTC state. Callers never
+    /// block on cross-process WinRT calls; new snapshots arrive via `finish_media_snapshot`.
+    fn read_media(&self) -> crate::media::MediaState;
     /// Send a play/pause/next/previous command to the active media session.
     fn media_command(
         &self,
@@ -249,4 +283,17 @@ pub trait UiHost {
     fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
     /// Check GitHub Releases for a newer version (`manual` reports up-to-date/errors to the UI).
     fn check_for_updates(&self, manual: bool);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_reparse_tags_are_recognised_without_allowing_other_reparse_types() {
+        assert!(is_cloud_reparse_tag(0x9000_001A));
+        assert!(is_cloud_reparse_tag(0x9000_F01A));
+        assert!(!is_cloud_reparse_tag(0xA000_000C)); // symlink
+        assert!(!is_cloud_reparse_tag(0xA000_0003)); // mount point / junction
+    }
 }

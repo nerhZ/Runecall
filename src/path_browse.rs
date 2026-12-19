@@ -37,22 +37,65 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn is_path_separator(ch: char) -> bool {
+    matches!(ch, '\\' | '/')
+}
+
+/// True when `text` begins with a Windows device namespace (`\\.\`, `\\?\`, `//./`, `//?/`,
+/// including mixed-separator variants such as `\\./` or `\\?/`).
+pub fn has_device_namespace_prefix(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next(), chars.next()),
+        (Some(a), Some(b), Some('.' | '?')) if is_path_separator(a) && is_path_separator(b)
+    )
+}
+
+/// True when `text` begins with a UNC root prefix using either separator style, excluding
+/// device namespaces.
+pub fn has_unc_prefix(text: &str) -> bool {
+    if has_device_namespace_prefix(text) {
+        return false;
+    }
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some(a), Some(b)) if is_path_separator(a) && is_path_separator(b)
+    )
+}
+
 fn parse_with_home(query: &str, home: Option<&Path>) -> Option<ParsedPathQuery> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return None;
     }
+    // Device namespaces are never browsable paths.
+    if has_device_namespace_prefix(trimmed) {
+        return None;
+    }
     if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with(r"~\") {
         let home = home?;
-        let path = if trimmed.len() == 1 {
-            home.to_path_buf()
-        } else {
-            home.join(&trimmed[2..])
-        };
+        if trimmed.len() == 1 {
+            return Some(ParsedPathQuery {
+                path: home.to_path_buf(),
+            });
+        }
+        // Confine `~/...` to the home directory. Empty separators collapse, drive prefixes and
+        // `..` components are rejected instead of allowing the joined path to escape home.
+        let mut path = home.to_path_buf();
+        for part in trimmed[2..].split(['/', '\\']) {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            if part == ".." || part.contains(':') || part.chars().any(char::is_control) {
+                return None;
+            }
+            path.push(part);
+        }
         return Some(ParsedPathQuery { path });
     }
     let bytes = trimmed.as_bytes();
-    if trimmed.starts_with(r"\\") || trimmed.starts_with('/') {
+    if has_unc_prefix(trimmed) || trimmed.starts_with('/') {
         return Some(ParsedPathQuery {
             path: PathBuf::from(trimmed),
         });
@@ -77,6 +120,11 @@ fn parse_with_home(query: &str, home: Option<&Path>) -> Option<ParsedPathQuery> 
 /// Parse an explicit absolute path query (`C:\`, `C:/dev`, `~\`, `~/Documents`, UNC paths).
 pub fn parse_path_query(query: &str) -> Option<ParsedPathQuery> {
     parse_with_home(query, home_dir().as_deref())
+}
+
+/// Expand user-facing `~` paths for Settings folder inputs without allowing home escapes.
+pub fn expand_user_path(raw: &str) -> Option<PathBuf> {
+    parse_with_home(raw, home_dir().as_deref()).map(|parsed| parsed.path)
 }
 
 /// True when a Windows path query uses forward slashes for its root (`C:/...`, `~/...`, `/...`).
@@ -116,9 +164,24 @@ fn dir_query_with_style(path: &Path, forward: bool) -> String {
     text
 }
 
+fn style_forward_for_path(template: Option<&str>, path: &Path) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let path_text = path.display().to_string();
+    if path_text.starts_with(r"\\") {
+        // UNC paths stay backslash-based unless the existing query explicitly uses `//`.
+        return template.is_some_and(|t| t.trim_start().starts_with("//"));
+    }
+    match template {
+        Some(t) => prefers_forward_slashes(t),
+        None => prefers_forward_slashes(&path_text),
+    }
+}
+
 /// Query text for opening a directory listing, with a trailing separator for easy extension.
 pub fn dir_query(path: &Path) -> String {
-    let forward = !cfg!(windows) || prefers_forward_slashes(&format!("{}/", path.display()));
+    let forward = style_forward_for_path(None, path);
     dir_query_with_style(path, forward)
 }
 
@@ -128,7 +191,7 @@ pub fn dir_query_like(template: &str, path: &Path) -> String {
     if template.trim().is_empty() {
         return dir_query(path);
     }
-    let forward = !cfg!(windows) || prefers_forward_slashes(template);
+    let forward = style_forward_for_path(Some(template), path);
     dir_query_with_style(path, forward)
 }
 
@@ -142,7 +205,7 @@ pub fn file_query_like(template: &str, path: &Path) -> String {
     if template.trim().is_empty() {
         return file_query(path);
     }
-    format_path_with_style(path, cfg!(windows) && prefers_forward_slashes(template))
+    format_path_with_style(path, style_forward_for_path(Some(template), path))
 }
 
 /// Parent directory of `path`, ignoring empty parents.
@@ -151,30 +214,119 @@ pub fn parent_dir(path: &Path) -> Option<PathBuf> {
     (!parent.as_os_str().is_empty()).then(|| parent.to_path_buf())
 }
 
-/// Case-insensitive path comparison on Windows, exact comparison elsewhere.
-pub fn same_path(a: &Path, b: &Path) -> bool {
-    let norm = |path: &Path| {
-        let text = path.to_string_lossy().replace('/', "\\");
-        text.trim_end_matches('\\').to_owned()
-    };
-    let (a, b) = (norm(a), norm(b));
+/// Lexically normalise a path by collapsing `.` and `..` components without touching the disk.
+pub fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let popped = out
+                    .components()
+                    .next_back()
+                    .is_some_and(|last| matches!(last, Component::Normal(_)));
+                if popped {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn normalized_path_text(path: &Path) -> String {
+    let normalized = normalize_lexically(path);
+    let mut text = normalized.to_string_lossy().replace('/', "\\");
+    // `fs::canonicalize` returns verbatim `\\?\` paths on Windows; strip the prefix (and map
+    // `\\?\UNC\` back to a normal UNC root) so canonical and lexical paths compare equal.
+    if text
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+    {
+        text = format!(r"\\{}", &text[8..]);
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        text = rest.to_owned();
+    }
+    while text.len() > 3 && text.ends_with('\\') {
+        text.pop();
+    }
     if cfg!(windows) {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        a == b
+        text.make_ascii_lowercase();
+    }
+    text
+}
+
+/// Case-insensitive lexical path comparison on Windows, exact comparison elsewhere.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    normalized_path_text(a) == normalized_path_text(b)
+}
+
+fn canonical_existing_or_ancestor(path: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(path).ok()?;
+    if let Ok(canonical) = fs::canonicalize(&absolute) {
+        return Some(normalize_lexically(&canonical));
+    }
+    let mut tail = Vec::new();
+    let mut current = absolute.as_path();
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            let mut resolved = normalize_lexically(&canonical);
+            for part in tail.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(normalize_lexically(&resolved));
+        }
+        let name = current.file_name()?.to_os_string();
+        tail.push(name);
+        current = current.parent()?;
     }
 }
 
-fn is_reparse(metadata: &fs::Metadata) -> bool {
+/// Compare two paths after resolving links/junctions through their deepest existing ancestor.
+pub fn same_canonical_path(a: &Path, b: &Path) -> bool {
+    match (
+        canonical_existing_or_ancestor(a),
+        canonical_existing_or_ancestor(b),
+    ) {
+        (Some(a), Some(b)) => same_path(&a, &b),
+        _ => same_path(a, b),
+    }
+}
+
+/// True when `child` is `parent` or a descendant of it, resolving symlinks/junctions when possible.
+pub fn path_contains(parent: &Path, child: &Path) -> bool {
+    let parent = canonical_existing_or_ancestor(parent).unwrap_or_else(|| parent.to_path_buf());
+    let child = canonical_existing_or_ancestor(child).unwrap_or_else(|| child.to_path_buf());
+    let parent = normalized_path_text(&parent);
+    let child = normalized_path_text(&child);
+    child == parent
+        || (child.starts_with(&parent)
+            && (parent.ends_with('\\') || child.as_bytes().get(parent.len()) == Some(&b'\\')))
+}
+
+/// True when the trimmed query names a UNC network path (which must not be probed synchronously).
+pub fn is_unc_query(query: &str) -> bool {
+    has_unc_prefix(query.trim())
+}
+
+fn is_reparse(path: &Path, metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && !crate::platform::is_cloud_reparse_point(path)
     }
     #[cfg(not(windows))]
     {
-        let _ = metadata;
+        let _ = (path, metadata);
         false
     }
 }
@@ -258,7 +410,10 @@ pub fn browse_path(path: &Path) -> BrowseListing {
         let Ok(file_type) = item.file_type() else {
             continue;
         };
-        if file_type.is_symlink() || is_reparse(&metadata) || is_hidden_or_system(&metadata) {
+        if file_type.is_symlink()
+            || is_reparse(&entry_path, &metadata)
+            || is_hidden_or_system(&metadata)
+        {
             continue;
         }
         let is_dir = file_type.is_dir();
@@ -292,12 +447,6 @@ pub fn browse_path(path: &Path) -> BrowseListing {
         truncated,
         error: None,
     }
-}
-
-/// Browse the explicit path in `query`, if it is one.
-pub fn browse_query(query: &str) -> Option<BrowseListing> {
-    let parsed = parse_path_query(query)?;
-    Some(browse_path(&parsed.path))
 }
 
 /// Human-readable byte size for path-browsing subtitles.
@@ -389,10 +538,58 @@ mod tests {
             home.join("docs/notes")
         );
         assert!(parse_with_home("~", None).is_none());
+        assert_eq!(
+            parse_with_home("~//docs", Some(home)).unwrap().path,
+            home.join("docs"),
+            "empty separators collapse inside home"
+        );
+        assert!(
+            parse_with_home(r"~/C:\Windows", Some(home)).is_none(),
+            "drive-prefixed home suffix must not escape home"
+        );
+        assert!(
+            parse_with_home("~/../outside", Some(home)).is_none(),
+            "parent traversal in ~/ must not escape home"
+        );
+        assert!(parse_path_query(r"\\.\PhysicalDrive0").is_none());
+        assert!(parse_path_query(r"\\?\C:\Windows").is_none());
+        assert!(parse_path_query(r"\\./PhysicalDrive0").is_none());
+        assert!(parse_path_query(r"\\?/C:\Windows").is_none());
         assert!(parse_path_query(r"C:\").is_some());
         assert!(parse_path_query("C:/dev").is_some());
         assert!(parse_path_query(r"\\server\share").is_some());
+        assert!(parse_path_query(r"\/server\share").is_some());
+        assert!(parse_path_query(r"/\server\share").is_some());
+        assert!(is_unc_query(r"\\server\share"));
+        assert!(is_unc_query(r"\/server\share"));
+        assert!(is_unc_query(r"/\server\share"));
+        assert!(!is_unc_query(r"\\?/C:\Windows"));
+        assert!(!is_unc_query(r"\\./PhysicalDrive0"));
+        assert!(!is_unc_query(r"C:\dev"));
         assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+    }
+
+    #[test]
+    fn verbatim_prefixes_compare_and_contain_like_plain_paths() {
+        assert!(same_path(Path::new(r"\\?\C:\foo"), Path::new(r"C:\foo")));
+        assert!(same_path(
+            Path::new(r"\\?\UNC\server\share\dir"),
+            Path::new(r"\\server\share\dir")
+        ));
+        assert!(path_contains(
+            Path::new(r"\\?\C:\foo"),
+            Path::new(r"C:\foo\bar")
+        ));
+        assert!(!path_contains(
+            Path::new(r"C:\foo"),
+            Path::new(r"\\?\C:\foobar")
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        let verbatim = PathBuf::from(format!(r"\\?\{}", nested.display()));
+        assert!(path_contains(&verbatim, &nested));
+        assert!(same_canonical_path(&verbatim, &nested));
     }
 
     #[test]
@@ -414,6 +611,18 @@ mod tests {
                 file_query_like(r"C:\dev", nested),
                 "C:\\dev\\project\\nested"
             );
+            assert_eq!(dir_query(Path::new("C:")), "C:\\");
+            let unc = Path::new(r"\\server\share\folder");
+            assert_eq!(
+                dir_query_like("C:/dev/", unc),
+                "\\\\server\\share\\folder\\",
+                "UNC target keeps backslashes when the query is drive-relative"
+            );
+            assert_eq!(
+                dir_query_like("//server/share/", unc),
+                "//server/share/folder/"
+            );
+            assert_eq!(dir_query(unc), "\\\\server\\share\\folder\\");
         }
         assert!(
             dir_query(Path::new("/tmp/demo")).ends_with("demo/"),
@@ -470,6 +679,14 @@ mod tests {
         assert!(same_path(&nested, Path::new(&query)));
         let parent = parent_dir(&nested).unwrap();
         assert!(same_path(&parent, dir.path()));
+        // Lexical `..` normalisation stops path-containment bypasses.
+        let via_dotdot = dir.path().join("a").join("..").join("nested");
+        assert!(same_path(&nested, &via_dotdot));
+        let child = nested.join("file.txt");
+        assert!(path_contains(dir.path(), &nested));
+        assert!(path_contains(&nested, &child));
+        assert!(!path_contains(&child, &nested));
+        assert!(same_canonical_path(&nested, &via_dotdot));
     }
 
     #[test]

@@ -16,14 +16,14 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - When UI changes visibly, regenerate screenshots with the **debug** binary (release uses `windows_subsystem = "windows"`) after every round of changes, before reporting done:
   - Refresh the six README screenshots in `docs\images\`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build` (omit `-Build` if the debug binary is already current).
   - Single scene: `target\debug\runecall.exe --scene <name> --snap docs\images\<name>.png --size 960x608 --scale 2`
-  - Full verification set (26 scenes → `target\snapshots`): `scripts\snapshots.ps1`
+  - Full verification set (42 scenes → `target\snapshots`): `scripts\snapshots.ps1`
 - README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`. Visually inspect regenerated PNGs before committing.
 
 ## Architecture & Safety Boundaries
 - `#![deny(unsafe_code)]` outside `src/platform/windows/*`. Every `unsafe` block needs a clear `// SAFETY:` comment.
 - Keep all OS side effects behind `UiHost` (`src/platform/mod.rs`) so headless tests and snapshots remain deterministic through `FakeHost`.
 - Preserve `build.rs`'s `/STACK:8388608` stack size for Rune on Windows.
-- All instant evaluation (math, units/CSS/PPI, FX/crypto, dates/TZ, colors/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
+- All instant evaluation (math, units/CSS/PPI, FX/crypto, dates/TZ, colours/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
 - Keep `config.toml` backwards-compatible using `#[serde(default)]` and keep legacy migration from prior names working in `src/config.rs`.
 
 ## Rune UI Gotchas

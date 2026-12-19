@@ -265,52 +265,94 @@ fn decode_jwt(text: &str) -> Result<String, String> {
     if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() {
         return Err("Invalid JWT: expected three dot-separated segments".to_owned());
     }
-    let header =
+    let (header, header_obj) =
         decode_jwt_segment(parts[0]).map_err(|err| format!("Invalid JWT header: {err}"))?;
-    let payload =
+    let (payload, _) =
         decode_jwt_segment(parts[1]).map_err(|err| format!("Invalid JWT payload: {err}"))?;
+    if parts[2].is_empty() {
+        let alg = header_obj
+            .get("alg")
+            .and_then(|value| value.as_str())
+            .unwrap_or_default();
+        if !alg.eq_ignore_ascii_case("none") {
+            return Err("Invalid JWT signature: missing for a signed token".to_owned());
+        }
+    } else if base64_url_decode(parts[2]).is_none() {
+        return Err("Invalid JWT signature: segment is not valid base64url".to_owned());
+    }
     Ok(format!("Header\n{header}\n\nPayload\n{payload}"))
 }
 
-fn decode_jwt_segment(segment: &str) -> Result<String, String> {
+fn decode_jwt_segment(
+    segment: &str,
+) -> Result<(String, serde_json::Map<String, serde_json::Value>), String> {
     let bytes =
         base64_url_decode(segment).ok_or_else(|| "segment is not valid base64url".to_owned())?;
     let raw = String::from_utf8(bytes).map_err(|_| "segment is not valid UTF-8".to_owned())?;
     let value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|err| format!("segment is not JSON: {err}"))?;
-    serde_json::to_string_pretty(&value)
-        .map_err(|err| format!("could not format segment JSON: {err}"))
+    let serde_json::Value::Object(object) = value else {
+        return Err("segment must be a JSON object".to_owned());
+    };
+    let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(object.clone()))
+        .map_err(|err| format!("could not format segment JSON: {err}"))?;
+    Ok((pretty, object))
+}
+
+fn b64_url_val(byte: u8) -> Option<u32> {
+    match byte {
+        b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+        b'a'..=b'z' => Some(u32::from(byte - b'a' + 26)),
+        b'0'..=b'9' => Some(u32::from(byte - b'0' + 52)),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
 }
 
 fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
-    let trimmed = input.trim_end_matches('=');
-    if trimmed.len() % 4 == 1 {
+    let (body, explicit_padding) = if let Some(body) = input.strip_suffix("==") {
+        (body, 2usize)
+    } else if let Some(body) = input.strip_suffix('=') {
+        (body, 1usize)
+    } else {
+        (input, 0usize)
+    };
+    if body.contains('=') || body.len() % 4 == 1 {
         return None;
     }
-    let mut values = Vec::with_capacity(trimmed.len());
-    for byte in trimmed.bytes() {
-        let value = match byte {
-            b'-' => 62,
-            b'_' => 63,
-            other => b64_val(other)?,
-        };
-        values.push(value);
+    let expected_padding = (4 - body.len() % 4) % 4;
+    if explicit_padding != 0 && explicit_padding != expected_padding {
+        return None;
+    }
+    let mut values = Vec::with_capacity(body.len());
+    for byte in body.bytes() {
+        values.push(b64_url_val(byte)?);
     }
     let mut out = Vec::with_capacity(values.len() * 3 / 4);
-    for chunk in values.chunks(4) {
-        if chunk.len() < 2 {
-            return None;
-        }
-        let triple = (chunk[0] << 18)
-            | (chunk[1] << 12)
-            | (chunk.get(2).copied().unwrap_or(0) << 6)
-            | chunk.get(3).copied().unwrap_or(0);
-        out.push(((triple >> 16) & 0xFF) as u8);
-        if chunk.len() >= 3 {
-            out.push(((triple >> 8) & 0xFF) as u8);
-        }
-        if chunk.len() == 4 {
-            out.push((triple & 0xFF) as u8);
+    for (index, chunk) in values.chunks(4).enumerate() {
+        let last = index + 1 == values.len().div_ceil(4);
+        match chunk.len() {
+            1 => return None,
+            2 => {
+                if !last || (chunk[1] & 0x0f) != 0 {
+                    return None;
+                }
+                out.push(((chunk[0] << 2) | (chunk[1] >> 4)) as u8);
+            }
+            3 => {
+                if !last || (chunk[2] & 0x03) != 0 {
+                    return None;
+                }
+                out.push(((chunk[0] << 2) | (chunk[1] >> 4)) as u8);
+                out.push((((chunk[1] & 0x0f) << 4) | (chunk[2] >> 2)) as u8);
+            }
+            4 => {
+                out.push(((chunk[0] << 2) | (chunk[1] >> 4)) as u8);
+                out.push((((chunk[1] & 0x0f) << 4) | (chunk[2] >> 2)) as u8);
+                out.push((((chunk[2] & 0x03) << 6) | chunk[3]) as u8);
+            }
+            _ => return None,
         }
     }
     Some(out)
@@ -417,14 +459,28 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     if !bytes.len().is_multiple_of(4) {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let v0 = b64_val(chunk[0])?;
-        let v1 = b64_val(chunk[1])?;
+    let chunks = bytes.as_chunks::<4>().0;
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for (index, chunk) in chunks.iter().enumerate() {
+        let last = index + 1 == chunks.len();
         let pad2 = chunk[2] == b'=';
         let pad3 = chunk[3] == b'=';
+        if (pad2 || pad3) && !last {
+            return None;
+        }
+        if pad2 && !pad3 {
+            return None;
+        }
+        let v0 = b64_val(chunk[0])?;
+        let v1 = b64_val(chunk[1])?;
         let v2 = if pad2 { 0 } else { b64_val(chunk[2])? };
         let v3 = if pad3 { 0 } else { b64_val(chunk[3])? };
+        if pad2 && (v1 & 0x0f) != 0 {
+            return None;
+        }
+        if pad3 && !pad2 && (v2 & 0x03) != 0 {
+            return None;
+        }
         let triple = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
         out.push(((triple >> 16) & 0xFF) as u8);
         if !pad2 {
@@ -531,7 +587,7 @@ mod tests {
 
     #[test]
     fn jwt_decode_formats_header_and_payload() {
-        let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWV9.signature";
+        let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWV9.c2lnbmF0dXJl";
         let decoded = TextTransform::JwtDecode.apply(token).unwrap();
         assert!(decoded.contains("Header"));
         assert!(decoded.contains("\"alg\": \"HS256\""));
@@ -540,6 +596,51 @@ mod tests {
         assert!(TextTransform::available_for(token).contains(&TextTransform::JwtDecode));
         assert!(TextTransform::JwtDecode.apply("not.a.jwt").is_err());
         assert!(TextTransform::JwtDecode.apply("only-one-part").is_err());
+    }
+
+    #[test]
+    fn strict_base64_and_jwt_reject_malformed_padding_and_non_objects() {
+        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
+        assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
+        assert!(base64_decode("YQ==YQ==").is_none(), "non-final padding");
+        assert!(base64_decode("YW=A").is_none(), "missing second pad");
+        assert!(base64_decode("Y===").is_none());
+        assert!(base64_decode("YR==").is_none(), "non-zero unused bits");
+
+        assert_eq!(base64_url_decode("YQ").unwrap(), b"a");
+        assert_eq!(base64_url_decode("YQ==").unwrap(), b"a");
+        assert!(base64_url_decode("YQ=").is_none(), "wrong padding count");
+        assert!(base64_url_decode("YQ===").is_none());
+        assert!(
+            base64_url_decode("a+b").is_none(),
+            "standard base64 alphabet"
+        );
+        assert!(base64_url_decode("a/b").is_none());
+
+        // A JSON array is not a valid JWT header/payload object.
+        let array_header = format!(
+            "{}.{}.c2ln",
+            base64_url_encode(b"[1,2]"),
+            base64_url_encode(br#"{"sub":"x"}"#)
+        );
+        assert!(TextTransform::JwtDecode.apply(&array_header).is_err());
+        // Missing signature only allowed for alg=none.
+        let unsigned = format!(
+            "{}.{}. ",
+            base64_url_encode(br#"{"alg":"none"}"#),
+            base64_url_encode(br#"{"sub":"x"}"#)
+        )
+        .trim()
+        .to_owned();
+        assert!(TextTransform::JwtDecode.apply(&unsigned).is_ok());
+    }
+
+    fn base64_url_encode(input: &[u8]) -> String {
+        base64_encode(input)
+            .replace('+', "-")
+            .replace('/', "_")
+            .trim_end_matches('=')
+            .to_owned()
     }
 
     #[test]

@@ -18,8 +18,8 @@ use crate::model::{
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{
-    ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
-    ScriptRunRequest, ScriptRunResult, UiHost,
+    ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest,
+    OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -118,7 +118,7 @@ pub enum EscLayer {
     None,
 }
 
-/// State derived from the selected quicklink or parameterized script command for the inline
+/// State derived from the selected quicklink or parameterised script command for the inline
 /// argument bar and Tab cycling.
 #[derive(Clone, Debug)]
 pub struct InvocationContext {
@@ -400,6 +400,7 @@ impl AppState {
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
         clipboard.set_pinned(&local.pinned);
+        host.set_reduced_motion(settings.reduced_motion);
         let mut query = TextEdit::new("");
         query.focused = true;
         let apps_loading = !catalog.apps_loaded;
@@ -777,10 +778,36 @@ impl AppState {
         snapshot
     }
 
+    fn cancel_inflight_live_eval(&mut self) {
+        self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
+        if let Some(service) = &self.live_eval_service {
+            service.cancel(self.live_eval_generation);
+        }
+        self.live_eval = None;
+        self.live_eval_intent = None;
+    }
+
+    fn cancel_capture_operations(&mut self) {
+        self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
+        self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
+        self.screen_ocr = None;
+    }
+
+    fn reset_transient_state(&mut self) {
+        self.cancel_inflight_live_eval();
+        self.cancel_capture_operations();
+        self.reset_file_preview();
+        self.lib_mode = LibAddMode::None;
+        self.lib_name = TextEdit::new("");
+        self.lib_target = TextEdit::new("");
+        self.lib_extra = TextEdit::new("");
+    }
+
     /// Prepare state for a fresh summon: clear the query, reset overlays, reload runtime
     /// snapshots, and focus the search field when shown.
     pub fn prepare_for_open(&mut self, tx: &mut Tx) {
         self.refresh_clock();
+        self.reset_transient_state();
         self.visible = true;
         self.entered = false;
         self.focused_once = false;
@@ -857,6 +884,7 @@ impl AppState {
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
+        self.reset_transient_state();
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
@@ -932,6 +960,7 @@ impl AppState {
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
+        self.reset_transient_state();
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
@@ -1040,7 +1069,11 @@ impl AppState {
         }
         self.animate_if_enabled(tx);
         let reset = self.pending_reset;
+        let panel_was_open = self.panel_open;
         self.apply_search_output(output, reset, true, &snapshot);
+        if panel_was_open && !self.panel_open {
+            tx.focus("query", false);
+        }
     }
 
     fn apply_search_output(
@@ -1081,9 +1114,7 @@ impl AppState {
             self.selected = self.results.len().saturating_sub(1);
         }
         self.refresh_panel_actions();
-        if self.panel_open && self.panel_actions.is_empty() {
-            self.panel_open = false;
-        }
+        self.auto_close_panel_if_empty();
     }
 
     fn rebuild_entries(&mut self) {
@@ -1104,7 +1135,7 @@ impl AppState {
         }
     }
 
-    /// Key for the virtualized row element that holds `row_index`, used with `scroll_into_view`.
+    /// Key for the virtualised row element that holds `row_index`, used with `scroll_into_view`.
     pub fn anchor_key(&self, row_index: usize) -> String {
         self.entries
             .iter()
@@ -1141,7 +1172,7 @@ impl AppState {
         self.results.get(self.selected)
     }
 
-    /// Active invocation-pattern argument context for the selected quicklink or parameterized
+    /// Active invocation-pattern argument context for the selected quicklink or parameterised
     /// script command whose keyword begins the current query.
     pub fn invocation_context(&self) -> Option<InvocationContext> {
         let row = self.selected_row()?;
@@ -1166,6 +1197,11 @@ impl AppState {
     #[cfg(test)]
     pub fn quicklink_context(&self) -> Option<InvocationContext> {
         self.invocation_context()
+    }
+
+    #[cfg(test)]
+    pub fn search_generation_for_test(&self) -> u64 {
+        self.search_generation
     }
 
     /// Select an argument range in the query field (or position the caret for a missing value).
@@ -1229,7 +1265,7 @@ impl AppState {
         self.focus_invocation_arg(target, tx)
     }
 
-    /// Block launching an incomplete parameterized quicklink/script: focus its first missing
+    /// Block launching an incomplete parameterised quicklink/script: focus its first missing
     /// argument, or move a fuzzy title match into the keyword's argument flow.
     fn handle_incomplete_invocation_submit(&mut self, tx: &mut Tx) -> bool {
         let Some(row) = self.selected_row() else {
@@ -1287,9 +1323,7 @@ impl AppState {
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
-        if self.panel_open && self.panel_actions.is_empty() {
-            self.panel_open = false;
-        }
+        self.auto_close_panel_if_empty();
     }
 
     pub fn hover_index(&mut self, index: usize) {
@@ -1371,7 +1405,7 @@ impl AppState {
         if self.subview == Some(SubView::Notes) {
             self.flush_notes();
         }
-        self.panel_open = false;
+        self.reset_panel_state();
         self.abort_script_view();
         self.subview = None;
         if self.scope == scope {
@@ -1386,6 +1420,9 @@ impl AppState {
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
+        self.lib_mode = LibAddMode::None;
+        self.cancel_capture_operations();
+        self.reset_file_preview();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();
@@ -1395,10 +1432,13 @@ impl AppState {
     }
 
     pub fn set_clip_filter(&mut self, filter: ClipFilter, tx: &mut Tx) {
+        self.reset_panel_state();
         if self.clip_filter == filter {
+            self.query.focused = true;
             tx.focus("query", false);
             return;
         }
+        self.query.focused = true;
         self.clip_filter = filter;
         self.tab_switch_anim = true;
         self.selected = 0;
@@ -1515,6 +1555,10 @@ impl AppState {
         self.query.focused = true;
         self.notice = None;
         self.panel_open = false;
+        self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        self.cancel_inflight_live_eval();
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -1546,14 +1590,33 @@ impl AppState {
         true
     }
 
-    pub fn close_panel(&mut self, tx: &mut Tx) {
+    fn reset_panel_state(&mut self) {
         self.panel_open = false;
         self.panel_selected = 0;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.refresh_panel_actions();
+    }
+
+    fn auto_close_panel_if_empty(&mut self) -> bool {
+        if self.panel_open && self.selected_row().is_none() {
+            self.reset_panel_state();
+            self.query.focused = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn reset_panel_for_action(&mut self, tx: &mut Tx) {
+        self.reset_panel_state();
         self.query.focused = true;
         tx.focus("query", false);
+    }
+
+    pub fn close_panel(&mut self, tx: &mut Tx) {
+        self.reset_panel_for_action(tx);
+        self.recompute(false);
     }
 
     pub fn on_panel_filter_changed(&mut self, tx: &mut Tx) {
@@ -1780,6 +1843,9 @@ impl AppState {
                     }
                     if eval.can_refresh_currencies() {
                         out.push(PanelAction::RefreshCurrencies);
+                    }
+                    if eval.can_refresh_public_ip() {
+                        out.push(PanelAction::RefreshPublicIp);
                     }
                     if eval.external_url().is_some() {
                         out.push(PanelAction::OpenExternal);
@@ -2036,6 +2102,8 @@ impl AppState {
             return;
         };
         let id = row.id.clone();
+        // Close/filter-reset/focus restoration happens once for every action path.
+        self.reset_panel_for_action(tx);
         match action {
             PanelAction::Primary => {
                 self.panel_open = false;
@@ -2194,6 +2262,10 @@ impl AppState {
             PanelAction::RefreshCurrencies => {
                 self.panel_open = false;
                 self.force_refresh_currencies();
+            }
+            PanelAction::RefreshPublicIp => {
+                self.panel_open = false;
+                self.refresh_public_ip(tx);
             }
             PanelAction::OpenExternal => {
                 self.panel_open = false;
@@ -2421,7 +2493,7 @@ impl AppState {
                     self.notice = Some(Notice::error("No folder for this item"));
                     return;
                 };
-                let folder = if path.is_dir() {
+                let folder = if self.host.path_is_dir(&path) {
                     path
                 } else {
                     path.parent().map(PathBuf::from).unwrap_or(path)
@@ -2899,11 +2971,13 @@ impl AppState {
 
     /// Current folder when the query is a path-browsing directory listing.
     fn path_browse_dir(&self) -> Option<PathBuf> {
-        if !matches!(self.scope, Scope::All | Scope::Files) {
+        if !matches!(self.scope, Scope::All | Scope::Files)
+            || crate::path_browse::is_unc_query(&self.query.text)
+        {
             return None;
         }
         let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
-        parsed.path.is_dir().then_some(parsed.path)
+        self.host.path_is_dir(&parsed.path).then_some(parsed.path)
     }
 
     fn is_path_browsing(&self) -> bool {
@@ -3074,7 +3148,7 @@ impl AppState {
             }
         };
         let target = parent.join(&name);
-        if target.exists() {
+        if self.host.path_exists(&target) {
             self.create_error = Some(format!("A file or folder named \"{name}\" already exists"));
             return;
         }
@@ -3111,7 +3185,7 @@ impl AppState {
         let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut planned: Vec<PathBuf> = Vec::new();
         for path in &clip.paths {
-            if !path.exists() {
+            if !self.host.path_exists(path) {
                 self.notice = Some(Notice::error(format!(
                     "{} no longer exists",
                     path.display()
@@ -3124,18 +3198,19 @@ impl AppState {
                 tx.focus("query", false);
                 return;
             };
+            if self.host.path_is_dir(path) && path_contains(path, &dest) {
+                self.notice = Some(Notice::error(format!(
+                    "Cannot {} \"{}\" into itself",
+                    if clip.cut { "move" } else { "copy" },
+                    file_name.to_string_lossy()
+                )));
+                tx.focus("query", false);
+                return;
+            }
             if clip.cut {
-                if path.is_dir() && path_contains(path, &dest) {
-                    self.notice = Some(Notice::error(format!(
-                        "Cannot move \"{}\" into itself",
-                        file_name.to_string_lossy()
-                    )));
-                    tx.focus("query", false);
-                    return;
-                }
                 if path
                     .parent()
-                    .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
+                    .is_some_and(|parent| crate::path_browse::same_canonical_path(parent, &dest))
                 {
                     self.notice = Some(Notice::error(format!(
                         "\"{}\" is already in that folder",
@@ -3145,7 +3220,7 @@ impl AppState {
                     return;
                 }
                 let target = dest.join(file_name);
-                if target.exists()
+                if self.host.path_exists(&target)
                     || planned
                         .iter()
                         .any(|planned| crate::path_browse::same_path(planned, &target))
@@ -3161,7 +3236,9 @@ impl AppState {
                 planned.push(target.clone());
                 targets.push((path.clone(), target));
             } else {
-                let target = unique_copy_target(&dest, file_name, path.is_dir(), &planned);
+                let is_dir = self.host.path_is_dir(path);
+                let target =
+                    unique_copy_target(self.host.as_ref(), &dest, file_name, is_dir, &planned);
                 planned.push(target.clone());
                 targets.push((path.clone(), target));
             }
@@ -3253,7 +3330,16 @@ impl AppState {
                     changed.push(new_path.clone());
                 }
             }
-            if crate::file_index::apply_path_changes(&mut self.files, &roots, &changed) {
+            let handled = self.paths.file_index.clone().is_some_and(|cache_path| {
+                self.host.apply_file_watch(FileWatchRequest {
+                    generation: self.file_index_generation,
+                    roots: roots.clone(),
+                    changed: changed.clone(),
+                    cache_path,
+                })
+            });
+            if !handled && crate::file_index::apply_path_changes(&mut self.files, &roots, &changed)
+            {
                 self.save_file_index_cache();
             }
         }
@@ -3327,10 +3413,16 @@ impl AppState {
             tx.focus("query", false);
             return;
         }
-        let parent = path.parent().map(PathBuf::from).unwrap_or_default();
+        let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            self.rename_error = Some("Cannot rename this item".to_owned());
+            return;
+        };
         let new_path = parent.join(&new_name);
         let case_only = name != new_name && name.eq_ignore_ascii_case(&new_name);
-        if new_path.exists() && !case_only {
+        if self.host.path_exists(&new_path) && !case_only {
             self.rename_error = Some(format!(
                 "A file or folder named \"{new_name}\" already exists"
             ));
@@ -3381,17 +3473,17 @@ impl AppState {
             return;
         };
         let dest = parsed.path;
-        if !dest.exists() {
+        if !self.host.path_exists(&dest) {
             self.move_error = Some(format!("Destination folder does not exist: {raw}"));
             return;
         }
-        if !dest.is_dir() {
+        if !self.host.path_is_dir(&dest) {
             self.move_error = Some(format!("Destination is not a folder: {raw}"));
             return;
         }
         let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
         for path in &paths {
-            if path.is_dir() && path_contains(path, &dest) {
+            if self.host.path_is_dir(path) && path_contains(path, &dest) {
                 self.move_error = Some(format!(
                     "Cannot move a folder into itself: {}",
                     path.display()
@@ -3404,7 +3496,7 @@ impl AppState {
             };
             if path
                 .parent()
-                .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
+                .is_some_and(|parent| crate::path_browse::same_canonical_path(parent, &dest))
             {
                 self.move_error = Some(format!(
                     "\"{}\" is already in that folder",
@@ -3413,7 +3505,7 @@ impl AppState {
                 return;
             }
             let target = dest.join(file_name);
-            if target.exists() {
+            if self.host.path_exists(&target) {
                 self.move_error = Some(format!(
                     "A file or folder named \"{}\" already exists in {}",
                     file_name.to_string_lossy(),
@@ -4225,10 +4317,14 @@ impl AppState {
     }
 
     pub fn maybe_schedule_live_eval(&mut self) {
+        self.schedule_live_eval(false);
+    }
+
+    fn schedule_live_eval(&mut self, force: bool) {
         let q = self.query.text.clone();
-        self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
-        let generation = self.live_eval_generation;
         if self.scope != Scope::All {
+            let generation = self.live_eval_generation.wrapping_add(1);
+            self.live_eval_generation = generation;
             self.live_eval = None;
             self.live_eval_intent = None;
             if let Some(svc) = &self.live_eval_service {
@@ -4239,13 +4335,18 @@ impl AppState {
         if let Some(intent) = crate::eval::live::detect_intent(&q, &self.settings.evaluation) {
             // If typing more letters of the same intent (e.g. `wea` -> `weat` -> `weather`), keep
             // the existing loaded/loading card intact with zero flicker and no extra HTTP fetch.
-            if self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some() {
+            // Do not advance the generation here: an in-flight request for the same intent stays
+            // valid, while forced refreshes and reopen flows advance it below.
+            if !force && self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some()
+            {
                 if let Some(cur) = &mut self.live_eval {
                     cur.raw_input = q;
                 }
                 self.invalidate_snapshot();
                 return;
             }
+            let generation = self.live_eval_generation.wrapping_add(1);
+            self.live_eval_generation = generation;
             self.live_eval_intent = Some(intent.clone());
             self.live_eval = Some(crate::eval::live::loading_placeholder(&q, &intent));
             self.invalidate_snapshot();
@@ -4256,9 +4357,12 @@ impl AppState {
                     intent,
                     default_location: self.settings.evaluation.default_location.clone(),
                     locale: self.locale.clone(),
+                    force,
                 });
             }
         } else {
+            let generation = self.live_eval_generation.wrapping_add(1);
+            self.live_eval_generation = generation;
             if self.live_eval.is_some() || self.live_eval_intent.is_some() {
                 self.live_eval = None;
                 self.live_eval_intent = None;
@@ -4270,23 +4374,32 @@ impl AppState {
         }
     }
 
+    pub fn refresh_public_ip(&mut self, tx: &mut Tx) {
+        let query = self.query.text.clone();
+        let is_public_ip = crate::eval::live::detect_intent(&query, &self.settings.evaluation)
+            .is_some_and(|intent| matches!(intent, crate::eval::live::LiveIntent::PublicIp));
+        if self.scope != Scope::All || !is_public_ip {
+            return;
+        }
+        self.schedule_live_eval(true);
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
     pub fn finish_live_eval(
         &mut self,
         generation: u64,
-        query: String,
+        _query: String,
         result: Result<crate::eval::EvaluationResult, String>,
         tx: &mut Tx,
     ) {
         if generation != self.live_eval_generation {
-            let still_same_intent =
-                crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation)
-                    .is_some_and(|cur| {
-                        crate::eval::live::detect_intent(&query, &self.settings.evaluation).as_ref()
-                            == Some(&cur)
-                    });
-            if !still_same_intent {
-                return;
-            }
+            return;
+        }
+        if !self.visible || self.scope != Scope::All {
+            return;
         }
         self.animate_if_enabled(tx);
         match result {
@@ -4307,12 +4420,14 @@ impl AppState {
     }
 
     pub fn toggle_eval_flag(&mut self, which: &str) {
+        let before = self.settings.evaluation.clone();
         let eval = &mut self.settings.evaluation;
         match which {
             "highlight" => eval.syntax_highlighting = !eval.syntax_highlighting,
             "color" => eval.enable_color_conversion = !eval.enable_color_conversion,
             "weather" => eval.enable_weather = !eval.enable_weather,
             "travel" => eval.enable_travel_time = !eval.enable_travel_time,
+            "public_ip" => eval.enable_public_ip = !eval.enable_public_ip,
             "ctrl_enter" => {
                 eval.ctrl_enter_action = match eval.ctrl_enter_action {
                     crate::eval::EvalCtrlEnter::Paste => crate::eval::EvalCtrlEnter::PutInSearchBar,
@@ -4321,19 +4436,31 @@ impl AppState {
             }
             _ => return,
         }
-        self.persist_settings();
+        if let Some(err) = self.persist_settings() {
+            self.settings.evaluation = before;
+            self.notice = Some(Notice::error(format!(
+                "Could not save evaluation settings: {err}"
+            )));
+        }
         self.invalidate_snapshot();
         self.recompute(false);
     }
 
     pub fn apply_eval_settings(&mut self) {
         let rem_str = self.rem_base_draft.text.trim();
-        if let Ok(px) = rem_str.parse::<f64>()
-            && px.is_finite()
-            && (4.0..=128.0).contains(&px)
-        {
-            self.settings.evaluation.rem_base_px = px;
-        }
+        let Some(rem_px) = rem_str
+            .parse::<f64>()
+            .ok()
+            .filter(|px| px.is_finite() && (4.0..=128.0).contains(px))
+        else {
+            self.notice = Some(Notice::error(
+                "CSS rem base must be a number between 4 and 128 px",
+            ));
+            return;
+        };
+        let before_eval = self.settings.evaluation.clone();
+        let before_locale = self.locale.clone();
+        self.settings.evaluation.rem_base_px = rem_px;
         self.settings.evaluation.default_currency =
             self.eval_currency_draft.text.trim().to_ascii_uppercase();
         self.settings.evaluation.locale = self.eval_locale_draft.text.trim().to_owned();
@@ -4343,7 +4470,14 @@ impl AppState {
             &self.settings.evaluation.locale,
             &self.settings.evaluation.default_currency,
         );
-        self.persist_settings();
+        if let Some(err) = self.persist_settings() {
+            self.settings.evaluation = before_eval;
+            self.locale = before_locale;
+            self.notice = Some(Notice::error(format!(
+                "Could not save evaluation settings: {err}"
+            )));
+            return;
+        }
         self.invalidate_snapshot();
         self.recompute(false);
         self.notice = Some(Notice::success("Saved evaluation settings"));
@@ -4437,12 +4571,18 @@ impl AppState {
                     ));
                     return;
                 }
-                let is_url = target.starts_with("http://") || target.starts_with("https://");
-                let launch = if is_url {
-                    LaunchTarget::Url(target.clone())
+                let quicklink = match crate::config::build_quicklink(&extra, &target) {
+                    Ok(quicklink) => quicklink,
+                    Err(err) => {
+                        self.notice = Some(Notice::error(err));
+                        return;
+                    }
+                };
+                let launch = if quicklink.url_template.contains("://") {
+                    LaunchTarget::Url(quicklink.url_template.clone())
                 } else {
                     LaunchTarget::App {
-                        path: PathBuf::from(&target),
+                        path: PathBuf::from(&quicklink.url_template),
                         args: Vec::new(),
                     }
                 };
@@ -4460,10 +4600,7 @@ impl AppState {
                             .to_ascii_lowercase(),
                     ],
                     target: launch,
-                    quicklink: Some(crate::model::Quicklink {
-                        pattern: extra,
-                        url_template: target,
-                    }),
+                    quicklink: Some(quicklink),
                 });
                 match self.persist_library_catalog() {
                     Ok(()) => {
@@ -4499,11 +4636,17 @@ impl AppState {
                     self.notice = Some(Notice::error("Folder path is required"));
                     return;
                 }
-                let path = PathBuf::from(&target);
-                if !path.is_dir() {
+                let Some(path) = crate::path_browse::expand_user_path(&target) else {
+                    self.notice = Some(Notice::error(
+                        "Enter an absolute folder path (for example C:\\ or ~\\Documents)",
+                    ));
+                    return;
+                };
+                if !self.host.path_is_dir(&path) {
                     self.notice = Some(Notice::error(format!("Folder does not exist: {target}")));
                     return;
                 }
+                let display_path = path.to_string_lossy().into_owned();
                 let already_indexed = self
                     .settings
                     .file_search_roots
@@ -4512,19 +4655,26 @@ impl AppState {
                     || crate::file_index::default_root_entries()
                         .iter()
                         .any(|root| crate::file_index::same_root(&root.path, &path));
-                if !already_indexed {
-                    self.settings.file_search_roots.push(target.clone());
+                let pushed = !already_indexed;
+                if pushed {
+                    self.settings.file_search_roots.push(display_path.clone());
                 }
                 if let Some(err) = self.persist_settings() {
+                    if pushed
+                        && self.settings.file_search_roots.last().map(String::as_str)
+                            == Some(display_path.as_str())
+                    {
+                        self.settings.file_search_roots.pop();
+                    }
                     self.notice = Some(Notice::error(err));
                     return;
                 }
                 self.start_file_index();
                 self.set_lib_mode(LibAddMode::None, tx);
                 self.notice = Some(Notice::success(if already_indexed {
-                    format!("Folder already indexed: {target}")
+                    format!("Folder already indexed: {display_path}")
                 } else {
-                    format!("Added folder {target}")
+                    format!("Added folder {display_path}")
                 }));
             }
         }
@@ -4618,6 +4768,7 @@ impl AppState {
 
     pub fn toggle_reduced_motion(&mut self) {
         self.settings.reduced_motion = !self.settings.reduced_motion;
+        self.host.set_reduced_motion(self.settings.reduced_motion);
         if let Some(err) = self.persist_settings() {
             self.notice = Some(Notice::error(err));
         }
@@ -4720,7 +4871,13 @@ impl AppState {
         if self.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
             self.abort_script_view();
         }
-        self.panel_open = false;
+        if self.subview == Some(SubView::Settings) && view != SubView::Settings {
+            self.lib_mode = LibAddMode::None;
+            self.lib_name = TextEdit::new("");
+            self.lib_target = TextEdit::new("");
+            self.lib_extra = TextEdit::new("");
+        }
+        self.reset_panel_state();
         self.subview = Some(view);
         self.notice = None;
         self.reset_settings_scroll();
@@ -4731,28 +4888,43 @@ impl AppState {
         if view == SubView::Notes {
             self.enter_notes_view();
             self.rebuild_entries();
+            self.refresh_panel_actions();
             self.focus_notes(self.notes_focus, tx);
             return;
         }
         self.rebuild_entries();
+        self.refresh_panel_actions();
         tx.focus("query", false);
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
-        if self.subview == Some(SubView::Notes) {
+        let was_notes = self.subview == Some(SubView::Notes);
+        let was_settings = self.subview == Some(SubView::Settings);
+        if was_notes {
             self.flush_notes();
         }
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
         if self.subview.take().is_some() {
+            if was_settings {
+                self.lib_mode = LibAddMode::None;
+                self.lib_name = TextEdit::new("");
+                self.lib_target = TextEdit::new("");
+                self.lib_extra = TextEdit::new("");
+            }
             self.reset_list_scroll();
             self.reset_preview_scroll();
             self.reset_settings_scroll();
             self.reset_eval_hist_scroll();
             self.reset_script_scroll();
             self.reset_screen_ocr_scroll();
-            self.rebuild_entries();
+            if was_notes {
+                self.invalidate_snapshot();
+                self.recompute(false);
+            } else {
+                self.rebuild_entries();
+            }
             tx.focus("query", false);
         }
     }
@@ -4809,16 +4981,21 @@ impl AppState {
                 self.persist_timers();
             }
         }
-        if self.visible && active_before {
-            self.invalidate_snapshot();
-            self.recompute(false);
-            let _ = tx;
+        if self.visible && active_before && self.subview.is_none() {
+            let shows_timers = matches!(self.scope, Scope::All | Scope::System)
+                && (self.query.text.trim().is_empty()
+                    || crate::timers::parse_query(&self.query.text).is_some());
+            if shows_timers {
+                self.invalidate_snapshot();
+                self.recompute(false);
+                let _ = tx;
+            }
         }
     }
 
     pub fn run_timer_action(&mut self, action: crate::timers::TimerAction, tx: &mut Tx) {
         use crate::timers::TimerAction;
-        self.refresh_clock();
+        self.tick_timers(tx);
         let now = self.now;
         let mut started: Option<String> = None;
         let mut changed = true;
@@ -4879,7 +5056,6 @@ impl AppState {
             return;
         }
         self.persist_timers();
-        self.timer_last_tick = now_unix();
         if let Some(message) = started {
             self.hide(tx);
             self.host.show_hud("Timer started", &message);
@@ -4934,17 +5110,11 @@ impl AppState {
             }
             BrightnessAction::Set { percent } => percent.min(100),
             BrightnessAction::Adjust { delta } => {
+                // Re-read the live OS brightness before applying a relative delta.
+                self.read_brightness();
                 let current = match &self.brightness {
                     crate::brightness::BrightnessState::Supported(info) => Some(info.percent),
-                    _ => {
-                        self.read_brightness();
-                        match &self.brightness {
-                            crate::brightness::BrightnessState::Supported(info) => {
-                                Some(info.percent)
-                            }
-                            _ => None,
-                        }
-                    }
+                    _ => None,
                 };
                 let Some(current) = current else {
                     if let crate::brightness::BrightnessState::Unsupported(err) = &self.brightness {
@@ -4997,9 +5167,7 @@ impl AppState {
     }
 
     fn audio_current(&mut self) -> Option<crate::audio::AudioInfo> {
-        if let crate::audio::AudioState::Ready(info) = &self.audio {
-            return Some(info.clone());
-        }
+        // Relative volume/mute actions must use live OS state, not a stale cached snapshot.
         self.read_audio();
         match &self.audio {
             crate::audio::AudioState::Ready(info) => Some(info.clone()),
@@ -5131,7 +5299,7 @@ impl AppState {
     }
 
     fn read_media(&mut self) {
-        self.media = crate::media::state_from_snapshot(self.host.read_media());
+        self.media = self.host.read_media();
     }
 
     fn apply_media_state(&mut self, state: crate::media::MediaState) -> bool {
@@ -5211,12 +5379,13 @@ impl AppState {
     // ---- Full-screen OCR --------------------------------------------------------------------
 
     pub fn start_screen_ocr(&mut self, tx: &mut Tx) {
+        // Hide first: hide cancels older in-flight captures, then this new generation starts below.
+        self.hide(tx);
         self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
         let generation = self.screen_ocr_generation;
         self.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Running);
         self.reset_screen_ocr_scroll();
         self.notice = None;
-        self.hide(tx);
         if let Err(err) = self.host.run_screen_ocr(generation)
             && generation == self.screen_ocr_generation
         {
@@ -5244,6 +5413,7 @@ impl AppState {
             Err(err) => crate::screen_ocr::ScreenOcrOutcome::Error(err),
         });
         self.reset_screen_ocr_scroll();
+        self.animate_if_enabled(tx);
         self.open_screen_ocr_view(tx);
     }
 
@@ -5291,10 +5461,11 @@ impl AppState {
     // ---- Colour picker / eyedropper --------------------------------------------------------
 
     pub fn start_color_pick(&mut self, tx: &mut Tx) {
+        // Hide first so resetting transient capture state does not cancel this new pick.
+        self.hide(tx);
         self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
         let generation = self.color_pick_generation;
         self.notice = None;
-        self.hide(tx);
         if let Err(err) = self.host.pick_screen_color(generation)
             && generation == self.color_pick_generation
         {
@@ -5482,29 +5653,35 @@ impl AppState {
             }
             self.notes_dirty = true;
             self.notes_save_delay = 1;
+            self.invalidate_snapshot();
         }
     }
 
-    pub fn flush_notes(&mut self) {
+    /// Flush dirty notes to disk. Returns false when a save was attempted and failed.
+    pub fn flush_notes(&mut self) -> bool {
         if !self.notes_dirty {
-            return;
+            return true;
         }
         if !self.notes_writable {
             self.notes_dirty = false;
-            return;
+            return true;
         }
         let Some(path) = self.paths.notes.clone() else {
             self.notes_dirty = false;
-            return;
+            return true;
         };
         match self.notes.save_file(&path) {
             Ok(()) => {
                 self.notes_dirty = false;
                 self.notes_save_delay = 0;
+                true
             }
             Err(err) => {
-                self.notes_dirty = false;
+                // Keep edits dirty so the next background tick retries instead of losing them.
+                self.notes_dirty = true;
+                self.notes_save_delay = 5;
                 self.notice = Some(Notice::error(format!("Could not save notes: {err}")));
+                false
             }
         }
     }
@@ -5528,6 +5705,7 @@ impl AppState {
         self.notes_title.focus = self.notes_title.text.len();
         self.notes_dirty = true;
         self.notes_save_delay = 1;
+        self.invalidate_snapshot();
         self.notice = None;
         self.focus_notes(NotesFocus::Title, tx);
         true
@@ -5554,9 +5732,11 @@ impl AppState {
         if self.notes.delete_note(&id).is_some() {
             self.load_note_drafts();
             self.notes_dirty = true;
-            self.flush_notes();
-            self.notes_save_delay = 0;
-            self.notice = Some(Notice::success("Deleted note"));
+            self.invalidate_snapshot();
+            if self.flush_notes() {
+                self.notes_save_delay = 0;
+                self.notice = Some(Notice::success("Deleted note"));
+            }
         }
         let focus = if self.notes.active().is_some() {
             NotesFocus::Body
@@ -5665,21 +5845,27 @@ impl AppState {
         }
     }
 
+    /// Advance running timers to the current wall clock, unless the clock is frozen for tests.
+    fn tick_timers(&mut self, tx: &mut Tx) {
+        if self.freeze_clock {
+            return;
+        }
+        let now = now_unix();
+        if now != self.now {
+            self.now = now;
+            self.invalidate_snapshot();
+        }
+        let elapsed = now.saturating_sub(self.timer_last_tick);
+        self.timer_last_tick = now;
+        if elapsed > 0 {
+            self.advance_timers(elapsed, tx);
+        }
+    }
+
     /// Called once per second by the real host (or manually in tests). Advances running
     /// timers/stopwatch, emits completion notifications, and flushes debounced notes saves.
     pub fn on_background_tick(&mut self, tx: &mut Tx) {
-        if !self.freeze_clock {
-            let now = now_unix();
-            if now != self.now {
-                self.now = now;
-                self.invalidate_snapshot();
-            }
-            let elapsed = now.saturating_sub(self.timer_last_tick);
-            self.timer_last_tick = now;
-            if elapsed > 0 {
-                self.advance_timers(elapsed, tx);
-            }
-        }
+        self.tick_timers(tx);
         if self.notes_dirty {
             if self.notes_save_delay > 0 {
                 self.notes_save_delay -= 1;
@@ -5849,6 +6035,7 @@ impl AppState {
         to_save.file_search = self.settings.file_search;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
         to_save.ocr_images = self.settings.ocr_images;
+        to_save.evaluation = self.settings.evaluation.clone();
         crate::config::save_settings(&path, &to_save).err()
     }
 
@@ -6227,6 +6414,7 @@ impl AppState {
             self.host.refresh_files(FileScanRequest {
                 generation,
                 roots: Vec::new(),
+                cache_path: self.paths.file_index.clone(),
             });
             self.invalidate_snapshot();
             if self.visible {
@@ -6245,8 +6433,11 @@ impl AppState {
             crate::file_index::retain_files_under_roots(&mut self.files, &roots);
         }
         self.files_loading = true;
-        self.host
-            .refresh_files(FileScanRequest { generation, roots });
+        self.host.refresh_files(FileScanRequest {
+            generation,
+            roots,
+            cache_path: self.paths.file_index.clone(),
+        });
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -6273,11 +6464,26 @@ impl AppState {
         self.files = files;
         self.file_issues = issues;
         self.files_loading = false;
+        #[cfg(test)]
         self.save_file_index_cache();
         self.reset_list_scroll();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
+        }
+    }
+
+    /// Completion hook for a background incremental file-index update.
+    pub fn finish_file_watch_for(&mut self, generation: u64, files: Vec<FileEntry>) {
+        if generation != self.file_index_generation || !self.settings.file_search {
+            return;
+        }
+        let prev_id = self.previous_row_id();
+        self.files = files;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+            self.select_preserving_id(prev_id);
         }
     }
 
@@ -6290,6 +6496,21 @@ impl AppState {
         if roots.is_empty() {
             return;
         }
+        if let Some(cache_path) = self.paths.file_index.clone()
+            && self.host.apply_file_watch(FileWatchRequest {
+                generation: self.file_index_generation,
+                roots: roots.clone(),
+                changed: paths.clone(),
+                cache_path,
+            })
+        {
+            self.invalidate_snapshot();
+            if self.visible {
+                self.recompute(false);
+            }
+            return;
+        }
+        // Headless/test hosts apply synchronously so state transitions stay deterministic.
         if crate::file_index::apply_path_changes(&mut self.files, &roots, &paths) {
             self.save_file_index_cache();
             let prev_id = self.previous_row_id();
@@ -6298,6 +6519,13 @@ impl AppState {
                 self.recompute(false);
                 self.select_preserving_id(prev_id);
             }
+        }
+    }
+
+    /// Watcher error or buffer-overflow notification: schedule a fresh background full scan.
+    pub fn on_file_watch_rescan(&mut self) {
+        if self.settings.file_search {
+            self.start_file_index();
         }
     }
 
@@ -6356,9 +6584,7 @@ impl AppState {
     pub fn refresh_overlays(&mut self) {
         self.rebuild_entries();
         self.refresh_panel_actions();
-        if self.panel_open && self.panel_actions.is_empty() {
-            self.panel_open = false;
-        }
+        self.auto_close_panel_if_empty();
     }
 
     // ---- Keyboard routing --------------------------------------------------------------------
@@ -6376,10 +6602,28 @@ impl AppState {
         }
         if self.subview == Some(SubView::ScreenOcr)
             && (ev.mods.ctrl || ev.mods.cmd)
+            && !ev.mods.shift
             && ev.key == Key::Enter
         {
             self.copy_screen_ocr_text(tx);
             return true;
+        }
+        if self.subview.is_some() {
+            if ev.key == Key::Escape {
+                self.handle_escape(tx);
+                return true;
+            }
+            if settings_shortcut(ev) {
+                self.toggle_settings(tx);
+                return true;
+            }
+            if let Some(ch) = ctrl_char(ev)
+                && ch == ','
+            {
+                self.toggle_settings(tx);
+                return true;
+            }
+            return false;
         }
         if ev.mods.alt
             && !ev.mods.ctrl
@@ -6465,6 +6709,15 @@ impl AppState {
                 _ => {}
             }
         }
+        // Shifted Ctrl combos map to Action Panel shortcuts (for example Ctrl+Shift+P to pin,
+        // Ctrl+Shift+Enter to run as admin) instead of triggering plain Ctrl actions.
+        if (ev.mods.ctrl || ev.mods.cmd)
+            && ev.mods.shift
+            && let Some(action) = panel_shortcut_action(ev, &self.panel_actions)
+        {
+            self.run_panel_action(action, tx);
+            return true;
+        }
         if settings_shortcut(ev) {
             self.toggle_settings(tx);
             return true;
@@ -6473,7 +6726,7 @@ impl AppState {
             self.set_scope(scope, tx);
             return true;
         }
-        if ev.mods.ctrl || ev.mods.cmd {
+        if (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.shift {
             match ev.key {
                 Key::Enter => {
                     self.ctrl_enter_selected(tx);
@@ -6630,11 +6883,14 @@ impl AppState {
 /// Map Action Panel direct shortcuts to the matching action when it is available on the row.
 fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<PanelAction> {
     let ctrl = ev.mods.ctrl || ev.mods.cmd;
-    if !ctrl || ev.mods.alt {
+    if !ctrl {
         return None;
     }
     let available = |action: PanelAction| actions.contains(&action);
     if ev.key == Key::Enter {
+        if ev.mods.alt {
+            return None;
+        }
         if ev.mods.shift {
             return available(PanelAction::RunAsAdmin).then_some(PanelAction::RunAsAdmin);
         }
@@ -6646,24 +6902,34 @@ fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<Panel
         }
         return None;
     }
-    if ev.key == Key::Delete && !ev.mods.shift {
+    if ev.key == Key::Delete && !ev.mods.shift && !ev.mods.alt {
         return available(PanelAction::DeleteClipboard).then_some(PanelAction::DeleteClipboard);
-    }
-    if !ev.mods.shift {
-        return None;
     }
     let ch = match &ev.key {
         Key::Command(c) => *c,
         Key::Text(t) if t.chars().count() == 1 => t.chars().next()?,
         _ => return None,
     };
+    if ev.mods.alt && !ev.mods.shift && ch.eq_ignore_ascii_case(&'n') {
+        return available(PanelAction::NewFile).then_some(PanelAction::NewFile);
+    }
+    if ev.mods.alt || !ev.mods.shift {
+        return None;
+    }
     let action = match ch.to_ascii_lowercase() {
         'c' => PanelAction::CopyPath,
         'e' => PanelAction::OpenFileLocation,
         't' => PanelAction::OpenInTerminal,
         'p' => PanelAction::TogglePin,
         'h' => PanelAction::ToggleHidden,
-        'v' => PanelAction::PastePlainText,
+        'n' => PanelAction::NewFolder,
+        'v' => {
+            if available(PanelAction::PasteFiles) {
+                PanelAction::PasteFiles
+            } else {
+                PanelAction::PastePlainText
+            }
+        }
         _ => return None,
     };
     available(action).then_some(action)
@@ -6770,6 +7036,7 @@ fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
 }
 
 fn unique_copy_target(
+    host: &dyn UiHost,
     dest: &Path,
     file_name: &std::ffi::OsStr,
     is_dir: bool,
@@ -6777,7 +7044,7 @@ fn unique_copy_target(
 ) -> PathBuf {
     let raw = file_name.to_string_lossy();
     let original = dest.join(file_name);
-    if !original.exists()
+    if !host.path_exists(&original)
         && !planned
             .iter()
             .any(|planned| crate::path_browse::same_path(planned, &original))
@@ -6799,7 +7066,7 @@ fn unique_copy_target(
             format!("{stem} - Copy ({n}){ext}")
         };
         let candidate = dest.join(name);
-        if !candidate.exists()
+        if !host.path_exists(&candidate)
             && !planned
                 .iter()
                 .any(|planned| crate::path_browse::same_path(planned, &candidate))
@@ -6855,22 +7122,7 @@ fn paste_files_shortcut(ev: &KeyEvent) -> bool {
 }
 
 fn path_contains(parent: &Path, child: &Path) -> bool {
-    let norm = |path: &Path| {
-        let mut text = path.to_string_lossy().replace('/', "\\");
-        while text.len() > 3 && text.ends_with('\\') {
-            text.pop();
-        }
-        if cfg!(windows) {
-            text.to_ascii_lowercase()
-        } else {
-            text
-        }
-    };
-    let parent = norm(parent);
-    let child = norm(child);
-    child == parent
-        || (child.starts_with(&parent)
-            && (parent.ends_with('\\') || child.as_bytes().get(parent.len()) == Some(&b'\\')))
+    crate::path_browse::path_contains(parent, child)
 }
 
 /// Detect `Alt+S` across Rune's `Command` and modified-text forms (opens/closes Settings).
@@ -6886,9 +7138,10 @@ fn settings_shortcut(ev: &KeyEvent) -> bool {
     ch.is_some_and(|c| c.eq_ignore_ascii_case(&'s'))
 }
 
-/// Detect `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and modified-text forms.
+/// Detect plain `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and
+/// modified-text forms. Shifted combos are handled by the Action Panel shortcut table.
 fn ctrl_char(ev: &KeyEvent) -> Option<char> {
-    if !(ev.mods.ctrl || ev.mods.cmd) || ev.mods.alt {
+    if !(ev.mods.ctrl || ev.mods.cmd) || ev.mods.alt || ev.mods.shift {
         return None;
     }
     match &ev.key {
@@ -6933,7 +7186,7 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.panel_open {
         return s.handle_panel_filter_key(ev, tx);
     }
-    if s.modal == Modal::None && settings_shortcut(ev) {
+    if s.modal == Modal::None && (settings_shortcut(ev) || ctrl_char(ev) == Some(',')) {
         s.toggle_settings(tx);
         return true;
     }

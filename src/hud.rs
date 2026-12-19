@@ -9,6 +9,7 @@ pub struct HudState {
     pub title: String,
     pub body: String,
     pub seq: u64,
+    pub reduced_motion: bool,
 }
 
 pub const HUD_SIZE: (f32, f32) = (380.0, 52.0);
@@ -31,7 +32,11 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
         .system_material(SystemMaterial::Popover)
         .fill(theme::CARD_TINT)
         .border(1.0, theme::BORDER_SOFT)
-        .motion(Spring::new(0.2, 0.0))
+        .motion(if s.reduced_motion {
+            Spring::NONE
+        } else {
+            Spring::new(0.2, 0.0)
+        })
         .child(
             el().size(28.0, 28.0)
                 .radius(8.0)

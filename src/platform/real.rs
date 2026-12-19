@@ -26,8 +26,8 @@ use crate::platform::windows::{
     audio, brightness, icons, input, media as win_media, shell, system, windows as win_windows,
 };
 use crate::platform::{
-    ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
-    ScriptRunRequest, ScriptRunResult, UiHost,
+    ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest,
+    OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -71,9 +71,13 @@ fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
     let spawned = std::thread::Builder::new()
         .name("runecall-color-picker".to_owned())
         .spawn(move || {
-            while let Ok(generation) = rx.recv() {
+            while let Ok(mut generation) = rx.recv() {
                 // Let the Rune window finish hiding before capturing the desktop.
                 std::thread::sleep(Duration::from_millis(150));
+                // Superseded picks queued while hiding must not each show a picker window.
+                while let Ok(next) = rx.try_recv() {
+                    generation = next;
+                }
                 let result = crate::platform::windows::colors::pick_color();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_color_pick(generation, result, tx);
@@ -91,9 +95,13 @@ fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
     let spawned = std::thread::Builder::new()
         .name("runecall-screen-ocr".to_owned())
         .spawn(move || {
-            while let Ok(generation) = rx.recv() {
+            while let Ok(mut generation) = rx.recv() {
                 // Let the Rune window finish hiding before capturing the desktop.
                 std::thread::sleep(Duration::from_millis(150));
+                // Superseded captures queued while hiding must not run stale OCR passes.
+                while let Ok(next) = rx.try_recv() {
+                    generation = next;
+                }
                 let result = crate::platform::windows::ocr::recognize_pointer_monitor();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_screen_ocr(generation, result, tx);
@@ -136,6 +144,7 @@ fn spawn_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<OcrRequest> {
 #[derive(Clone)]
 struct ScriptChildSlot {
     child: Arc<Mutex<Option<Child>>>,
+    job: Arc<shell::ScriptJob>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -166,10 +175,97 @@ fn read_capped(mut reader: impl Read) -> (String, bool) {
     (String::from_utf8_lossy(&kept).into_owned(), truncated)
 }
 
+fn spawn_file_watch_worker(
+    handle: AppHandle<AppState>,
+    index_lock: Arc<Mutex<()>>,
+) -> mpsc::Sender<FileWatchRequest> {
+    let (tx, rx) = mpsc::channel::<FileWatchRequest>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-files-watch".to_owned())
+        .spawn(move || {
+            while let Ok(mut request) = rx.recv() {
+                // Coalesce queued mutation batches for the same index generation/roots.
+                while let Ok(next) = rx.try_recv() {
+                    if next.generation == request.generation
+                        && next.cache_path == request.cache_path
+                        && next.roots == request.roots
+                    {
+                        for path in next.changed {
+                            if !request.changed.contains(&path) {
+                                request.changed.push(path);
+                            }
+                        }
+                    } else {
+                        request = next;
+                    }
+                }
+                apply_file_watch_request(&handle, &index_lock, request);
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start file watch worker: {err}");
+    }
+    tx
+}
+
+fn apply_file_watch_request(
+    handle: &AppHandle<AppState>,
+    index_lock: &Mutex<()>,
+    request: FileWatchRequest,
+) {
+    let FileWatchRequest {
+        generation,
+        roots,
+        changed,
+        cache_path,
+    } = request;
+    let updated = {
+        let index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(mut files) = crate::file_index::load_cache(&cache_path, &roots) else {
+            // The initial cache write may not have landed yet (or the cache is unreadable);
+            // ask the UI thread for a fresh scan instead of dropping the update.
+            drop(index_guard);
+            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                if generation == s.file_index_generation {
+                    s.on_file_watch_rescan();
+                }
+            });
+            return;
+        };
+        if !crate::file_index::apply_path_changes(&mut files, &roots, &changed) {
+            return;
+        }
+        if let Err(err) = crate::file_index::save_cache(&cache_path, &roots, &files) {
+            eprintln!("runecall: file index cache: {err}");
+        }
+        files
+    };
+    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+        s.finish_file_watch_for(generation, updated);
+    });
+}
+
 #[derive(Default)]
 struct FileScanSchedule {
     in_flight: bool,
-    pending: Option<FileScanRequest>,
+    pending: Option<(FileScanRequest, Arc<AtomicBool>)>,
+    cancel: Option<Arc<AtomicBool>>,
+}
+
+struct FileScanGuard {
+    schedule: Arc<Mutex<FileScanSchedule>>,
+    armed: bool,
+}
+
+impl Drop for FileScanGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut guard = self.schedule.lock().unwrap_or_else(|err| err.into_inner());
+        guard.in_flight = false;
+        guard.cancel = None;
+    }
 }
 
 pub struct RealHost {
@@ -180,6 +276,8 @@ pub struct RealHost {
     clip_image_in_flight: Arc<Mutex<HashSet<String>>>,
     clip_image_failed: Arc<Mutex<HashSet<String>>>,
     file_scan_schedule: Arc<Mutex<FileScanSchedule>>,
+    file_index_lock: Arc<Mutex<()>>,
+    file_watch_sender: mpsc::Sender<FileWatchRequest>,
     script_children: Arc<Mutex<HashMap<u64, ScriptChildSlot>>>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
@@ -198,6 +296,7 @@ pub struct RealHost {
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
     media_worker: Option<win_media::MediaWorker>,
+    reduced_motion: Arc<AtomicBool>,
 }
 
 impl RealHost {
@@ -246,6 +345,9 @@ impl RealHost {
         let screen_ocr_sender = spawn_screen_ocr_worker(handle.clone());
         let color_picker_sender = spawn_color_picker_worker(handle.clone());
         let preview_sender = spawn_preview_worker(handle.clone());
+        let file_index_lock = Arc::new(Mutex::new(()));
+        let file_watch_sender =
+            spawn_file_watch_worker(handle.clone(), Arc::clone(&file_index_lock));
         Self {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
@@ -254,6 +356,8 @@ impl RealHost {
             clip_image_in_flight: Arc::new(Mutex::new(HashSet::new())),
             clip_image_failed: Arc::new(Mutex::new(HashSet::new())),
             file_scan_schedule: Arc::new(Mutex::new(FileScanSchedule::default())),
+            file_index_lock,
+            file_watch_sender,
             script_children: Arc::new(Mutex::new(HashMap::new())),
             icon_cache_dir,
             clipboard_worker,
@@ -271,6 +375,7 @@ impl RealHost {
             clipboard_shortcut_id: Mutex::new(None),
             keep_awake: Mutex::new(None),
             media_worker,
+            reduced_motion: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -305,36 +410,68 @@ impl RealHost {
         }
     }
 
-    fn spawn_file_scan(&self, mut request: FileScanRequest) {
+    fn spawn_file_scan(&self) {
         let handle = self.handle.clone();
         let schedule = Arc::clone(&self.file_scan_schedule);
+        let index_lock = Arc::clone(&self.file_index_lock);
         let spawned = std::thread::Builder::new()
             .name("runecall-files".to_owned())
             .spawn(move || {
+                let mut scan_guard = FileScanGuard {
+                    schedule: Arc::clone(&schedule),
+                    armed: true,
+                };
                 loop {
-                    let scan = crate::file_index::scan_file_roots(&request.roots);
+                    let (request, cancel) = {
+                        let mut guard = schedule.lock().unwrap_or_else(|err| err.into_inner());
+                        let Some((request, cancel)) = guard.pending.take() else {
+                            guard.in_flight = false;
+                            guard.cancel = None;
+                            scan_guard.armed = false;
+                            break;
+                        };
+                        guard.cancel = Some(Arc::clone(&cancel));
+                        (request, cancel)
+                    };
+                    let scan = {
+                        let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+                        let scan = crate::file_index::scan_file_roots_cancellable(
+                            &request.roots,
+                            Some(&cancel),
+                        );
+                        if !cancel.load(Ordering::Acquire)
+                            && let Some(cache_path) = &request.cache_path
+                            && let Err(err) = crate::file_index::save_cache(
+                                cache_path,
+                                &request.roots,
+                                &scan.files,
+                            )
+                        {
+                            eprintln!("runecall: file index cache: {err}");
+                        }
+                        scan
+                    };
+                    if cancel.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let generation = request.generation;
                     handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                         s.finish_file_index_for(generation, scan.files, scan.issues);
                     });
-                    let next = {
-                        let mut guard = schedule.lock().unwrap_or_else(|err| err.into_inner());
-                        if let Some(next) = guard.pending.take() {
-                            Some(next)
-                        } else {
-                            guard.in_flight = false;
-                            None
-                        }
-                    };
-                    let Some(next) = next else { break };
-                    request = next;
                 }
             });
         if let Err(err) = spawned {
-            self.file_scan_schedule
+            let mut schedule = self
+                .file_scan_schedule
                 .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .in_flight = false;
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some((_, cancel)) = schedule.pending.take() {
+                cancel.store(true, Ordering::Release);
+            }
+            if let Some(cancel) = schedule.cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+            schedule.in_flight = false;
             eprintln!("runecall: could not start file indexer: {err}");
         }
     }
@@ -376,6 +513,10 @@ impl UiHost for RealHost {
         }
     }
 
+    fn set_reduced_motion(&self, reduced: bool) {
+        self.reduced_motion.store(reduced, Ordering::Release);
+    }
+
     fn queue_entrance(&self) -> bool {
         let handle = self.handle.clone();
         handle.update(|s: &mut AppState, tx: &mut Tx| {
@@ -411,6 +552,14 @@ impl UiHost for RealHost {
     fn open_path(&self, path: &Path) -> Result<(), String> {
         self.restore_for_launch();
         shell::open_path(path)
+    }
+
+    fn path_exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn path_is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
     }
 
     fn focus_window(&self, hwnd: isize) -> Result<(), String> {
@@ -508,10 +657,12 @@ impl UiHost for RealHost {
             + 1;
         let title = title.to_owned();
         let body = body.to_owned();
+        let reduced_motion = self.reduced_motion.load(Ordering::Acquire);
         hud.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
             s.title = title;
             s.body = body;
             s.seq = seq;
+            s.reduced_motion = reduced_motion;
         });
         hud.show();
         let hud_for_thread = hud.clone();
@@ -751,29 +902,49 @@ impl UiHost for RealHost {
         self.sync_file_watcher(&request.roots);
         if request.roots.is_empty() {
             // A generation bump in the app already discards any in-flight result.
-            self.file_scan_schedule
+            let mut schedule = self
+                .file_scan_schedule
                 .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .pending = None;
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some(cancel) = &schedule.cancel {
+                cancel.store(true, Ordering::Release);
+            }
+            if let Some((_, cancel)) = schedule.pending.take() {
+                cancel.store(true, Ordering::Release);
+            }
             return;
         }
+        let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut schedule = self
                 .file_scan_schedule
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
             if schedule.in_flight {
-                schedule.pending = Some(request);
+                if let Some(current) = &schedule.cancel {
+                    current.store(true, Ordering::Release);
+                }
+                if let Some((_, old_cancel)) = schedule.pending.replace((request, cancel)) {
+                    old_cancel.store(true, Ordering::Release);
+                }
                 return;
             }
             schedule.in_flight = true;
+            schedule.cancel = Some(Arc::clone(&cancel));
+            schedule.pending = Some((request, cancel));
         }
-        self.spawn_file_scan(request);
+        self.spawn_file_scan();
+    }
+
+    fn apply_file_watch(&self, request: FileWatchRequest) -> bool {
+        self.file_watch_sender.send(request).is_ok()
     }
 
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {
-        let mut child =
+        let captured =
             shell::spawn_script_captured(&request.program, &request.args, request.cwd.as_deref())?;
+        let mut child = captured.child;
+        let job = Arc::new(captured.job);
         let stdout = child
             .stdout
             .take()
@@ -784,6 +955,7 @@ impl UiHost for RealHost {
             .ok_or_else(|| "could not capture script stderr".to_owned())?;
         let slot = ScriptChildSlot {
             child: Arc::new(Mutex::new(Some(child))),
+            job,
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         self.script_children
@@ -797,41 +969,66 @@ impl UiHost for RealHost {
         let spawned = std::thread::Builder::new()
             .name("runecall-script".to_owned())
             .spawn(move || {
-                let stdout_reader = std::thread::spawn(move || read_capped(stdout));
-                let stderr_reader = std::thread::spawn(move || read_capped(stderr));
                 let mut wait_error: Option<String> = None;
-                let mut exit_code: Option<i32> = None;
-                loop {
-                    let mut guard = worker_slot
-                        .child
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner());
-                    let Some(child) = guard.as_mut() else {
-                        break;
-                    };
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            exit_code = status.code();
-                            guard.take();
-                            break;
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            wait_error = Some(format!("could not wait for script: {err}"));
-                            let _ = child.kill();
-                            guard.take();
-                            break;
-                        }
+                let stdout_reader = match std::thread::Builder::new()
+                    .name("runecall-script-out".to_owned())
+                    .spawn(move || read_capped(stdout))
+                {
+                    Ok(handle) => Some(handle),
+                    Err(err) => {
+                        wait_error = Some(format!("could not start script stdout reader: {err}"));
+                        None
                     }
-                    drop(guard);
-                    std::thread::sleep(Duration::from_millis(20));
+                };
+                let stderr_reader = match std::thread::Builder::new()
+                    .name("runecall-script-err".to_owned())
+                    .spawn(move || read_capped(stderr))
+                {
+                    Ok(handle) => Some(handle),
+                    Err(err) => {
+                        wait_error.get_or_insert_with(|| {
+                            format!("could not start script stderr reader: {err}")
+                        });
+                        None
+                    }
+                };
+                let mut exit_code: Option<i32> = None;
+                if wait_error.is_none() {
+                    loop {
+                        let mut guard = worker_slot
+                            .child
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        let Some(child) = guard.as_mut() else {
+                            break;
+                        };
+                        match child.try_wait() {
+                            Ok(Some(status)) => {
+                                exit_code = status.code();
+                                guard.take();
+                                break;
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                wait_error = Some(format!("could not wait for script: {err}"));
+                                let _ = child.kill();
+                                guard.take();
+                                break;
+                            }
+                        }
+                        drop(guard);
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
                 }
+                // Terminate any descendants still holding inherited stdout/stderr pipes before
+                // joining the readers, so completion/cancellation can never hang on a grandchild.
+                worker_slot.job.terminate();
                 let (stdout_text, stdout_truncated) = stdout_reader
-                    .join()
-                    .unwrap_or_else(|_| (String::new(), false));
+                    .map(|reader| reader.join().unwrap_or_else(|_| (String::new(), false)))
+                    .unwrap_or_else(|| (String::new(), false));
                 let (stderr_text, stderr_truncated) = stderr_reader
-                    .join()
-                    .unwrap_or_else(|_| (String::new(), false));
+                    .map(|reader| reader.join().unwrap_or_else(|_| (String::new(), false)))
+                    .unwrap_or_else(|| (String::new(), false));
                 let result = ScriptRunResult {
                     exit_code,
                     stdout: stdout_text,
@@ -854,13 +1051,16 @@ impl UiHost for RealHost {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .remove(&request.run_id)
-                && let Some(mut child) = slot
+            {
+                slot.job.terminate();
+                if let Some(mut child) = slot
                     .child
                     .lock()
                     .unwrap_or_else(|err| err.into_inner())
                     .take()
-            {
-                let _ = child.kill();
+                {
+                    let _ = child.kill();
+                }
             }
             return Err(format!("could not start script worker: {err}"));
         }
@@ -878,10 +1078,12 @@ impl UiHost for RealHost {
             return;
         };
         let mut guard = slot.child.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(child) = guard.as_mut()
-            && child.kill().is_ok()
-        {
+        if let Some(child) = guard.as_mut() {
+            slot.job.terminate();
+            let _ = child.kill();
             slot.cancelled.store(true, Ordering::Release);
+        } else {
+            slot.job.terminate();
         }
     }
 
@@ -938,8 +1140,14 @@ impl UiHost for RealHost {
         audio::set_mute(muted)
     }
 
-    fn read_media(&self) -> Result<Option<crate::media::MediaInfo>, String> {
-        win_media::snapshot()
+    fn read_media(&self) -> crate::media::MediaState {
+        if let Some(worker) = &self.media_worker {
+            worker.refresh();
+            if let Some(state) = worker.cached() {
+                return state;
+            }
+        }
+        crate::media::MediaState::Unknown
     }
 
     fn media_command(
@@ -1054,5 +1262,37 @@ mod tests {
         let (text, truncated) = read_capped(Cursor::new(vec![b'a'; SCRIPT_OUTPUT_CAP + 10]));
         assert_eq!(text.len(), SCRIPT_OUTPUT_CAP);
         assert!(truncated);
+    }
+
+    #[test]
+    fn disarmed_file_scan_guard_leaves_new_scan_state_untouched() {
+        let schedule = Arc::new(Mutex::new(FileScanSchedule {
+            in_flight: true,
+            pending: None,
+            cancel: None,
+        }));
+        let mut guard = FileScanGuard {
+            schedule: Arc::clone(&schedule),
+            armed: true,
+        };
+        guard.armed = false;
+        drop(guard);
+        assert!(
+            schedule
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .in_flight,
+            "disarmed guard must not clear a successor scan"
+        );
+        drop(FileScanGuard {
+            schedule: Arc::clone(&schedule),
+            armed: true,
+        });
+        assert!(
+            !schedule
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .in_flight
+        );
     }
 }

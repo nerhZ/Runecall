@@ -406,6 +406,15 @@ pub fn startup_enabled() -> bool {
 /// Enable or disable auto-start at Windows sign-in using `HKCU\...\Run`.
 pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{REG_SZ, RegDeleteValueW};
+    // Resolve the executable before opening the registry key so an error cannot leak the HKEY.
+    let exe = if enabled {
+        Some(
+            std::env::current_exe()
+                .map_err(|err| format!("Could not resolve executable path: {err}"))?,
+        )
+    } else {
+        None
+    };
     let subkey = wide(RUN_SUBKEY);
     let name = wide(RUN_VALUE_NAME);
     let mut key: HKEY = std::ptr::null_mut();
@@ -416,8 +425,7 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
         return Err(format!("Could not open Run registry key (error {status})"));
     }
     let res = if enabled {
-        let exe = std::env::current_exe()
-            .map_err(|err| format!("Could not resolve executable path: {err}"))?;
+        let exe = exe.expect("executable path resolved when enabling startup");
         let quoted = format!("\"{}\"", exe.display());
         let data = wide(&quoted);
         let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;

@@ -23,7 +23,7 @@ use crate::timers::{TimerAction, TimerQuery, TimerState};
 use crate::usage::Usage;
 
 /// Hard cap on rows returned for one query.
-pub const MAX_ROWS: usize = 48;
+pub const MAX_ROWS: usize = 64;
 /// Maximum idle suggestions in the All scope.
 pub const SUGGESTION_LIMIT: usize = 16;
 /// Characters kept in the collapsed clipboard row title.
@@ -225,31 +225,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let needle_storage = compact_query(raw_query);
 
-    if input.scope == Scope::All {
-        let lower = raw_query.to_ascii_lowercase();
-        if matches!(lower.as_str(), "note" | "notes" | "scratchpad") {
-            let mut rows = vec![notes_row()];
-            if input.options.web_fallback {
-                rows.push(
-                    ResultRow::new(
-                        format!("fallback:web:{raw_query}"),
-                        RowKind::Fallback,
-                        format!("Search the web for \"{raw_query}\""),
-                        "Search with browser default",
-                        Action::SearchWeb {
-                            query: raw_query.to_owned(),
-                        },
-                    )
-                    .in_section(Section::Fallbacks),
-                );
-            }
-            return SearchOutput {
-                rows,
-                calc_error: None,
-            };
-        }
-    }
-
     // Generator catalogue: typing `gen` lists every developer generator.
     if matches!(input.scope, Scope::All | Scope::Commands)
         && let Some(rest) = crate::eval::generators::catalog_rest(raw_query)
@@ -265,20 +240,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     }
 
     // Full-screen OCR: capture the pointer monitor and extract its text.
-    if matches!(input.scope, Scope::All | Scope::System) && crate::screen_ocr::is_query(raw_query) {
-        return SearchOutput {
-            rows: vec![screen_ocr_row()],
-            calc_error: None,
-        };
+    if matches!(input.scope, Scope::All | Scope::System)
+        && crate::screen_ocr::is_query(raw_query)
+        && let Some(output) = early_builtin_output(input, BuiltinAction::ScreenOcr)
+    {
+        return output;
     }
 
     // Colour picker / eyedropper.
-    if matches!(input.scope, Scope::All | Scope::System) && crate::color_picker::is_query(raw_query)
+    if matches!(input.scope, Scope::All | Scope::System)
+        && crate::color_picker::is_query(raw_query)
+        && let Some(output) = early_builtin_output(input, BuiltinAction::ColorPicker)
     {
-        return SearchOutput {
-            rows: vec![color_picker_row()],
-            calc_error: None,
-        };
+        return output;
     }
 
     // Media controls: Now Playing status and play/pause/next/previous transport commands.
@@ -308,11 +282,34 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return file_search_output(input, input.query.trim_start());
     }
 
-    // Direct path browsing: explicit `C:\`, `C:/...`, `~\`, `~/...`, or UNC paths list the
-    // directory (or single file) on demand without requiring configured file search roots.
+    // Direct path browsing: explicit local paths list on demand without requiring configured
+    // file search roots. UNC paths are not probed synchronously while typing; they render a
+    // single shell-open row so a slow network share cannot stall search.
     if matches!(input.scope, Scope::All | Scope::Files)
-        && let Some(listing) = crate::path_browse::browse_query(raw_query)
+        && let Some(parsed) = crate::path_browse::parse_path_query(raw_query)
     {
+        if crate::path_browse::is_unc_query(raw_query) {
+            let display = parsed.path.display().to_string();
+            let row = ResultRow::new(
+                format!("network:{display}"),
+                RowKind::Action,
+                "Open network location".to_owned(),
+                display.clone(),
+                Action::Launch {
+                    name: display,
+                    target: LaunchTarget::App {
+                        path: parsed.path,
+                        args: Vec::new(),
+                    },
+                },
+            )
+            .in_section(Section::Top);
+            return SearchOutput {
+                rows: vec![row],
+                calc_error: None,
+            };
+        }
+        let listing = crate::path_browse::browse_path(&parsed.path);
         return path_browse_output(input, listing);
     }
 
@@ -765,6 +762,77 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
+    // Saved notes are searchable from All alongside apps and commands, instead of being hidden
+    // behind an exact `note`/`notes` alias shortcut. Explicit section aliases such as `app `
+    // stay isolated to their section.
+    if input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty() {
+        let note_tokens: Vec<String> = raw_query
+            .split_whitespace()
+            .map(|token| token.to_lowercase())
+            .collect();
+        for note in &input.notes.notes {
+            let id = format!("note:{}", note.id);
+            if input.hidden.iter().any(|h| h == &id) {
+                continue;
+            }
+            let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
+            if !exact_alias && !input.tokens_match_note(note, &note_tokens) {
+                continue;
+            }
+            let title = note.display_title();
+            let snippet = note_snippet(&note.body, 72);
+            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
+            let subtitle = if snippet.is_empty() {
+                format!("Updated {age}")
+            } else {
+                format!("{snippet} - {age}")
+            };
+            let pinned = input.pinned.iter().any(|p| p == &id);
+            let score = if exact_alias {
+                2_000.0
+            } else {
+                score_fields(
+                    &title,
+                    &[],
+                    (!snippet.is_empty()).then_some(snippet.as_str()),
+                    needle,
+                    &mut matcher,
+                )
+                .unwrap_or(45.0)
+            };
+            let mut row = ResultRow::new(
+                id.clone(),
+                RowKind::Note,
+                title,
+                subtitle,
+                Action::OpenNote {
+                    id: note.id.clone(),
+                },
+            )
+            .with_alias(alias_for(input, &id));
+            row.pinned = pinned;
+            row.section = if exact_alias {
+                Section::Top
+            } else if pinned {
+                Section::Pinned
+            } else {
+                Section::Notes
+            };
+            candidates.push(Candidate {
+                row,
+                score: if pinned && !exact_alias {
+                    score * 1.35
+                } else {
+                    score
+                },
+                rank: RowKind::Note.rank(),
+                order,
+                id,
+            });
+            order += 1;
+        }
+    }
+
     if matches!(input.scope, Scope::All | Scope::System) && allow_builtins {
         for builtin in builtin_candidates(input.paused, has_clips) {
             if input.hidden.iter().any(|h| h == &builtin.id) {
@@ -786,9 +854,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 || builtin
                     .alias
                     .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
+            let exact_notes = builtin.action == BuiltinAction::OpenNotes
+                && matches!(needle, "note" | "notes" | "scratchpad");
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias {
+            } else if exact_alias || exact_notes {
                 Some(2_000.0)
             } else {
                 builtin_match(&builtin, needle, &mut matcher)
@@ -799,7 +869,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 let mut row = builtin.row.with_alias(badge);
                 row.pinned = pinned;
-                row.section = if exact_alias {
+                row.section = if exact_alias || exact_notes {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -1034,12 +1104,13 @@ fn section_order(section: Section) -> u8 {
         Section::Pinned => 3,
         Section::Applications => 4,
         Section::Commands => 5,
-        Section::Actions => 6,
-        Section::OpenWindows => 7,
-        Section::Files => 8,
-        Section::Fallbacks => 9,
-        Section::Recent => 10,
-        Section::Clipboard => 11,
+        Section::Notes => 6,
+        Section::Actions => 7,
+        Section::OpenWindows => 8,
+        Section::Files => 9,
+        Section::Fallbacks => 10,
+        Section::Recent => 11,
+        Section::Clipboard => 12,
     }
 }
 
@@ -1524,8 +1595,9 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 .parent()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
+            let id = file.id();
             let mut row = ResultRow::new(
-                file.id(),
+                id.clone(),
                 RowKind::File,
                 file.name.clone(),
                 parent,
@@ -1534,7 +1606,8 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 },
             )
             .pinned(pinned)
-            .in_section(Section::Files);
+            .in_section(Section::Files)
+            .with_alias(alias_for(input, &id));
             if !needle.is_empty() {
                 row.spans = highlight_spans(&file.name, needle, &mut matcher);
             }
@@ -1631,7 +1704,7 @@ fn note_snippet(body: &str, max_chars: usize) -> String {
         return text;
     }
     let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('.');
+    out.push('…');
     out
 }
 
@@ -1639,7 +1712,7 @@ fn notes_scope_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput 
     let query = raw_query.trim();
     let tokens: Vec<String> = query
         .split_whitespace()
-        .map(|token| token.to_ascii_lowercase())
+        .map(|token| token.to_lowercase())
         .collect();
     let mut rows = Vec::new();
     if tokens.is_empty() {
@@ -1682,7 +1755,7 @@ impl SearchInput<'_> {
         if tokens.is_empty() {
             return true;
         }
-        let haystack = format!("{}\n{}", note.title, note.body).to_ascii_lowercase();
+        let haystack = format!("{}\n{}", note.title, note.body).to_lowercase();
         tokens.iter().all(|token| haystack.contains(token))
     }
 }
@@ -1848,28 +1921,22 @@ fn brightness_unavailable_subtitle(message: &str) -> String {
     }
 }
 
-fn screen_ocr_row() -> ResultRow {
-    ResultRow::new(
-        "screen-ocr",
-        RowKind::Action,
-        "Screen OCR",
-        "Capture the monitor under the pointer and extract visible text",
-        Action::Builtin(BuiltinAction::ScreenOcr),
-    )
-    .in_section(Section::Top)
-    .with_alias(Some("OCR".to_owned()))
-}
-
-fn color_picker_row() -> ResultRow {
-    ResultRow::new(
-        "color-picker",
-        RowKind::Action,
-        "Pick Colour",
-        "Pick a pixel from the screen and open it as a colour card",
-        Action::Builtin(BuiltinAction::ColorPicker),
-    )
-    .in_section(Section::Top)
-    .with_alias(Some("PICK".to_owned()))
+fn early_builtin_output(input: &SearchInput<'_>, action: BuiltinAction) -> Option<SearchOutput> {
+    let builtin = builtin_candidates(input.paused, !input.clipboard.is_empty())
+        .into_iter()
+        .find(|candidate| candidate.action == action)?;
+    if input.hidden.iter().any(|hidden| hidden == &builtin.id) {
+        return None;
+    }
+    let pinned = input.pinned.iter().any(|id| id == &builtin.id);
+    let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
+    let mut row = builtin.row.with_alias(badge);
+    row.pinned = pinned;
+    row.section = Section::Top;
+    Some(SearchOutput {
+        rows: vec![row],
+        calc_error: None,
+    })
 }
 
 fn media_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
@@ -1955,7 +2022,7 @@ fn media_command_row(query: MediaQuery, state: &MediaState) -> ResultRow {
 
 fn audio_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::audio::parse_query(raw_query)?;
-    let rows: Vec<ResultRow> = match &query {
+    let mut rows: Vec<ResultRow> = match &query {
         AudioQuery::Invalid(message) => vec![ResultRow::new(
             "audio:invalid",
             RowKind::Audio,
@@ -1997,6 +2064,7 @@ fn audio_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<Search
             },
         },
     };
+    rows.truncate(input.max_rows);
     Some(SearchOutput {
         rows: rows
             .into_iter()
@@ -2305,6 +2373,7 @@ fn timer_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<Search
             );
         }
     }
+    rows.truncate(input.max_rows);
     Some(SearchOutput {
         rows,
         calc_error: None,
@@ -2517,25 +2586,51 @@ fn quicklink_row(
         .as_ref()
         .map(|input| input.values.as_slice())
         .unwrap_or(&[]);
-    let expanded = pattern
-        .as_ref()
-        .and_then(|pattern| {
-            crate::quicklink::expand_template(&link.url_template, |name| {
-                let value = if name == "clipboard" {
-                    clipboard_text.to_owned()
-                } else {
-                    let index = pattern.placeholders.iter().position(|p| p == name)?;
-                    values.get(index).cloned().unwrap_or_default()
-                };
-                Some(if is_local {
-                    value
-                } else {
-                    url::encode_component(&value)
-                })
-            })
-            .ok()
+    let mut local_error: Option<String> = None;
+    let expanded = pattern.as_ref().and_then(|pattern| {
+        crate::quicklink::expand_template(&link.url_template, |name| {
+            let value = if name == "clipboard" {
+                clipboard_text.to_owned()
+            } else {
+                let index = pattern.placeholders.iter().position(|p| p == name)?;
+                values.get(index).cloned().unwrap_or_default()
+            };
+            if is_local {
+                if let Err(err) = crate::config::validate_local_quicklink_component(&value) {
+                    local_error = Some(err);
+                    return None;
+                }
+                Some(value)
+            } else {
+                Some(url::encode_component(&value))
+            }
         })
-        .unwrap_or_else(|| link.url_template.clone());
+        .ok()
+    });
+    let subtitle = match (&pattern, &parsed) {
+        (Some(pattern), Some(input)) if pattern.has_arguments() && input.is_complete() => {
+            input.values.join(" ")
+        }
+        _ => link.pattern.clone(),
+    };
+    if is_local && expanded.is_none() {
+        let keyword = link
+            .pattern
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        return ResultRow::new(
+            command.id.clone(),
+            RowKind::Quicklink,
+            command.name.clone(),
+            local_error.unwrap_or_else(|| "Enter a valid file or folder name".to_owned()),
+            Action::CompleteQuery {
+                query: format!("{keyword} "),
+            },
+        );
+    }
+    let expanded = expanded.unwrap_or_else(|| link.url_template.clone());
     let target = if is_local {
         LaunchTarget::App {
             path: std::path::PathBuf::from(expanded),
@@ -2543,12 +2638,6 @@ fn quicklink_row(
         }
     } else {
         LaunchTarget::Url(expanded)
-    };
-    let subtitle = match (&pattern, &parsed) {
-        (Some(pattern), Some(input)) if pattern.has_arguments() && input.is_complete() => {
-            input.values.join(" ")
-        }
-        _ => link.pattern.clone(),
     };
     ResultRow::new(
         command.id.clone(),
@@ -3241,7 +3330,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "scan screen",
             "copy text from screen",
         ],
-        alias: None,
+        alias: Some("OCR"),
     });
     out.push(BuiltinCandidate {
         id: "builtin:color-picker".into(),
@@ -3249,7 +3338,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "builtin:color-picker",
             RowKind::Action,
             "Pick Colour",
-            "Eyedropper - pick a pixel from anywhere on the screen",
+            "Eyedropper - pick a pixel from anywhere on the screen and open it as a colour card",
             Action::Builtin(BuiltinAction::ColorPicker),
         ),
         action: BuiltinAction::ColorPicker,
@@ -3267,7 +3356,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "screen color",
             "screen colour",
         ],
-        alias: None,
+        alias: Some("PICK"),
     });
     out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
@@ -3769,6 +3858,10 @@ mod tests {
 
     impl Fixture {
         fn run(&self, query: &str, scope: Scope) -> SearchOutput {
+            self.run_with_max(query, scope, MAX_ROWS)
+        }
+
+        fn run_with_max(&self, query: &str, scope: Scope, max_rows: usize) -> SearchOutput {
             search(&SearchInput {
                 query,
                 scope,
@@ -3778,7 +3871,7 @@ mod tests {
                 usage: &self.usage,
                 paused: self.paused,
                 now: NOW,
-                max_rows: MAX_ROWS,
+                max_rows,
                 pinned: &self.pinned,
                 hidden: &self.hidden,
                 aliases: &self.aliases,
@@ -4894,5 +4987,141 @@ mod tests {
             notes.rows[0].action,
             Action::Builtin(BuiltinAction::OpenNotes)
         ));
+    }
+
+    #[test]
+    fn early_builtin_rows_use_shared_ids_and_respect_hidden_pin_and_alias() {
+        let mut f = Fixture::default();
+        let picker = f.run("eyedropper", Scope::All);
+        assert_eq!(picker.rows.len(), 1);
+        assert_eq!(picker.rows[0].id, "builtin:color-picker");
+        assert_eq!(picker.rows[0].alias.as_deref(), Some("PICK"));
+        let ocr = f.run("screen ocr", Scope::All);
+        assert_eq!(ocr.rows[0].id, "builtin:screen-ocr");
+        assert_eq!(ocr.rows[0].alias.as_deref(), Some("OCR"));
+
+        f.aliases.insert("builtin:color-picker".into(), "pc".into());
+        f.pinned.push("builtin:color-picker".into());
+        let aliased = f.run("eyedropper", Scope::All);
+        assert_eq!(aliased.rows[0].alias.as_deref(), Some("pc"));
+        assert!(aliased.rows[0].pinned);
+
+        f.hidden.push("builtin:color-picker".into());
+        let hidden = f.run("eyedropper", Scope::All);
+        assert!(
+            hidden
+                .rows
+                .iter()
+                .all(|row| row.id != "builtin:color-picker"),
+            "hidden built-in must not be resurrected by the early keyword path"
+        );
+    }
+
+    #[test]
+    fn notes_query_keeps_apps_and_saved_notes_below_the_builtin() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Notepad"));
+        f.notes.create_note(10).unwrap();
+        f.notes
+            .update_active("Release notes", "ship the release notes", 11);
+        let out = f.run("note", Scope::All);
+        assert_eq!(out.rows[0].id, "builtin:notes");
+        assert!(
+            out.rows.iter().any(|row| row.id == "app:notepad"),
+            "Notepad should remain visible for note query"
+        );
+        assert!(
+            out.rows.iter().any(|row| row.kind == RowKind::Note),
+            "matching saved notes should appear in All search"
+        );
+    }
+
+    #[test]
+    fn saved_notes_keep_section_isolation_aliases_and_their_own_section() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Notepad"));
+        f.notes.create_note(10).unwrap();
+        let note_id = format!("note:{}", f.notes.notes[0].id);
+        f.notes
+            .update_active("Old archive notes", "legacy body mentions notepad", 11);
+
+        let app_only = f.run("app notepad", Scope::All);
+        assert!(
+            app_only.rows.iter().all(|row| row.kind != RowKind::Note),
+            "explicit app alias must not mix saved notes into applications"
+        );
+
+        let normal = f.run("archive", Scope::All);
+        let note = normal
+            .rows
+            .iter()
+            .find(|row| row.id == note_id)
+            .expect("saved note matches free-text All search");
+        assert_eq!(note.section, Section::Notes);
+
+        f.aliases.insert(note_id.clone(), "arc".into());
+        let aliased = f.run("arc", Scope::All);
+        let note = aliased
+            .rows
+            .iter()
+            .find(|row| row.id == note_id)
+            .expect("exact user alias finds the note");
+        assert_eq!(note.section, Section::Top);
+        assert_eq!(note.alias.as_deref(), Some("arc"));
+
+        f.pinned.push(note_id.clone());
+        let pinned = f.run("archive", Scope::All);
+        let note = pinned
+            .rows
+            .iter()
+            .find(|row| row.id == note_id)
+            .expect("pinned note still matches");
+        assert_eq!(note.section, Section::Pinned);
+    }
+
+    #[test]
+    fn audio_timer_and_file_outputs_respect_row_caps_and_aliases() {
+        let mut f = Fixture::default();
+        if let AudioState::Ready(info) = &mut f.audio {
+            for i in 0..8 {
+                info.outputs.push(crate::audio::AudioDevice {
+                    id: format!("out:extra-{i}"),
+                    name: format!("Extra {i}"),
+                    is_default: false,
+                });
+            }
+        }
+        let audio = f.run_with_max("output devices", Scope::All, 3);
+        assert_eq!(audio.rows.len(), 3);
+        assert!(audio.rows.iter().all(|row| row.kind == RowKind::Audio));
+
+        for i in 0..8 {
+            f.timers.start_countdown(format!("task {i}"), 60, NOW);
+        }
+        let timers = f.run_with_max("timer", Scope::All, 2);
+        assert_eq!(timers.rows.len(), 2);
+        assert!(timers.rows.iter().all(|row| row.kind == RowKind::Timer));
+
+        let file = FileEntry::from_path(std::path::PathBuf::from(r"C:\docs\report.txt"));
+        let file_id = file.id();
+        f.files.push(file);
+        f.aliases.insert(file_id.clone(), "rep".to_owned());
+        let files = f.run("f report", Scope::All);
+        let row = files
+            .rows
+            .iter()
+            .find(|row| row.id == file_id)
+            .expect("indexed file row");
+        assert_eq!(row.alias.as_deref(), Some("rep"));
+    }
+
+    #[test]
+    fn system_scope_shows_every_counted_builtin_including_quit() {
+        let f = Fixture::default();
+        let count = system_command_count(false, true, &[]);
+        assert!(count > 48, "expected >48 built-ins, got {count}");
+        let out = f.run("", Scope::System);
+        assert_eq!(out.rows.len(), count);
+        assert!(out.rows.iter().any(|row| row.id == "builtin:quit"));
     }
 }

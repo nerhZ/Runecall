@@ -96,6 +96,21 @@ pub fn is_safe_image_filename(name: &str) -> bool {
     )
 }
 
+fn normalized_source_app(source_app: Option<String>) -> Option<String> {
+    source_app
+        .map(|app| app.trim().to_owned())
+        .filter(|app| !app.is_empty())
+}
+
+fn normalized_file_list(files: Vec<String>) -> Vec<String> {
+    files
+        .into_iter()
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty())
+        .take(MAX_FILES_CAPTURED)
+        .collect()
+}
+
 impl ClipboardStore {
     pub fn new(entries: Vec<ClipEntry>) -> Self {
         Self {
@@ -195,6 +210,7 @@ impl ClipboardStore {
         if text.trim().is_empty() {
             return UpsertOutcome::SkippedEmpty;
         }
+        let source_app = normalized_source_app(source_app);
         let chars = text.chars().count();
         if chars > MAX_CLIP_CHARS {
             return UpsertOutcome::SkippedTooLarge;
@@ -219,8 +235,8 @@ impl ClipboardStore {
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
-            let entry = ClipEntry::from_text(id.clone(), text, copied_at)
-                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
+            let entry =
+                ClipEntry::from_text(id.clone(), text, copied_at).with_source_app(source_app);
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
@@ -241,15 +257,11 @@ impl ClipboardStore {
         copied_at: u64,
         source_app: Option<String>,
     ) -> UpsertOutcome {
-        let files: Vec<String> = files
-            .into_iter()
-            .map(|path| path.trim().to_owned())
-            .filter(|path| !path.is_empty())
-            .take(MAX_FILES_CAPTURED)
-            .collect();
+        let files = normalized_file_list(files);
         if files.is_empty() {
             return UpsertOutcome::SkippedEmpty;
         }
+        let source_app = normalized_source_app(source_app);
         let key = file_list_key(&files);
         let pinned = self.pinned_ids();
         let mut data = self.write();
@@ -272,8 +284,8 @@ impl ClipboardStore {
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Deduped(existing_id)
         } else {
-            let entry = ClipEntry::from_files(id.clone(), files, copied_at)
-                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
+            let entry =
+                ClipEntry::from_files(id.clone(), files, copied_at).with_source_app(source_app);
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
@@ -303,6 +315,7 @@ impl ClipboardStore {
         copied_at: u64,
         source_app: Option<String>,
     ) -> UpsertOutcome {
+        let source_app = normalized_source_app(source_app);
         let pinned = self.pinned_ids();
         let mut data = self.write();
         if let Some(index) = data
@@ -321,7 +334,7 @@ impl ClipboardStore {
             UpsertOutcome::Deduped(existing_id)
         } else {
             let entry = ClipEntry::from_image(id.clone(), image_file, width, height, copied_at)
-                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
+                .with_source_app(source_app);
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
             UpsertOutcome::Added(id)
@@ -395,17 +408,22 @@ pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &
     let is_pinned = |entry: &ClipEntry| pinned.iter().any(|p| p == &entry.id);
     let mut kept_non_pinned = 0usize;
     entries.retain(|entry| {
-        if is_pinned(entry) {
-            return true;
-        }
-        let valid = if entry.is_image() {
+        let structurally_valid = if entry.is_image() {
             entry.image_file.is_some()
         } else if entry.is_files() {
             !entry.files.is_empty()
         } else {
             entry.chars <= MAX_CLIP_CHARS && !entry.text.trim().is_empty()
         };
-        let valid = valid && now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS;
+        if !structurally_valid {
+            return false;
+        }
+        // Pinned entries are exempt from age, count, and image-cap trimming, but broken rows are
+        // still removed so the clipboard UI never renders a corrupt pinned entry.
+        if is_pinned(entry) {
+            return true;
+        }
+        let valid = now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS;
         if !valid || kept_non_pinned >= MAX_ENTRIES {
             return false;
         }
@@ -484,17 +502,24 @@ pub fn load_file_with_pins(
                 entry.files.clear();
                 entry.ocr_text = None;
             }
-        } else if entry.is_files() && !entry.files.is_empty() {
+        } else if entry.is_files() {
+            // Trim/cap persisted paths and keep the derived text and counters consistent.
+            let files = normalized_file_list(std::mem::take(&mut entry.files));
             entry.image_file = None;
             entry.image_width = None;
             entry.image_height = None;
             entry.ocr_text = None;
-            entry.kind = crate::model::ClipKind::Files;
-            if entry.text.trim().is_empty() {
-                entry.text = entry.files.join("\n");
+            if !files.is_empty() {
+                entry.kind = crate::model::ClipKind::Files;
+                entry.text = files.join("\n");
+                entry.lines = files.len().max(1) as u32;
+                entry.chars = entry.text.chars().count();
+                entry.files = files;
+            } else {
+                entry.kind = classify_text(&entry.text);
+                entry.lines = entry.text.lines().count().max(1) as u32;
+                entry.chars = entry.text.chars().count();
             }
-            entry.lines = entry.files.len().max(1) as u32;
-            entry.chars = entry.text.chars().count();
         } else {
             // Clear any stray image metadata from pre-fix text-over-image collisions.
             entry.image_file = None;
@@ -795,6 +820,54 @@ mod tests {
         let err = load_file(&path, now).unwrap_err();
         assert!(err.contains("Could not parse"));
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn source_app_and_persisted_file_lists_are_trimmed_and_consistent() {
+        let store = ClipboardStore::new(Vec::new());
+        store.upsert_with_source("a".into(), "hello".into(), 100, Some("   ".into()));
+        assert_eq!(store.read().entries[0].source_app, None);
+        store.upsert_with_source("a".into(), "hello".into(), 110, Some("  Notes  ".into()));
+        assert_eq!(store.read().entries[0].source_app.as_deref(), Some("Notes"));
+        store.upsert_with_source("a".into(), "hello".into(), 120, Some(" \t ".into()));
+        assert_eq!(
+            store.read().entries[0].source_app.as_deref(),
+            Some("Notes"),
+            "whitespace-only source app must not erase a known one on dedupe"
+        );
+        store.upsert_files_with_source(
+            "f1".into(),
+            vec!["  C:\\one.txt  ".into(), "   ".into(), "C:\\two.txt".into()],
+            130,
+            Some("   ".into()),
+        );
+        let entry = store.read().entries[0].clone();
+        assert_eq!(
+            entry.files,
+            vec!["C:\\one.txt".to_owned(), "C:\\two.txt".to_owned()]
+        );
+        assert_eq!(entry.text, "C:\\one.txt\nC:\\two.txt");
+        assert_eq!(entry.source_app, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.json");
+        let now = 1_000_000_000u64;
+        let mut raw = ClipEntry::from_files(
+            "files".into(),
+            vec!["  C:\\a.txt  ".into(), "  ".into(), "C:\\b.txt".into()],
+            now,
+        );
+        raw.text = "stale text".into();
+        save_file(&path, &[raw]).unwrap();
+        let loaded = load_file(&path, now).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded[0].files,
+            vec!["C:\\a.txt".to_owned(), "C:\\b.txt".to_owned()]
+        );
+        assert_eq!(loaded[0].text, "C:\\a.txt\nC:\\b.txt");
+        assert_eq!(loaded[0].chars, "C:\\a.txt\nC:\\b.txt".chars().count());
+        assert_eq!(loaded[0].lines, 2);
     }
 
     #[test]

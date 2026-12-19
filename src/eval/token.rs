@@ -1,4 +1,4 @@
-//! Syntax tokenizer emitting byte-range spans for live expression highlighting.
+//! Syntax tokeniser emitting byte-range spans for live expression highlighting.
 
 use crate::eval::{EvalToken, TokenKind};
 

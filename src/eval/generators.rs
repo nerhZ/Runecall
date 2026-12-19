@@ -1,8 +1,10 @@
 //! Developer generators: UUID, passwords, lorem ipsum, hashes, cron previews, and IPv4 CIDR math.
 
 use std::net::Ipv4Addr;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDateTime, TimeZone, Timelike};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDateTime, TimeZone};
 use md5::Md5;
 use sha2::{Digest, Sha256};
 
@@ -120,6 +122,7 @@ fn error_result(raw_input: &str, message: impl Into<String>) -> EvaluationResult
         None,
         Vec::new(),
     )
+    .without_history()
 }
 
 fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
@@ -143,13 +146,17 @@ fn random_below(bound: usize) -> Result<usize, String> {
             }
         }
     }
-    let zone = u32::MAX - (u32::MAX % bound as u32);
+    let bound_u64 = u64::try_from(bound)
+        .map_err(|_| "random range is too large for this platform".to_owned())?;
+    let zone = u64::MAX - (u64::MAX % bound_u64);
     loop {
-        let mut bytes = [0u8; 4];
+        let mut bytes = [0u8; 8];
         crate::platform::secure_random(&mut bytes)?;
-        let value = u32::from_le_bytes(bytes);
-        if value < zone {
-            return Ok((value as usize) % bound);
+        let value = u64::from_le_bytes(bytes);
+        if value < zone
+            && let Ok(picked) = usize::try_from(value % bound_u64)
+        {
+            return Ok(picked);
         }
     }
 }
@@ -178,17 +185,34 @@ fn uuid_v4() -> Result<String, String> {
     Ok(format_uuid(*arr))
 }
 
-fn uuid_v7(now_unix: u64) -> Result<String, String> {
+static UUID_V7_STATE: Mutex<Option<(u64, u16)>> = Mutex::new(None);
+
+fn uuid_v7(_now_unix: u64) -> Result<String, String> {
+    const MAX_MS: u64 = 0x0000_FFFF_FFFF_FFFF;
+    let wall_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| (d.as_millis() as u64) & MAX_MS)
+        .unwrap_or(0);
+    let (millis, counter) = {
+        let mut guard = UUID_V7_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let next = match *guard {
+            None => (wall_ms, 0u16),
+            Some((last_ms, _)) if wall_ms > last_ms => (wall_ms, 0),
+            Some((last_ms, last_counter)) if last_counter < 0x0fff => (last_ms, last_counter + 1),
+            Some((last_ms, _)) => (last_ms.saturating_add(1).min(MAX_MS), 0),
+        };
+        *guard = Some(next);
+        next
+    };
     let mut bytes = [0u8; 16];
-    let millis = now_unix.saturating_mul(1000) & 0x0000_FFFF_FFFF_FFFF;
     let ts = millis.to_be_bytes();
     bytes[0..6].copy_from_slice(&ts[2..8]);
     let mut rand = random_bytes(10)?;
-    bytes[6] = 0x70 | (rand[0] & 0x0f);
-    bytes[7] = rand[1];
+    bytes[6] = 0x70 | (((counter >> 8) & 0x0f) as u8);
+    bytes[7] = (counter & 0xff) as u8;
     bytes[8] = 0x80 | (rand[2] & 0x3f);
     bytes[9..16].copy_from_slice(&rand[3..10]);
-    rand.clear();
+    rand.fill(0);
     Ok(format_uuid(bytes))
 }
 
@@ -241,17 +265,49 @@ pub fn parse_password(query: &str) -> Option<Result<PasswordOptions, String>> {
     let mut options = PasswordOptions::default();
     let rest = lower.strip_prefix("password").unwrap_or("").trim();
     for token in rest.split_whitespace() {
-        let flag = token.trim_start_matches("--");
-        if let Ok(length) = flag.parse::<usize>() {
+        if let Ok(length) = token.parse::<usize>() {
             options.length = length;
             continue;
         }
+        let flag = if let Some(flag) = token.strip_prefix("--") {
+            flag
+        } else if let Some(flag) = token.strip_prefix('-') {
+            if flag
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
+            {
+                flag
+            } else {
+                token
+            }
+        } else {
+            token
+        };
         match flag {
-            "no-symbols" | "nosymbols" | "letters" => options.symbols = false,
+            "no-symbols" | "nosymbols" => options.symbols = false,
             "no-digits" | "nodigits" => options.digits = false,
-            "no-uppercase" | "nouppercase" | "lowercase" => options.uppercase = false,
-            "no-lowercase" | "nolowercase" | "uppercase" => options.lowercase = false,
-            "no-ambiguous" | "noambiguous" | "ambiguous" => options.exclude_ambiguous = true,
+            "no-uppercase" | "nouppercase" => options.uppercase = false,
+            "no-lowercase" | "nolowercase" => options.lowercase = false,
+            "no-ambiguous" | "noambiguous" => options.exclude_ambiguous = true,
+            "letters" => {
+                options.lowercase = true;
+                options.uppercase = true;
+                options.digits = false;
+                options.symbols = false;
+            }
+            "lowercase" => {
+                options.lowercase = true;
+                options.uppercase = false;
+                options.digits = false;
+                options.symbols = false;
+            }
+            "uppercase" => {
+                options.lowercase = false;
+                options.uppercase = true;
+                options.digits = false;
+                options.symbols = false;
+            }
             other => {
                 return Some(Err(format!(
                     "Unknown password option \"{other}\". Try a length and flags like --no-symbols or --no-ambiguous."
@@ -503,7 +559,7 @@ pub struct CronSpec {
 pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
     let trimmed = expr.trim().trim_matches('"').trim_matches('\'').trim();
     let expanded = match trimmed.to_ascii_lowercase().as_str() {
-        "@hourly" => "* * * * *".to_owned(),
+        "@hourly" => "0 * * * *".to_owned(),
         "@daily" | "@midnight" => "0 0 * * *".to_owned(),
         "@weekly" => "0 0 * * 0".to_owned(),
         "@monthly" => "0 0 1 * *".to_owned(),
@@ -605,20 +661,21 @@ fn parse_cron_field(
             if index < out.len() {
                 out[index] = true;
             }
-            value += step;
+            let Some(next) = value.checked_add(step) else {
+                break;
+            };
+            value = next;
         }
     }
     Ok(())
 }
 
 impl CronSpec {
-    pub fn matches(&self, dt: &NaiveDateTime) -> bool {
-        let minute = dt.minute() as usize;
-        let hour = dt.hour() as usize;
+    fn matches_date(&self, dt: &NaiveDateTime) -> bool {
         let dom = dt.day() as usize;
         let month = dt.month() as usize;
         let dow = dt.weekday().num_days_from_sunday() as usize;
-        if !self.minute[minute] || !self.hour[hour] || !self.month[month] {
+        if !self.month[month] {
             return false;
         }
         match (self.dom_any, self.dow_any) {
@@ -631,38 +688,82 @@ impl CronSpec {
 }
 
 pub fn next_runs(spec: &CronSpec, from_unix: u64, count: usize) -> Vec<DateTime<Local>> {
-    let Some(mut current) = Local.timestamp_opt(from_unix as i64, 0).single() else {
+    let Some(start) = Local.timestamp_opt(from_unix as i64, 0).single() else {
         return Vec::new();
     };
-    // Start at the next whole minute.
-    let secs = current.second() as i64;
-    current += Duration::seconds(60 - secs);
-    current = current
-        .with_second(0)
-        .and_then(|d| d.with_nanosecond(0))
-        .unwrap_or(current);
+    let minutes: Vec<u32> = (0..60u32).filter(|&i| spec.minute[i as usize]).collect();
+    let hours: Vec<u32> = (0..24u32).filter(|&i| spec.hour[i as usize]).collect();
+    if minutes.is_empty() || hours.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    let start_naive = start.naive_local();
+    let start_date = start_naive.date();
+    let from_i64 = from_unix.min(i64::MAX as u64) as i64;
     let mut out = Vec::new();
-    let max_minutes = 366 * 24 * 60 * 5;
-    for _ in 0..max_minutes {
-        if spec.matches(&current.naive_local()) {
-            out.push(current);
-            if out.len() >= count {
-                break;
+    // Five years of days is cheap; only matching hours/minutes are materialised.
+    for day_offset in 0..=(366 * 5 + 1) {
+        let Some(date) = start_date.checked_add_signed(Duration::days(day_offset)) else {
+            break;
+        };
+        let Some(day_anchor) = date.and_hms_opt(0, 0, 0) else {
+            break;
+        };
+        if !spec.matches_date(&day_anchor) {
+            continue;
+        }
+        for &hour in &hours {
+            for &minute in &minutes {
+                let Some(naive) = date.and_hms_opt(hour, minute, 0) else {
+                    continue;
+                };
+                let Some(candidate) = Local.from_local_datetime(&naive).earliest() else {
+                    continue;
+                };
+                if candidate.timestamp() <= from_i64 {
+                    continue;
+                }
+                out.push(candidate);
+                if out.len() >= count {
+                    return out;
+                }
             }
         }
-        current += Duration::minutes(1);
     }
     out
+}
+
+fn looks_like_windows_cidr(text: &str) -> bool {
+    if text.chars().any(char::is_whitespace) || text.matches('/').count() != 1 {
+        return false;
+    }
+    let Some((ip_part, prefix_part)) = text.split_once('/') else {
+        return false;
+    };
+    let octets: Vec<&str> = ip_part.split('.').collect();
+    octets.len() == 4
+        && octets.iter().all(|part| {
+            !part.is_empty() && part.len() <= 3 && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        && !prefix_part.is_empty()
+        && prefix_part.len() <= 2
+        && prefix_part.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn parse_cidr(query: &str) -> Option<Result<(Ipv4Addr, u8), String>> {
     let trimmed = query.trim();
     let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "cidr" | "subnet" | "ipv4") {
+        return Some(Err("Write a CIDR like 192.168.1.10/24.".to_owned()));
+    }
     let candidate =
         if lower.starts_with("cidr ") || lower.starts_with("subnet ") || lower.starts_with("ipv4 ")
         {
-            trimmed.split_once(char::is_whitespace)?.1.trim()
-        } else if trimmed.contains('/') && trimmed.matches('.').count() == 3 {
+            let rest = trimmed.split_once(char::is_whitespace)?.1.trim();
+            if rest.is_empty() {
+                return Some(Err("Write a CIDR like 192.168.1.10/24.".to_owned()));
+            }
+            rest
+        } else if looks_like_windows_cidr(trimmed) {
             trimmed
         } else {
             return None;
@@ -743,7 +844,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                     password.clone(),
                     password,
                     true,
-                ),
+                )
+                .without_history(),
                 Err(err) => error_result(input, err),
             },
             Err(err) => error_result(input, err),
@@ -827,7 +929,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
+    use crate::eval::{CurrencyRates, EngineConfig, EngineContext, LocaleFormat};
+    use chrono::Timelike;
 
     fn ctx(_now: u64) -> (EngineConfig, CurrencyRates, LocaleFormat) {
         (
@@ -882,6 +985,37 @@ mod tests {
         assert!(!pass.chars().any(|c| "!@#$%^&*()-_=+[]{};:,.?".contains(c)));
         assert!(parse_password("password 3").unwrap().is_err());
         assert!(parse_password("password 24 --bogus").unwrap().is_err());
+        assert!(parse_password("password 24 -bogus").unwrap().is_err());
+        assert!(parse_password("password -20").unwrap().is_err());
+        let single_dash = parse_password("password 24 -no-symbols").unwrap().unwrap();
+        assert!(!single_dash.symbols);
+        assert!(single_dash.lowercase && single_dash.uppercase && single_dash.digits);
+
+        let letters = parse_password("password 24 letters").unwrap().unwrap();
+        assert!(letters.lowercase && letters.uppercase);
+        assert!(!letters.digits && !letters.symbols);
+        let lower = parse_password("password 24 lowercase").unwrap().unwrap();
+        assert!(lower.lowercase && !lower.uppercase && !lower.digits && !lower.symbols);
+        let upper = parse_password("password 24 uppercase").unwrap().unwrap();
+        assert!(upper.uppercase && !upper.lowercase && !upper.digits && !upper.symbols);
+        assert!(
+            parse_password("password 24 ambiguous").unwrap().is_err(),
+            "ambiguous alias must not silently enable filtering"
+        );
+        let lower_pw = generate_password(&lower).unwrap();
+        assert!(lower_pw.chars().all(|c| c.is_ascii_lowercase()));
+    }
+
+    #[test]
+    fn random_below_handles_bounds_beyond_u32() {
+        let value = random_below(usize::MAX).unwrap();
+        assert!(value < usize::MAX);
+        if usize::BITS > 32 {
+            let large = (u32::MAX as usize) + 100;
+            for _ in 0..4 {
+                assert!(random_below(large).unwrap() < large);
+            }
+        }
     }
 
     #[test]
@@ -919,5 +1053,53 @@ mod tests {
         let cron = run("cron \"*/15 * * * *\"", &cfg, &cur, &loc, 1_800_000_000);
         assert!(cron.copy_value.contains("Next runs (local):"));
         assert!(parse_cron("bad cron").is_err());
+
+        // @hourly is the top of every hour, not every minute.
+        let hourly = parse_cron("@hourly").unwrap();
+        let hourly_runs = next_runs(&hourly, 1_800_000_000, 3);
+        assert_eq!(hourly_runs.len(), 3);
+        assert!(hourly_runs.iter().all(|run| run.minute() == 0));
+        assert_eq!((hourly_runs[1] - hourly_runs[0]).num_minutes(), 60);
+
+        // Huge steps must not overflow or wrap.
+        let huge = parse_cron("1/4294967295 * * * *").unwrap();
+        assert_eq!(next_runs(&huge, 1_800_000_000, 2).len(), 2);
+        let empty = parse_cron("0 0 31 2 *").unwrap();
+        assert!(next_runs(&empty, 1_800_000_000, 3).is_empty());
+    }
+
+    #[test]
+    fn cidr_ignores_urls_and_bare_prefixes_prompt_for_usage() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        for url in [
+            "https://en.m.wikipedia.org/wiki/Rust",
+            "https://192.168.1.1/",
+            "C:/dev/a.b.c.d/file",
+        ] {
+            assert!(
+                evaluate(
+                    url,
+                    &EngineContext {
+                        config: &cfg,
+                        now_unix: 1_800_000_000,
+                        currency: &cur,
+                        locale: &loc,
+                    }
+                )
+                .is_none(),
+                "URL {url} must not be treated as CIDR input"
+            );
+        }
+        let bare = run("cidr", &cfg, &cur, &loc, 1_800_000_000);
+        assert!(bare.formatted_output.contains("Write a CIDR"));
+    }
+
+    #[test]
+    fn uuid_v7_values_are_monotonic_within_a_clock_tick() {
+        let first = uuid_v7(0).unwrap();
+        let second = uuid_v7(0).unwrap();
+        assert_eq!(&first[14..15], "7");
+        assert_eq!(&second[14..15], "7");
+        assert!(first < second, "{first} should sort before {second}");
     }
 }

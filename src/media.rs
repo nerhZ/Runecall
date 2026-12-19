@@ -51,7 +51,13 @@ impl MediaInfo {
             return String::new();
         }
         let tail = raw.rsplit('!').next().unwrap_or(raw).trim();
-        let clean = tail.strip_suffix(".exe").unwrap_or(tail);
+        let tail = tail.rsplit(['\\', '/']).next().unwrap_or(tail).trim();
+        let clean =
+            if tail.len() >= 4 && tail.as_bytes()[tail.len() - 4..].eq_ignore_ascii_case(b".exe") {
+                &tail[..tail.len() - 4]
+            } else {
+                tail
+            };
         if clean.is_empty() {
             raw.to_owned()
         } else {
@@ -208,17 +214,19 @@ pub fn parse_query(raw: &str) -> Option<MediaQuery> {
         None => (collapsed.as_str(), false),
     };
     match command {
-        "play" => Some(MediaQuery::Play),
+        "play" if prefixed => Some(MediaQuery::Play),
         // Bare `pause` stays the clipboard-history toggle; explicit `media pause` targets media.
         "pause" if prefixed => Some(MediaQuery::Pause),
-        "pause" => None,
-        "play pause" | "play/pause" | "toggle" | "toggle play" | "toggle play pause" => {
+        "toggle" | "next" | "previous" | "prev" | "skip" if prefixed => match command {
+            "toggle" => Some(MediaQuery::Toggle),
+            "next" | "skip" => Some(MediaQuery::Next),
+            _ => Some(MediaQuery::Previous),
+        },
+        "play pause" | "play/pause" | "toggle play" | "toggle play pause" => {
             Some(MediaQuery::Toggle)
         }
-        "next" | "next track" | "skip" | "skip next" | "skip forward" => Some(MediaQuery::Next),
-        "previous" | "prev" | "previous track" | "skip previous" | "previous song" => {
-            Some(MediaQuery::Previous)
-        }
+        "next track" | "skip next" | "skip forward" => Some(MediaQuery::Next),
+        "previous track" | "skip previous" | "previous song" => Some(MediaQuery::Previous),
         _ => None,
     }
 }
@@ -260,13 +268,17 @@ mod tests {
         assert_eq!(parse_query("now playing"), Some(MediaQuery::Status));
         assert_eq!(parse_query("  Now   Playing "), Some(MediaQuery::Status));
         assert_eq!(parse_query("media"), Some(MediaQuery::Status));
-        assert_eq!(parse_query("play"), Some(MediaQuery::Play));
+        assert_eq!(parse_query("play"), None);
+        assert_eq!(parse_query("media play"), Some(MediaQuery::Play));
         assert_eq!(parse_query("pause"), None);
         assert_eq!(parse_query("media pause"), Some(MediaQuery::Pause));
         assert_eq!(parse_query("play/pause"), Some(MediaQuery::Toggle));
-        assert_eq!(parse_query("next track"), Some(MediaQuery::Next));
+        assert_eq!(parse_query("next"), None);
         assert_eq!(parse_query("media next"), Some(MediaQuery::Next));
-        assert_eq!(parse_query("prev"), Some(MediaQuery::Previous));
+        assert_eq!(parse_query("prev"), None);
+        assert_eq!(parse_query("media prev"), Some(MediaQuery::Previous));
+        assert_eq!(parse_query("toggle"), None);
+        assert_eq!(parse_query("next track"), Some(MediaQuery::Next));
         assert_eq!(parse_query("skip previous"), Some(MediaQuery::Previous));
         assert_eq!(parse_query("player"), None);
         assert_eq!(parse_query("next-generation"), None);
@@ -290,6 +302,11 @@ mod tests {
         );
         assert_eq!(info.copy_text(), "Midnight City - M83");
         assert_eq!(info.command_subtitle(), "Midnight City - M83 (Playing)");
+        let mut exe = info.clone();
+        exe.app = r"C:\Program Files\Spotify\Spotify.EXE".into();
+        assert_eq!(exe.app_label(), "Spotify");
+        exe.app = "Spotify.exe".into();
+        assert_eq!(exe.app_label(), "Spotify");
         let state = MediaState::Ready(info);
         assert!(state.is_playing());
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Pure Rune view: compact command deck with scope rail, virtualized rows, split clipboard
+//! Pure Rune view: compact command deck with scope rail, virtualised rows, split clipboard
 //! preview, Action Panel, settings sub-views, modal, and footer.
 
 use std::borrow::Cow;
@@ -845,12 +845,7 @@ fn issue_banners(s: &AppState) -> Vec<El> {
             .child(
                 text(message)
                     .font(theme::style(11.5, 500.0))
-                    .color(Color {
-                        r: 1.0,
-                        g: 0.79,
-                        b: 0.54,
-                        a: 1.0,
-                    })
+                    .color(theme::WARNING_TEXT)
                     .wrap()
                     .grow(1.0),
             ),
@@ -867,12 +862,7 @@ fn notice_strip(s: &AppState) -> Option<El> {
         ),
         NoticeTone::Success => (MINT, theme::alpha(MINT, 0.10), theme::alpha(MINT, 0.26)),
         NoticeTone::Error => (
-            Color {
-                r: 1.0,
-                g: 0.64,
-                b: 0.67,
-                a: 1.0,
-            },
+            theme::ERROR_TEXT,
             theme::alpha(ROSE, 0.14),
             theme::alpha(ROSE, 0.32),
         ),
@@ -917,7 +907,16 @@ fn body(s: &AppState) -> El {
             .child(clip_filter_bar(s))
             .child(col().w_full().grow(1.0).min_h(0.0).child(results_area(s)));
         if s.results.is_empty() {
-            return row_el.child(list_pane);
+            // Empty clipboard state uses the full deck width rather than the narrow split list,
+            // while keeping the filter bar reachable so pointer users can switch filters back.
+            return row_el.child(
+                col()
+                    .w_full()
+                    .h_full()
+                    .min_h(0.0)
+                    .child(clip_filter_bar(s))
+                    .child(col().w_full().grow(1.0).min_h(0.0).child(empty_state(s))),
+            );
         }
         row_el = row_el
             .child(list_pane)
@@ -1078,7 +1077,7 @@ fn file_preview_pane(s: &AppState) -> El {
             pane = pane.child(scroll);
             if *truncated {
                 pane = pane.child(
-                    text("Preview truncated — open the file to see the rest.")
+                    text("Preview truncated - open the file to see the rest.")
                         .font(theme::style(10.0, 500.0))
                         .color(FAINT),
                 );
@@ -3098,7 +3097,8 @@ fn notes_view(s: &AppState) -> El {
             .label("Note title")
             .single_line()
             .max_len(crate::notes::MAX_TITLE_CHARS)
-            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
             .color(INK)
             .placeholder("Untitled note", MUTED)
             .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
@@ -3112,6 +3112,7 @@ fn notes_view(s: &AppState) -> El {
             .w_full()
             .h(40.0)
             .px(10.0)
+            .gap(8.0)
             .radius(8.0)
             .center_y()
             .fill(if focus == NotesFocus::Title {
@@ -3156,6 +3157,7 @@ fn notes_view(s: &AppState) -> El {
             .min_h(0.0)
             .padding(10.0)
             .radius(10.0)
+            .clip_rounded(10.0)
             .fill(if focus == NotesFocus::Body {
                 Color::BLACK.alpha(0.22)
             } else {
@@ -3568,6 +3570,23 @@ fn script_output_view(s: &AppState) -> El {
         .child(output_box)
 }
 
+/// Small Settings button that restores query focus after its action so global shortcuts such as
+/// Ctrl+, and Alt+S keep working even after pointer clicks.
+fn settings_action_button(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    primary: bool,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    small_button(key, label, primary).on_press(move |s: &mut AppState, tx: &mut Tx| {
+        action(s, tx);
+        if s.subview == Some(SubView::Settings) && !s.modal.is_open() {
+            s.query.focused = true;
+            tx.focus("query", false);
+        }
+    })
+}
+
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
     let key = key.into();
     let label = label.into();
@@ -3589,6 +3608,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         .h(29.0)
         .px(11.0)
         .radius(7.0)
+        .shrink_by(0.0)
         .center()
         .fill(fill)
         .border(1.0, border)
@@ -3597,6 +3617,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         } else {
             Color::WHITE.alpha(0.11)
         })
+        .preserve_focus_on_press(true)
         .motion(spring_or_none(theme::CARD_MOTION))
         .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
 }
@@ -3752,7 +3773,7 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .child(text("Try ↵").font(theme::style(9.5, 560.0)).color(FAINT))
 }
 
-fn guide_key_row(key: &'static str, desc: &'static str) -> El {
+fn guide_key_row(key: &str, desc: &'static str) -> El {
     row()
         .w_full()
         .min_h(24.0)
@@ -3767,7 +3788,7 @@ fn guide_key_row(key: &'static str, desc: &'static str) -> El {
                 .fill(theme::SURFACE_RAISED)
                 .border(1.0, theme::SELECTION_BORDER)
                 .child(
-                    text(key)
+                    text(key.to_owned())
                         .font(theme::style(9.5, 650.0))
                         .color(theme::KEYCAP_TEXT),
                 ),
@@ -3826,7 +3847,7 @@ fn settings_view(s: &AppState) -> El {
         crate::model::SettingsTab::General => settings_general_tab(s),
         crate::model::SettingsTab::Evaluation => settings_evaluation_tab(s),
         crate::model::SettingsTab::Commands => settings_library_tab(s),
-        crate::model::SettingsTab::Guide => settings_guide_tab(),
+        crate::model::SettingsTab::Guide => settings_guide_tab(s),
         crate::model::SettingsTab::Aliases => settings_aliases_tab(s),
         crate::model::SettingsTab::Diagnostics => settings_diagnostics_tab(s),
     };
@@ -4062,6 +4083,13 @@ fn settings_evaluation_tab(s: &AppState) -> El {
             e.enable_travel_time,
             |s, _| s.toggle_eval_flag("travel"),
         ))
+        .child(settings_toggle_row(
+            "eval-opt-public-ip",
+            "Public IP (ipify)",
+            "Keyless public IP lookup with Refresh action",
+            e.enable_public_ip,
+            |s, _| s.toggle_eval_flag("public_ip"),
+        ))
         .child(
             row()
                 .w_full()
@@ -4088,11 +4116,12 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                                 .color(MUTED),
                         ),
                 )
-                .child(
-                    small_button("eval-opt-ctrl-enter", ctrl_label, false).on_press(
-                        |s: &mut AppState, _tx: &mut Tx| s.toggle_eval_flag("ctrl_enter"),
-                    ),
-                ),
+                .child(settings_action_button(
+                    "eval-opt-ctrl-enter",
+                    ctrl_label,
+                    false,
+                    |s: &mut AppState, _tx: &mut Tx| s.toggle_eval_flag("ctrl_enter"),
+                )),
         )
         .child(
             col()
@@ -4140,34 +4169,47 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                 .w_full()
                 .gap(6.0)
                 .pt(2.0)
-                .child(
-                    small_button("eval-save", "Save Settings", true)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings()),
-                )
-                .child(
-                    small_button("eval-refresh-fx", "Refresh Rates Now", false)
-                        .on_press(|s: &mut AppState, _tx: &mut Tx| s.force_refresh_currencies()),
-                )
-                .child(
-                    small_button("eval-open-history", "View History (90d)", false).on_press(
-                        |s: &mut AppState, tx: &mut Tx| {
-                            s.open_subview(SubView::EvalHistory, tx);
-                        },
-                    ),
-                ),
+                .child(settings_action_button(
+                    "eval-save",
+                    "Save Settings",
+                    true,
+                    |s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings(),
+                ))
+                .child(settings_action_button(
+                    "eval-refresh-fx",
+                    "Refresh Rates Now",
+                    false,
+                    |s: &mut AppState, _tx: &mut Tx| s.force_refresh_currencies(),
+                ))
+                .child(settings_action_button(
+                    "eval-open-history",
+                    "View History (90d)",
+                    false,
+                    |s: &mut AppState, tx: &mut Tx| {
+                        s.open_subview(SubView::EvalHistory, tx);
+                    },
+                )),
         )
 }
 
 fn settings_general_tab(s: &AppState) -> El {
-    let reload_button = small_button("settings-reload", "Reload apps & commands", false)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx));
+    let reload_button = settings_action_button(
+        "settings-reload",
+        "Reload apps & commands",
+        false,
+        |s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx),
+    );
     let update_label = if s.update_checking {
         "Checking..."
     } else {
         "Check for updates"
     };
-    let update_button = small_button("settings-check-updates", update_label, false)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.check_for_updates(tx));
+    let update_button = settings_action_button(
+        "settings-check-updates",
+        update_label,
+        false,
+        |s: &mut AppState, tx: &mut Tx| s.check_for_updates(tx),
+    );
 
     let mut actions = row()
         .w_full()
@@ -4177,10 +4219,12 @@ fn settings_general_tab(s: &AppState) -> El {
         .child(reload_button)
         .child(update_button);
     if !s.clipboard.is_empty() {
-        actions = actions.child(
-            small_button("settings-clear-clipboard", "Clear clipboard…", false)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.open_clear_modal(tx)),
-        );
+        actions = actions.child(settings_action_button(
+            "settings-clear-clipboard",
+            "Clear clipboard…",
+            false,
+            |s: &mut AppState, tx: &mut Tx| s.open_clear_modal(tx),
+        ));
     }
 
     col()
@@ -4283,12 +4327,19 @@ fn settings_general_tab(s: &AppState) -> El {
         )
 }
 
-fn settings_guide_tab() -> El {
+fn settings_guide_tab(s: &AppState) -> El {
+    let hotkey = crate::config::hotkey_label(&s.settings.hotkey);
+    let hotkey = if hotkey.is_empty() {
+        "Alt+Space".to_owned()
+    } else {
+        hotkey
+    };
+    let scope_keys = format!("Tab / Alt+1-{}", s.available_scopes().len().max(1));
     let left_keys = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(guide_key_row("Alt+Space", "Toggle Runecall"))
+        .child(guide_key_row(&hotkey, "Toggle Runecall"))
         .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
@@ -4300,7 +4351,7 @@ fn settings_guide_tab() -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(guide_key_row("Tab / Alt+1-8", "Switch scope"))
+        .child(guide_key_row(&scope_keys, "Switch scope"))
         .child(guide_key_row("Tab / Arrows", "Switch dialogue buttons"))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
@@ -5247,7 +5298,7 @@ fn empty_state(s: &AppState) -> El {
                     (
                         "R",
                         "No apps indexed yet".to_owned(),
-                        "Add apps in commands.toml or rescan from the tray icon.".to_owned(),
+                        "Add apps in Settings -> Library or rescan from the tray icon.".to_owned(),
                     )
                 } else {
                     (
@@ -5496,6 +5547,11 @@ fn footer(s: &AppState) -> El {
         let esc = esc_label(s);
         let tab_label = if s.invocation_context().is_some() {
             "Args"
+        } else if s
+            .selected_row()
+            .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }))
+        {
+            "Open"
         } else {
             "Scope"
         };

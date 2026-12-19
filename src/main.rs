@@ -185,6 +185,24 @@ fn main() {
         let paths = init_paths.state_paths();
         let mut issues = config_issues;
         let now = now_unix();
+        if !headless {
+            // Proactively migrate legacy plaintext local data files to DPAPI encryption.
+            for (label, path) in [
+                ("state", paths.state.as_deref()),
+                ("usage", paths.usage.as_deref()),
+                ("eval history", paths.eval_history.as_deref()),
+                ("file index", paths.file_index.as_deref()),
+                ("notes", paths.notes.as_deref()),
+                ("timers", paths.timers.as_deref()),
+                ("clipboard", paths.clipboard.as_deref()),
+            ] {
+                if let Some(path) = path
+                    && let Err(err) = crate::secure_store::migrate_file_if_plaintext(path)
+                {
+                    eprintln!("runecall: {label} encryption migration: {err}");
+                }
+            }
+        }
 
         // Load pinned/hidden IDs first so clipboard startup pruning respects pinned entries.
         let mut local_writable = true;
@@ -226,6 +244,9 @@ fn main() {
             Vec::new()
         };
         let clipboard = Arc::new(ClipboardStore::new(clip_entries));
+        // Mirror pins before spawning the clipboard worker so a capture in the tiny startup
+        // window cannot prune pinned entries using an empty pin set.
+        clipboard.set_pinned(&local.pinned);
         clipboard.set_persist_enabled(clipboard_writable);
         let paused_signal = Arc::new(AtomicBool::new(!clipboard_enabled));
         let visible_signal = Arc::new(AtomicBool::new(false));

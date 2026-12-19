@@ -21,8 +21,7 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     SHCreateItemFromIDList, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIIGBF_THUMBNAILONLY,
+    SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName, SIIGBF, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 use windows_sys::core::GUID;
@@ -119,6 +118,7 @@ fn extract_via_image_factory(
     cx: i32,
     cy: i32,
     flags: SIIGBF,
+    opaque_fallback: bool,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let factory = create_image_factory(source, shell_parse)?;
     // SAFETY: `factory` is a live interface; GetImage returns an owned HBITMAP or an error.
@@ -140,7 +140,7 @@ fn extract_via_image_factory(
         if hr < 0 || hbitmap.is_null() {
             return Err(format!("shell returned no image (0x{hr:08x})"));
         }
-        let result = hbitmap_to_rgba(hbitmap, true);
+        let result = hbitmap_to_rgba_ex(hbitmap, true, opaque_fallback);
         DeleteObject(hbitmap);
         result
     }
@@ -150,7 +150,41 @@ fn extract_icon_via_factory(
     source: &str,
     shell_parse: bool,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    extract_via_image_factory(source, shell_parse, 64, 64, SIIGBF_ICONONLY)
+    extract_via_image_factory(source, shell_parse, 64, 64, SIIGBF_ICONONLY, false)
+}
+
+const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Fit RGBA pixels inside `(max_width, max_height)` using nearest-neighbour downscaling.
+fn fit_rgba_to_bounds(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    max_width: u32,
+    max_height: u32,
+) -> (u32, u32, Vec<u8>) {
+    let max_width = max_width.clamp(1, 1024);
+    let max_height = max_height.clamp(1, 1024);
+    if width <= max_width && height <= max_height {
+        return (width, height, rgba);
+    }
+    let scale =
+        (f64::from(max_width) / f64::from(width)).min(f64::from(max_height) / f64::from(height));
+    let out_w = ((f64::from(width) * scale).floor() as u32).max(1);
+    let out_h = ((f64::from(height) * scale).floor() as u32).max(1);
+    let mut out = vec![0u8; out_w as usize * out_h as usize * 4];
+    for y in 0..out_h {
+        let src_y = ((u64::from(y) * u64::from(height)) / u64::from(out_h))
+            .min(u64::from(height - 1)) as u32;
+        for x in 0..out_w {
+            let src_x = ((u64::from(x) * u64::from(width)) / u64::from(out_w))
+                .min(u64::from(width - 1)) as u32;
+            let src = ((src_y * width + src_x) * 4) as usize;
+            let dst = ((y * out_w + x) * 4) as usize;
+            out[dst..dst + 4].copy_from_slice(&rgba[src..src + 4]);
+        }
+    }
+    (out_w, out_h, out)
 }
 
 /// Extract a bounded thumbnail for file previews (decodes PNG pixels directly; other image
@@ -160,26 +194,33 @@ pub fn extract_thumbnail(
     width: u32,
     height: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    let max_w = width.clamp(1, 1024);
+    let max_h = height.clamp(1, 1024);
     let is_png = path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
     if is_png
+        && fs::metadata(path).is_ok_and(|metadata| {
+            metadata.is_file() && metadata.len() <= MAX_THUMBNAIL_SOURCE_BYTES
+        })
         && let Ok(bytes) = fs::read(path)
-        && let Ok(image) = decode_png(&bytes)
+        && let Ok((w, h, rgba)) = decode_png(&bytes)
     {
-        return Ok(image);
+        return Ok(fit_rgba_to_bounds(w, h, rgba, max_w, max_h));
     }
     let clean = super::shortcut::strip_extended_prefix(path);
     let source = clean.to_string_lossy();
     let _com = init_com_guard();
-    extract_via_image_factory(
+    let (w, h, rgba) = extract_via_image_factory(
         &source,
         false,
-        width.clamp(1, 1024) as i32,
-        height.clamp(1, 1024) as i32,
-        SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
-    )
+        max_w as i32,
+        max_h as i32,
+        SIIGBF_THUMBNAILONLY,
+        true,
+    )?;
+    Ok(fit_rgba_to_bounds(w, h, rgba, max_w, max_h))
 }
 
 /// Convert an owned 32-bit HBITMAP to RGBA. Shell image-factory bitmaps are premultiplied;
@@ -187,6 +228,14 @@ pub fn extract_thumbnail(
 fn hbitmap_to_rgba(
     hbitmap: *mut c_void,
     premultiplied: bool,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    hbitmap_to_rgba_ex(hbitmap, premultiplied, false)
+}
+
+fn hbitmap_to_rgba_ex(
+    hbitmap: *mut c_void,
+    premultiplied: bool,
+    opaque_fallback: bool,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     // SAFETY: hbitmap is a valid bitmap handle for the duration of the conversion.
     unsafe {
@@ -237,13 +286,19 @@ fn hbitmap_to_rgba(
             return Err("GetDIBits failed for icon".to_owned());
         }
         // BGRA -> RGBA, optionally un-premultiplying shell image-factory pixels.
-        let mut any_alpha = false;
+        let any_alpha = buffer.chunks_exact(4).any(|pixel| pixel[3] != 0);
+        if !any_alpha && !opaque_fallback {
+            return Err("icon bitmap had no alpha data".to_owned());
+        }
         for pixel in buffer.chunks_exact_mut(4) {
             pixel.swap(0, 2);
-            let alpha = pixel[3];
-            if alpha != 0 {
-                any_alpha = true;
+            if !any_alpha {
+                // Opaque thumbnail formats (JPEG/BMP/WebP/PDF/video) often arrive as BGRX with a
+                // zero alpha byte; preserve RGB and mark the result fully opaque.
+                pixel[3] = 255;
+                continue;
             }
+            let alpha = pixel[3];
             if premultiplied && alpha != 0 && alpha != 255 {
                 for channel in &mut pixel[..3] {
                     *channel = ((u16::from(*channel) * 255 + u16::from(alpha) / 2)
@@ -253,9 +308,6 @@ fn hbitmap_to_rgba(
             } else if alpha == 0 {
                 pixel[..3].fill(0);
             }
-        }
-        if !any_alpha {
-            return Err("icon bitmap had no alpha data".to_owned());
         }
         Ok((width as u32, height as u32, buffer))
     }
@@ -737,5 +789,16 @@ mod tests {
             saw_transparency,
             "expected at least one icon with transparent pixels"
         );
+    }
+
+    #[test]
+    fn thumbnail_bounds_downscale_without_upscaling() {
+        let small = vec![1u8, 2, 3, 4];
+        let (w, h, _) = fit_rgba_to_bounds(1, 1, small, 480, 360);
+        assert_eq!((w, h), (1, 1));
+        let pixels = vec![255u8; 4 * 4 * 4];
+        let (w, h, out) = fit_rgba_to_bounds(4, 4, pixels, 2, 2);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(out.len(), 16);
     }
 }

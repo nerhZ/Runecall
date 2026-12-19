@@ -188,6 +188,7 @@ pub enum Section {
     Files,
     Actions,
     Fallbacks,
+    Notes,
 }
 
 impl Section {
@@ -205,6 +206,7 @@ impl Section {
             Section::Files => "Files",
             Section::Actions => "Runecall Commands",
             Section::Fallbacks => "Search & Run",
+            Section::Notes => "Notes",
         }
     }
 
@@ -219,7 +221,9 @@ impl Section {
             Section::Files => Some("f"),
             Section::Actions => Some("sys"),
             Section::Fallbacks => Some("web"),
-            Section::Top | Section::Timers | Section::Pinned | Section::Recent => None,
+            Section::Top | Section::Timers | Section::Pinned | Section::Recent | Section::Notes => {
+                None
+            }
         }
     }
 }
@@ -917,7 +921,7 @@ impl AppEntry {
     }
 }
 
-/// A quicklink expands a URL template with parameterized query text.
+/// A quicklink expands a URL template with parameterised query text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quicklink {
     /// Command pattern such as `gh {query}` or `gh`.
@@ -1189,8 +1193,8 @@ impl ClipEntry {
         } else if self.is_files() {
             let summary = self.file_summary();
             if summary.chars().count() > max_chars {
-                let mut out: String = summary.chars().take(max_chars).collect();
-                out.push('.');
+                let mut out: String = summary.chars().take(max_chars.saturating_sub(1)).collect();
+                out.push('…');
                 out
             } else {
                 summary
@@ -1279,11 +1283,11 @@ impl ClipEntry {
                 let clipped: String = path.chars().take(max_line_chars).collect();
                 out.push_str(&clipped);
                 if path.chars().count() > max_line_chars {
-                    out.push('.');
+                    out.push('…');
                 }
             }
             if self.files.len() > max_lines {
-                out.push_str("\n.");
+                out.push_str("\n…");
             }
             return out;
         }
@@ -1677,6 +1681,7 @@ pub enum PanelAction {
     PutInSearchBar,
     SwapUnits,
     RefreshCurrencies,
+    RefreshPublicIp,
     OpenExternal,
     ShowEvalHistory,
     TogglePin,
@@ -1718,8 +1723,8 @@ impl PanelAction {
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::CutFile => "Cut File".to_owned(),
             PanelAction::PasteFiles => "Paste Files Here".to_owned(),
-            PanelAction::NewFolder => "New Folder.".to_owned(),
-            PanelAction::NewFile => "New File.".to_owned(),
+            PanelAction::NewFolder => "New Folder…".to_owned(),
+            PanelAction::NewFile => "New File…".to_owned(),
             PanelAction::PathBack => "Back".to_owned(),
             PanelAction::PathForward => "Forward".to_owned(),
             PanelAction::RenameFile => "Rename…".to_owned(),
@@ -1734,6 +1739,7 @@ impl PanelAction {
             PanelAction::PutInSearchBar => "Put Answer in Search Bar".to_owned(),
             PanelAction::SwapUnits => "Swap Units".to_owned(),
             PanelAction::RefreshCurrencies => "Refresh Currencies".to_owned(),
+            PanelAction::RefreshPublicIp => "Refresh Public IP".to_owned(),
             PanelAction::OpenExternal => "Open in Browser / Maps".to_owned(),
             PanelAction::ShowEvalHistory => "Show Evaluation History".to_owned(),
             PanelAction::TogglePin => "Pin".to_owned(),
@@ -1802,6 +1808,7 @@ impl PanelAction {
             PanelAction::PutInSearchBar => "fill search query answer",
             PanelAction::SwapUnits => "swap units convert",
             PanelAction::RefreshCurrencies => "refresh currency rates",
+            PanelAction::RefreshPublicIp => "refresh public ip address network",
             PanelAction::OpenExternal => "browser maps open external",
             PanelAction::ShowEvalHistory => "history evaluation eval",
             PanelAction::TogglePin => "pin unpin sticky",
@@ -1988,6 +1995,12 @@ mod tests {
         assert_eq!(clip.preview(3, 10), "a\nb\nc\n…");
         let long = ClipEntry::from_text("clip:4".into(), "0123456789abcdef".into(), 10);
         assert_eq!(long.preview(3, 6), "012345…");
+        let files = ClipEntry::from_files(
+            "clip:5".into(),
+            vec![r"C:\very-long-file-name.txt".into(), r"C:\b.txt".into()],
+            10,
+        );
+        assert_eq!(files.preview(1, 10), "C:\\very-lo…\n…");
     }
 
     #[test]

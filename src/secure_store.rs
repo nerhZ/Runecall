@@ -57,6 +57,21 @@ pub fn write_encrypted(path: &Path, plaintext: &[u8]) -> Result<(), String> {
     crate::config::write_atomic_bytes(path, &encrypted)
 }
 
+/// Encrypt an existing legacy plaintext file in place. Missing or already-encrypted files are
+/// left alone. The raw bytes are preserved so parse errors still surface through normal loaders.
+pub fn migrate_file_if_plaintext(path: &Path) -> Result<bool, String> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+    if data.is_empty() || is_encrypted(&data) {
+        return Ok(false);
+    }
+    write_encrypted(path, &data)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +110,22 @@ mod tests {
         corrupted[last] ^= 0xff;
         fs::write(&path, corrupted).unwrap();
         assert!(read_bytes(&path).is_err());
+    }
+
+    #[test]
+    fn migrates_legacy_plaintext_files_once_without_changing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        let plaintext = br#"{"version":1,"entries":["secret"]}"#;
+        fs::write(&path, plaintext).unwrap();
+        assert!(migrate_file_if_plaintext(&path).unwrap());
+        let encrypted = fs::read(&path).unwrap();
+        assert!(is_encrypted(&encrypted));
+        assert_eq!(decrypt_bytes(&encrypted).unwrap(), plaintext);
+        assert!(
+            !migrate_file_if_plaintext(&path).unwrap(),
+            "already encrypted files are left alone"
+        );
+        assert!(!migrate_file_if_plaintext(&dir.path().join("missing.json")).unwrap());
     }
 }

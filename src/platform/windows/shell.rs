@@ -6,16 +6,29 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, c_void};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
     RegOpenKeyExW, RegQueryValueExW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
@@ -152,6 +165,128 @@ fn join_args(args: &[String]) -> String {
         .join(" ")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ElevatedShellKind {
+    Cmd,
+    PowerShell,
+}
+
+/// Classify batch/cmd and PowerShell launchers whose elevated argument string needs
+/// shell-aware validation and quoting.
+fn elevated_shell_kind(program: &OsStr) -> Option<ElevatedShellKind> {
+    let name = Path::new(program).file_name()?.to_str()?;
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let extension = Path::new(&name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default();
+    if matches!(name.as_str(), "cmd" | "cmd.exe") || matches!(extension, "bat" | "cmd") {
+        return Some(ElevatedShellKind::Cmd);
+    }
+    if matches!(
+        name.as_str(),
+        "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
+    ) || extension == "ps1"
+    {
+        return Some(ElevatedShellKind::PowerShell);
+    }
+    None
+}
+
+/// Reject characters that cmd.exe interprets even inside ordinary argument positions, and quote
+/// remaining arguments with cmd-compatible double quotes (cmd does not use MSVC backslash
+/// escaping for quotes).
+fn validate_shell_args(args: &[String]) -> Result<(), String> {
+    for arg in args {
+        if arg.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '"' | '!' | '&' | '|' | '<' | '>' | '^' | '%' | '(' | ')'
+                )
+        }) {
+            return Err(
+                "refusing to run elevated shell script with shell metacharacters in args"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Reject PowerShell expression and escaping metacharacters in elevated script arguments.
+fn validate_powershell_args(args: &[String]) -> Result<(), String> {
+    for arg in args {
+        if arg.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '"' | '\''
+                        | '`'
+                        | '$'
+                        | ';'
+                        | '&'
+                        | '|'
+                        | '<'
+                        | '>'
+                        | '!'
+                        | '^'
+                        | '%'
+                        | '('
+                        | ')'
+                        | '{'
+                        | '}'
+                        | '@'
+                        | '#'
+                )
+        }) {
+            return Err(
+                "refusing to run elevated PowerShell script with shell metacharacters in args"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn elevated_args(program: &OsStr, args: &[String]) -> Result<Option<String>, String> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    match elevated_shell_kind(program) {
+        Some(ElevatedShellKind::Cmd) => {
+            validate_shell_args(args)?;
+            Ok(Some(join_shell_args(args)))
+        }
+        Some(ElevatedShellKind::PowerShell) => {
+            validate_powershell_args(args)?;
+            Ok(Some(join_args(args)))
+        }
+        None => Ok(Some(join_args(args))),
+    }
+}
+
+fn quote_cmd_arg(arg: &str) -> String {
+    if arg.is_empty() {
+        return "\"\"".to_owned();
+    }
+    if arg
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, ',' | ';' | '='))
+    {
+        format!("\"{arg}\"")
+    } else {
+        arg.to_owned()
+    }
+}
+
+fn join_shell_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| quote_cmd_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn spawn_detached(program: &OsStr, args: &[String], cwd: Option<&Path>) -> Result<(), String> {
     let mut command = Command::new(program);
     command
@@ -171,28 +306,184 @@ fn spawn_detached(program: &OsStr, args: &[String], cwd: Option<&Path>) -> Resul
     Ok(())
 }
 
-/// Start a configured script with piped stdout/stderr for the HUD/detail output modes.
+/// Owned Job Object that binds a captured script and all descendants to one lifetime.
+pub struct ScriptJob(HANDLE);
+
+// SAFETY: a Windows Job Object HANDLE is a kernel object that may be used from multiple threads
+// for termination and handle ownership; access to the wrapper itself is serialised by callers.
+unsafe impl Send for ScriptJob {}
+// SAFETY: same as Send; TerminateJobObject and CloseHandle are thread-safe kernel calls.
+unsafe impl Sync for ScriptJob {}
+
+impl ScriptJob {
+    pub fn create() -> Result<Self, String> {
+        // SAFETY: null security attributes/name create an anonymous job object owned by us.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return Err(format!(
+                "could not create script job: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let job = Self(handle);
+        // SAFETY: `job.0` is a live job handle; the info struct is initialised and sized correctly.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: pointer and length match JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast::<c_void>(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(format!(
+                "could not configure script job: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(job)
+    }
+
+    pub fn assign(&self, child: &Child) -> Result<(), String> {
+        // SAFETY: both handles are valid for the duration of the call; `child` owns its handle.
+        let ok = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
+        if ok == 0 {
+            return Err(format!(
+                "could not bind script to job: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn terminate(&self) {
+        // SAFETY: `self.0` is a live job handle; terminating an already-empty job is harmless.
+        unsafe {
+            let _ = TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+impl Drop for ScriptJob {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: handle came from CreateJobObjectW and is closed exactly once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub struct CapturedScript {
+    pub child: Child,
+    pub job: ScriptJob,
+}
+
+/// Resume the initially suspended primary thread of a newly created child process.
+fn resume_suspended_child(child: &Child) -> Result<(), String> {
+    let pid = child.id();
+    // SAFETY: snapshot/thread handles are validated and closed on every path; THREADENTRY32 is
+    // zero-initialised and its size is set as required by the Toolhelp API.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(format!(
+                "could not enumerate script thread: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut resumed_any = false;
+        let mut matched_pid = false;
+        let mut last_error: Option<String> = None;
+        if Thread32First(snapshot, &mut entry) != 0 {
+            loop {
+                if entry.th32OwnerProcessID == pid {
+                    matched_pid = true;
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if thread.is_null() {
+                        last_error.get_or_insert_with(|| {
+                            format!(
+                                "could not open script thread: {}",
+                                std::io::Error::last_os_error()
+                            )
+                        });
+                    } else {
+                        let previous = ResumeThread(thread);
+                        let _ = CloseHandle(thread);
+                        if previous == u32::MAX {
+                            last_error = Some(format!(
+                                "could not resume script: {}",
+                                std::io::Error::last_os_error()
+                            ));
+                        } else if previous > 0 {
+                            // Injected helper threads can appear before the suspended primary
+                            // thread; keep scanning until a genuinely suspended thread resumes.
+                            resumed_any = true;
+                        }
+                    }
+                }
+                if Thread32Next(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        if resumed_any {
+            return Ok(());
+        }
+        if let Some(err) = last_error {
+            return Err(err);
+        }
+        if !matched_pid {
+            return Err("could not locate script thread".to_owned());
+        }
+        Err("could not resume script: no suspended thread was found".to_owned())
+    }
+}
+
+/// Start a configured script with piped stdout/stderr for the HUD/detail output modes. The
+/// process is created suspended and assigned to a kill-on-close Job Object before its first
+/// instruction runs, so cancellation also terminates descendants that would otherwise inherit
+/// the stdout/stderr pipes forever.
 pub fn spawn_script_captured(
     program: &str,
     args: &[String],
     cwd: Option<&Path>,
-) -> Result<Child, String> {
+) -> Result<CapturedScript, String> {
     if program.contains(['/', '\\']) && !Path::new(program).exists() {
         return Err(format!("could not start {program}: file not found"));
     }
+    let job = ScriptJob::create()?;
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command
+    let mut child = command
         .spawn()
-        .map_err(|err| format!("could not start {}: {err}", Path::new(program).display()))
+        .map_err(|err| format!("could not start {}: {err}", Path::new(program).display()))?;
+    if let Err(err) = job.assign(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    if let Err(err) = resume_suspended_child(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    Ok(CapturedScript { child, job })
 }
 
 /// Execute a configured launch target.
@@ -220,14 +511,9 @@ pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
 /// The user cancelling the prompt is reported as a normal, non-fatal error.
 pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
     match target {
-        LaunchTarget::Shortcut(path) | LaunchTarget::App { path, .. } => {
-            let params = match target {
-                LaunchTarget::App { args, .. } => {
-                    let joined = join_args(args);
-                    (!joined.is_empty()).then_some(joined)
-                }
-                _ => None,
-            };
+        LaunchTarget::Shortcut(path) => shell_execute_verb("runas", path.as_os_str(), None, None),
+        LaunchTarget::App { path, args } => {
+            let params = elevated_args(path.as_os_str(), args)?;
             shell_execute_verb("runas", path.as_os_str(), params.as_deref(), None)
         }
         LaunchTarget::PackagedApp { app_id, .. } => shell_execute_verb(
@@ -239,29 +525,7 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
         LaunchTarget::Script {
             program, args, cwd, ..
         } => {
-            let ext = Path::new(program)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or_default();
-            let is_shell = ext.eq_ignore_ascii_case("bat")
-                || ext.eq_ignore_ascii_case("cmd")
-                || Path::new(program)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| {
-                        n.eq_ignore_ascii_case("cmd") || n.eq_ignore_ascii_case("cmd.exe")
-                    });
-            if is_shell
-                && args
-                    .iter()
-                    .any(|a| a.contains(['\r', '\n', '&', '|', '<', '>', '^', '%']))
-            {
-                return Err(
-                    "refusing to run elevated shell script with metacharacters in args".to_owned(),
-                );
-            }
-            let joined = join_args(args);
-            let params = (!joined.is_empty()).then_some(joined);
+            let params = elevated_args(OsStr::new(program), args)?;
             shell_execute_verb(
                 "runas",
                 OsStr::new(program),
@@ -801,8 +1065,27 @@ pub fn create_file(path: &Path) -> Result<(), String> {
         .map_err(|err| format!("could not create file {}: {err}", clean.display()))
 }
 
-fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir(to).map_err(|err| format!("could not create {}: {err}", to.display()))?;
+fn copy_file_new(from: &Path, to: &Path) -> Result<(), String> {
+    let mut source = std::fs::File::open(from)
+        .map_err(|err| format!("could not read {}: {err}", from.display()))?;
+    let mut destination = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|err| format!("could not create {}: {err}", to.display()))?;
+    std::io::copy(&mut source, &mut destination)
+        .map(|_| ())
+        .map_err(|err| {
+            format!(
+                "could not copy {} to {}: {err}",
+                from.display(),
+                to.display()
+            )
+        })
+}
+
+/// Copy the contents of an already-created destination directory.
+fn copy_dir_contents(from: &Path, to: &Path) -> Result<(), String> {
     let read = std::fs::read_dir(from)
         .map_err(|err| format!("could not read {}: {err}", from.display()))?;
     for entry in read {
@@ -813,15 +1096,11 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
             .file_type()
             .map_err(|err| format!("could not inspect {}: {err}", src.display()))?;
         if file_type.is_dir() {
-            copy_dir_recursive(&src, &dst)?;
+            std::fs::create_dir(&dst)
+                .map_err(|err| format!("could not create {}: {err}", dst.display()))?;
+            copy_dir_contents(&src, &dst)?;
         } else if file_type.is_file() {
-            std::fs::copy(&src, &dst).map_err(|err| {
-                format!(
-                    "could not copy {} to {}: {err}",
-                    src.display(),
-                    dst.display()
-                )
-            })?;
+            copy_file_new(&src, &dst)?;
         }
     }
     Ok(())
@@ -838,7 +1117,21 @@ pub fn copy_path(from: &Path, to: &Path) -> Result<(), String> {
         return Err(format!("{} already exists", to.display()));
     }
     if from.is_dir() {
-        match copy_dir_recursive(&from, &to) {
+        if crate::path_browse::path_contains(&from, &to) {
+            return Err(format!(
+                "cannot copy {} into itself or a descendant",
+                from.display()
+            ));
+        }
+        // Only remove the destination if this call actually created it.
+        match std::fs::create_dir(&to) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(format!("{} already exists", to.display()));
+            }
+            Err(err) => return Err(format!("could not create {}: {err}", to.display())),
+        }
+        match copy_dir_contents(&from, &to) {
             Ok(()) => Ok(()),
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&to);
@@ -846,13 +1139,7 @@ pub fn copy_path(from: &Path, to: &Path) -> Result<(), String> {
             }
         }
     } else if from.is_file() {
-        std::fs::copy(&from, &to).map(|_| ()).map_err(|err| {
-            format!(
-                "could not copy {} to {}: {err}",
-                from.display(),
-                to.display()
-            )
-        })
+        copy_file_new(&from, &to)
     } else {
         Err(format!("cannot copy {}", from.display()))
     }
@@ -870,6 +1157,12 @@ pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|err| format!("could not resolve {}: {err}", to.display()))?;
     if to_abs.exists() {
         return Err(format!("{} already exists", to_abs.display()));
+    }
+    if from.is_dir() && crate::path_browse::path_contains(&from, &to_abs) {
+        return Err(format!(
+            "cannot move {} into itself or a descendant",
+            from.display()
+        ));
     }
     let Some(dest_dir) = to_abs.parent() else {
         return Err(format!("{} has no destination folder", to.display()));
@@ -889,7 +1182,7 @@ pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
     let mut from_w: Vec<u16> = from_abs.as_os_str().encode_wide().collect();
     from_w.push(0);
     from_w.push(0);
-    let mut to_w: Vec<u16> = dest_dir.as_os_str().encode_wide().collect();
+    let mut to_w: Vec<u16> = to_abs.as_os_str().encode_wide().collect();
     to_w.push(0);
     to_w.push(0);
     let mut op = SHFILEOPSTRUCTW {
@@ -1056,17 +1349,18 @@ mod tests {
     #[test]
     fn captured_script_spawn_pipes_output() {
         use std::io::Read;
-        let mut child =
+        let mut captured =
             spawn_script_captured("cmd.exe", &["/C".into(), "echo captured".into()], None)
                 .expect("cmd.exe should start");
         let mut stdout = String::new();
-        child
+        captured
+            .child
             .stdout
             .take()
             .expect("piped stdout")
             .read_to_string(&mut stdout)
             .unwrap();
-        let status = child.wait().unwrap();
+        let status = captured.child.wait().unwrap();
         assert!(status.success());
         assert_eq!(stdout.trim(), "captured");
         let err = match spawn_script_captured("runecall-no-such-program-xyz", &[], None) {
@@ -1273,5 +1567,109 @@ Default=1
             Some(b"abcabcabcabc".as_slice())
         );
         assert!(decode_mozlz4(b"notmozlz4").is_none());
+    }
+
+    #[test]
+    fn copy_path_never_deletes_existing_targets_and_rejects_self_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("a.txt"), "a").unwrap();
+        let nested = source.join("nested");
+        let err = copy_path(&source, &nested).unwrap_err();
+        assert!(err.contains("itself or a descendant"), "err: {err}");
+        assert!(!nested.exists());
+
+        let existing = dir.path().join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        std::fs::write(existing.join("keep.txt"), "keep").unwrap();
+        let err = copy_path(&source, &existing).unwrap_err();
+        assert!(err.contains("already exists"), "err: {err}");
+        assert_eq!(
+            std::fs::read_to_string(existing.join("keep.txt")).unwrap(),
+            "keep",
+            "existing target must never be deleted on collision"
+        );
+    }
+
+    #[test]
+    fn admin_shell_validation_rejects_cmd_metacharacters_and_normalises_extensions() {
+        assert_eq!(
+            elevated_shell_kind(OsStr::new("script.bat")),
+            Some(ElevatedShellKind::Cmd)
+        );
+        assert_eq!(
+            elevated_shell_kind(OsStr::new(r"C:\tools\script.cmd. ")),
+            Some(ElevatedShellKind::Cmd)
+        );
+        assert_eq!(
+            elevated_shell_kind(OsStr::new("cmd.exe")),
+            Some(ElevatedShellKind::Cmd)
+        );
+        assert_eq!(
+            elevated_shell_kind(OsStr::new("powershell.exe")),
+            Some(ElevatedShellKind::PowerShell)
+        );
+        assert_eq!(
+            elevated_shell_kind(OsStr::new("pwsh")),
+            Some(ElevatedShellKind::PowerShell)
+        );
+        assert_eq!(
+            elevated_shell_kind(OsStr::new(r"C:\tools\script.ps1")),
+            Some(ElevatedShellKind::PowerShell)
+        );
+        assert_eq!(elevated_shell_kind(OsStr::new("tool.exe")), None);
+        assert!(validate_shell_args(&["plain".into(), "spaced arg".into()]).is_ok());
+        for bad in [
+            "a&calc",
+            "a|calc",
+            "!PATH!",
+            "a\"b",
+            "a(b)",
+            "line\nbreak",
+            "%PATH%",
+        ] {
+            assert!(
+                validate_shell_args(&[bad.to_owned()]).is_err(),
+                "arg {bad:?} should be rejected"
+            );
+        }
+        assert!(validate_powershell_args(&["plain".into(), "spaced arg".into()]).is_ok());
+        for bad in [
+            "a;b",
+            "a$b",
+            "a`b",
+            "a'b",
+            "a{b}",
+            "a&b",
+            "a|b",
+            "a@b",
+            "a#b",
+            "line\nbreak",
+        ] {
+            assert!(
+                validate_powershell_args(&[bad.to_owned()]).is_err(),
+                "PowerShell arg {bad:?} should be rejected"
+            );
+        }
+        assert_eq!(
+            join_args(&[r"C:\Program Files\".into(), "next".into()]),
+            r#""C:\Program Files\\" next"#
+        );
+        assert_eq!(quote_cmd_arg("spaced arg"), "\"spaced arg\"");
+        assert_eq!(quote_cmd_arg("plain"), "plain");
+    }
+
+    #[test]
+    fn script_job_terminates_running_process() {
+        let mut captured = spawn_script_captured(
+            "cmd.exe",
+            &["/C".into(), "ping -n 30 127.0.0.1".into()],
+            None,
+        )
+        .expect("cmd.exe should start");
+        captured.job.terminate();
+        let status = captured.child.wait().expect("wait after job terminate");
+        assert!(!status.success());
     }
 }

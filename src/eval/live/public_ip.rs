@@ -1,11 +1,16 @@
 //! Keyless public IP lookup via ipify.
 
 use crate::eval::live::http;
-use crate::eval::{EvalModule, EvaluationResult};
+use crate::eval::{EvalModule, EvaluationResult, ResultAction};
 
 pub fn parse_query(input: &str) -> bool {
+    let normalized = input
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ");
     matches!(
-        input.trim().to_ascii_lowercase().as_str(),
+        normalized.as_str(),
         "public ip" | "my ip" | "what is my ip" | "my public ip" | "public ip address"
     )
 }
@@ -18,23 +23,24 @@ pub fn fetch_public_ip(raw_query: &str) -> Result<EvaluationResult, String> {
 pub fn parse_response(raw_query: &str, raw: &str) -> Result<EvaluationResult, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid public IP response: {e}"))?;
-    let ip = value
+    let raw_ip = value
         .get("ip")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Public IP service returned no address".to_owned())?;
-    if ip.chars().any(char::is_whitespace) {
-        return Err("Public IP service returned an invalid address".to_owned());
-    }
+    let ip: std::net::IpAddr = raw_ip
+        .parse()
+        .map_err(|_| "Public IP service returned an invalid address".to_owned())?;
+    let ip = ip.to_string();
     Ok(EvaluationResult::new(
         EvalModule::PublicIp,
         raw_query,
         "Public IP address".to_owned(),
-        ip.to_owned(),
-        ip.to_owned(),
+        ip.clone(),
+        ip,
         None,
-        Vec::new(),
+        vec![ResultAction::RefreshPublicIp],
     ))
 }
 
@@ -45,6 +51,7 @@ mod tests {
     #[test]
     fn detects_public_ip_queries_and_parses_response() {
         assert!(parse_query("public ip"));
+        assert!(parse_query("  public   ip  "));
         assert!(parse_query("My IP"));
         assert!(parse_query("what is my ip"));
         assert!(!parse_query("ip"));
@@ -52,7 +59,10 @@ mod tests {
         let res = parse_response("public ip", r#"{"ip":"203.0.113.7"}"#).unwrap();
         assert_eq!(res.formatted_output, "203.0.113.7");
         assert_eq!(res.module, EvalModule::PublicIp);
+        assert!(res.can_refresh_public_ip());
         assert!(parse_response("public ip", "{}").is_err());
+        assert!(parse_response("public ip", r#"{"ip":"not-an-ip"}"#).is_err());
+        assert!(parse_response("public ip", r#"{"ip":"203.0.113.7 extra"}"#).is_err());
     }
 
     #[test]
@@ -65,6 +75,9 @@ mod tests {
             Some(LiveIntent::PublicIp)
         );
         assert_eq!(detect_intent("my ip", &config), Some(LiveIntent::PublicIp));
+        let mut disabled = config.clone();
+        disabled.enable_public_ip = false;
+        assert_eq!(detect_intent("my ip", &disabled), None);
         assert_eq!(detect_intent("10 km to mi", &config), None);
         let loading = loading_placeholder("my ip", &LiveIntent::PublicIp);
         assert!(loading.is_loading());

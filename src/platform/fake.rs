@@ -552,6 +552,14 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
+    fn path_exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+
+    fn path_is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
     fn focus_window(&self, hwnd: isize) -> Result<(), String> {
         if let Some(message) = self.inner.focus_error.borrow().as_ref() {
             return Err(message.clone());
@@ -771,6 +779,11 @@ impl UiHost for FakeHost {
         self.inner.file_scan_requests.borrow_mut().push(request);
     }
 
+    fn apply_file_watch(&self, _request: crate::platform::FileWatchRequest) -> bool {
+        // Headless tests apply watcher/mutation batches synchronously in AppState.
+        false
+    }
+
     fn run_ocr(&self, request: OcrRequest) {
         self.inner.ocr_requests.borrow_mut().push(request);
     }
@@ -909,13 +922,16 @@ impl UiHost for FakeHost {
         Ok(info)
     }
 
-    fn read_media(&self) -> Result<Option<MediaInfo>, String> {
+    fn read_media(&self) -> MediaState {
         let mut media = self.inner.media.borrow_mut();
         media.reads = media.reads.wrapping_add(1);
         if let Some(message) = media.error.clone() {
-            return Err(message);
+            return MediaState::Unavailable(message);
         }
-        Ok(media.current.clone())
+        match media.current.as_ref() {
+            Some(info) => MediaState::Ready(info.clone()),
+            None => MediaState::NoSession,
+        }
     }
 
     fn media_command(&self, action: MediaAction) -> Result<MediaCommandAck, String> {

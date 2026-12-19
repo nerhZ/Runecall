@@ -86,6 +86,7 @@ pub struct EngineConfig {
     pub enable_color_conversion: bool,
     pub enable_weather: bool,
     pub enable_travel_time: bool,
+    pub enable_public_ip: bool,
     pub rem_base_px: f64,
     /// Empty = auto-detect from Windows user locale.
     pub locale: String,
@@ -105,6 +106,7 @@ impl Default for EngineConfig {
             enable_color_conversion: true,
             enable_weather: true,
             enable_travel_time: true,
+            enable_public_ip: true,
             rem_base_px: 16.0,
             locale: String::new(),
             default_currency: String::new(),
@@ -208,6 +210,7 @@ pub enum ResultAction {
     PutInSearchBar { value: String },
     SwapUnits { swapped_query: String },
     RefreshCurrencies,
+    RefreshPublicIp,
     OpenExternal { url: String, label: String },
     Regenerate,
     ShowHistory,
@@ -225,6 +228,9 @@ pub struct EvaluationResult {
     pub tokens: Vec<EvalToken>,
     pub visual: Option<VisualMetadata>,
     pub actions: Vec<ResultAction>,
+    /// False for secrets (generated passwords) and diagnostic failures that must never be
+    /// written to evaluation history.
+    pub history_eligible: bool,
 }
 
 impl EvaluationResult {
@@ -266,7 +272,18 @@ impl EvaluationResult {
             tokens,
             visual,
             actions,
+            history_eligible: true,
         }
+    }
+
+    /// Mark a result as unsafe to persist in evaluation history (for example a password).
+    pub fn without_history(mut self) -> Self {
+        self.history_eligible = false;
+        self
+    }
+
+    pub fn is_history_eligible(&self) -> bool {
+        self.history_eligible && !self.is_loading() && !self.copy_value.trim().is_empty()
     }
 
     pub fn swapped_query(&self) -> Option<&str> {
@@ -287,6 +304,12 @@ impl EvaluationResult {
         self.actions
             .iter()
             .any(|a| matches!(a, ResultAction::RefreshCurrencies))
+    }
+
+    pub fn can_refresh_public_ip(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, ResultAction::RefreshPublicIp))
     }
 
     pub fn is_loading(&self) -> bool {

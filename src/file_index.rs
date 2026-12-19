@@ -9,6 +9,7 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -107,7 +108,7 @@ struct FileIndexCache {
     files: Vec<String>,
 }
 
-fn is_reparse_or_symlink(metadata: &fs::Metadata, file_type: fs::FileType) -> bool {
+fn is_reparse_or_symlink(path: &Path, metadata: &fs::Metadata, file_type: fs::FileType) -> bool {
     if file_type.is_symlink() {
         return true;
     }
@@ -116,9 +117,14 @@ fn is_reparse_or_symlink(metadata: &fs::Metadata, file_type: fs::FileType) -> bo
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
         if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
+            // OneDrive Files-On-Demand entries are cloud reparse points; listing their metadata
+            // does not hydrate content, so they remain indexable. Junctions, symlinks, mount
+            // points, and device reparse points are skipped.
+            return !crate::platform::is_cloud_reparse_point(path);
         }
     }
+    #[cfg(not(windows))]
+    let _ = path;
     false
 }
 
@@ -169,6 +175,30 @@ fn sorted_root_keys(roots: &[PathBuf]) -> Vec<String> {
     keys
 }
 
+/// True when `file_key` equals or descends from any sorted/deduplicated removal prefix.
+/// Checks each path ancestor with a binary search so the cost is O(depth * log P), not O(P).
+fn removal_prefixes_match(file_key: &str, remove_prefixes: &[String]) -> bool {
+    let contains = |candidate: &str| {
+        remove_prefixes
+            .binary_search_by(|prefix| prefix.as_str().cmp(candidate))
+            .is_ok()
+    };
+    if contains(file_key) {
+        return true;
+    }
+    let mut boundary = file_key.len();
+    while let Some(pos) = file_key[..boundary].rfind('\\') {
+        if pos == 0 {
+            break;
+        }
+        if contains(&file_key[..=pos]) || contains(&file_key[..pos]) {
+            return true;
+        }
+        boundary = pos;
+    }
+    false
+}
+
 fn skipped_dir_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     name.starts_with('.')
@@ -179,11 +209,11 @@ fn skipped_dir_name(name: &str) -> bool {
 }
 
 fn sort_and_dedup(files: &mut Vec<FileEntry>) {
-    files.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
-            .then_with(|| normalized_path_key(&a.path).cmp(&normalized_path_key(&b.path)))
+    files.sort_by_cached_key(|file| {
+        (
+            file.name.to_ascii_lowercase(),
+            normalized_path_key(&file.path),
+        )
     });
     files.dedup_by(|a, b| normalized_path_key(&a.path) == normalized_path_key(&b.path));
 }
@@ -240,7 +270,13 @@ pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result
 
 /// Scan the given roots without following links/reparse points. Files are returned sorted by
 /// name then path so empty-prefix results are deterministic.
-pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
+#[cfg(test)]
+fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
+    scan_file_roots_cancellable(roots, None)
+}
+
+/// Cancellable variant used by the background file-index worker.
+pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool>) -> FileScan {
     let mut scan = FileScan::default();
     let push_issue = |scan: &mut FileScan, issue: String| {
         if scan.issues.len() < MAX_ISSUES {
@@ -273,6 +309,10 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
     // Breadth-first traversal keeps shallow files across all roots represented before the
     // 20k cap can be consumed by one deep saves/cache directory.
     'queue: while let Some((dir, depth)) = queue.pop_front() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            scan.capped = true;
+            break;
+        }
         visited_dirs += 1;
         if visited_dirs > MAX_DIRS {
             // Bounds are informational in Settings diagnostics, not a banner-level error.
@@ -290,14 +330,14 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
             }
         };
         let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-        entries.sort_by(|a, b| {
-            a.file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .cmp(&b.file_name().to_string_lossy().to_ascii_lowercase())
-        });
+        entries
+            .sort_by_cached_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                scan.capped = true;
+                break 'queue;
+            }
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             if name.starts_with('.') {
@@ -310,7 +350,8 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_reparse_or_symlink(&metadata, file_type) || is_hidden_or_system(&metadata) {
+            if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
+            {
                 continue;
             }
             if file_type.is_dir() {
@@ -369,7 +410,7 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
                 eligible = false;
                 break;
             };
-            if is_reparse_or_symlink(&meta, meta.file_type()) || is_hidden_or_system(&meta) {
+            if is_reparse_or_symlink(part, &meta, meta.file_type()) || is_hidden_or_system(&meta) {
                 eligible = false;
                 break;
             }
@@ -415,48 +456,41 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
     None
 }
 
-fn remove_under(files: &mut Vec<FileEntry>, keys: &mut HashSet<String>, prefix: &str) -> bool {
-    let mut removed = false;
-    files.retain(|file| {
-        let key = normalized_path_key(&file.path);
-        if key_is_same_or_child(&key, prefix) {
-            keys.remove(&key);
-            removed = true;
-            false
-        } else {
-            true
-        }
-    });
-    removed
-}
-
 fn scan_subtree_into(
     files: &mut Vec<FileEntry>,
     keys: &mut HashSet<String>,
     start: &Path,
     start_depth: usize,
+    cancel: Option<&AtomicBool>,
 ) -> bool {
     if start_depth > MAX_DEPTH {
         return false;
     }
     let mut added = false;
+    let mut visited_dirs = 0usize;
     let mut stack: Vec<(PathBuf, usize)> = vec![(start.to_path_buf(), start_depth)];
     while let Some((dir, depth)) = stack.pop() {
         if keys.len() >= MAX_FILES {
+            break;
+        }
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            break;
+        }
+        visited_dirs += 1;
+        if visited_dirs > MAX_DIRS {
             break;
         }
         let Ok(read) = fs::read_dir(&dir) else {
             continue;
         };
         let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-        entries.sort_by(|a, b| {
-            a.file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .cmp(&b.file_name().to_string_lossy().to_ascii_lowercase())
-        });
+        entries
+            .sort_by_cached_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return added;
+            }
             let file_name = entry.file_name();
             let name = file_name.to_string_lossy();
             if name.starts_with('.') {
@@ -469,7 +503,8 @@ fn scan_subtree_into(
             let Ok(metadata) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if is_reparse_or_symlink(&metadata, file_type) || is_hidden_or_system(&metadata) {
+            if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
+            {
                 continue;
             }
             if file_type.is_dir() {
@@ -515,9 +550,15 @@ pub fn apply_path_changes(
         .iter()
         .map(|file| normalized_path_key(&file.path))
         .collect();
-    let mut modified = false;
+    let mut remove_prefixes: Vec<String> = Vec::new();
+    let mut add_files: Vec<PathBuf> = Vec::new();
+    let mut scan_dirs: Vec<(PathBuf, usize)> = Vec::new();
+    let mut seen = HashSet::new();
     for path in changed {
         let key = normalized_path_key(path);
+        if !seen.insert(key.clone()) {
+            continue;
+        }
         if !root_keys
             .iter()
             .any(|root| key_is_same_or_child(&key, root))
@@ -526,28 +567,47 @@ pub fn apply_path_changes(
         }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_dir() => {
+                remove_prefixes.push(key);
                 if let Some((true, depth)) = classify_existing(path, &root_keys) {
-                    modified |= remove_under(files, &mut keys, &key);
-                    modified |= scan_subtree_into(files, &mut keys, path, depth);
-                } else {
-                    modified |= remove_under(files, &mut keys, &key);
+                    scan_dirs.push((path.clone(), depth));
                 }
             }
             Ok(metadata) if metadata.is_file() => {
                 if let Some((false, _)) = classify_existing(path, &root_keys) {
-                    if !keys.contains(&key) && keys.len() < MAX_FILES {
-                        keys.insert(key);
-                        files.push(FileEntry::from_path(path.clone()));
-                        modified = true;
-                    }
+                    add_files.push(path.clone());
                 } else {
-                    modified |= remove_under(files, &mut keys, &key);
+                    remove_prefixes.push(key);
                 }
             }
-            _ => {
-                modified |= remove_under(files, &mut keys, &key);
-            }
+            _ => remove_prefixes.push(key),
         }
+    }
+    let mut modified = false;
+    if !remove_prefixes.is_empty() {
+        remove_prefixes.sort();
+        remove_prefixes.dedup();
+        files.retain(|file| {
+            let file_key = normalized_path_key(&file.path);
+            let remove = removal_prefixes_match(&file_key, &remove_prefixes);
+            if remove {
+                keys.remove(&file_key);
+                modified = true;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    for path in add_files {
+        let key = normalized_path_key(&path);
+        if !keys.contains(&key) && keys.len() < MAX_FILES {
+            keys.insert(key);
+            files.push(FileEntry::from_path(path));
+            modified = true;
+        }
+    }
+    for (dir, depth) in scan_dirs {
+        modified |= scan_subtree_into(files, &mut keys, &dir, depth, None);
     }
     if modified {
         sort_and_dedup(files);
@@ -880,6 +940,28 @@ mod tests {
 
         fs::write(&path, b"not json").unwrap();
         assert!(load_cache(&path, &roots).is_none(), "corrupt cache");
+    }
+
+    #[test]
+    fn removal_prefix_lookup_handles_drive_roots_and_boundaries() {
+        let mut prefixes = vec![
+            r"c:\".to_owned(),
+            r"c:\a".to_owned(),
+            r"c:\a\b".to_owned(),
+            r"d:\x".to_owned(),
+        ];
+        prefixes.sort();
+        prefixes.dedup();
+        assert!(removal_prefixes_match(r"c:\other.txt", &prefixes));
+        assert!(removal_prefixes_match(r"c:\a\b\c.txt", &prefixes));
+        assert!(removal_prefixes_match(r"c:\a", &prefixes));
+        assert!(!removal_prefixes_match(r"e:\file.txt", &prefixes));
+        assert!(!removal_prefixes_match(r"x:\file.txt", &prefixes));
+        // Boundaries: `c:\ab` must not match prefix `c:\a`.
+        let only_a = vec![r"c:\a".to_owned()];
+        assert!(!removal_prefixes_match(r"c:\ab", &only_a));
+        let only_d = vec![r"d:\x".to_owned()];
+        assert!(!removal_prefixes_match(r"d:\xy\z.txt", &only_d));
     }
 
     #[test]

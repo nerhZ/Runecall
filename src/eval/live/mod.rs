@@ -19,6 +19,7 @@ use crate::eval::{EngineConfig, EvalModule, EvaluationResult, LocaleFormat, Visu
 
 const DEBOUNCE: Duration = Duration::from_millis(250);
 const CACHE_TTL: Duration = Duration::from_secs(600);
+const PUBLIC_IP_TTL: Duration = Duration::from_secs(60);
 const GEO_TTL: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub fn detect_intent(query: &str, config: &EngineConfig) -> Option<LiveIntent> {
     if trimmed.is_empty() || trimmed.starts_with('=') {
         return None;
     }
-    if public_ip::parse_query(trimmed) {
+    if config.enable_public_ip && public_ip::parse_query(trimmed) {
         return Some(LiveIntent::PublicIp);
     }
     if config.enable_weather
@@ -69,7 +70,7 @@ pub fn loading_placeholder(query: &str, intent: &LiveIntent) -> EvaluationResult
             EvalModule::Travel,
             format!("Calculating route {origin} → {destination}…"),
         ),
-        LiveIntent::PublicIp => (EvalModule::PublicIp, "Checking your public IP.".to_owned()),
+        LiveIntent::PublicIp => (EvalModule::PublicIp, "Checking your public IP…".to_owned()),
     };
     EvaluationResult::new(
         module,
@@ -88,6 +89,8 @@ pub struct LiveRequest {
     pub intent: LiveIntent,
     pub default_location: String,
     pub locale: LocaleFormat,
+    /// Bypass the in-memory TTL cache (manual refresh action).
+    pub force: bool,
 }
 
 #[derive(Clone)]
@@ -118,6 +121,15 @@ impl LiveEvalService {
     }
 }
 
+/// Merge a newer request into the pending debounce slot. A forced refresh for the same intent
+/// keeps its cache bypass even if a non-forced request arrives during the debounce window.
+fn coalesce_live_request(pending: &mut LiveRequest, mut newer: LiveRequest) {
+    if pending.intent == newer.intent {
+        newer.force |= pending.force;
+    }
+    *pending = newer;
+}
+
 fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHandle<AppState>) {
     let mut cache: HashMap<String, (Instant, EvaluationResult)> = HashMap::new();
     let mut auto_geo: Option<(Instant, (String, f64, f64))> = None;
@@ -126,7 +138,7 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
         // Debounce: wait 250ms and keep only the newest request.
         loop {
             match rx.recv_timeout(DEBOUNCE) {
-                Ok(newer) => pending = newer,
+                Ok(newer) => coalesce_live_request(&mut pending, newer),
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -153,8 +165,14 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
             ),
             LiveIntent::PublicIp => "public-ip".to_owned(),
         };
-        if let Some((at, hit)) = cache.get(&cache_key)
-            && at.elapsed() < CACHE_TTL
+        let cache_ttl = if matches!(pending.intent, LiveIntent::PublicIp) {
+            PUBLIC_IP_TTL
+        } else {
+            CACHE_TTL
+        };
+        if !pending.force
+            && let Some((at, hit)) = cache.get(&cache_key)
+            && at.elapsed() < cache_ttl
         {
             let generation = pending.generation;
             let q = pending.query.clone();
@@ -208,5 +226,46 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
         handle.update(move |s: &mut AppState, tx: &mut Tx| {
             s.finish_live_eval(generation, q, result, tx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(generation: u64, intent: LiveIntent, force: bool) -> LiveRequest {
+        LiveRequest {
+            generation,
+            query: "q".to_owned(),
+            intent,
+            default_location: String::new(),
+            locale: LocaleFormat::default(),
+            force,
+        }
+    }
+
+    #[test]
+    fn debounce_coalescing_preserves_force_for_same_intent() {
+        let mut pending = request(1, LiveIntent::PublicIp, true);
+        coalesce_live_request(&mut pending, request(2, LiveIntent::PublicIp, false));
+        assert_eq!(pending.generation, 2);
+        assert!(
+            pending.force,
+            "forced refresh survives a non-forced follow-up"
+        );
+
+        let mut pending = request(3, LiveIntent::PublicIp, true);
+        coalesce_live_request(
+            &mut pending,
+            request(
+                4,
+                LiveIntent::Weather {
+                    city: "London".to_owned(),
+                },
+                false,
+            ),
+        );
+        assert_eq!(pending.generation, 4);
+        assert!(!pending.force, "force for a different intent is dropped");
     }
 }

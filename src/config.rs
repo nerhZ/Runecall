@@ -318,6 +318,15 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                 ));
                 settings.hotkey = fallback;
             }
+            if !settings.evaluation.rem_base_px.is_finite()
+                || !(4.0..=128.0).contains(&settings.evaluation.rem_base_px)
+            {
+                issues.push(format!(
+                    "{}: evaluation.rem_base_px must be between 4 and 128; using 16",
+                    file_label(path, "config.toml")
+                ));
+                settings.evaluation.rem_base_px = crate::eval::EngineConfig::default().rem_base_px;
+            }
             settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
             if !settings.clipboard_hotkey.is_empty() {
                 let clip_invalid = match settings.clipboard_hotkey.parse::<rune::Shortcut>() {
@@ -364,12 +373,17 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             .join(", ")
     };
     let eval = &settings.evaluation;
+    let rem_base_px = if eval.rem_base_px.is_finite() && (4.0..=128.0).contains(&eval.rem_base_px) {
+        eval.rem_base_px
+    } else {
+        crate::eval::EngineConfig::default().rem_base_px
+    };
     let ctrl_enter = match eval.ctrl_enter_action {
         crate::eval::EvalCtrlEnter::Paste => "paste",
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -386,7 +400,8 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         eval.enable_color_conversion,
         eval.enable_weather,
         eval.enable_travel_time,
-        eval.rem_base_px,
+        eval.enable_public_ip,
+        rem_base_px,
         toml_string(&eval.locale),
         toml_string(&eval.default_currency),
         toml_string(&eval.default_time_zone),
@@ -795,6 +810,148 @@ struct RawAction {
     output: Option<String>,
 }
 
+fn is_local_quicklink_template(template: &str) -> bool {
+    let bytes = template.as_bytes();
+    let drive_absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive_absolute
+        || crate::path_browse::has_device_namespace_prefix(template)
+        || crate::path_browse::has_unc_prefix(template)
+}
+
+fn validate_local_quicklink_template(template: &str) -> Result<(), String> {
+    let bytes = template.as_bytes();
+    let drive_absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    if drive_absolute {
+        let rest = &template[3..];
+        for part in rest.split(['\\', '/']) {
+            if part == ".."
+                || part.contains([':', '*', '?', '"', '<', '>', '|'])
+                || part.chars().any(char::is_control)
+            {
+                return Err("local quicklink paths cannot contain `..`, drive/ADS colons, wildcards, or control characters".to_owned());
+            }
+        }
+        return Ok(());
+    }
+    if crate::path_browse::has_device_namespace_prefix(template) {
+        return Err("local quicklink paths cannot use device namespaces".to_owned());
+    }
+    if !crate::path_browse::has_unc_prefix(template) {
+        return Err(
+            "quicklink target must be an http(s):// URL or an absolute local file/folder path"
+                .to_owned(),
+        );
+    }
+    let parts: Vec<&str> = template[2..]
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 2 {
+        return Err("local UNC quicklinks need a server and share name".to_owned());
+    }
+    for part in parts {
+        if part == ".."
+            || part == "."
+            || part.contains([':', '*', '?', '"', '<', '>', '|'])
+            || part.chars().any(char::is_control)
+        {
+            return Err(
+                "local quicklink paths cannot contain `.`/`..`, colons, wildcards, or control characters"
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Validate a substituted local quicklink argument as a single safe path component.
+pub fn validate_local_quicklink_component(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err("local quicklink arguments cannot be empty".to_owned());
+    }
+    let clean = crate::path_browse::validate_entry_name(value)
+        .map_err(|err| format!("invalid local quicklink argument: {err}"))?;
+    if clean != value {
+        return Err(
+            "local quicklink arguments cannot have leading or trailing whitespace".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Parse and validate a quicklink pattern/template pair for config loading, Settings Library, and
+/// quicklink row construction.
+pub fn build_quicklink(
+    raw_pattern: &str,
+    raw_template: &str,
+) -> Result<crate::model::Quicklink, String> {
+    let raw_pattern = raw_pattern.trim();
+    if raw_pattern.is_empty() {
+        return Err("pattern is required (for example \"gh {query}\")".to_owned());
+    }
+    let parsed_pattern = crate::quicklink::parse_pattern(raw_pattern)?;
+    let template = raw_template.trim();
+    if template.is_empty() {
+        return Err("url is required".to_owned());
+    }
+    let template_placeholders = crate::quicklink::template_placeholders(template)
+        .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+    for name in &template_placeholders {
+        if name != "clipboard" && !parsed_pattern.placeholders.contains(name) {
+            return Err(format!(
+                "quicklink url placeholder {{{name}}} must appear in the pattern"
+            ));
+        }
+    }
+    for name in &parsed_pattern.placeholders {
+        if !template_placeholders.contains(name) {
+            return Err(format!(
+                "quicklink url must contain {{{name}}} when the pattern takes arguments"
+            ));
+        }
+    }
+    let has_scheme = template.contains("://");
+    if has_scheme {
+        let probe = crate::quicklink::expand_template(template, |_| Some("probe".to_owned()))
+            .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+        let parsed = Url::parse(&probe)
+            .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err("quicklink url must be an http:// or https:// URL with a host".to_owned());
+        }
+    } else if is_local_quicklink_template(template) {
+        validate_local_quicklink_template(template)?;
+    } else {
+        return Err(
+            "quicklink target must be an http(s):// URL or a local file/folder path".to_owned(),
+        );
+    }
+    let normalized_pattern = if parsed_pattern.placeholders.is_empty() {
+        parsed_pattern.keyword.clone()
+    } else {
+        format!(
+            "{} {}",
+            parsed_pattern.keyword,
+            parsed_pattern
+                .placeholders
+                .iter()
+                .map(|name| format!("{{{name}}}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    Ok(crate::model::Quicklink {
+        pattern: normalized_pattern,
+        url_template: template.to_owned(),
+    })
+}
+
 fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
     let RawCommand {
         name: raw_name,
@@ -855,77 +1012,19 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                 ),
                 "quicklink",
             )?;
-            let raw_pattern = pattern.unwrap_or_default().trim().to_owned();
-            if raw_pattern.is_empty() {
-                return Err("pattern is required (for example \"gh {query}\")".to_owned());
-            }
-            let parsed_pattern = crate::quicklink::parse_pattern(&raw_pattern)?;
-            let template = url.unwrap_or_default().trim().to_owned();
-            if template.is_empty() {
-                return Err("url is required".to_owned());
-            }
-            let template_placeholders = crate::quicklink::template_placeholders(&template)
-                .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
-            for name in &template_placeholders {
-                if name != "clipboard" && !parsed_pattern.placeholders.contains(name) {
-                    return Err(format!(
-                        "quicklink url placeholder {{{name}}} must appear in the pattern"
-                    ));
-                }
-            }
-            for name in &parsed_pattern.placeholders {
-                if !template_placeholders.contains(name) {
-                    return Err(format!(
-                        "quicklink url must contain {{{name}}} when the pattern takes arguments"
-                    ));
-                }
-            }
-            let has_scheme = template.contains("://");
-            let is_local_path = !has_scheme
-                && (template.as_bytes().get(1) == Some(&b':')
-                    || template.starts_with(r"\\")
-                    || template.starts_with('/'));
-            let target = if has_scheme {
-                let probe =
-                    crate::quicklink::expand_template(&template, |_| Some("probe".to_owned()))
-                        .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
-                let parsed = Url::parse(&probe)
-                    .map_err(|err| format!("invalid quicklink url `{template}`: {err}"))?;
-                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    return Err(
-                        "quicklink url must be an http:// or https:// URL with a host".to_owned(),
-                    );
-                }
-                LaunchTarget::Url(template.clone())
-            } else if is_local_path {
+            let raw_pattern = pattern.unwrap_or_default();
+            let raw_template = url.unwrap_or_default();
+            let parsed_quicklink = build_quicklink(&raw_pattern, &raw_template)?;
+            let template = parsed_quicklink.url_template.clone();
+            let target = if template.contains("://") {
+                LaunchTarget::Url(template)
+            } else {
                 LaunchTarget::App {
                     path: PathBuf::from(&template),
                     args: Vec::new(),
                 }
-            } else {
-                return Err(
-                    "quicklink target must be an http(s):// URL or a local file/folder path"
-                        .to_owned(),
-                );
             };
-            let normalized_pattern = if parsed_pattern.placeholders.is_empty() {
-                parsed_pattern.keyword.clone()
-            } else {
-                format!(
-                    "{} {}",
-                    parsed_pattern.keyword,
-                    parsed_pattern
-                        .placeholders
-                        .iter()
-                        .map(|name| format!("{{{name}}}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                )
-            };
-            quicklink = Some(crate::model::Quicklink {
-                pattern: normalized_pattern,
-                url_template: template,
-            });
+            quicklink = Some(parsed_quicklink);
             target
         }
         "url" => {
@@ -1851,5 +1950,62 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         assert_eq!(hotkey_label("win+shift+k"), "Win+Shift+K");
         assert_eq!(hotkey_label("f13"), "F13");
         assert_eq!(hotkey_label(""), "");
+    }
+
+    #[test]
+    fn quicklink_validation_blocks_local_traversal_and_bad_paths() {
+        let url = build_quicklink("gh {query}", "https://github.com/search?q={query}").unwrap();
+        assert_eq!(url.pattern, "gh {query}");
+        let local = build_quicklink("open {name}", r"C:\safe\{name}.txt").unwrap();
+        assert_eq!(local.url_template, r"C:\safe\{name}.txt");
+        assert!(build_quicklink("go {name}", r"C:\safe\..\evil\{name}").is_err());
+        assert!(build_quicklink("go {name}", "1:foo/{name}").is_err());
+        assert!(build_quicklink("go {name}", r"\\.\pipe\{name}").is_err());
+        assert!(build_quicklink("go {name}", r"\\./PhysicalDrive0\{name}").is_err());
+        assert!(build_quicklink("go {name}", r"\\?/GlobalRoot\{name}").is_err());
+        assert!(build_quicklink("go {name}", r"\\server\share\*.txt").is_err());
+        assert!(build_quicklink("go {name}", r"\\server").is_err());
+        assert!(build_quicklink("go {name}", "//server/share/{name}").is_ok());
+        assert!(build_quicklink("go {query}", "file:///{query}").is_err());
+
+        assert!(validate_local_quicklink_component("..").is_err());
+        assert!(validate_local_quicklink_component(r"..\evil.exe").is_err());
+        assert!(validate_local_quicklink_component("C:\\evil").is_err());
+        assert!(validate_local_quicklink_component("sub/file.txt").is_err());
+        assert!(validate_local_quicklink_component("CON").is_err());
+        assert!(validate_local_quicklink_component("ok file.txt").is_ok());
+
+        let parsed = parse_commands(
+            r#"
+[[commands]]
+name = "Bad local"
+action = { type = "quicklink", pattern = "go {name}", url = "C:/safe/../{name}" }
+"#,
+        );
+        assert!(parsed.commands.is_empty());
+        assert!(parsed.issues[0].contains("cannot contain `..`"));
+    }
+
+    #[test]
+    fn invalid_rem_base_is_sanitised_and_never_serialised_out_of_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "hotkey = \"alt+space\"\n[evaluation]\nrem_base_px = 0.0\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&path, &mut issues);
+        assert_eq!(loaded.evaluation.rem_base_px, 16.0);
+        assert!(issues.iter().any(|issue| issue.contains("rem_base_px")));
+
+        let mut settings = Settings::default();
+        settings.evaluation.rem_base_px = f64::NAN;
+        save_settings(&path, &settings).unwrap();
+        let mut issues = Vec::new();
+        let reloaded = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(reloaded.evaluation.rem_base_px, 16.0);
     }
 }

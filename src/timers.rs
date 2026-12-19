@@ -130,19 +130,52 @@ impl TimerState {
         }
         state.version = 1;
         state.timers.truncate(MAX_TIMERS);
+        let mut seen_ids = std::collections::HashSet::new();
+        state
+            .timers
+            .retain(|timer| !timer.id.trim().is_empty() && seen_ids.insert(timer.id.clone()));
         for timer in &mut state.timers {
             timer.label = timer.label.trim().chars().take(80).collect();
             if timer.label.is_empty() {
                 timer.label = "Timer".to_owned();
             }
-            if timer.total_secs == 0 {
-                timer.total_secs = timer.remaining_secs.max(1);
-            }
-            if timer.remaining_secs == 0 && timer.running {
-                timer.remaining_secs = 1;
+            match &mut timer.kind {
+                TimerKind::Countdown => {
+                    if timer.total_secs == 0 {
+                        timer.total_secs = timer.remaining_secs.max(1);
+                    }
+                    if timer.remaining_secs == 0 {
+                        timer.remaining_secs = timer.total_secs.max(1);
+                    }
+                    timer.remaining_secs = timer.remaining_secs.min(timer.total_secs);
+                }
+                TimerKind::Pomodoro {
+                    focus_secs,
+                    break_secs,
+                    on_break,
+                    ..
+                } => {
+                    if *focus_secs == 0 {
+                        *focus_secs = 25 * 60;
+                    }
+                    if *break_secs == 0 {
+                        *break_secs = 5 * 60;
+                    }
+                    let expected = if *on_break { *break_secs } else { *focus_secs };
+                    timer.total_secs = expected;
+                    if timer.remaining_secs == 0 || timer.remaining_secs > expected {
+                        timer.remaining_secs = expected;
+                    }
+                }
             }
         }
-        state.next_id = state.next_id.max(state.timers.len() as u64 + 1).max(1);
+        let max_existing = state
+            .timers
+            .iter()
+            .filter_map(|timer| timer.id.strip_prefix("timer-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        state.next_id = state.next_id.max(max_existing.saturating_add(1)).max(1);
         // Running timers continue across restarts.
         if state.saved_at > 0 && now_unix > state.saved_at {
             let elapsed = now_unix - state.saved_at;
@@ -171,9 +204,18 @@ impl TimerState {
     }
 
     fn next_id(&mut self) -> String {
-        let id = format!("timer-{}", self.next_id);
-        self.next_id = self.next_id.saturating_add(1);
-        id
+        for _ in 0..=MAX_TIMERS {
+            let id = format!("timer-{}", self.next_id);
+            self.next_id = self.next_id.saturating_add(1);
+            if !self.timers.iter().any(|timer| timer.id == id) {
+                return id;
+            }
+            if self.next_id == u64::MAX {
+                break;
+            }
+        }
+        // Practically unreachable with at most MAX_TIMERS entries and monotonic IDs.
+        format!("timer-{}", u64::MAX)
     }
 
     pub fn start_countdown(
@@ -323,61 +365,66 @@ impl TimerState {
                 timer.remaining_secs -= seconds;
                 continue;
             }
-            let mut overflow = seconds - timer.remaining_secs;
-            let mut done = false;
-            let mut guard = 0u32;
-            while guard < 64 {
-                guard += 1;
-                match &mut timer.kind {
-                    TimerKind::Countdown => {
-                        notifications.push(TimerNotification {
-                            title: "Timer complete".to_owned(),
-                            body: if timer.label.is_empty() {
-                                "Your timer finished.".to_owned()
-                            } else {
-                                format!("{} is done.", timer.label)
-                            },
-                        });
-                        done = true;
-                        break;
-                    }
-                    TimerKind::Pomodoro {
-                        focus_secs,
-                        break_secs,
-                        on_break,
-                        completed_focus_rounds,
-                    } => {
-                        *on_break = !*on_break;
-                        if *on_break {
-                            let (title, body) = (
-                                "Focus complete".to_owned(),
-                                format!("Take a {} break.", format_short_words(*break_secs)),
-                            );
-                            notifications.push(TimerNotification { title, body });
-                            timer.total_secs = *break_secs;
-                            timer.remaining_secs = *break_secs;
+            match &mut timer.kind {
+                TimerKind::Countdown => {
+                    notifications.push(TimerNotification {
+                        title: "Timer complete".to_owned(),
+                        body: if timer.label.is_empty() {
+                            "Your timer finished.".to_owned()
                         } else {
-                            *completed_focus_rounds = completed_focus_rounds.saturating_add(1);
-                            let (title, body) = (
-                                "Break complete".to_owned(),
-                                format!("Back to focus for {}.", format_short_words(*focus_secs)),
-                            );
-                            notifications.push(TimerNotification { title, body });
-                            timer.total_secs = *focus_secs;
-                            timer.remaining_secs = *focus_secs;
-                        }
-                        if overflow >= timer.remaining_secs {
-                            overflow -= timer.remaining_secs;
-                            timer.remaining_secs = 0;
-                            continue;
-                        }
-                        timer.remaining_secs -= overflow;
-                        break;
-                    }
+                            format!("{} is done.", timer.label)
+                        },
+                    });
+                    remove.push(timer.id.clone());
                 }
-            }
-            if done {
-                remove.push(timer.id.clone());
+                TimerKind::Pomodoro {
+                    focus_secs,
+                    break_secs,
+                    on_break,
+                    completed_focus_rounds,
+                } => {
+                    let focus = (*focus_secs).max(1);
+                    let brk = (*break_secs).max(1);
+                    let was_break = *on_break;
+                    let overflow = seconds - timer.remaining_secs;
+                    let next_on_break = !was_break;
+                    let cycle = focus.saturating_add(brk);
+                    let full_cycles = overflow / cycle;
+                    let rem = overflow % cycle;
+                    let mut rounds_added = if was_break { 1u32 } else { 0 };
+                    rounds_added =
+                        rounds_added.saturating_add(u32::try_from(full_cycles).unwrap_or(u32::MAX));
+                    let (first_dur, second_dur) = if next_on_break {
+                        (brk, focus)
+                    } else {
+                        (focus, brk)
+                    };
+                    let (ending_on_break, remaining_secs) = if rem < first_dur {
+                        (next_on_break, first_dur - rem)
+                    } else {
+                        if next_on_break {
+                            rounds_added = rounds_added.saturating_add(1);
+                        }
+                        (!next_on_break, second_dur - (rem - first_dur))
+                    };
+                    *completed_focus_rounds = completed_focus_rounds.saturating_add(rounds_added);
+                    *on_break = ending_on_break;
+                    timer.total_secs = if ending_on_break { brk } else { focus };
+                    timer.remaining_secs = remaining_secs.max(1);
+                    // One aggregated notification per timer per tick prevents sleep/wake bursts.
+                    let (title, body) = if ending_on_break {
+                        (
+                            "Focus complete".to_owned(),
+                            format!("Take a {} break.", format_short_words(brk)),
+                        )
+                    } else {
+                        (
+                            "Break complete".to_owned(),
+                            format!("Back to focus for {}.", format_short_words(focus)),
+                        )
+                    };
+                    notifications.push(TimerNotification { title, body });
+                }
             }
         }
         self.timers.retain(|timer| !remove.contains(&timer.id));
@@ -460,6 +507,11 @@ fn parse_timer_request(rest: &str) -> TimerQuery {
     let mut consumed = 0usize;
     let tokens: Vec<&str> = rest.split_whitespace().collect();
     for token in &tokens {
+        // A bare number is minutes only as the first token; after a duration, digits are label
+        // text (for example `timer 10m 3 eggs` is a 10-minute timer labelled "3 eggs").
+        if consumed > 0 && token.chars().all(|ch| ch.is_ascii_digit()) {
+            break;
+        }
         let Some(secs) = parse_duration_token(token) else {
             break;
         };
@@ -641,6 +693,20 @@ mod tests {
                 label: "focus".to_owned(),
             })
         );
+        assert_eq!(
+            parse_query("timer 10m 3 eggs"),
+            Some(TimerQuery::Timer {
+                duration_secs: 600,
+                label: "3 eggs".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_query("timer 10 3 eggs"),
+            Some(TimerQuery::Timer {
+                duration_secs: 600,
+                label: "3 eggs".to_owned(),
+            })
+        );
         assert!(matches!(
             parse_query("timer soon"),
             Some(TimerQuery::Invalid(_))
@@ -698,6 +764,148 @@ mod tests {
         assert_eq!(events[0].title, "Break complete");
         assert!(!state.timers[0].is_on_break());
         assert_eq!(state.timers[0].remaining_secs, 60);
+    }
+
+    #[test]
+    fn pomodoro_handles_large_sleeps_without_notification_bursts() {
+        let mut state = TimerState::default();
+        state.start_pomodoro(60, 10, 100).unwrap();
+        // Focus + many full cycles plus 25 seconds into the next focus phase.
+        let cycle = 70u64;
+        let events = state.advance(60 + cycle * 10 + 25);
+        assert_eq!(
+            events.len(),
+            1,
+            "one aggregated notification per timer tick"
+        );
+        let timer = &state.timers[0];
+        assert!(!timer.is_on_break());
+        assert_eq!(timer.remaining_secs, 45);
+        match timer.kind {
+            TimerKind::Pomodoro {
+                completed_focus_rounds,
+                ..
+            } => assert_eq!(completed_focus_rounds, 11),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn reload_repairs_zero_pomodoro_and_uses_max_timer_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timers.json");
+        let raw = TimerState {
+            version: 1,
+            saved_at: 100,
+            next_id: 1,
+            timers: vec![
+                TimerEntry {
+                    id: "timer-9".into(),
+                    label: "P".into(),
+                    kind: TimerKind::Pomodoro {
+                        focus_secs: 0,
+                        break_secs: 0,
+                        on_break: false,
+                        completed_focus_rounds: 0,
+                    },
+                    total_secs: 0,
+                    remaining_secs: 0,
+                    running: true,
+                },
+                TimerEntry {
+                    id: "timer-12".into(),
+                    label: "tea".into(),
+                    kind: TimerKind::Countdown,
+                    total_secs: 60,
+                    remaining_secs: 60,
+                    running: true,
+                },
+            ],
+            stopwatch: StopwatchState::default(),
+        };
+        crate::secure_store::write_encrypted(
+            &path,
+            serde_json::to_string(&raw).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let mut loaded = TimerState::load_file(&path, 100).unwrap();
+        match &loaded.timers[0].kind {
+            TimerKind::Pomodoro {
+                focus_secs,
+                break_secs,
+                ..
+            } => {
+                assert!(*focus_secs > 0 && *break_secs > 0);
+            }
+            _ => unreachable!(),
+        }
+        assert!(loaded.next_id >= 13);
+        let created = loaded.start_countdown("x", 5, 100).unwrap();
+        assert_eq!(created.id, "timer-13");
+        // Zero durations never spin or emit bursts.
+        let events = loaded.advance(1);
+        assert!(events.len() <= 2);
+    }
+
+    #[test]
+    fn load_drops_empty_and_duplicate_timer_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timers.json");
+        let raw = TimerState {
+            version: 1,
+            saved_at: 100,
+            next_id: 1,
+            timers: vec![
+                TimerEntry {
+                    id: "timer-1".into(),
+                    label: "first".into(),
+                    kind: TimerKind::Countdown,
+                    total_secs: 60,
+                    remaining_secs: 60,
+                    running: true,
+                },
+                TimerEntry {
+                    id: "timer-1".into(),
+                    label: "duplicate".into(),
+                    kind: TimerKind::Countdown,
+                    total_secs: 30,
+                    remaining_secs: 30,
+                    running: true,
+                },
+                TimerEntry {
+                    id: "  ".into(),
+                    label: "blank".into(),
+                    kind: TimerKind::Countdown,
+                    total_secs: 10,
+                    remaining_secs: 10,
+                    running: true,
+                },
+                TimerEntry {
+                    id: "timer-4".into(),
+                    label: "second".into(),
+                    kind: TimerKind::Countdown,
+                    total_secs: 20,
+                    remaining_secs: 20,
+                    running: true,
+                },
+            ],
+            stopwatch: StopwatchState::default(),
+        };
+        crate::secure_store::write_encrypted(
+            &path,
+            serde_json::to_string(&raw).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let loaded = TimerState::load_file(&path, 100).unwrap();
+        assert_eq!(
+            loaded
+                .timers
+                .iter()
+                .map(|timer| timer.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["timer-1", "timer-4"]
+        );
+        assert!(loaded.next_id >= 5);
     }
 
     #[test]

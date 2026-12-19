@@ -33,7 +33,7 @@ impl EvalHistory {
     pub fn record(&mut self, result: &EvaluationResult, now_unix: u64) {
         let raw = result.raw_input.trim();
         let val = result.formatted_output.trim();
-        if raw.is_empty() || val.is_empty() {
+        if raw.is_empty() || val.is_empty() || !result.is_history_eligible() {
             return;
         }
         self.prune(now_unix);
@@ -62,7 +62,7 @@ impl EvalHistory {
         now_unix: u64,
     ) {
         let raw = raw_input.trim();
-        if raw.is_empty() || formatted_output.trim().is_empty() {
+        if raw.is_empty() || formatted_output.trim().is_empty() || copy_value.trim().is_empty() {
             return;
         }
         self.prune(now_unix);
@@ -146,5 +146,47 @@ mod tests {
         assert_eq!(h.entries.len(), 1);
         assert_eq!(h.entries[0].raw_input, "3+3");
         assert_eq!(h.entries[0].evaluated_at, now);
+    }
+
+    #[test]
+    fn passwords_and_error_results_are_never_recorded() {
+        let mut h = EvalHistory::default();
+        let password = EvaluationResult::new(
+            EvalModule::Generator,
+            "password",
+            "Password (20)",
+            "secret-password",
+            "secret-password",
+            None,
+            Vec::new(),
+        )
+        .without_history();
+        h.record(&password, 1_800_000_000);
+        let error = EvaluationResult::new(
+            EvalModule::Generator,
+            "cron bad",
+            "Generator",
+            "Invalid cron expression",
+            "",
+            None,
+            Vec::new(),
+        );
+        h.record(&error, 1_800_000_000);
+        h.record_raw(
+            EvalModule::Generator,
+            "password",
+            "Password",
+            "secret",
+            "",
+            1_800_000_000,
+        );
+        assert!(h.entries.is_empty());
+        assert!(!password.is_history_eligible());
+
+        let ordinary =
+            EvaluationResult::new(EvalModule::Math, "2+2", "2+2", "4", "4", None, Vec::new());
+        assert!(ordinary.is_history_eligible());
+        h.record(&ordinary, 1_800_000_000);
+        assert_eq!(h.entries.len(), 1);
     }
 }

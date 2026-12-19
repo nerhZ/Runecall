@@ -10,6 +10,7 @@ pub mod media;
 pub mod ocr;
 pub mod policy_config;
 pub mod random;
+pub mod reparse;
 pub mod shell;
 pub mod shortcut;
 pub mod system;

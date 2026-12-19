@@ -100,21 +100,32 @@ pub struct FileWatcher {
     _watcher: RecommendedWatcher,
 }
 
+enum WatchMessage {
+    Paths(Vec<PathBuf>),
+    Rescan,
+}
+
 /// Watch indexed roots recursively and call `AppState::on_file_paths_changed` after debounced
-/// create/remove/rename bursts. Returns an error only when no root could be watched.
+/// create/remove/rename bursts. Watcher errors and buffer-overflow rescan events trigger a full
+/// background re-index. Returns an error only when no root could be watched.
 pub fn spawn_file_watcher(
     handle: AppHandle<AppState>,
     roots: Vec<PathBuf>,
 ) -> Result<FileWatcher, String> {
-    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let (tx, rx) = mpsc::channel::<WatchMessage>();
     let mut watcher = notify::recommended_watcher(move |event: Result<Event, notify::Error>| {
         let event = match event {
             Ok(event) => event,
             Err(err) => {
                 eprintln!("runecall: file watcher error: {err}");
+                let _ = tx.send(WatchMessage::Rescan);
                 return;
             }
         };
+        if event.need_rescan() {
+            let _ = tx.send(WatchMessage::Rescan);
+            return;
+        }
         let relevant = matches!(
             event.kind,
             EventKind::Create(_)
@@ -122,7 +133,7 @@ pub fn spawn_file_watcher(
                 | EventKind::Modify(notify::event::ModifyKind::Name(_))
         );
         if relevant && !event.paths.is_empty() {
-            let _ = tx.send(event.paths);
+            let _ = tx.send(WatchMessage::Paths(event.paths));
         }
     })
     .map_err(|err| format!("could not create file watcher: {err}"))?;
@@ -149,11 +160,19 @@ pub fn spawn_file_watcher(
         .spawn(move || {
             while let Ok(first) = rx.recv() {
                 let start = Instant::now();
-                let mut pending: HashSet<PathBuf> = first.into_iter().collect();
+                let mut pending: HashSet<PathBuf> = HashSet::new();
+                let mut rescan = false;
+                match first {
+                    WatchMessage::Rescan => rescan = true,
+                    WatchMessage::Paths(paths) => pending.extend(paths),
+                }
                 loop {
                     match rx.recv_timeout(FILE_QUIET) {
-                        Ok(paths) => {
-                            pending.extend(paths);
+                        Ok(message) => {
+                            match message {
+                                WatchMessage::Rescan => rescan = true,
+                                WatchMessage::Paths(paths) => pending.extend(paths),
+                            }
                             if start.elapsed() >= MAX_BATCH {
                                 break;
                             }
@@ -162,14 +181,18 @@ pub fn spawn_file_watcher(
                         Err(RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                if pending.is_empty() {
-                    continue;
+                if rescan {
+                    let handle = handle.clone();
+                    handle.update(|s: &mut AppState, _tx: &mut Tx| {
+                        s.on_file_watch_rescan();
+                    });
+                } else if !pending.is_empty() {
+                    let batch: Vec<PathBuf> = pending.into_iter().collect();
+                    let handle = handle.clone();
+                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.on_file_paths_changed(batch);
+                    });
                 }
-                let batch: Vec<PathBuf> = pending.into_iter().collect();
-                let handle = handle.clone();
-                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.on_file_paths_changed(batch);
-                });
             }
         })
         .map_err(|err| format!("could not start file watcher thread: {err}"))?;

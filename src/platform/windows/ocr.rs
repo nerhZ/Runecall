@@ -3,8 +3,6 @@
 //! Runs entirely offline with installed Windows OCR language packs. Callers invoke this from a
 //! background worker; async WinRT operations are awaited on that worker thread.
 
-#![allow(unsafe_code)]
-
 use std::path::Path;
 
 use windows::Graphics::Imaging::{
@@ -31,7 +29,9 @@ pub fn recognize_pointer_monitor() -> Result<String, String> {
 }
 
 pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
-    let _com = super::shortcut::ComGuard::init_sta();
+    // OCR runs on background worker threads; MTA avoids requiring a message pump while waiting
+    // on WinRT async operations.
+    let _com = super::shortcut::ComGuard::init_mta();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|err| format!("Windows OCR is unavailable: {err}"))?;
 
@@ -65,35 +65,33 @@ pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
         .PixelHeight()
         .map_err(|err| format!("OCR dimensions: {err}"))?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096).max(1);
-    let bitmap = if width > max_dim || height > max_dim {
-        let transform = BitmapTransform::new().map_err(|err| format!("OCR transform: {err}"))?;
-        let scale = f64::from(max_dim) / f64::from(width.max(height).max(1));
-        let scaled_w = ((f64::from(width) * scale).floor() as u32).max(1);
-        let scaled_h = ((f64::from(height) * scale).floor() as u32).max(1);
-        transform
-            .SetScaledWidth(scaled_w)
-            .map_err(|err| format!("OCR scale: {err}"))?;
-        transform
-            .SetScaledHeight(scaled_h)
-            .map_err(|err| format!("OCR scale: {err}"))?;
-        decoder
-            .GetSoftwareBitmapTransformedAsync(
-                BitmapPixelFormat::Bgra8,
-                BitmapAlphaMode::Premultiplied,
-                &transform,
-                ExifOrientationMode::RespectExifOrientation,
-                ColorManagementMode::DoNotColorManage,
-            )
-            .map_err(|err| format!("OCR bitmap: {err}"))?
-            .get()
-            .map_err(|err| format!("OCR bitmap: {err}"))?
+    // Always normalise through the transform path so JPEG/EXIF orientation, alpha mode, and
+    // pixel format match what Windows.Media.Ocr expects even when no downscaling is needed.
+    let scale = if width > max_dim || height > max_dim {
+        f64::from(max_dim) / f64::from(width.max(height).max(1))
     } else {
-        decoder
-            .GetSoftwareBitmapAsync()
-            .map_err(|err| format!("OCR bitmap: {err}"))?
-            .get()
-            .map_err(|err| format!("OCR bitmap: {err}"))?
+        1.0
     };
+    let scaled_w = ((f64::from(width) * scale).floor() as u32).max(1);
+    let scaled_h = ((f64::from(height) * scale).floor() as u32).max(1);
+    let transform = BitmapTransform::new().map_err(|err| format!("OCR transform: {err}"))?;
+    transform
+        .SetScaledWidth(scaled_w)
+        .map_err(|err| format!("OCR scale: {err}"))?;
+    transform
+        .SetScaledHeight(scaled_h)
+        .map_err(|err| format!("OCR scale: {err}"))?;
+    let bitmap = decoder
+        .GetSoftwareBitmapTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &transform,
+            ExifOrientationMode::RespectExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .map_err(|err| format!("OCR bitmap: {err}"))?
+        .get()
+        .map_err(|err| format!("OCR bitmap: {err}"))?;
 
     let result = engine
         .RecognizeAsync(&bitmap)

@@ -67,7 +67,17 @@ impl NoteStore {
         }
         store.version = 1;
         store.notes.truncate(MAX_NOTES);
-        store.next_id = store.next_id.max(store.notes.len() as u64 + 1).max(1);
+        let mut seen_ids = std::collections::HashSet::new();
+        store
+            .notes
+            .retain(|note| !note.id.trim().is_empty() && seen_ids.insert(note.id.clone()));
+        let max_existing = store
+            .notes
+            .iter()
+            .filter_map(|note| note.id.strip_prefix("note-")?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        store.next_id = store.next_id.max(max_existing.saturating_add(1)).max(1);
         store.enforce_limits();
         if store
             .active_id
@@ -96,13 +106,13 @@ impl NoteStore {
     fn enforce_limits(&mut self) {
         let mut remaining = MAX_TOTAL_CHARS;
         for note in &mut self.notes {
-            note.title = note.title.chars().take(MAX_TITLE_CHARS).collect();
+            let title_room = remaining.min(MAX_TITLE_CHARS);
+            note.title = note.title.chars().take(title_room).collect();
             let used_title = note.title.chars().count();
-            let body_room = remaining.saturating_sub(used_title).min(MAX_BODY_CHARS);
+            remaining = remaining.saturating_sub(used_title);
+            let body_room = remaining.min(MAX_BODY_CHARS);
             note.body = note.body.chars().take(body_room).collect();
-            remaining = remaining
-                .saturating_sub(used_title)
-                .saturating_sub(note.body.chars().count());
+            remaining = remaining.saturating_sub(note.body.chars().count());
         }
     }
 
@@ -129,14 +139,19 @@ impl NoteStore {
         if self.notes.len() >= MAX_NOTES {
             return None;
         }
-        let mut id;
-        loop {
-            id = format!("note-{}", self.next_id);
+        let mut chosen = None;
+        for _ in 0..=MAX_NOTES {
+            let candidate = format!("note-{}", self.next_id);
             self.next_id = self.next_id.saturating_add(1);
-            if !self.notes.iter().any(|note| note.id == id) {
+            if !self.notes.iter().any(|note| note.id == candidate) {
+                chosen = Some(candidate);
+                break;
+            }
+            if self.next_id == u64::MAX {
                 break;
             }
         }
+        let id = chosen?;
         let note = NoteEntry {
             id: id.clone(),
             title: String::new(),
@@ -194,7 +209,7 @@ impl NoteStore {
     pub fn filter_indices(&self, filter: &str) -> Vec<usize> {
         let tokens: Vec<String> = filter
             .split_whitespace()
-            .map(|t| t.to_ascii_lowercase())
+            .map(|t| t.to_lowercase())
             .filter(|t| !t.is_empty())
             .collect();
         self.notes
@@ -204,7 +219,7 @@ impl NoteStore {
                 if tokens.is_empty() {
                     return true;
                 }
-                let haystack = format!("{}\n{}", note.title, note.body).to_ascii_lowercase();
+                let haystack = format!("{}\n{}", note.title, note.body).to_lowercase();
                 tokens.iter().all(|token| haystack.contains(token))
             })
             .map(|(index, _)| index)
@@ -270,5 +285,109 @@ mod tests {
         assert!(NoteStore::load_file(&path).unwrap_err().contains("newer"));
         std::fs::write(&path, "broken").unwrap();
         assert!(NoteStore::load_file(&path).unwrap_err().contains("parse"));
+    }
+
+    #[test]
+    fn reload_uses_max_suffix_and_total_budget_caps_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.json");
+        let store = NoteStore {
+            version: 1,
+            active_id: Some("note-9".into()),
+            next_id: 1,
+            notes: vec![NoteEntry {
+                id: "note-9".into(),
+                title: "Nine".into(),
+                body: "body".into(),
+                created_at: 1,
+                updated_at: 1,
+            }],
+        };
+        store.save_file(&path).unwrap();
+        let mut loaded = NoteStore::load_file(&path).unwrap();
+        assert!(loaded.next_id >= 10, "next_id must advance past note-9");
+        let created = loaded.create_note(2).unwrap();
+        assert_eq!(created.id, "note-10");
+
+        // Exhausted IDs must not spin forever.
+        let mut exhausted = NoteStore {
+            version: 1,
+            active_id: Some(format!("note-{}", u64::MAX)),
+            next_id: u64::MAX,
+            notes: vec![NoteEntry {
+                id: format!("note-{}", u64::MAX),
+                ..Default::default()
+            }],
+        };
+        assert!(exhausted.create_note(5).is_none());
+
+        // Duplicate and empty IDs are dropped on load, and Unicode filtering is case-insensitive.
+        let dirty = NoteStore {
+            version: 1,
+            active_id: Some("note-2".into()),
+            next_id: 1,
+            notes: vec![
+                NoteEntry {
+                    id: "note-1".into(),
+                    title: "CAFÉ".into(),
+                    body: "first".into(),
+                    created_at: 1,
+                    updated_at: 1,
+                },
+                NoteEntry {
+                    id: "note-1".into(),
+                    title: "duplicate".into(),
+                    body: "second".into(),
+                    created_at: 2,
+                    updated_at: 2,
+                },
+                NoteEntry {
+                    id: "".into(),
+                    title: "nameless".into(),
+                    body: String::new(),
+                    created_at: 3,
+                    updated_at: 3,
+                },
+                NoteEntry {
+                    id: "note-2".into(),
+                    title: "Other".into(),
+                    body: String::new(),
+                    created_at: 4,
+                    updated_at: 4,
+                },
+            ],
+        };
+        let dirty_path = dir.path().join("dirty.json");
+        dirty.save_file(&dirty_path).unwrap();
+        let mut loaded = NoteStore::load_file(&dirty_path).unwrap();
+        assert_eq!(
+            loaded
+                .notes
+                .iter()
+                .map(|note| note.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["note-1", "note-2"]
+        );
+        assert!(loaded.next_id >= 3);
+        assert_eq!(loaded.filter_indices("café"), vec![0]);
+        assert!(loaded.create_note(10).is_some());
+
+        // Titles are included in the total character budget.
+        let mut capped = NoteStore::default();
+        for i in 0..4u64 {
+            capped.create_note(i).unwrap();
+        }
+        for note in &mut capped.notes {
+            note.title = "t".repeat(MAX_TITLE_CHARS);
+            note.body = "b".repeat(MAX_BODY_CHARS);
+        }
+        capped.save_file(&dir.path().join("capped.json")).unwrap();
+        let capped = NoteStore::load_file(&dir.path().join("capped.json")).unwrap();
+        let total: usize = capped
+            .notes
+            .iter()
+            .map(|note| note.title.chars().count() + note.body.chars().count())
+            .sum();
+        assert!(total <= MAX_TOTAL_CHARS, "total was {total}");
     }
 }

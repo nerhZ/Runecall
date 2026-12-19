@@ -31,7 +31,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
 - **Display brightness** - Type `bright` or `brightness` to see the current level, then use `brightness 50`, `brightness up`, `brightness down`, or Action Panel controls (+10%, -10%, 100%, 50%). Unsupported external or virtual displays show a clear message with an **Open Display Settings** action.
 - **Audio devices & volume** - `output devices` and `input devices` list active endpoints and switch the default on Enter; `volume` / `volume 30` / `volume up` / `volume down` / `volume mute` control the default output, with Action Panel controls for +/-10%, mute, 100%, 50%, and jumping straight to the device lists.
-- **Now Playing & media controls** - `now playing` shows the active Windows media session with live title, artist, album, app, and playback state; Enter toggles play/pause, and the Action Panel adds **Next Track**, **Previous Track**, and **Copy Track Info**. Transport commands `play`, `media pause`, `next`, and `previous` work directly; bare `pause` stays the clipboard-history toggle.
+- **Now Playing & media controls** - `now playing` shows the active Windows media session with live title, artist, album, app, and playback state; Enter toggles play/pause, and the Action Panel adds **Next Track**, **Previous Track**, and **Copy Track Info**. Explicit commands use `media play`, `media pause`, `media next`, and `media previous` (unambiguous phrases such as `play/pause`, `next track`, and `skip previous` also work); bare `pause` stays the clipboard-history toggle.
 - **Screen OCR** - Type `ocr`, `screen ocr`, or `capture screen text` to hide Runecall, capture the monitor under the pointer, and extract visible text locally with Windows OCR. Results open in a scrollable view with **Copy Text**, **Retry**, empty-text handling, and clear errors when OCR is unavailable. Enter copies and closes Runecall; Ctrl+Enter (or **Copy Text**) copies and keeps the view open.
 - **Colour finder / eyedropper** - Type `eyedropper`, `pick colour`, `pick a colour`, or `colour picker` to freeze the full desktop with a crosshair cursor; left-click picks the pixel as `#rrggbb` and opens the existing colour card with conversions and contrast suggestions. American spellings (`pick color`, `pick a color`, and `color picker`) trigger the same search. Escape or right-click cancels cleanly.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
@@ -73,7 +73,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Ctrl+Shift+V` | Paste copied or cut files into the current folder |
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
-| `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Colour, Image) |
+| `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Colour, Image, Files) |
 | `Alt+S` / `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |
 | `Esc` | Go back one step, clear query, or hide |
@@ -94,7 +94,7 @@ Try typing any of these directly into Runecall:
 | `volume` / `volume 30` | Show or set the default output volume; `volume up` / `volume down` / `volume mute` / `volume unmute` also work |
 | `output devices` / `input devices` | List active playback or recording endpoints; Enter or **Set as Default** switches the default device |
 | `now playing` | Show the active media session; Enter toggles play/pause and the Action Panel offers Next/Previous/Copy Info |
-| `play` / `media pause` / `next` / `previous` | Control the active media app (`play/pause` or `toggle` also work; bare `pause` still pauses clipboard history) |
+| `media play` / `media pause` / `media next` / `media previous` | Control the active media app (`play/pause`, `next track`, and `skip previous` also work; bare `pause` still pauses clipboard history) |
 | `ocr` / `screen ocr` / `capture screen text` | Capture the monitor under the pointer and extract its visible text into a copyable Screen OCR view |
 | `eyedropper` / `pick colour` / `pick a colour` | Pick a pixel from the desktop and open it as a `#rrggbb` colour card (`pick color`, `pick a color`, `color picker`, `colour picker`, `color pick`, and `colour pick` also work) |
 | `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |

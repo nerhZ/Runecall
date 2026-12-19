@@ -101,6 +101,20 @@ pub const ROSE: Color = Color {
     a: 1.0,
 };
 pub const CYAN: Color = GREEN_SOFT;
+/// Warm warning copy used on amber notice/banner surfaces (sRGB #FFC98A, linear-light).
+pub const WARNING_TEXT: Color = Color {
+    r: 1.0,
+    g: 0.5841,
+    b: 0.2542,
+    a: 1.0,
+};
+/// Soft rose copy used on error notice surfaces (sRGB #FFA3AB, linear-light).
+pub const ERROR_TEXT: Color = Color {
+    r: 1.0,
+    g: 0.3663,
+    b: 0.4072,
+    a: 1.0,
+};
 
 pub const TILE_COLORS: [Color; 6] = [MUTED, ORANGE, PROMPT_GREEN, KEYCAP_TEXT, ORANGE_SOFT, MUTED];
 

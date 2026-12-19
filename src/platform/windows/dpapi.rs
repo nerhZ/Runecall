@@ -32,15 +32,23 @@ fn entropy_blob() -> CRYPT_INTEGER_BLOB {
     }
 }
 
-fn take_output(output: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-    if output.pbData.is_null() || output.cbData == 0 {
+fn take_output(output: CRYPT_INTEGER_BLOB, zeroize: bool) -> Vec<u8> {
+    if output.pbData.is_null() {
         return Vec::new();
     }
+    let len = output.cbData as usize;
     // SAFETY: DPAPI returned an owned buffer of `cbData` bytes; copy it before freeing.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    // SAFETY: LocalFree releases buffers allocated by CryptProtectData/CryptUnprotectData.
+    let bytes = if len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(output.pbData, len).to_vec() }
+    };
+    // SAFETY: LocalFree releases buffers allocated by CryptProtectData/CryptUnprotectData. For
+    // decrypted plaintext, overwrite the DPAPI-owned buffer before releasing it.
     unsafe {
+        if zeroize && len > 0 {
+            std::ptr::write_bytes(output.pbData, 0, len);
+        }
         let _ = LocalFree(output.pbData as HLOCAL);
     }
     bytes
@@ -70,7 +78,7 @@ pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
             std::io::Error::last_os_error()
         ));
     }
-    Ok(take_output(output))
+    Ok(take_output(output, false))
 }
 
 /// Decrypt bytes previously protected by [`protect`] for the current Windows user.
@@ -97,7 +105,7 @@ pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
             std::io::Error::last_os_error()
         ));
     }
-    Ok(take_output(output))
+    Ok(take_output(output, true))
 }
 
 #[cfg(test)]

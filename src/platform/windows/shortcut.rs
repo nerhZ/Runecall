@@ -14,7 +14,8 @@ use windows_sys::Win32::System::Com::{
 use windows_sys::core::GUID;
 
 /// Thread-scoped RAII COM initialiser that balances `CoInitializeEx` with `CoUninitialize`.
-pub struct ComGuard(bool);
+/// It is intentionally neither `Send` nor `Sync` because COM apartment state is thread-affine.
+pub struct ComGuard(bool, std::marker::PhantomData<*const ()>);
 
 impl ComGuard {
     pub fn init_sta() -> Self {
@@ -26,7 +27,7 @@ impl ComGuard {
             )
         };
         // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
-        Self(hr >= 0)
+        Self(hr >= 0, std::marker::PhantomData)
     }
 
     /// Initialise the calling thread in the multithreaded apartment (background WinRT workers).
@@ -34,7 +35,7 @@ impl ComGuard {
         // SAFETY: initialises COM apartment state on the calling thread; dropped on the same thread.
         let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
         // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
-        Self(hr >= 0)
+        Self(hr >= 0, std::marker::PhantomData)
     }
 }
 
