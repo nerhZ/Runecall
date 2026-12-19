@@ -294,6 +294,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.paused_signal.store(false, Ordering::SeqCst);
     state.modal = Modal::None;
     state.notice = None;
+    state.rename_draft = rune::TextEdit::new("");
+    state.rename_error = None;
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();

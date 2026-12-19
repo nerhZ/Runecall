@@ -4,7 +4,7 @@
 //! and headless runs use the exact same logic against recorded fakes.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -185,6 +185,8 @@ pub struct AppState {
     // Query + results.
     pub query: TextEdit,
     pub alias_draft: TextEdit,
+    pub rename_draft: TextEdit,
+    pub rename_error: Option<String>,
     pub scope: Scope,
     pub clip_filter: ClipFilter,
     pub selected: usize,
@@ -345,6 +347,8 @@ impl AppState {
             startup_warning,
             query,
             alias_draft: TextEdit::new(""),
+            rename_draft: TextEdit::new(""),
+            rename_error: None,
             scope: Scope::All,
             clip_filter: ClipFilter::All,
             selected: 0,
@@ -1443,6 +1447,25 @@ impl AppState {
                 out.push(PanelAction::OpenFolder);
                 out.push(PanelAction::OpenInTerminal);
                 out.push(PanelAction::CopyPath);
+                out.push(PanelAction::CopyFile);
+                out.push(PanelAction::RenameFile);
+                out.push(PanelAction::RecycleFile);
+                if self.browse_parent_target().is_some() {
+                    out.push(PanelAction::ParentFolder);
+                }
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
+            }
+            Action::BrowseFolder { .. } => {
+                if self.browse_parent_target().is_some() {
+                    out.push(PanelAction::ParentFolder);
+                }
+                out.push(PanelAction::OpenFolder);
+                out.push(PanelAction::OpenInTerminal);
+                out.push(PanelAction::CopyPath);
+                out.push(PanelAction::CopyFile);
+                out.push(PanelAction::RenameFile);
+                out.push(PanelAction::RecycleFile);
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
             }
@@ -1453,6 +1476,11 @@ impl AppState {
             }
         }
         out
+    }
+
+    fn browse_parent_target(&self) -> Option<PathBuf> {
+        let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
+        crate::path_browse::parent_dir(&parsed.path)
     }
 
     fn find_clip_by_text_or_id(&self, id: &str) -> Option<ClipEntry> {
@@ -1499,6 +1527,20 @@ impl AppState {
                 Action::FocusWindow { .. } => "Copy Window Title".to_owned(),
                 _ => "Copy Path".to_owned(),
             },
+            PanelAction::CopyFile => {
+                if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Copy Folder".to_owned()
+                } else {
+                    "Copy File".to_owned()
+                }
+            }
+            PanelAction::OpenFolder => {
+                if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Open in Explorer".to_owned()
+                } else {
+                    "Open Folder".to_owned()
+                }
+            }
             PanelAction::CopyOnly => match row.kind {
                 RowKind::Clipboard => "Copy".to_owned(),
                 RowKind::Snippet => "Copy Snippet".to_owned(),
@@ -1509,7 +1551,6 @@ impl AppState {
             PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
             PanelAction::KillProcess => "Kill Process…".to_owned(),
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
-            PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
             PanelAction::OpenExternal => row
                 .eval
@@ -1801,11 +1842,14 @@ impl AppState {
                     self.notice = Some(Notice::error("No folder for this item"));
                     return;
                 };
-                let folder = path
-                    .parent()
-                    .map(PathBuf::from)
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(path);
+                let folder = if matches!(row.action, Action::BrowseFolder { .. }) {
+                    path
+                } else {
+                    path.parent()
+                        .map(PathBuf::from)
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(path)
+                };
                 self.panel_open = false;
                 match self.host.open_folder(&folder) {
                     Ok(()) => self.hide(tx),
@@ -1851,6 +1895,70 @@ impl AppState {
                 };
                 self.copy_with_hud(&text, hud, tx);
             }
+            PanelAction::CopyFile => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file or folder for this item"));
+                    return;
+                };
+                self.panel_open = false;
+                match self.host.copy_files(std::slice::from_ref(&path)) {
+                    Ok(()) => {
+                        let is_dir = matches!(row.action, Action::BrowseFolder { .. });
+                        self.hide(tx);
+                        self.host.show_hud(
+                            if is_dir {
+                                "Copied folder"
+                            } else {
+                                "Copied file"
+                            },
+                            &row.title,
+                        );
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not copy file: {err}")));
+                    }
+                }
+            }
+            PanelAction::RenameFile => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file or folder to rename"));
+                    return;
+                };
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| row.title.clone());
+                self.rename_draft = TextEdit::new(name.clone());
+                self.rename_draft.anchor = 0;
+                self.rename_draft.focus = self.rename_draft.text.len();
+                self.rename_draft.focused = true;
+                self.rename_error = None;
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::RenameFile {
+                    path,
+                    name: name.clone(),
+                };
+                tx.focus_when_shown("rename-input", false);
+            }
+            PanelAction::RecycleFile => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file or folder to remove"));
+                    return;
+                };
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| row.title.clone());
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::ConfirmRecycle { path, name };
+                tx.focus_when_shown("modal-cancel", true);
+            }
+            PanelAction::ParentFolder => {
+                self.panel_open = false;
+                self.browse_parent_folder(tx);
+            }
             PanelAction::CopyImage => {
                 self.panel_open = false;
                 let Some(clip) = self.find_clip_by_text_or_id(&id) else {
@@ -1886,7 +1994,7 @@ impl AppState {
     fn context_path(&self, row: &ResultRow) -> Option<PathBuf> {
         match &row.action {
             Action::Launch { target, .. } => target.physical_path().cloned(),
-            Action::OpenFile { path } => Some(path.clone()),
+            Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
             Action::PasteClipboard { id, .. } => {
                 let clip = self
                     .clipboard
@@ -2024,6 +2132,10 @@ impl AppState {
                     self.reopen_with_error(format!("Could not open file: {err}"), tx);
                 }
             }
+            Action::BrowseFolder { path } => {
+                self.record_usage(&row_id);
+                self.browse_folder(&path, tx);
+            }
             Action::FocusWindow { hwnd, .. } => {
                 self.hide(tx);
                 if let Err(err) = self.host.focus_window(hwnd) {
@@ -2128,6 +2240,145 @@ impl AppState {
                 }
             }
             Action::Builtin(action) => self.run_builtin(action, tx),
+        }
+    }
+
+    // ---- Path browsing & file actions ------------------------------------------------------
+
+    /// Navigate the query to a directory listing (keeps the current scope and focus).
+    pub fn browse_folder(&mut self, path: &Path, tx: &mut Tx) {
+        let text = crate::path_browse::dir_query(path);
+        self.set_query_text(&text);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    /// Move the query up to the parent directory of the current path query.
+    pub fn browse_parent_folder(&mut self, tx: &mut Tx) -> bool {
+        let Some(parent) = self.browse_parent_target() else {
+            return false;
+        };
+        self.browse_folder(&parent, tx);
+        true
+    }
+
+    fn refresh_file_sources(&mut self) {
+        if !self.settings.file_search_roots.is_empty() {
+            let roots: Vec<PathBuf> = self
+                .settings
+                .file_search_roots
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+            self.files_loading = true;
+            self.host.refresh_files(roots);
+        }
+    }
+
+    /// Recompute after a file/folder is renamed or removed, updating path queries appropriately.
+    fn refresh_after_path_change(&mut self, old_path: &Path, new_path: Option<&Path>, tx: &mut Tx) {
+        self.refresh_file_sources();
+        let path_query = crate::path_browse::parse_path_query(&self.query.text);
+        if let Some(parsed) = path_query
+            && crate::path_browse::same_path(&parsed.path, old_path)
+        {
+            if let Some(new_path) = new_path {
+                let text = crate::path_browse::file_query(new_path);
+                self.set_query_text(&text);
+            } else if let Some(parent) = crate::path_browse::parent_dir(old_path) {
+                let text = crate::path_browse::dir_query(&parent);
+                self.set_query_text(&text);
+            } else {
+                self.set_query_text("");
+            }
+            tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+            tx.focus("query", false);
+            return;
+        }
+        if let Some(new_path) = new_path {
+            self.pending_selection =
+                Some(crate::model::FileEntry::from_path(new_path.to_path_buf()).id());
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+        tx.focus("query", false);
+    }
+
+    pub fn handle_rename_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::RenameFile { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_rename_file(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_rename_file(&mut self, tx: &mut Tx) {
+        let Modal::RenameFile { path, name } = self.modal.clone() else {
+            return;
+        };
+        let new_name = match crate::path_browse::validate_entry_name(&self.rename_draft.text) {
+            Ok(name) => name,
+            Err(err) => {
+                self.rename_error = Some(err);
+                return;
+            }
+        };
+        if new_name == name {
+            self.modal = Modal::None;
+            self.rename_error = None;
+            self.notice = Some(Notice::info("Name unchanged"));
+            tx.focus("query", false);
+            return;
+        }
+        let parent = path.parent().map(PathBuf::from).unwrap_or_default();
+        let new_path = parent.join(&new_name);
+        let case_only = name != new_name && name.eq_ignore_ascii_case(&new_name);
+        if new_path.exists() && !case_only {
+            self.rename_error = Some(format!(
+                "A file or folder named \"{new_name}\" already exists"
+            ));
+            return;
+        }
+        match self.host.rename_path(&path, &new_path) {
+            Ok(()) => {
+                self.modal = Modal::None;
+                self.rename_error = None;
+                self.notice = Some(Notice::success(format!("Renamed to \"{new_name}\"")));
+                self.refresh_after_path_change(&path, Some(&new_path), tx);
+            }
+            Err(err) => {
+                self.rename_error = Some(format!("Could not rename: {err}"));
+            }
+        }
+    }
+
+    pub fn confirm_recycle_path(&mut self, tx: &mut Tx) {
+        let Modal::ConfirmRecycle { path, name } = self.modal.clone() else {
+            return;
+        };
+        self.modal = Modal::None;
+        match self.host.recycle_path(&path) {
+            Ok(()) => {
+                self.notice = Some(Notice::success(format!(
+                    "Moved \"{name}\" to the Recycle Bin"
+                )));
+                self.refresh_after_path_change(&path, None, tx);
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!(
+                    "Could not move \"{name}\" to the Recycle Bin: {err}"
+                )));
+                tx.focus("query", false);
+            }
         }
     }
 
@@ -3431,12 +3682,9 @@ impl AppState {
         tx.focus_when_shown("modal-cancel", true);
     }
 
-    pub fn dismiss_modal(&mut self) {
-        self.modal = Modal::None;
-    }
-
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
         self.modal = Modal::None;
+        self.rename_error = None;
         tx.focus("query", false);
     }
 
@@ -3784,6 +4032,14 @@ impl AppState {
         if self.panel_open {
             return self.handle_panel_filter_key(ev, tx);
         }
+        if ev.mods.alt
+            && ev.key == Key::Up
+            && self.subview.is_none()
+            && self.modal == Modal::None
+            && self.browse_parent_folder(tx)
+        {
+            return true;
+        }
         if ev.key == Key::Right
             && !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
             && self.query.anchor == self.query.focus
@@ -3844,6 +4100,17 @@ impl AppState {
             && !ev.mods.ctrl
             && !ev.mods.cmd
             && !ev.mods.alt
+            && !ev.mods.shift
+            && let Some(Action::BrowseFolder { path }) =
+                self.selected_row().map(|row| row.action.clone())
+        {
+            self.browse_folder(&path, tx);
+            return true;
+        }
+        if ev.key == Key::Tab
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.alt
             && self.invocation_context().is_some()
         {
             self.cycle_invocation_arg(ev.mods.shift, tx);
@@ -3881,6 +4148,13 @@ impl AppState {
         }
         if ev.key == Key::Escape {
             self.handle_escape(tx);
+            return true;
+        }
+        if ev.mods.alt
+            && ev.key == Key::Up
+            && self.panel_actions.contains(&PanelAction::ParentFolder)
+        {
+            self.run_panel_action(PanelAction::ParentFolder, tx);
             return true;
         }
         if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {

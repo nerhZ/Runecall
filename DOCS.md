@@ -194,6 +194,18 @@ Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedup
 ### Opt-in File Search (`src/file_index.rs`)
 Configure `file_search_roots` in **Settings → Library** (or `config.toml`). A background worker indexes up to 20,000 files (depth 8, skipping dotfiles, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`). Search exclusively with the `f ` or `file ` prefix.
 
+### Direct Path Browsing & File Actions (`src/path_browse.rs`)
+- Type an explicit path in **All** or **Files** scope — `C:\`, `C:/dev`, `~\`, `~/Documents`, `~`, or a UNC path such as `\\server\share` — to list that directory on demand, without configuring `file_search_roots` or using the background index. Explicit paths to a single file show that file directly.
+- Listings sort folders first, then files, case-insensitively by name. Dotfiles, hidden/system entries, symlinks, and reparse points are skipped; listings are bounded to 500 visible entries (up to 5,000 read).
+- Navigation: `Enter` on a folder drills into it (updating the query to that folder path with a trailing separator), `Tab` on a highlighted folder does the same, and `Alt+Up` (or the Action Panel **Parent Folder** action) goes up one level. `Enter` on a file opens it normally. Other rows keep normal scope/argument behavior for Tab.
+- File/folder Action Panel additions:
+  - **Copy File / Copy Folder** — writes the real path(s) to the Windows clipboard as `CF_HDROP` via `UiHost::copy_files` so Explorer/apps paste the actual file/folder, then hides and shows a HUD.
+  - **Rename…** — inline modal with validation (empty, `.`/`..`, control characters, `< > : " / \ | ? *`, trailing dot, >255 UTF-16 units, reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; trims outer whitespace; refuses existing names except case-only renames). Errors appear inline; success refreshes the path listing and configured index roots.
+  - **Move to Recycle Bin** — confirmation modal, then silent `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` so the item is recoverable in the Recycle Bin; success refreshes results.
+  - Existing `Open File Location`, `Open Folder` / `Open in Explorer`, `Open in Terminal`, `Copy Path`, pin, and hide actions remain.
+- `UiHost` exposes `copy_files`, `rename_path`, and `recycle_path`; `FakeHost` records them for deterministic tests. Explicit `f ` / `file ` queries still search only the configured background index.
+- The empty state explains invalid/empty explicit path queries (`No visible path entries`).
+
 ---
 
 ## Architecture
@@ -214,6 +226,7 @@ src/
   catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
   clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
   file_index.rs                  bounded opt-in background file index scanner + prefix helpers
+  path_browse.rs                 explicit path parsing, on-demand directory listing, file-name validation
   snippets.rs                    snippet placeholder expansion and cursor offset calculation
   transforms.rs                  clipboard text transforms (case, JSON, URL, Base64, hashes, JWT, lines)
   emoji.rs                       offline emoji & symbol dataset + keyword search
@@ -294,7 +307,7 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **202 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **214 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
 - Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, config roundtrips, and legacy migration.
 - Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, geometry, overflow scrollbars, springs, and accessibility roles.
@@ -311,7 +324,7 @@ cargo build --release
 - [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.
 - [ ] Tray menu (`Open Runecall`, `Settings`, `Quit Runecall`) and **Start with Windows** toggle work.
 - [ ] `f ` file search indexes configured roots and opens files/folders/terminal.
-
+- [ ] Direct path browsing (`C:\`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up; Copy File pastes a real file in Explorer; Rename validates/renames; Move to Recycle Bin confirms and is recoverable.
 ---
 
 ## Known Limitations

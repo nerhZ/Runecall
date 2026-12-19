@@ -236,6 +236,18 @@ impl UiHost for RealHost {
         win_windows::focus_window(hwnd)
     }
 
+    fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String> {
+        win_clipboard::copy_files(paths)
+    }
+
+    fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        shell::rename_path(from, to)
+    }
+
+    fn recycle_path(&self, path: &Path) -> Result<(), String> {
+        shell::recycle_path(path)
+    }
+
     fn copy_text(&self, text: &str) -> Result<(), String> {
         let token = win_clipboard::SelfCopy::Text(text.to_owned());
         self.clipboard_worker.expect_self_copy(token.clone());

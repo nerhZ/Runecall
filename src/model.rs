@@ -526,6 +526,10 @@ pub enum Action {
     OpenFile {
         path: PathBuf,
     },
+    /// Open the folder inside Runecall's path browser (update the query to that directory).
+    BrowseFolder {
+        path: PathBuf,
+    },
     SearchWeb {
         query: String,
     },
@@ -559,7 +563,7 @@ impl Action {
             | Action::PasteSnippet { .. }
             | Action::PasteEmoji { .. } => "Paste",
             Action::CopyCalculator { .. } => "Copy",
-            Action::OpenFile { .. } => "Open",
+            Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
             Action::RunCommand { .. } => "Run",
             Action::CompleteQuery { .. } => "Fill",
@@ -678,6 +682,9 @@ impl ResultRow {
     pub fn category(&self) -> &'static str {
         if matches!(self.action, Action::CompleteQuery { .. }) {
             return "Eval";
+        }
+        if matches!(self.action, Action::BrowseFolder { .. }) {
+            return "Folder";
         }
         match self.kind {
             RowKind::Url => "Link",
@@ -1298,6 +1305,14 @@ pub enum Modal {
         id: String,
         label: String,
     },
+    RenameFile {
+        path: PathBuf,
+        name: String,
+    },
+    ConfirmRecycle {
+        path: PathBuf,
+        name: String,
+    },
 }
 
 impl Modal {
@@ -1380,6 +1395,10 @@ pub enum PanelAction {
     OpenFolder,
     OpenInTerminal,
     CopyPath,
+    CopyFile,
+    RenameFile,
+    RecycleFile,
+    ParentFolder,
     PastePlainText,
     SaveAsSnippet,
     Transform(crate::transforms::TextTransform),
@@ -1407,6 +1426,10 @@ impl PanelAction {
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
+            PanelAction::CopyFile => "Copy File".to_owned(),
+            PanelAction::RenameFile => "Rename…".to_owned(),
+            PanelAction::RecycleFile => "Move to Recycle Bin".to_owned(),
+            PanelAction::ParentFolder => "Parent Folder".to_owned(),
             PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
             PanelAction::SaveAsSnippet => "Save as Snippet".to_owned(),
             PanelAction::Transform(t) => t.label().to_owned(),
@@ -1429,7 +1452,7 @@ impl PanelAction {
     pub const fn destructive(self) -> bool {
         matches!(
             self,
-            PanelAction::KillProcess | PanelAction::DeleteClipboard
+            PanelAction::KillProcess | PanelAction::DeleteClipboard | PanelAction::RecycleFile
         )
     }
 
@@ -1442,6 +1465,10 @@ impl PanelAction {
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
             PanelAction::CopyPath => "copy path url title",
+            PanelAction::CopyFile => "copy file folder clipboard paste actual",
+            PanelAction::RenameFile => "rename name move",
+            PanelAction::RecycleFile => "recycle delete remove trash bin",
+            PanelAction::ParentFolder => "parent up directory folder navigate",
             PanelAction::PastePlainText => "paste plain unformatted text",
             PanelAction::SaveAsSnippet => "save snippet library",
             PanelAction::Transform(_) => "transform convert copy case",
@@ -1471,6 +1498,7 @@ impl PanelAction {
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
             PanelAction::OpenInTerminal => Some("Ctrl+Shift+T"),
             PanelAction::CopyPath => Some("Ctrl+Shift+C"),
+            PanelAction::ParentFolder => Some("Alt+Up"),
             PanelAction::TogglePin => Some("Ctrl+Shift+P"),
             PanelAction::ToggleHidden => Some("Ctrl+Shift+H"),
             PanelAction::DeleteClipboard => Some("Ctrl+Del"),

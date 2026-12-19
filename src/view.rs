@@ -4148,6 +4148,14 @@ fn empty_state(s: &AppState) -> El {
     };
     let (glyph, title, subtitle) = if let Some(error) = &s.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
+    } else if s.subview.is_none() && crate::path_browse::parse_path_query(query).is_some() {
+        (
+            "▤",
+            "No visible path entries".to_owned(),
+            format!(
+                "No files or folders are shown for this path. Check \"{query}\", or press Alt+Up to go to its parent folder."
+            ),
+        )
     } else if s.subview.is_none()
         && s.scope == Scope::All
         && let Some((title, subtitle)) = file_mode_title(s)
@@ -4447,7 +4455,7 @@ fn confirm_dialog(
         .key(key)
         .role("dialog")
         .label(title.to_owned())
-        .modal(true, |s: &mut AppState| s.dismiss_modal())
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
         .w(376.0)
         .padding(20.0)
         .gap(12.0)
@@ -4560,7 +4568,140 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             |s, tx| s.confirm_system_action(tx),
         )),
         Modal::SetAlias { label, .. } => Some(alias_dialog(s, label)),
+        Modal::RenameFile { name, .. } => Some(rename_dialog(s, name)),
+        Modal::ConfirmRecycle { name, .. } => Some(confirm_dialog(
+            "recycle-dialog",
+            "Move to Recycle Bin?",
+            &format!(
+                "Move \"{name}\" to the Recycle Bin? You can restore it later from the Recycle Bin."
+            ),
+            "modal-recycle",
+            "Move to Recycle Bin",
+            |s, tx| s.confirm_recycle_path(tx),
+        )),
     }
+}
+
+fn rename_dialog(s: &AppState, old_name: &str) -> El {
+    let input = text_input(&s.rename_draft, theme::style(15.0, 500.0))
+        .key("rename-input")
+        .label(format!("Rename {old_name}"))
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder("New name", MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.rename_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.rename_error = None)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_rename_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_rename_file(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let save = row()
+        .key("rename-save")
+        .role("button")
+        .label("Rename")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_rename_file(tx))
+        .child(
+            text("Rename")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("rename-dialog")
+        .role("dialog")
+        .label(format!("Rename {old_name}"))
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .w(400.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(8.0).center_y().child(alias_badge("file")).child(
+                text(format!("Rename \"{old_name}\""))
+                    .font(theme::style(15.0, 640.0))
+                    .color(INK)
+                    .truncate(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .children(s.rename_error.as_ref().map(|error| {
+            text(error.clone())
+                .font(theme::style(11.5, 520.0))
+                .color(ROSE)
+                .wrap()
+        }))
+        .child(
+            text("Include the extension if needed. Invalid Windows characters and existing names are rejected.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
 }
 
 fn alias_dialog(s: &AppState, item_label: &str) -> El {
@@ -4604,7 +4745,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .key("alias-dialog")
         .role("dialog")
         .label(format!("Set alias for {item_label}"))
-        .modal(true, |s: &mut AppState| s.dismiss_modal())
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
         .w(376.0)
         .padding(20.0)
         .gap(12.0)

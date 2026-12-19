@@ -70,6 +70,12 @@ pub trait UiHost {
     /// Open a file or document through the Windows shell association.
     fn open_path(&self, path: &Path) -> Result<(), String>;
     fn focus_window(&self, hwnd: isize) -> Result<(), String>;
+    /// Put one or more real files/folders on the clipboard as `CF_HDROP`.
+    fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String>;
+    /// Rename a file or folder on disk.
+    fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Move a file or folder to the Windows Recycle Bin.
+    fn recycle_path(&self, path: &Path) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
     /// Restore the foreground window captured before the overlay appeared, verify it, then
     /// synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars.

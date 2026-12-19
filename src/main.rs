@@ -13,6 +13,7 @@ mod file_index;
 mod fixtures;
 mod hud;
 mod model;
+mod path_browse;
 mod platform;
 mod prefs;
 mod quicklink;

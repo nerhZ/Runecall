@@ -212,6 +212,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return file_search_output(input, input.query.trim_start());
     }
 
+    // Direct path browsing: explicit `C:\`, `C:/...`, `~\`, `~/...`, or UNC paths list the
+    // directory (or single file) on demand without requiring configured file search roots.
+    if matches!(input.scope, Scope::All | Scope::Files)
+        && let Some(listing) = crate::path_browse::browse_query(raw_query)
+    {
+        return path_browse_output(input, listing);
+    }
+
     // Explicit web search alias: `web <query>`, `search <query>`, or `g <query>`.
     // Always works even when passive web search fallback is turned off.
     if input.scope == Scope::All
@@ -1277,6 +1285,50 @@ fn emoji_search_output(input: &SearchInput<'_>, query: &str) -> SearchOutput {
             .in_section(Section::Top)
         })
         .collect();
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
+fn path_browse_output(
+    input: &SearchInput<'_>,
+    listing: crate::path_browse::BrowseListing,
+) -> SearchOutput {
+    let mut rows = Vec::new();
+    for entry in listing.entries {
+        if rows.len() >= input.max_rows {
+            break;
+        }
+        let id = crate::model::FileEntry::from_path(entry.path.clone()).id();
+        if input.hidden.iter().any(|hidden| hidden == &id) {
+            continue;
+        }
+        let pinned = input.pinned.iter().any(|pinned| pinned == &id);
+        let subtitle = if entry.is_dir {
+            "Folder".to_owned()
+        } else {
+            match entry.size {
+                Some(size) => format!("File · {}", crate::path_browse::format_size(size)),
+                None => "File".to_owned(),
+            }
+        };
+        let action = if entry.is_dir {
+            Action::BrowseFolder {
+                path: entry.path.clone(),
+            }
+        } else {
+            Action::OpenFile {
+                path: entry.path.clone(),
+            }
+        };
+        rows.push(
+            ResultRow::new(id.clone(), RowKind::File, entry.name, subtitle, action)
+                .pinned(pinned)
+                .in_section(Section::Files)
+                .with_alias(alias_for(input, &id)),
+        );
+    }
     SearchOutput {
         rows,
         calc_error: None,
@@ -3382,6 +3434,40 @@ mod tests {
         // Without the prefix, files never leak into normal results.
         let out = f.run("main", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
+    }
+
+    #[test]
+    fn direct_path_queries_browse_directories_without_index() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "hello").unwrap();
+        let f = Fixture::default();
+        let query = crate::path_browse::dir_query(dir.path());
+        for scope in [Scope::All, Scope::Files] {
+            let out = f.run(&query, scope);
+            assert_eq!(out.rows.len(), 2, "scope {scope:?}");
+            assert!(out.rows.iter().all(|r| r.kind == RowKind::File));
+            assert_eq!(out.rows[0].title, "sub");
+            assert_eq!(out.rows[0].subtitle, "Folder");
+            assert!(matches!(out.rows[0].action, Action::BrowseFolder { .. }));
+            assert_eq!(out.rows[0].section, Section::Files);
+            assert_eq!(out.rows[1].title, "notes.txt");
+            assert_eq!(out.rows[1].subtitle, "File · 5 B");
+            assert!(matches!(out.rows[1].action, Action::OpenFile { .. }));
+        }
+
+        let file_query = crate::path_browse::file_query(&dir.path().join("notes.txt"));
+        let out = f.run(&file_query, Scope::All);
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].title, "notes.txt");
+        assert!(matches!(
+            &out.rows[0].action,
+            Action::OpenFile { path } if path.ends_with("notes.txt")
+        ));
+
+        let missing = crate::path_browse::file_query(&dir.path().join("missing"));
+        let out = f.run(&missing, Scope::All);
+        assert!(out.rows.is_empty());
     }
 
     #[test]

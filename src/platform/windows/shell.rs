@@ -17,7 +17,10 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
     RegOpenKeyExW, RegQueryValueExW,
 };
-use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::{
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, ILCreateFromPathW,
+    SHFILEOPSTRUCTW, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::model::LaunchTarget;
@@ -757,6 +760,60 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Rename a file or folder on disk. Refuses to overwrite an existing different path.
+pub fn rename_path(from: &Path, to: &Path) -> Result<(), String> {
+    let from = super::shortcut::strip_extended_prefix(from);
+    let to = super::shortcut::strip_extended_prefix(to);
+    if !from.exists() {
+        return Err(format!("{} no longer exists", from.display()));
+    }
+    let case_only = from.parent() == to.parent()
+        && from
+            .file_name()
+            .and_then(|name| name.to_str())
+            .zip(to.file_name().and_then(|name| name.to_str()))
+            .is_some_and(|(old, new)| old != new && old.eq_ignore_ascii_case(new));
+    if to.exists() && !case_only {
+        return Err(format!("{} already exists", to.display()));
+    }
+    std::fs::rename(&from, &to).map_err(|err| format!("could not rename {}: {err}", from.display()))
+}
+
+/// Move a file or folder to the Windows Recycle Bin (recoverable via Explorer/Undo).
+pub fn recycle_path(path: &Path) -> Result<(), String> {
+    let clean = super::shortcut::strip_extended_prefix(path);
+    let absolute = std::path::absolute(&clean)
+        .map_err(|err| format!("could not resolve {}: {err}", clean.display()))?;
+    if !absolute.exists() {
+        return Err(format!("{} no longer exists", absolute.display()));
+    }
+    let _com = super::shortcut::ComGuard::init_sta();
+    let mut from: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    from.push(0);
+    from.push(0); // SHFileOperation requires a double-NUL-terminated path list.
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    // SAFETY: `op` points to a valid double-NUL-terminated UTF-16 path buffer that outlives the
+    // call; optional pointers are null and flags request a silent recyclable delete.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.fAnyOperationsAborted == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Windows could not move {} to the Recycle Bin (code 0x{code:x})",
+            absolute.display()
+        ))
+    }
+}
+
 /// Show a folder in File Explorer without recreating deleted directories.
 pub fn open_folder(path: &Path) -> Result<(), String> {
     let clean = super::shortcut::strip_extended_prefix(path);
@@ -858,6 +915,35 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.contains("could not start"), "err: {err}");
+    }
+
+    #[test]
+    fn rename_path_renames_and_refuses_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.txt");
+        let second = dir.path().join("second.txt");
+        let renamed = dir.path().join("renamed.txt");
+        std::fs::write(&first, "a").unwrap();
+        std::fs::write(&second, "b").unwrap();
+        rename_path(&first, &renamed).unwrap();
+        assert!(!first.exists());
+        assert_eq!(std::fs::read_to_string(&renamed).unwrap(), "a");
+        let err = rename_path(&renamed, &second).unwrap_err();
+        assert!(err.contains("already exists"), "err: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&renamed).unwrap(),
+            "a",
+            "destination collision leaves source intact"
+        );
+        let err = rename_path(&dir.path().join("missing"), &dir.path().join("x")).unwrap_err();
+        assert!(err.contains("no longer exists"), "err: {err}");
+    }
+
+    #[test]
+    fn recycle_path_rejects_missing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = recycle_path(&dir.path().join("missing")).unwrap_err();
+        assert!(err.contains("no longer exists"), "err: {err}");
     }
 
     #[test]

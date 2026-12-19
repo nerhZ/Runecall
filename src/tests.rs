@@ -1629,6 +1629,226 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
 }
 
 #[test]
+fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("hello.txt"), "hello").unwrap();
+    std::fs::write(dir.path().join("root.txt"), "root").unwrap();
+    let (mut rt, _host) = runtime();
+
+    // Direct path works in All scope without configured file_search_roots.
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(rt.state.results[1].title, "root.txt");
+    assert!(rt.find("action-panel").is_some());
+
+    // Enter on a folder drills into it inside Runecall instead of opening Explorer.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "hello.txt");
+    assert_eq!(
+        rt.state.query.text,
+        crate::path_browse::dir_query(&nested),
+        "query points at the drilled folder"
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Tab on a folder drills in as well.
+    rt.update(|s, tx| s.browse_folder(dir.path(), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "nested");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.results[0].title, "hello.txt");
+    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&nested));
+
+    // Alt+Up goes to the parent folder; repeated Alt+Up reaches the parent of the original dir.
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(
+        rt.state.query.text,
+        crate::path_browse::dir_query(dir.path())
+    );
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(
+        rt.state.query.text,
+        crate::path_browse::dir_query(&crate::path_browse::parent_dir(dir.path()).unwrap())
+    );
+
+    // Tab on a file keeps its normal scope-switching behaviour.
+    rt.update(|s, tx| s.browse_folder(dir.path(), tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.results[rt.state.selected].title, "root.txt");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.scope, Scope::Windows);
+}
+
+#[test]
+fn path_browsing_file_actions_copy_rename_and_recycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "report.txt");
+
+    // The always-visible panel offers path and file actions.
+    for action in [
+        PanelAction::CopyPath,
+        PanelAction::CopyFile,
+        PanelAction::RenameFile,
+        PanelAction::RecycleFile,
+        PanelAction::ParentFolder,
+    ] {
+        assert!(
+            rt.state.panel_actions.contains(&action),
+            "missing {action:?} in {:?}",
+            rt.state.panel_actions
+        );
+    }
+
+    // Copy File sends the actual path via UiHost::copy_files and shows a HUD.
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "copy file");
+    assert!(rt.find("panel-filter").is_some());
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
+    assert_eq!(host.huds().last().unwrap().0, "Copied file");
+    assert!(!rt.state.visible);
+
+    // Copy Folder uses the folder label and copies the directory path.
+    let folder = dir.path().join("sub");
+    std::fs::create_dir(&folder).unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "copy folder");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy Folder");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_files(), vec![vec![folder]]);
+    assert_eq!(host.huds().last().unwrap().0, "Copied folder");
+}
+
+#[test]
+fn rename_modal_validates_names_and_calls_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "rename");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::RenameFile]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    assert_eq!(rt.presented_focus_key(), Some("rename-input"));
+    assert!(rt.find("rename-dialog").is_some());
+
+    // Invalid name stays in the modal with an inline error.
+    rt.update(|s, _| {
+        let focused = s.rename_draft.focused;
+        s.rename_draft = rune::TextEdit::new("bad/name.txt");
+        s.rename_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    let error = rt.state.rename_error.as_deref().unwrap_or_default();
+    assert!(error.contains("cannot contain"), "{error}");
+    assert!(host.renamed_paths().is_empty());
+
+    // Valid name calls the host and closes the modal with a success notice.
+    rt.update(|s, _| {
+        let focused = s.rename_draft.focused;
+        s.rename_draft = rune::TextEdit::new("renamed.txt");
+        s.rename_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        host.renamed_paths(),
+        vec![(file.clone(), dir.path().join("renamed.txt"))]
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Renamed to \"renamed.txt\"")
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Host failure keeps the modal open and shows the error inline.
+    let (mut rt, host) = runtime();
+    host.set_file_error(Some("access denied"));
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "rename");
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    rt.update(|s, _| {
+        let focused = s.rename_draft.focused;
+        s.rename_draft = rune::TextEdit::new("other.txt");
+        s.rename_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    assert!(
+        rt.state
+            .rename_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("access denied")
+    );
+}
+
+#[test]
+fn recycle_modal_confirms_then_calls_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("trash.txt");
+    std::fs::write(&file, "bye").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "recycle");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    assert!(PanelAction::RecycleFile.destructive());
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    assert!(rt.find("recycle-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
+    assert!(host.recycled_paths().is_empty());
+
+    // Cancel leaves the file alone.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(host.recycled_paths().is_empty());
+
+    // Reopen and confirm.
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "recycle");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    send(&mut rt, key(Key::Enter));
+    tap_key(&mut rt, "modal-recycle");
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(host.recycled_paths(), vec![file]);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Moved \"trash.txt\" to the Recycle Bin")
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
 fn file_search_shows_indexing_and_offline_states_without_blocking() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {

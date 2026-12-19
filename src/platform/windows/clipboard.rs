@@ -43,6 +43,7 @@ use crate::platform::ClipboardCommand;
 use crate::platform::windows::icons;
 
 const CF_UNICODETEXT_U32: u32 = CF_UNICODETEXT as u32;
+const CF_HDROP_U32: u32 = 15;
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
 const BI_RGB: u32 = 0;
@@ -686,6 +687,39 @@ pub fn copy_image_file(path: &Path) -> Result<(), String> {
     set_clipboard_formats(&formats)
 }
 
+/// Build the `DROPFILES` + double-NUL-terminated UTF-16 path list used by `CF_HDROP`.
+fn build_dropfiles(paths: &[PathBuf]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&20u32.to_le_bytes()); // pFiles offset
+    bytes.extend_from_slice(&[0u8; 12]); // pt.x, pt.y, fNC
+    bytes.extend_from_slice(&1i32.to_le_bytes()); // fWide = TRUE
+    for path in paths {
+        for unit in path.as_os_str().encode_wide() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+    }
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
+/// Put real files/folders on the clipboard as `CF_HDROP` (Explorer paste copies the actual files).
+pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("no files selected".to_owned());
+    }
+    let mut clean_paths = Vec::with_capacity(paths.len());
+    for path in paths {
+        let clean = super::shortcut::strip_extended_prefix(path);
+        if !clean.exists() {
+            return Err(format!("{} no longer exists", clean.display()));
+        }
+        clean_paths.push(clean);
+    }
+    let bytes = build_dropfiles(&clean_paths);
+    set_clipboard_formats(&[(CF_HDROP_U32, bytes)])
+}
+
 pub fn sequence_number() -> u32 {
     // SAFETY: pure query.
     unsafe { GetClipboardSequenceNumber() }
@@ -1158,6 +1192,27 @@ mod tests {
         let (w, h, decoded) = dib_to_rgba(&dib).unwrap();
         assert_eq!((w, h), (2, 2));
         assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn dropfiles_layout_encodes_utf16_double_nul_paths() {
+        let bytes = build_dropfiles(&[PathBuf::from(r"C:\a.txt"), PathBuf::from(r"C:\b c")]);
+        assert_eq!(&bytes[0..4], &20u32.to_le_bytes());
+        assert_eq!(&bytes[16..20], &1i32.to_le_bytes());
+        let units: Vec<u16> = bytes[20..]
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .collect();
+        let end = units
+            .windows(2)
+            .position(|pair| pair == [0, 0])
+            .expect("double NUL terminator");
+        let text = String::from_utf16(&units[..end]).unwrap();
+        assert_eq!(text, "C:\\a.txt\0C:\\b c");
+        assert!(copy_files(&[]).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let err = copy_files(&[dir.path().join("missing.txt")]).unwrap_err();
+        assert!(err.contains("no longer exists"), "err: {err}");
     }
 
     #[test]

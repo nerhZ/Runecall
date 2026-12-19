@@ -16,6 +16,10 @@ struct FakeHostInner {
     quit_requested: Cell<bool>,
     launches: RefCell<Vec<LaunchTarget>>,
     admin_launches: RefCell<Vec<LaunchTarget>>,
+    copied_files: RefCell<Vec<Vec<PathBuf>>>,
+    renamed_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
+    recycled_paths: RefCell<Vec<PathBuf>>,
+    file_error: RefCell<Option<String>>,
     copied: RefCell<Vec<String>>,
     pasted: RefCell<Vec<(String, usize)>>,
     focused_windows: RefCell<Vec<isize>>,
@@ -132,6 +136,22 @@ impl FakeHost {
 
     pub fn copied(&self) -> Vec<String> {
         self.inner.copied.borrow().clone()
+    }
+
+    pub fn copied_files(&self) -> Vec<Vec<PathBuf>> {
+        self.inner.copied_files.borrow().clone()
+    }
+
+    pub fn renamed_paths(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.inner.renamed_paths.borrow().clone()
+    }
+
+    pub fn recycled_paths(&self) -> Vec<PathBuf> {
+        self.inner.recycled_paths.borrow().clone()
+    }
+
+    pub fn set_file_error(&self, message: Option<&str>) {
+        *self.inner.file_error.borrow_mut() = message.map(str::to_owned);
     }
 
     pub fn pasted(&self) -> Vec<(String, usize)> {
@@ -278,6 +298,36 @@ impl UiHost for FakeHost {
             return Err(message.clone());
         }
         self.inner.focused_windows.borrow_mut().push(hwnd);
+        Ok(())
+    }
+
+    fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.copied_files.borrow_mut().push(paths.to_vec());
+        Ok(())
+    }
+
+    fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .renamed_paths
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    fn recycle_path(&self, path: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .recycled_paths
+            .borrow_mut()
+            .push(path.to_path_buf());
         Ok(())
     }
 
