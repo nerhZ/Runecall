@@ -119,11 +119,74 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 
 // ---- Header & scope rail ---------------------------------------------------------------------
 
-fn scope_glyph(scope: Scope) -> &'static str {
+/// Crisp vector 4-pane Windows logo glyph built from rounded squares.
+fn windows_glyph(size: f32, color: Color) -> El {
+    let gap = (size * 0.14).max(1.5);
+    let pane = ((size - gap) * 0.5).max(3.0);
+    let r = (pane * 0.18).max(1.0);
+    let sq = || el().size(pane, pane).radius(r).fill(color);
+    col()
+        .size(size, size)
+        .gap(gap)
+        .center()
+        .child(row().gap(gap).child(sq()).child(sq()))
+        .child(row().gap(gap).child(sq()).child(sq()))
+}
+
+/// Crisp vector clipboard glyph (rounded board outline + top clip tab + short text lines).
+fn clipboard_glyph(size: f32, color: Color) -> El {
+    let board_w = (size * 0.78).round();
+    let board_h = (size * 0.84).round();
+    let clip_w = (board_w * 0.50).round().max(5.0);
+    let clip_h = (size * 0.24).round().max(3.0);
+    let stroke = (size * 0.10).clamp(1.1, 1.5);
+    let line_w = (board_w * 0.48).round().max(4.0);
+    let line_h = stroke.max(1.2);
+    let board_side = (size - board_w) * 0.5;
+    let board_top = (size - board_h).max(1.5);
+    let clip_side = (size - clip_w) * 0.5;
+    el().size(size, size)
+        .child(
+            // Rune `pin` order is `(left, top, right, bottom)`.
+            el().pin(
+                Some(board_side),
+                Some(board_top),
+                Some(board_side),
+                Some(0.0),
+            )
+            .radius((size * 0.18).max(2.0))
+            .border(stroke, color)
+            .center()
+            .child(
+                col()
+                    .gap((line_h * 1.4).max(1.8))
+                    .pt(clip_h * 0.45)
+                    .child(
+                        el().size(line_w, line_h)
+                            .radius(line_h * 0.5)
+                            .fill(theme::alpha(color, 0.82)),
+                    )
+                    .child(
+                        el().size((line_w * 0.72).round(), line_h)
+                            .radius(line_h * 0.5)
+                            .fill(theme::alpha(color, 0.65)),
+                    ),
+            ),
+        )
+        .child(
+            el().pin(Some(clip_side), Some(0.0), Some(clip_side), None)
+                .h(clip_h)
+                .radius(clip_h * 0.45)
+                .fill(theme::SURFACE_RAISED)
+                .border(stroke, color),
+        )
+}
+
+fn scope_icon(scope: Scope, color: Color) -> El {
     match scope {
-        Scope::All => ">",
-        Scope::Windows => "▣",
-        Scope::Clipboard => "≡",
+        Scope::All => text(">").font(theme::style(15.5, 750.0)).color(color),
+        Scope::Windows => windows_glyph(13.0, color),
+        Scope::Clipboard => clipboard_glyph(15.0, color),
     }
 }
 
@@ -255,11 +318,7 @@ fn brand_mark(s: &AppState) -> El {
             },
         )
         .center()
-        .child(
-            text(scope_glyph(s.scope))
-                .font(theme::style(15.5, 750.0))
-                .color(theme::INK),
-        )
+        .child(scope_icon(s.scope, theme::INK))
         .child(
             // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
             el().key(format!("brand-dot-{}", s.query.text.len() % 2))
@@ -1440,12 +1499,31 @@ fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
     } else {
         theme::mix(color, MUTED, 0.35)
     };
+    let icon_child = match (row_data.kind, row_data.action.builtin()) {
+        (RowKind::Clipboard, _) => {
+            if matches!(
+                &row_data.action,
+                Action::PasteClipboard { text, .. } if text.starts_with("Image · ")
+            ) {
+                text(glyph).font(theme::style(11.5, 700.0)).color(fg)
+            } else {
+                clipboard_glyph(13.0, fg)
+            }
+        }
+        (RowKind::Action, Some(BuiltinAction::SwitchScope(Scope::Clipboard))) => {
+            clipboard_glyph(13.0, fg)
+        }
+        (RowKind::Action, Some(BuiltinAction::SwitchScope(Scope::Windows))) => {
+            windows_glyph(11.5, fg)
+        }
+        _ => text(glyph).font(theme::style(11.5, 700.0)).color(fg),
+    };
     el().size(ICON_SIZE, ICON_SIZE)
         .radius(6.0)
         .fill(Color::WHITE.alpha(if selected { 0.085 } else { 0.045 }))
         .border(1.0, BORDER_FAINT)
         .center()
-        .child(text(glyph).font(theme::style(11.5, 700.0)).color(fg))
+        .child(icon_child)
 }
 
 fn icon_glyph(row_data: &ResultRow) -> (String, Color) {

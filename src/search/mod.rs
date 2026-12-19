@@ -1170,21 +1170,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         window_count += 1;
     }
 
-    // 4. Recent clipboard entries (pinned ones were already shown above).
-    let mut clipboard_count = 0usize;
-    for clip in input.clipboard {
-        if clipboard_count >= CLIPBOARD_LIMIT {
-            break;
-        }
-        if input.hidden.iter().any(|h| h == &clip.id) || included.iter().any(|x| x == &clip.id) {
-            continue;
-        }
-        included.push(clip.id.clone());
-        rows.push(clip_row(clip, input.now).in_section(Section::Clipboard));
-        clipboard_count += 1;
-    }
-
-    // 5. Custom commands and snippets (maintenance built-ins stay out of idle).
+    // 4. Custom commands and snippets (maintenance built-ins stay out of idle).
     let mut command_count = 0usize;
     for command in &input.catalog.commands {
         if command_count >= COMMAND_LIMIT {
@@ -1216,7 +1202,25 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         command_count += 1;
     }
 
-    // 6. Fill remaining slots with alphabetically first apps.
+    // Collect recent clipboard entries up front so we can reserve trailing slots for them
+    // after Applications (Clipboard stays last because it has its own dedicated tab).
+    let mut clip_rows: Vec<ResultRow> = Vec::new();
+    for clip in input.clipboard {
+        if clip_rows.len() >= CLIPBOARD_LIMIT {
+            break;
+        }
+        if input.hidden.iter().any(|h| h == &clip.id) || included.iter().any(|x| x == &clip.id) {
+            continue;
+        }
+        included.push(clip.id.clone());
+        clip_rows.push(clip_row(clip, input.now).in_section(Section::Clipboard));
+    }
+
+    // 5. Fill remaining slots (ahead of clipboard) with alphabetically first apps.
+    let app_cap = input
+        .max_rows
+        .min(SUGGESTION_LIMIT)
+        .saturating_sub(clip_rows.len());
     let mut order: Vec<usize> = (0..input.catalog.apps.len()).collect();
     order.sort_by(|&a, &b| {
         let left = &input.catalog.apps[a];
@@ -1227,7 +1231,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             .then_with(|| left.id.cmp(&right.id))
     });
     for index in order {
-        if rows.len() >= SUGGESTION_LIMIT {
+        if rows.len() >= app_cap {
             break;
         }
         let app = &input.catalog.apps[index];
@@ -1241,6 +1245,9 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         included.push(app.id.clone());
         rows.push(row);
     }
+
+    // 6. Recent clipboard entries always come last in idle `All` (pinned ones led above).
+    rows.extend(clip_rows);
 
     for row in &mut rows {
         if row.alias.is_none() {
@@ -2683,15 +2690,16 @@ mod tests {
             );
         }
         let sections: Vec<Section> = idle.rows.iter().map(|r| r.section).collect();
-        // With no usage: Open Windows, Clipboard, Commands, Applications in that order.
+        // With no usage: Open Windows, Commands, Applications, Clipboard (last) in that order.
         let first_window = sections.iter().position(|s| *s == Section::OpenWindows);
-        let first_clipboard = sections.iter().position(|s| *s == Section::Clipboard);
         let first_command = sections.iter().position(|s| *s == Section::Commands);
         let first_app = sections.iter().position(|s| *s == Section::Applications);
+        let first_clipboard = sections.iter().position(|s| *s == Section::Clipboard);
         assert!(first_window.is_some());
-        assert!(first_window < first_clipboard);
-        assert!(first_clipboard < first_command);
+        assert!(first_window < first_command);
         assert!(first_command < first_app);
+        assert!(first_app < first_clipboard);
+        assert_eq!(sections.last().copied(), Some(Section::Clipboard));
         assert!(
             idle.rows.iter().any(|r| r.kind == RowKind::Clipboard),
             "idle All surfaces recent clipboard entries, not only apps"
