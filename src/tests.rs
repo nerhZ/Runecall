@@ -2200,6 +2200,11 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     paste(&mut rt, "f");
     assert!(rt.find("file-search-hint").is_some());
     assert!(rt.state.results.iter().all(|r| r.kind != RowKind::File));
+    paste(&mut rt, "f ");
+    assert!(
+        rt.find("file-search-hint").is_none(),
+        "hint disappears once Space starts file search"
+    );
     paste(&mut rt, "f report");
     assert!(rt.find("file-search-hint").is_none());
 

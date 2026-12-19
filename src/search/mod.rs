@@ -1347,7 +1347,7 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
         return SearchOutput::default();
     }
     let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut ranked: Vec<(bool, f32, &FileEntry)> = Vec::new();
+    let mut ranked: Vec<(bool, f32, u8, &FileEntry)> = Vec::new();
     if needle.is_empty() {
         for file in input.files {
             let id = file.id();
@@ -1355,9 +1355,14 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 continue;
             }
             let pinned = input.pinned.iter().any(|p| p == &id);
-            ranked.push((pinned, 0.0, file));
+            ranked.push((pinned, 0.0, file_index::file_search_rank(&file.name), file));
         }
-        ranked.sort_by_key(|(pinned, _, _)| std::cmp::Reverse(*pinned));
+        ranked.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.name.to_lowercase().cmp(&b.3.name.to_lowercase()))
+                .then_with(|| a.3.path.cmp(&b.3.path))
+        });
         ranked.truncate(input.max_rows);
     } else {
         let lower = needle.to_lowercase();
@@ -1368,7 +1373,9 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
             }
             let name_score = fuzzy_score(&file.name, needle, &mut matcher).map(|s| {
                 let mut score = s as f32;
-                if file.name.to_lowercase().starts_with(&lower) {
+                if file.name.eq_ignore_ascii_case(needle) {
+                    score *= 1.5;
+                } else if file.name.to_lowercase().starts_with(&lower) {
                     score *= 1.2;
                 }
                 score
@@ -1381,20 +1388,23 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 .fold(None, |best, s| Some(best.map_or(s, |b: f32| b.max(s))))
             {
                 let pinned = input.pinned.iter().any(|p| p == &id);
-                ranked.push((pinned, score, file));
+                let rank = file_index::file_search_rank(&file.name);
+                let score = score * file_index::file_search_weight(&file.name);
+                ranked.push((pinned, score, rank, file));
             }
         }
         ranked.sort_by(|a, b| {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase()))
-                .then_with(|| a.2.path.cmp(&b.2.path))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.name.to_lowercase().cmp(&b.3.name.to_lowercase()))
+                .then_with(|| a.3.path.cmp(&b.3.path))
         });
         ranked.truncate(input.max_rows);
     }
     let mut rows: Vec<ResultRow> = ranked
         .into_iter()
-        .map(|(pinned, _, file)| {
+        .map(|(pinned, _, _, file)| {
             let parent = file
                 .path
                 .parent()
@@ -3446,6 +3456,50 @@ mod tests {
         // Without the prefix, files never leak into normal results.
         let out = f.run("main", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
+    }
+
+    #[test]
+    fn file_search_ranks_useful_files_before_generated_blobs_but_keeps_them_searchable() {
+        let f = Fixture {
+            files: vec![
+                FileEntry::from_path(
+                    "C:/Users/me/Documents/Game/Profiles/0000000000A5A0E.bin".into(),
+                ),
+                FileEntry::from_path(
+                    "C:/Users/me/Documents/Game/Profiles/0000000000B6B1F.bin".into(),
+                ),
+                FileEntry::from_path("C:/Users/me/Documents/final-notes.txt".into()),
+                FileEntry::from_path("C:/Users/me/Pictures/family-photo.png".into()),
+            ],
+            ..Fixture::default()
+        };
+        let out = f.run("f ", Scope::All);
+        let titles: Vec<&str> = out.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles[0], "family-photo.png");
+        assert_eq!(titles[1], "final-notes.txt");
+        assert!(titles.iter().any(|title| title.ends_with(".bin")));
+        assert!(
+            titles
+                .iter()
+                .position(|title| title.ends_with(".bin"))
+                .unwrap()
+                > 1
+        );
+
+        let out = f.run("f", Scope::Files);
+        let titles: Vec<&str> = out.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(titles[0], "family-photo.png");
+        assert!(
+            titles
+                .iter()
+                .position(|title| title.ends_with(".bin"))
+                .unwrap()
+                > 1
+        );
+
+        let out = f.run("0000000000A5A0E.bin", Scope::Files);
+        assert_eq!(out.rows.len(), 1);
+        assert_eq!(out.rows[0].title, "0000000000A5A0E.bin");
     }
 
     #[test]

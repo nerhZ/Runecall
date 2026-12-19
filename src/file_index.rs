@@ -5,7 +5,7 @@
 //! well-known system folders, and never blocks keystrokes (it runs on a worker thread). The index
 //! is cached to disk for instant startup and updated incrementally from the filesystem watcher.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -249,7 +249,8 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
     };
 
     let mut visited_dirs = 0usize;
-    'roots: for root in roots {
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    for root in roots {
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(err) => {
@@ -267,73 +268,75 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
             );
             continue;
         }
-        let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
-        while let Some((dir, depth)) = stack.pop() {
-            visited_dirs += 1;
-            if visited_dirs > MAX_DIRS {
+        queue.push_back((root.clone(), 0));
+    }
+    // Breadth-first traversal keeps shallow files across all roots represented before the
+    // 20k cap can be consumed by one deep saves/cache directory.
+    'queue: while let Some((dir, depth)) = queue.pop_front() {
+        visited_dirs += 1;
+        if visited_dirs > MAX_DIRS {
+            scan.capped = true;
+            push_issue(
+                &mut scan,
+                format!("File search scan stopped after {MAX_DIRS} folders"),
+            );
+            break;
+        }
+        let read = match fs::read_dir(&dir) {
+            Ok(read) => read,
+            Err(err) => {
+                push_issue(
+                    &mut scan,
+                    format!("File search: could not read {}: {err}", dir.display()),
+                );
+                continue;
+            }
+        };
+        let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
+        entries.sort_by(|a, b| {
+            a.file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .cmp(&b.file_name().to_string_lossy().to_ascii_lowercase())
+        });
+        let mut child_dirs: Vec<PathBuf> = Vec::new();
+        for entry in entries {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse_or_symlink(&metadata, file_type) || is_hidden_or_system(&metadata) {
+                continue;
+            }
+            if file_type.is_dir() {
+                if depth < MAX_DEPTH && !skipped_dir_name(&name) {
+                    child_dirs.push(path);
+                }
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            if scan.files.len() >= MAX_FILES {
                 scan.capped = true;
                 push_issue(
                     &mut scan,
-                    format!("File search scan stopped after {MAX_DIRS} folders"),
+                    format!("File search index capped at {MAX_FILES} files"),
                 );
-                break 'roots;
+                break 'queue;
             }
-            let read = match fs::read_dir(&dir) {
-                Ok(read) => read,
-                Err(err) => {
-                    push_issue(
-                        &mut scan,
-                        format!("File search: could not read {}: {err}", dir.display()),
-                    );
-                    continue;
-                }
-            };
-            let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-            entries.sort_by(|a, b| {
-                a.file_name()
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .cmp(&b.file_name().to_string_lossy().to_ascii_lowercase())
-            });
-            let mut child_dirs: Vec<PathBuf> = Vec::new();
-            for entry in entries {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if name.starts_with('.') {
-                    continue;
-                }
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                let path = entry.path();
-                let Ok(metadata) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if is_reparse_or_symlink(&metadata, file_type) || is_hidden_or_system(&metadata) {
-                    continue;
-                }
-                if file_type.is_dir() {
-                    if depth < MAX_DEPTH && !skipped_dir_name(&name) {
-                        child_dirs.push(path);
-                    }
-                    continue;
-                }
-                if !file_type.is_file() {
-                    continue;
-                }
-                if scan.files.len() >= MAX_FILES {
-                    scan.capped = true;
-                    push_issue(
-                        &mut scan,
-                        format!("File search index capped at {MAX_FILES} files"),
-                    );
-                    break 'roots;
-                }
-                scan.files.push(FileEntry::from_path(path));
-            }
-            for child in child_dirs.into_iter().rev() {
-                stack.push((child, depth + 1));
-            }
+            scan.files.push(FileEntry::from_path(path));
+        }
+        for child in child_dirs {
+            queue.push_back((child, depth + 1));
         }
     }
 
@@ -577,6 +580,136 @@ pub fn retain_files_under_roots(files: &mut Vec<FileEntry>, roots: &[PathBuf]) -
     files.len() != before
 }
 
+fn file_extension_lower(name: &str) -> Option<String> {
+    let dot = name.rfind('.')?;
+    if dot == 0 || dot + 1 >= name.len() {
+        return None;
+    }
+    Some(name[dot + 1..].to_ascii_lowercase())
+}
+
+fn extension_rank(ext: &str) -> u8 {
+    match ext {
+        // Pictures first: screenshots, photos, design exports.
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "ico"
+        | "heic" | "avif" | "psd" => 0,
+        // Documents and readable text.
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "markdown"
+        | "csv" | "tsv" | "rtf" | "odt" | "ods" | "odp" | "epub" | "mobi" | "tex" => 1,
+        // Source code, configuration, and structured data.
+        "rs" | "py" | "pyw" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json" | "toml"
+        | "yaml" | "yml" | "xml" | "html" | "htm" | "css" | "scss" | "sass" | "less" | "c"
+        | "h" | "cc" | "cpp" | "cxx" | "hpp" | "cs" | "java" | "kt" | "kts" | "go" | "rb"
+        | "php" | "swift" | "m" | "mm" | "lua" | "sh" | "bash" | "zsh" | "fish" | "ps1"
+        | "psm1" | "bat" | "cmd" | "sql" | "r" | "dart" | "vue" | "svelte" | "ini" | "cfg"
+        | "conf" | "env" | "gradle" | "cmake" => 2,
+        // Media and archives.
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "opus" | "mp4" | "mkv" | "mov" | "avi"
+        | "webm" | "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => 3,
+        // Game/cache/system blobs stay searchable but rank below documents and code.
+        "bin" | "dat" | "pak" | "dll" | "exe" | "sys" | "msi" | "cab" | "dmp" | "pdb" | "obj"
+        | "lib" | "a" | "o" | "class" | "pyc" | "pyo" | "so" | "db" | "sqlite" | "sqlite3"
+        | "cache" | "idx" | "bak" | "tmp" | "old" | "lock" => 6,
+        _ => 4,
+    }
+}
+
+fn extensionless_rank(lower: &str) -> Option<u8> {
+    match lower {
+        "readme" | "license" | "licence" | "changelog" | "notes" | "todo" | "authors"
+        | "copying" => Some(1),
+        "makefile" | "dockerfile" | "justfile" | "procfile" | "gemfile" | "rakefile" => Some(2),
+        _ => None,
+    }
+}
+
+fn looks_generated_stem(name: &str) -> bool {
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    };
+    let trimmed = stem.trim_matches(|ch: char| matches!(ch, '#' | '-' | '_' | ' ' | '.'));
+    let len = trimmed.chars().count();
+    if len < 4 {
+        return false;
+    }
+    let mut alnum = 0usize;
+    let mut letters = 0usize;
+    let mut digits = 0usize;
+    let mut vowels = 0usize;
+    let mut hexish = true;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            alnum += 1;
+            if ch.is_ascii_digit() {
+                digits += 1;
+            } else {
+                letters += 1;
+                if matches!(ch.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u') {
+                    vowels += 1;
+                }
+            }
+            if !ch.is_ascii_hexdigit() {
+                hexish = false;
+            }
+        } else if !matches!(ch, '-' | '_' | ' ') {
+            hexish = false;
+        }
+    }
+    if alnum == 0 {
+        return true;
+    }
+    if digits == 0 {
+        return false;
+    }
+    if letters == 0 {
+        return digits >= 4;
+    }
+    if len >= 8 && hexish && digits >= 4 {
+        return true;
+    }
+    if len >= 12 && digits >= 3 && letters >= 3 && vowels <= 1 {
+        return true;
+    }
+    digits * 10 >= alnum * 6 && len >= 6
+}
+
+/// Relevance ranking for indexed files: lower is more useful. Images, documents, and source
+/// files rank above generated/game blobs, but every indexed file remains searchable.
+pub fn file_search_rank(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    let base = match file_extension_lower(name) {
+        Some(ext) => extension_rank(&ext),
+        None => extensionless_rank(&lower).unwrap_or(5),
+    };
+    let camera_named = lower.starts_with("img_")
+        || lower.starts_with("dsc_")
+        || lower.starts_with("pxl_")
+        || lower.starts_with("vid_")
+        || lower.starts_with("screenshot");
+    if !camera_named && looks_generated_stem(name) {
+        (base + 3).min(9)
+    } else {
+        base
+    }
+}
+
+/// Multiplier applied to fuzzy match scores so useful files sort ahead of junk for broad queries.
+pub fn file_search_weight(name: &str) -> f32 {
+    match file_search_rank(name) {
+        0 => 3.2,
+        1 => 2.6,
+        2 => 2.2,
+        3 => 1.8,
+        4 => 1.4,
+        5 => 1.0,
+        6 => 0.7,
+        7 => 0.55,
+        8 => 0.45,
+        _ => 0.35,
+    }
+}
+
 /// True when `query` explicitly starts a file search with trailing whitespace (`f ` or `file `).
 /// Unlike [`file_prefix_len`], bare `"f"` / `"file"` return `false` so typing "firefox" or "file"
 /// never hijacks `Scope::All` search.
@@ -660,6 +793,23 @@ mod tests {
         assert!(scan.files.is_empty());
         assert_eq!(scan.issues.len(), 2);
         assert!(scan.issues[0].contains("File search"));
+    }
+
+    #[test]
+    fn file_relevance_ranking_prioritizes_images_docs_and_code_over_blobs() {
+        assert_eq!(file_search_rank("photo.png"), 0);
+        assert_eq!(file_search_rank("report-notes.txt"), 1);
+        assert_eq!(file_search_rank("main.rs"), 2);
+        assert_eq!(file_search_rank("song.mp3"), 3);
+        assert_eq!(file_search_rank("README"), 1);
+        assert_eq!(file_search_rank("mystery.xyz"), 4);
+        assert!(file_search_rank("0000000000A5A0E.bin") > file_search_rank("mystery.xyz"));
+        assert!(file_search_rank("0000000000A5A0E.bin") > file_search_rank("main.rs"));
+        assert!(file_search_rank("#e089c5.txt") > file_search_rank("report-notes.txt"));
+        assert!(
+            file_search_weight("photo.png") > file_search_weight("0000000000A5A0E.bin"),
+            "useful files get a stronger broad-query multiplier"
+        );
     }
 
     #[test]

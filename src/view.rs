@@ -600,7 +600,7 @@ fn scope_bar(s: &AppState) -> El {
     let show_file_scan = (s.scope == Scope::Files
         || file_index::file_prefix_len(&s.query.text).is_some())
         && s.files_loading;
-    let trimmed_query = s.query.text.trim();
+    let trimmed_query = s.query.text.trim_start();
     let bare_file_hint = s.scope == Scope::All
         && s.settings.file_search
         && (trimmed_query.eq_ignore_ascii_case("f") || trimmed_query.eq_ignore_ascii_case("file"));
