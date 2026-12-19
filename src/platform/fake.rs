@@ -7,6 +7,7 @@ use std::rc::Rc;
 use rune::Tx;
 
 use crate::audio::{AudioDevice, AudioFlow, AudioInfo};
+use crate::media::{MediaAction, MediaCommandAck, MediaInfo, MediaPlayback, MediaState};
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
     ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest, ScriptRunRequest, UiHost,
@@ -60,6 +61,31 @@ impl FakeAudioState {
             inputs: self.inputs.clone(),
             volume: self.volume,
             muted: self.muted,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FakeMediaState {
+    current: Option<MediaInfo>,
+    error: Option<String>,
+    commands: Vec<MediaAction>,
+    reads: u32,
+}
+
+impl Default for FakeMediaState {
+    fn default() -> Self {
+        Self {
+            current: Some(MediaInfo {
+                title: "Midnight City".into(),
+                artist: "M83".into(),
+                album: "Hurry Up, We're Dreaming".into(),
+                app: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
+                playback: MediaPlayback::Playing,
+            }),
+            error: None,
+            commands: Vec::new(),
+            reads: 0,
         }
     }
 }
@@ -121,6 +147,7 @@ struct FakeHostInner {
     audio_volume_sets: RefCell<Vec<u8>>,
     audio_mute_sets: RefCell<Vec<bool>>,
     audio_reads: Cell<u32>,
+    media: RefCell<FakeMediaState>,
     script_runs: RefCell<Vec<ScriptRunRequest>>,
     cancelled_scripts: RefCell<Vec<u64>>,
     script_run_error: RefCell<Option<String>>,
@@ -410,6 +437,28 @@ impl FakeHost {
 
     pub fn audio_reads(&self) -> u32 {
         self.inner.audio_reads.get()
+    }
+
+    pub fn media_info(&self) -> Option<MediaInfo> {
+        self.inner.media.borrow().current.clone()
+    }
+
+    /// Replace or clear the fake active media session.
+    pub fn set_media_info(&self, info: Option<MediaInfo>) {
+        self.inner.media.borrow_mut().current = info;
+    }
+
+    /// Simulate an unavailable SMTC stack for reads and commands.
+    pub fn set_media_error(&self, message: Option<&str>) {
+        self.inner.media.borrow_mut().error = message.map(str::to_owned);
+    }
+
+    pub fn media_commands(&self) -> Vec<MediaAction> {
+        self.inner.media.borrow().commands.clone()
+    }
+
+    pub fn media_reads(&self) -> u32 {
+        self.inner.media.borrow().reads
     }
 
     pub fn script_runs(&self) -> Vec<ScriptRunRequest> {
@@ -822,6 +871,44 @@ impl UiHost for FakeHost {
         let info = state.info();
         *self.inner.audio.borrow_mut() = Some(state);
         Ok(info)
+    }
+
+    fn read_media(&self) -> Result<Option<MediaInfo>, String> {
+        let mut media = self.inner.media.borrow_mut();
+        media.reads = media.reads.wrapping_add(1);
+        if let Some(message) = media.error.clone() {
+            return Err(message);
+        }
+        Ok(media.current.clone())
+    }
+
+    fn media_command(&self, action: MediaAction) -> Result<MediaCommandAck, String> {
+        let mut media = self.inner.media.borrow_mut();
+        if let Some(message) = media.error.clone() {
+            return Err(message);
+        }
+        if media.current.is_none() {
+            return Err("No active media session".to_owned());
+        }
+        media.commands.push(action);
+        if let Some(current) = media.current.as_mut() {
+            match action {
+                MediaAction::Play => current.playback = MediaPlayback::Playing,
+                MediaAction::Pause => current.playback = MediaPlayback::Paused,
+                MediaAction::TogglePlayPause => {
+                    current.playback = match current.playback {
+                        MediaPlayback::Playing => MediaPlayback::Paused,
+                        _ => MediaPlayback::Playing,
+                    };
+                }
+                MediaAction::Next | MediaAction::Previous | MediaAction::Refresh => {}
+            }
+        }
+        let state = match media.current.as_ref() {
+            Some(info) => MediaState::Ready(info.clone()),
+            None => MediaState::NoSession,
+        };
+        Ok(MediaCommandAck::State(state))
     }
 
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {

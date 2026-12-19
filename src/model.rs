@@ -116,6 +116,7 @@ pub enum RowKind {
     Timer,
     Brightness,
     Audio,
+    Media,
     Note,
     Generator,
     Fallback,
@@ -139,6 +140,7 @@ impl RowKind {
             RowKind::Timer => "Timer",
             RowKind::Brightness => "Display",
             RowKind::Audio => "Audio",
+            RowKind::Media => "Media",
             RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
@@ -162,6 +164,7 @@ impl RowKind {
             RowKind::Timer => 0,
             RowKind::Brightness => 0,
             RowKind::Audio => 0,
+            RowKind::Media => 0,
             RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
@@ -532,6 +535,10 @@ pub enum BuiltinAction {
     AudioOutputs,
     AudioInputs,
     Volume,
+    NowPlaying,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -555,6 +562,10 @@ impl BuiltinAction {
                 | BuiltinAction::AudioOutputs
                 | BuiltinAction::AudioInputs
                 | BuiltinAction::Volume
+                | BuiltinAction::NowPlaying
+                | BuiltinAction::MediaPlayPause
+                | BuiltinAction::MediaNext
+                | BuiltinAction::MediaPrevious
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -596,6 +607,7 @@ pub enum Action {
     Timer(crate::timers::TimerAction),
     Brightness(crate::brightness::BrightnessAction),
     Audio(crate::audio::AudioAction),
+    Media(crate::media::MediaAction),
     OpenNote {
         id: String,
     },
@@ -641,6 +653,7 @@ impl Action {
             Action::Timer(action) => action.primary_verb(),
             Action::Brightness(action) => action.primary_verb(),
             Action::Audio(action) => action.primary_verb(),
+            Action::Media(action) => action.primary_verb(),
             Action::OpenNote { .. } => "Open",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
@@ -656,6 +669,10 @@ impl Action {
             Action::Builtin(BuiltinAction::Brightness) => "Show",
             Action::Builtin(BuiltinAction::AudioOutputs | BuiltinAction::AudioInputs) => "List",
             Action::Builtin(BuiltinAction::Volume) => "Show",
+            Action::Builtin(BuiltinAction::NowPlaying) => "Show",
+            Action::Builtin(BuiltinAction::MediaPlayPause) => "Play/Pause",
+            Action::Builtin(BuiltinAction::MediaNext) => "Next",
+            Action::Builtin(BuiltinAction::MediaPrevious) => "Previous",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1673,6 +1690,10 @@ pub enum PanelAction {
     VolumeHalf,
     AudioOutputs,
     AudioInputs,
+    MediaToggle,
+    MediaNext,
+    MediaPrevious,
+    MediaCopyInfo,
     Regenerate,
 }
 
@@ -1726,6 +1747,10 @@ impl PanelAction {
             PanelAction::VolumeHalf => "Volume 50%".to_owned(),
             PanelAction::AudioOutputs => "Output Devices".to_owned(),
             PanelAction::AudioInputs => "Input Devices".to_owned(),
+            PanelAction::MediaToggle => "Play/Pause".to_owned(),
+            PanelAction::MediaNext => "Next Track".to_owned(),
+            PanelAction::MediaPrevious => "Previous Track".to_owned(),
+            PanelAction::MediaCopyInfo => "Copy Track Info".to_owned(),
             PanelAction::Regenerate => "Regenerate".to_owned(),
         }
     }
@@ -1796,6 +1821,10 @@ impl PanelAction {
                 "output devices speakers headphones audio sound playback switch"
             }
             PanelAction::AudioInputs => "input devices microphone mic recording audio sound switch",
+            PanelAction::MediaToggle => "media play pause toggle resume stop music song",
+            PanelAction::MediaNext => "media next skip track forward music song",
+            PanelAction::MediaPrevious => "media previous prev skip back track music song",
+            PanelAction::MediaCopyInfo => "copy track song title artist album info media",
             PanelAction::Regenerate => "regenerate reroll refresh random new",
         }
     }

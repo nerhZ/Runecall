@@ -8,8 +8,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoUninitialize,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::core::GUID;
 
@@ -25,6 +25,14 @@ impl ComGuard {
                 (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
             )
         };
+        // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
+        Self(hr >= 0)
+    }
+
+    /// Initialize the calling thread in the multithreaded apartment (background WinRT workers).
+    pub fn init_mta() -> Self {
+        // SAFETY: initializes COM apartment state on the calling thread; dropped on the same thread.
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
         // S_OK (0) and S_FALSE (1) both increment the COM init refcount and require CoUninitialize.
         Self(hr >= 0)
     }

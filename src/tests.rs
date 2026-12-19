@@ -4375,3 +4375,304 @@ fn audio_unavailable_shows_message_and_opens_sound_settings() {
         vec![crate::model::SystemAction::SoundSettings]
     );
 }
+
+// ---- Phase B: SMTC media controls ------------------------------------------------------------
+
+#[test]
+fn media_now_playing_and_transport_controls_update_live() {
+    use crate::media::{MediaAction, MediaInfo, MediaPlayback, MediaState};
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "now playing");
+    assert_eq!(rt.state.results[0].kind, RowKind::Media);
+    assert_eq!(rt.state.results[0].title, "Midnight City");
+    assert_eq!(
+        rt.state.results[0].subtitle,
+        "Playing - M83 - Hurry Up, We're Dreaming - Spotify"
+    );
+    assert!(matches!(
+        rt.state.results[0].action,
+        crate::model::Action::Media(MediaAction::TogglePlayPause)
+    ));
+    assert_eq!(rt.state.results[0].enter_hint(), "Play/Pause");
+    assert_eq!(host.media_reads(), 1);
+    for action in [
+        PanelAction::MediaNext,
+        PanelAction::MediaPrevious,
+        PanelAction::MediaCopyInfo,
+    ] {
+        assert!(
+            rt.state.panel_actions.contains(&action),
+            "missing panel action {action:?}"
+        );
+    }
+    assert_eq!(rt.state.panel_actions[0], PanelAction::Primary);
+    assert_eq!(rt.state.panel_label(PanelAction::Primary), "Play/Pause");
+    assert_eq!(rt.state.panel_label(PanelAction::MediaToggle), "Pause");
+
+    // Action Panel Play/Pause (the primary media action) updates state and row live.
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "pause");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.media_commands(), vec![MediaAction::TogglePlayPause]);
+    assert!(rt.state.results[0].subtitle.starts_with("Paused - M83"));
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Paused")
+    );
+    assert_eq!(rt.state.panel_label(PanelAction::MediaToggle), "Play");
+
+    // Next Track from the Action Panel records the command and notice.
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "next");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::MediaNext]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands(),
+        vec![MediaAction::TogglePlayPause, MediaAction::Next]
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Next track")
+    );
+
+    // Exact transport queries update state in place.
+    rt.update(|s, _| s.set_query_text("play"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Play");
+    assert_eq!(rt.state.results[0].subtitle, "Midnight City - M83 (Paused)");
+    assert_eq!(rt.state.results[0].enter_hint(), "Play");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::Play)
+    );
+    assert!(rt.state.results[0].subtitle.ends_with("(Playing)"));
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Playing")
+    );
+
+    rt.update(|s, _| s.set_query_text("media pause"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Pause");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::Pause)
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Paused")
+    );
+
+    rt.update(|s, _| s.set_query_text("previous"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::Previous)
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Previous track")
+    );
+
+    // Worker-pushed snapshots and command completions update the row live.
+    rt.update(|s, _| s.set_query_text("now playing"));
+    rt.frame(1.0 / 60.0);
+    let next = MediaState::Ready(MediaInfo {
+        title: "Outro".into(),
+        artist: "M83".into(),
+        album: "Hurry Up, We're Dreaming".into(),
+        app: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
+        playback: MediaPlayback::Playing,
+    });
+    rt.update(|s, tx| s.finish_media_snapshot(next.clone(), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Outro");
+    assert_eq!(
+        rt.state.results[0].subtitle,
+        "Playing - M83 - Hurry Up, We're Dreaming - Spotify"
+    );
+    rt.update(|s, tx| s.finish_media_command(MediaAction::Next, Ok(()), next.clone(), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Next track")
+    );
+    rt.update(|s, tx| {
+        s.finish_media_command(
+            MediaAction::Next,
+            Err("Next track is not supported by the active media app".into()),
+            next.clone(),
+            tx,
+        )
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Next track is not supported by the active media app")
+    );
+
+    // Copy Track Info copies "Title - Artist" and shows the HUD toast.
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "copy");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::MediaCopyInfo]);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("Outro - M83")
+    );
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, _)| title == "Copied track info")
+    );
+}
+
+#[test]
+fn media_partial_queries_discover_commands_above_clipboard() {
+    use crate::media::MediaAction;
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["clip-demo-2".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+    });
+    paste(&mut rt, "now p");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Now Playing")
+        .expect("typing now p should surface Now Playing");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::NowPlaying)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "now playing");
+    assert_eq!(rt.state.results[0].title, "Midnight City");
+
+    rt.update(|s, _| s.set_query_text("nex"));
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Next Track")
+        .expect("typing nex should surface Next Track");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::MediaNext)
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::Next)
+    );
+
+    rt.update(|s, _| s.set_query_text("previ"));
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Previous Track")
+        .expect("typing previ should surface Previous Track");
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::Previous)
+    );
+
+    rt.update(|s, _| s.set_query_text("play/p"));
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Play/Pause")
+        .expect("typing play/p should surface Play/Pause");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::MediaPlayPause)
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.media_commands().last().copied(),
+        Some(MediaAction::TogglePlayPause)
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Paused")
+    );
+}
+
+#[test]
+fn media_no_session_and_unavailable_states() {
+    // No active session.
+    let (mut rt, host) = runtime();
+    host.set_media_info(None);
+    rt.update(|s, _| s.set_query_text("now playing"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Media);
+    assert_eq!(rt.state.results[0].title, "Nothing playing");
+    assert!(rt.state.results[0].subtitle.contains("Start playback"));
+    assert_eq!(rt.state.results[0].enter_hint(), "Refresh");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(rt.state.notice.is_none());
+
+    // SMTC unavailable.
+    let (mut rt, host) = runtime();
+    host.set_media_error(Some("Media controls are unavailable: access denied"));
+    rt.update(|s, _| s.set_query_text("now playing"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Media);
+    assert_eq!(rt.state.results[0].title, "Media controls unavailable");
+    assert!(
+        rt.state.results[0]
+            .subtitle
+            .contains("Media controls are unavailable: access denied")
+    );
+    assert!(rt.state.results[0].subtitle.contains("Enter retries"));
+    assert_eq!(rt.state.results[0].enter_hint(), "Refresh");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    let reads_before = host.media_reads();
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert_eq!(host.media_reads(), reads_before + 1);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("access denied"))
+    );
+}

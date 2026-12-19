@@ -317,6 +317,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.timer_save_ticks = 0;
     state.brightness = crate::brightness::BrightnessState::Unknown;
     state.audio = crate::audio::AudioState::Unknown;
+    state.media = crate::media::MediaState::Unknown;
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();
@@ -759,6 +760,19 @@ pub fn scene_audio_devices(state: &mut AppState) {
     state.set_query_text("output devices");
 }
 
+pub fn scene_media(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("now playing");
+}
+
+pub fn scene_media_none(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("now playing");
+    state.media = crate::media::MediaState::NoSession;
+    state.invalidate_snapshot();
+    state.recompute(true);
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -793,6 +807,8 @@ pub const SCENES: &[Scene] = &[
     ("brightness-unsupported", scene_brightness_unsupported),
     ("audio-volume", scene_audio_volume),
     ("audio-devices", scene_audio_devices),
+    ("media", scene_media),
+    ("media-none", scene_media_none),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

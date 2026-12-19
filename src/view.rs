@@ -2119,6 +2119,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             }) => ("I".into(), VIOLET),
             _ => ("V".into(), AMBER),
         },
+        RowKind::Media => ("M".into(), theme::ORANGE_SOFT),
         RowKind::Note => ("N".into(), CYAN),
         RowKind::Generator => ("G".into(), theme::ORANGE_SOFT),
         RowKind::Action => match row_data.action.builtin() {
@@ -2179,6 +2180,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::AudioOutputs) => ("O".into(), CYAN),
             Some(BuiltinAction::AudioInputs) => ("I".into(), VIOLET),
             Some(BuiltinAction::Volume) => ("V".into(), AMBER),
+            Some(BuiltinAction::NowPlaying) => ("NP".into(), CYAN),
+            Some(BuiltinAction::MediaPlayPause) => ("P".into(), MINT),
+            Some(BuiltinAction::MediaNext) => (">".into(), MINT),
+            Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -4188,6 +4193,7 @@ fn settings_guide_tab() -> El {
         ("brightness", "Brightness"),
         ("volume 30", "Volume"),
         ("output devices", "Audio devices"),
+        ("now playing", "Media"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {

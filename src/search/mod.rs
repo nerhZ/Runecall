@@ -13,6 +13,7 @@ use crate::audio::{AudioAction, AudioDevice, AudioFlow, AudioInfo, AudioQuery, A
 use crate::brightness::{BrightnessAction, BrightnessQuery, BrightnessState};
 use crate::clipboard::MAX_SEARCH_CHARS;
 use crate::file_index;
+use crate::media::{MediaAction, MediaQuery, MediaState};
 use crate::model::{
     Action, AppEntry, AppTier, BuiltinAction, Catalog, ClipEntry, ClipFilter, ClipKind,
     CommandEntry, FileEntry, LaunchTarget, ResultRow, RowKind, Scope, Section, SystemAction,
@@ -76,6 +77,7 @@ pub struct SearchInput<'a> {
     pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
     pub audio: &'a AudioState,
+    pub media: &'a MediaState,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -103,6 +105,7 @@ pub struct SearchSnapshot {
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
     pub audio: AudioState,
+    pub media: MediaState,
 }
 
 impl SearchSnapshot {
@@ -132,6 +135,7 @@ impl SearchSnapshot {
             notes: &self.notes,
             brightness: &self.brightness,
             audio: &self.audio,
+            media: &self.media,
         }
     }
 }
@@ -256,6 +260,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // Display brightness: status, set, and relative adjustments for the pointer display.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = brightness_query_output(input, raw_query)
+    {
+        return output;
+    }
+
+    // Media controls: Now Playing status and play/pause/next/previous transport commands.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(output) = media_query_output(input, raw_query)
     {
         return output;
     }
@@ -1820,6 +1831,87 @@ fn brightness_unavailable_subtitle(message: &str) -> String {
     }
 }
 
+fn media_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
+    let query = crate::media::parse_query(raw_query)?;
+    let row = match input.media {
+        MediaState::Unavailable(message) => ResultRow::new(
+            "media:unavailable",
+            RowKind::Media,
+            "Media controls unavailable",
+            media_unavailable_subtitle(message),
+            Action::Media(MediaAction::Refresh),
+        ),
+        state => match query {
+            MediaQuery::Status => media_status_row(state),
+            command => media_command_row(command, state),
+        },
+    };
+    Some(SearchOutput {
+        rows: vec![row.in_section(Section::Top)],
+        calc_error: None,
+    })
+}
+
+fn media_unavailable_subtitle(message: &str) -> String {
+    let trimmed = message.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        "Media controls are unavailable - Enter retries".to_owned()
+    } else {
+        format!("{trimmed} - Enter retries")
+    }
+}
+
+fn media_status_row(state: &MediaState) -> ResultRow {
+    match state {
+        MediaState::Ready(info) => ResultRow::new(
+            "media:status",
+            RowKind::Media,
+            info.display_title().to_owned(),
+            info.status_line(),
+            Action::Media(MediaAction::TogglePlayPause),
+        ),
+        MediaState::NoSession => ResultRow::new(
+            "media:status",
+            RowKind::Media,
+            "Nothing playing",
+            "Start playback in a media app, then press Enter to refresh",
+            Action::Media(MediaAction::Refresh),
+        ),
+        MediaState::Unknown => ResultRow::new(
+            "media:status",
+            RowKind::Media,
+            "Now Playing",
+            "Checking media session - Enter to refresh",
+            Action::Media(MediaAction::Refresh),
+        ),
+        MediaState::Unavailable(message) => ResultRow::new(
+            "media:unavailable",
+            RowKind::Media,
+            "Media controls unavailable",
+            media_unavailable_subtitle(message),
+            Action::Media(MediaAction::Refresh),
+        ),
+    }
+}
+
+fn media_command_row(query: MediaQuery, state: &MediaState) -> ResultRow {
+    let (action, id, title) = match query {
+        MediaQuery::Play => (MediaAction::Play, "media:play", "Play"),
+        MediaQuery::Pause => (MediaAction::Pause, "media:pause", "Pause"),
+        MediaQuery::Toggle => (MediaAction::TogglePlayPause, "media:toggle", "Play/Pause"),
+        MediaQuery::Next => (MediaAction::Next, "media:next", "Next track"),
+        MediaQuery::Previous => (MediaAction::Previous, "media:previous", "Previous track"),
+        MediaQuery::Status => unreachable!("status is not a transport command"),
+    };
+    let subtitle = match state {
+        MediaState::Ready(info) => info.command_subtitle(),
+        MediaState::NoSession => "No active media session".to_owned(),
+        MediaState::Unknown => "Checking media session".to_owned(),
+        MediaState::Unavailable(message) => media_unavailable_subtitle(message),
+    };
+    ResultRow::new(id, RowKind::Media, title, subtitle, Action::Media(action))
+}
+
 fn audio_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::audio::parse_query(raw_query)?;
     let rows: Vec<ResultRow> = match &query {
@@ -3004,6 +3096,82 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         alias: None,
     });
     out.push(BuiltinCandidate {
+        id: "builtin:now-playing".into(),
+        row: ResultRow::new(
+            "builtin:now-playing",
+            RowKind::Action,
+            "Now Playing",
+            "Show the current track and playback controls",
+            Action::Builtin(BuiltinAction::NowPlaying),
+        ),
+        action: BuiltinAction::NowPlaying,
+        keywords: &[
+            "now playing",
+            "nowplaying",
+            "what's playing",
+            "whats playing",
+            "media",
+            "current track",
+            "song",
+            "music",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:media-play-pause".into(),
+        row: ResultRow::new(
+            "builtin:media-play-pause",
+            RowKind::Action,
+            "Play/Pause",
+            "Toggle playback in the active media app",
+            Action::Builtin(BuiltinAction::MediaPlayPause),
+        ),
+        action: BuiltinAction::MediaPlayPause,
+        keywords: &[
+            "play pause",
+            "play/pause",
+            "toggle",
+            "media",
+            "music",
+            "pause",
+            "play",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:media-next".into(),
+        row: ResultRow::new(
+            "builtin:media-next",
+            RowKind::Action,
+            "Next Track",
+            "Skip to the next track",
+            Action::Builtin(BuiltinAction::MediaNext),
+        ),
+        action: BuiltinAction::MediaNext,
+        keywords: &["next track", "next", "skip", "forward", "media", "music"],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:media-previous".into(),
+        row: ResultRow::new(
+            "builtin:media-previous",
+            RowKind::Action,
+            "Previous Track",
+            "Go back to the previous track",
+            Action::Builtin(BuiltinAction::MediaPrevious),
+        ),
+        action: BuiltinAction::MediaPrevious,
+        keywords: &[
+            "previous track",
+            "previous",
+            "prev",
+            "skip back",
+            "media",
+            "music",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
         row: ResultRow::new(
             "builtin:open-commands",
@@ -3441,6 +3609,7 @@ mod tests {
         notes: crate::notes::NoteStore,
         brightness: BrightnessState,
         audio: AudioState,
+        media: MediaState,
     }
 
     impl Default for Fixture {
@@ -3489,6 +3658,13 @@ mod tests {
                     volume: 60,
                     muted: false,
                 }),
+                media: MediaState::Ready(crate::media::MediaInfo {
+                    title: "Midnight City".into(),
+                    artist: "M83".into(),
+                    album: "Hurry Up, We're Dreaming".into(),
+                    app: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
+                    playback: crate::media::MediaPlayback::Playing,
+                }),
             }
         }
     }
@@ -3520,6 +3696,7 @@ mod tests {
                 notes: &self.notes,
                 brightness: &self.brightness,
                 audio: &self.audio,
+                media: &self.media,
             })
         }
     }
@@ -4197,6 +4374,7 @@ mod tests {
             notes: &f.notes,
             brightness: &f.brightness,
             audio: &f.audio,
+            media: &f.media,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -4337,6 +4515,7 @@ mod tests {
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
             audio: f.audio.clone(),
+            media: f.media.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);

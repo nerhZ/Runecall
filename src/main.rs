@@ -15,6 +15,7 @@ mod file_index;
 mod file_preview;
 mod fixtures;
 mod hud;
+mod media;
 mod model;
 mod notes;
 mod path_browse;

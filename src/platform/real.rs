@@ -23,7 +23,7 @@ use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{
-    audio, brightness, icons, input, shell, system, windows as win_windows,
+    audio, brightness, icons, input, media as win_media, shell, system, windows as win_windows,
 };
 use crate::platform::{
     ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
@@ -155,6 +155,7 @@ pub struct RealHost {
     main_shortcut_id: Mutex<Option<ShortcutId>>,
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
+    media_worker: Option<win_media::MediaWorker>,
 }
 
 impl RealHost {
@@ -188,10 +189,17 @@ impl RealHost {
             handle.clone(),
             store,
             paused,
-            overlay_visible,
+            Arc::clone(&overlay_visible),
             clipboard_path,
             clipboard_denylist,
         );
+        let media_worker = match win_media::MediaWorker::spawn(handle.clone(), overlay_visible) {
+            Ok(worker) => Some(worker),
+            Err(err) => {
+                eprintln!("runecall: {err}");
+                None
+            }
+        };
         let ocr_sender = spawn_ocr_worker(handle.clone());
         let preview_sender = spawn_preview_worker(handle.clone());
         Self {
@@ -216,6 +224,7 @@ impl RealHost {
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
             keep_awake: Mutex::new(None),
+            media_worker,
         }
     }
 
@@ -313,6 +322,9 @@ impl UiHost for RealHost {
                 self.handle.open();
             }
             tx.focus_when_shown("query", false);
+            if let Some(worker) = &self.media_worker {
+                worker.refresh();
+            }
         } else {
             self.handle.hide();
         }
@@ -866,6 +878,22 @@ impl UiHost for RealHost {
 
     fn set_audio_mute(&self, muted: bool) -> Result<crate::audio::AudioInfo, String> {
         audio::set_mute(muted)
+    }
+
+    fn read_media(&self) -> Result<Option<crate::media::MediaInfo>, String> {
+        win_media::snapshot()
+    }
+
+    fn media_command(
+        &self,
+        action: crate::media::MediaAction,
+    ) -> Result<crate::media::MediaCommandAck, String> {
+        let worker = self
+            .media_worker
+            .as_ref()
+            .ok_or_else(|| "Media worker is unavailable".to_owned())?;
+        worker.command(action)?;
+        Ok(crate::media::MediaCommandAck::Pending)
     }
 
     fn startup_enabled(&self) -> bool {

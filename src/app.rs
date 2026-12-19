@@ -276,6 +276,8 @@ pub struct AppState {
     brightness_query_active: bool,
     pub audio: crate::audio::AudioState,
     audio_query_active: bool,
+    pub media: crate::media::MediaState,
+    media_query_active: bool,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
     pub lib_mode: LibAddMode,
@@ -485,6 +487,8 @@ impl AppState {
             brightness_query_active: false,
             audio: crate::audio::AudioState::Unknown,
             audio_query_active: false,
+            media: crate::media::MediaState::Unknown,
+            media_query_active: false,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
             lib_mode: LibAddMode::None,
@@ -735,6 +739,7 @@ impl AppState {
             notes: self.notes.clone(),
             brightness: self.brightness.clone(),
             audio: self.audio.clone(),
+            media: self.media.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -935,6 +940,7 @@ impl AppState {
         }
         self.refresh_brightness_for_query();
         self.refresh_audio_for_query();
+        self.refresh_media_for_query();
         self.invalidate_snapshot();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
@@ -946,6 +952,7 @@ impl AppState {
     fn recompute_sync(&mut self, reset_selection: bool) {
         self.refresh_brightness_for_query();
         self.refresh_audio_for_query();
+        self.refresh_media_for_query();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         let snapshot = self.build_snapshot();
@@ -1715,6 +1722,20 @@ impl AppState {
                     out.push(PanelAction::AudioInputs);
                 }
             }
+            Action::Media(action) => {
+                if self.media.ready().is_some() {
+                    if !matches!(action, crate::media::MediaAction::TogglePlayPause) {
+                        out.push(PanelAction::MediaToggle);
+                    }
+                    if !matches!(action, crate::media::MediaAction::Next) {
+                        out.push(PanelAction::MediaNext);
+                    }
+                    if !matches!(action, crate::media::MediaAction::Previous) {
+                        out.push(PanelAction::MediaPrevious);
+                    }
+                    out.push(PanelAction::MediaCopyInfo);
+                }
+            }
             Action::OpenNote { .. } => {}
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
@@ -1943,6 +1964,11 @@ impl AppState {
             PanelAction::VolumeMute => match &self.audio {
                 crate::audio::AudioState::Ready(info) if info.muted => "Unmute".to_owned(),
                 _ => "Mute".to_owned(),
+            },
+            PanelAction::MediaToggle => match &self.media {
+                state if state.is_playing() => "Pause".to_owned(),
+                crate::media::MediaState::Ready(_) => "Play".to_owned(),
+                _ => "Play/Pause".to_owned(),
             },
             PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
             _ => action.label().to_owned(),
@@ -2247,6 +2273,25 @@ impl AppState {
             PanelAction::AudioInputs => {
                 self.panel_open = false;
                 self.apply_query_prefix("input devices", tx);
+            }
+            PanelAction::MediaToggle => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::TogglePlayPause, tx);
+            }
+            PanelAction::MediaNext => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::Next, tx);
+            }
+            PanelAction::MediaPrevious => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::Previous, tx);
+            }
+            PanelAction::MediaCopyInfo => {
+                self.panel_open = false;
+                if let crate::media::MediaState::Ready(info) = &self.media {
+                    let text = info.copy_text();
+                    self.copy_with_hud(&text, "Copied track info", tx);
+                }
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
@@ -2797,6 +2842,9 @@ impl AppState {
             }
             Action::Audio(action) => {
                 self.run_audio_action(action, tx);
+            }
+            Action::Media(action) => {
+                self.run_media_action(action, tx);
             }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
@@ -3875,6 +3923,14 @@ impl AppState {
             BuiltinAction::AudioOutputs => self.apply_query_prefix("output devices", tx),
             BuiltinAction::AudioInputs => self.apply_query_prefix("input devices", tx),
             BuiltinAction::Volume => self.apply_query_prefix("volume", tx),
+            BuiltinAction::NowPlaying => self.apply_query_prefix("now playing", tx),
+            BuiltinAction::MediaPlayPause => {
+                self.run_media_action(crate::media::MediaAction::TogglePlayPause, tx)
+            }
+            BuiltinAction::MediaNext => self.run_media_action(crate::media::MediaAction::Next, tx),
+            BuiltinAction::MediaPrevious => {
+                self.run_media_action(crate::media::MediaAction::Previous, tx)
+            }
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -5009,6 +5065,99 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
+        tx.focus("query", false);
+    }
+
+    // ---- SMTC media controls ----------------------------------------------------------------
+
+    fn is_media_query_active(&self) -> bool {
+        matches!(self.scope, Scope::All | Scope::System)
+            && crate::media::parse_query(&self.query.text).is_some()
+    }
+
+    fn refresh_media_for_query(&mut self) {
+        let active = self.is_media_query_active();
+        if active && !self.media_query_active {
+            self.read_media();
+        }
+        self.media_query_active = active;
+    }
+
+    fn read_media(&mut self) {
+        self.media = crate::media::state_from_snapshot(self.host.read_media());
+    }
+
+    fn apply_media_state(&mut self, state: crate::media::MediaState) -> bool {
+        if self.media == state {
+            return false;
+        }
+        self.media = state;
+        self.invalidate_snapshot();
+        true
+    }
+
+    /// Completion hook from the real-host media worker for periodic or refreshed snapshots.
+    pub fn finish_media_snapshot(&mut self, state: crate::media::MediaState, _tx: &mut Tx) {
+        if self.apply_media_state(state) && self.visible && self.is_media_query_active() {
+            self.recompute(false);
+        }
+    }
+
+    /// Completion hook from the real-host media worker for a transport command.
+    pub fn finish_media_command(
+        &mut self,
+        action: crate::media::MediaAction,
+        result: Result<(), String>,
+        state: crate::media::MediaState,
+        _tx: &mut Tx,
+    ) {
+        self.apply_media_state(state);
+        match result {
+            Ok(()) => {
+                self.notice = Some(Notice::success(crate::media::command_success_message(
+                    action,
+                    &self.media,
+                )));
+            }
+            Err(err) => self.notice = Some(Notice::error(err)),
+        }
+        if self.visible && self.is_media_query_active() {
+            self.invalidate_snapshot();
+            self.recompute(false);
+        }
+    }
+
+    pub fn run_media_action(&mut self, action: crate::media::MediaAction, tx: &mut Tx) {
+        use crate::media::{MediaAction, MediaCommandAck, MediaState};
+        if action == MediaAction::Refresh {
+            self.read_media();
+            self.notice = match &self.media {
+                MediaState::Unavailable(err) => Some(Notice::error(err.clone())),
+                _ => None,
+            };
+            self.invalidate_snapshot();
+            self.recompute(false);
+            tx.focus("query", false);
+            return;
+        }
+        match self.host.media_command(action) {
+            Ok(MediaCommandAck::State(state)) => {
+                self.media = state;
+                self.notice = Some(Notice::success(crate::media::command_success_message(
+                    action,
+                    &self.media,
+                )));
+                self.invalidate_snapshot();
+                self.recompute(false);
+            }
+            Ok(MediaCommandAck::Pending) => {}
+            Err(err) => {
+                self.notice = Some(Notice::error(err));
+                self.read_media();
+                self.invalidate_snapshot();
+                self.recompute(false);
+            }
+        }
         tx.focus("query", false);
     }
 

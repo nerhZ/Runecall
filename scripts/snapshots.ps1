@@ -47,6 +47,8 @@ $allScenes = @(
     "brightness-unsupported",
     "audio-volume",
     "audio-devices",
+    "media",
+    "media-none",
     "gen",
     "commands",
     "notes-scope",

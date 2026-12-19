@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod dpapi;
 pub mod icons;
 pub mod input;
+pub mod media;
 pub mod ocr;
 pub mod policy_config;
 pub mod random;

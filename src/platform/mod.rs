@@ -226,6 +226,13 @@ pub trait UiHost {
     fn set_audio_volume(&self, percent: u8) -> Result<crate::audio::AudioInfo, String>;
     /// Set the default output's mute state and return the refreshed snapshot.
     fn set_audio_mute(&self, muted: bool) -> Result<crate::audio::AudioInfo, String>;
+    /// Read the active SMTC media session. `Ok(None)` means nothing is playing.
+    fn read_media(&self) -> Result<Option<crate::media::MediaInfo>, String>;
+    /// Send a play/pause/next/previous command to the active media session.
+    fn media_command(
+        &self,
+        action: crate::media::MediaAction,
+    ) -> Result<crate::media::MediaCommandAck, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
     /// Whether Runecall is configured to start automatically at sign-in.
