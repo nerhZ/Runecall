@@ -157,6 +157,12 @@ pub struct AppState {
     pub preview_scroll_offset: f32,
     pub preview_scroll_max: f32,
     pub preview_scroll_measured: bool,
+    pub settings_scroll_offset: f32,
+    pub settings_scroll_max: f32,
+    pub settings_scroll_measured: bool,
+    pub eval_hist_scroll_offset: f32,
+    pub eval_hist_scroll_max: f32,
+    pub eval_hist_scroll_measured: bool,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -293,6 +299,12 @@ impl AppState {
             preview_scroll_offset: 0.0,
             preview_scroll_max: 0.0,
             preview_scroll_measured: false,
+            settings_scroll_offset: 0.0,
+            settings_scroll_max: 0.0,
+            settings_scroll_measured: false,
+            eval_hist_scroll_offset: 0.0,
+            eval_hist_scroll_max: 0.0,
+            eval_hist_scroll_measured: false,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -377,6 +389,44 @@ impl AppState {
         self.preview_scroll_offset = 0.0;
         self.preview_scroll_max = 0.0;
         self.preview_scroll_measured = false;
+    }
+
+    pub fn update_settings_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.settings_scroll_measured
+            || (self.settings_scroll_max - max).abs() > 0.25
+            || (self.settings_scroll_offset - offset).abs() > 0.25
+        {
+            self.settings_scroll_max = max;
+            self.settings_scroll_offset = offset;
+            self.settings_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_settings_scroll(&mut self) {
+        self.settings_scroll_offset = 0.0;
+        self.settings_scroll_max = 0.0;
+        self.settings_scroll_measured = false;
+    }
+
+    pub fn update_eval_hist_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.eval_hist_scroll_measured
+            || (self.eval_hist_scroll_max - max).abs() > 0.25
+            || (self.eval_hist_scroll_offset - offset).abs() > 0.25
+        {
+            self.eval_hist_scroll_max = max;
+            self.eval_hist_scroll_offset = offset;
+            self.eval_hist_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_eval_hist_scroll(&mut self) {
+        self.eval_hist_scroll_offset = 0.0;
+        self.eval_hist_scroll_max = 0.0;
+        self.eval_hist_scroll_measured = false;
     }
 
     pub fn invalidate_snapshot(&mut self) {
@@ -633,10 +683,12 @@ impl AppState {
         generation: u64,
         output: SearchOutput,
         snapshot: Arc<SearchSnapshot>,
+        tx: &mut Tx,
     ) {
         if generation != self.search_generation {
             return; // stale result
         }
+        tx.animated();
         let reset = self.pending_reset;
         self.apply_search_output(output, reset, true, &snapshot);
     }
@@ -712,6 +764,7 @@ impl AppState {
     }
 
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
+        tx.animated();
         self.notice = None;
         self.panel_open = false;
         self.subview = None;
@@ -1957,6 +2010,7 @@ impl AppState {
         self.settings_tab = tab;
         self.recording_hotkey = None;
         self.notice = None;
+        self.reset_settings_scroll();
     }
 
     pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
@@ -2058,6 +2112,7 @@ impl AppState {
 
     /// Fill a section alias or converter example into the search box and jump to `All` scope.
     pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
+        tx.animated();
         self.subview = None;
         self.panel_open = false;
         self.modal = Modal::None;
@@ -2190,6 +2245,7 @@ impl AppState {
         generation: u64,
         query: String,
         result: Result<crate::eval::EvaluationResult, String>,
+        tx: &mut Tx,
     ) {
         if generation != self.live_eval_generation {
             let still_same_intent =
@@ -2202,6 +2258,7 @@ impl AppState {
                 return;
             }
         }
+        tx.animated();
         match result {
             Ok(mut eval_res) => {
                 eval_res.raw_input = self.query.text.clone();
@@ -2566,6 +2623,8 @@ impl AppState {
         self.panel_open = false;
         self.subview = Some(view);
         self.notice = None;
+        self.reset_settings_scroll();
+        self.reset_eval_hist_scroll();
         self.rebuild_entries();
         tx.focus("query", false);
     }
@@ -2574,6 +2633,8 @@ impl AppState {
         if self.subview.take().is_some() {
             self.reset_list_scroll();
             self.reset_preview_scroll();
+            self.reset_settings_scroll();
+            self.reset_eval_hist_scroll();
             self.rebuild_entries();
             tx.focus("query", false);
         }

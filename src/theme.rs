@@ -4,7 +4,7 @@
 //! and terminal mint-green accents. Rune `Color` stores linear-light sRGB; hex values noted in
 //! comments are decoded via pre-decoded constants or `from_srgb8`.
 
-use rune::{Color, Spring, TextStyle};
+use rune::{Color, Spring, SpringPair, TextStyle};
 
 /// Outer window size in logical points. The 12 pt inset leaves room for the card shadow.
 pub const WINDOW_SIZE: (f32, f32) = (752.0, 632.0);
@@ -230,6 +230,11 @@ pub const SELECTION_TINT: Color = Color {
     b: 0.008,
     a: 1.0,
 };
+
+/// Smooth, unhurried spring pair for typing and UI content entrances (instant exit prevents ghosting).
+pub const ENTER_SPRINGS: SpringPair = SpringPair::new(Spring::new(0.50, 0.0), Spring::NONE);
+pub const ROW_MOTION: Spring = Spring::new(0.32, 0.0);
+pub const CARD_MOTION: Spring = Spring::new(0.36, 0.0);
 
 #[cfg(test)]
 mod tests {

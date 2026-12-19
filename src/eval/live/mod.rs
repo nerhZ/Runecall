@@ -152,8 +152,8 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
             let generation = pending.generation;
             let q = pending.query.clone();
             let res = hit.clone();
-            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                s.finish_live_eval(generation, q, Ok(res));
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_live_eval(generation, q, Ok(res), tx);
             });
             continue;
         }
@@ -197,8 +197,8 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
         }
         let generation = pending.generation;
         let q = pending.query;
-        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-            s.finish_live_eval(generation, q, result);
+        handle.update(move |s: &mut AppState, tx: &mut Tx| {
+            s.finish_live_eval(generation, q, result, tx);
         });
     }
 }

@@ -79,8 +79,8 @@ fn worker_loop(rx: Receiver<SearchRequest>, latest: Arc<AtomicU64>, handle: AppH
                 continue;
             }
             let snapshot = Arc::clone(&request.snapshot);
-            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                s.finish_search(generation, output, snapshot);
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_search(generation, output, snapshot, tx);
             });
             break;
         }

@@ -6,7 +6,7 @@ use std::num::NonZeroU8;
 
 use rune::{
     Color, Cx, El, GrowthSpec, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
-    SurfaceFit, SystemMaterial, Tx, col, el, row, text, text_input,
+    SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
 };
 
 use crate::app::{AppState, ListEntry};
@@ -109,17 +109,92 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
     }
 }
 
+fn clamp_char_boundary(s: &str, mut byte_idx: usize) -> usize {
+    byte_idx = byte_idx.min(s.len());
+    while byte_idx > 0 && !s.is_char_boundary(byte_idx) {
+        byte_idx -= 1;
+    }
+    byte_idx
+}
+
+/// Visual width estimate (logical points at 19 pt proportional sans) for gating horizontal edge
+/// fades without conflating UTF-8 bytes or narrow/wide glyphs.
+fn estimate_query_width_pt(s: &str) -> f32 {
+    s.chars()
+        .map(|c| match c {
+            'i' | 'j' | 'l' | 't' | 'f' | 'r' | ' ' | '.' | ',' | ':' | ';' | '\'' | '!' | '|'
+            | '(' | ')' => 5.5,
+            'M' | 'W' | 'm' | 'w' | '@' | '%' => 14.0,
+            'A'..='Z' | '0'..='9' => 10.8,
+            c if !c.is_ascii() => 18.0,
+            _ => 9.5,
+        })
+        .sum()
+}
+
+/// Wrap a scroll viewport in a non-scrolling container whose vertical edge mask tracks the
+/// viewport's real measured scroll range.
+fn scroll_fade_wrap(
+    key: &'static str,
+    scroll: El,
+    offset: f32,
+    max: f32,
+    measured: bool,
+    top_amt: f32,
+    bottom_amt: f32,
+) -> El {
+    let top_fade = if measured && offset > 4.0 {
+        top_amt
+    } else {
+        0.0
+    };
+    let bottom_fade = if measured && max - offset > 4.0 {
+        bottom_amt
+    } else {
+        0.0
+    };
+    let mut wrap = col().key(key).w_full().grow(1.0).min_h(0.0).child(scroll);
+    if top_fade > 0.0 || bottom_fade > 0.0 {
+        wrap = wrap.mask_fade_y(top_fade, bottom_fade);
+    }
+    wrap
+}
+
+fn enter_anim(dx: f32, dy: f32) -> Transition {
+    Transition::asymmetric(
+        Transition::offset(dx, dy).combined(Transition::opacity()),
+        Transition::none(),
+    )
+    .springs(theme::ENTER_SPRINGS)
+}
+
 fn brand_mark(s: &AppState) -> El {
+    let has_eval = s.results.first().is_some_and(|r| r.eval.is_some());
+    let typing = !s.query.text.is_empty();
     let dot_color = match s.scope {
-        Scope::All => theme::ORANGE,
+        Scope::All => {
+            if has_eval {
+                theme::ORANGE_SOFT
+            } else {
+                theme::ORANGE
+            }
+        }
         Scope::Windows => theme::GREEN,
         Scope::Clipboard => theme::ORANGE_SOFT,
+    };
+    let border_color = if has_eval {
+        theme::alpha(theme::ORANGE, 0.52)
+    } else if typing {
+        theme::alpha(theme::PROMPT_GREEN, 0.36)
+    } else {
+        theme::TAB_ACTIVE_BORDER
     };
     el().key("brand")
         .size(32.0, 32.0)
         .radius(9.0)
         .fill(theme::SURFACE_RAISED)
-        .border(1.0, theme::TAB_ACTIVE_BORDER)
+        .border(1.0, border_color)
+        .motion(theme::CARD_MOTION)
         .shadow(
             2.0,
             10.0,
@@ -137,11 +212,23 @@ fn brand_mark(s: &AppState) -> El {
                 .color(theme::INK),
         )
         .child(
-            // pin(left, top, right, bottom): top-right corner dot echoing `lymbery.dev •`.
-            el().pin(None, Some(5.0), Some(5.0), None)
+            // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
+            el().key(format!("brand-dot-{}", s.query.text.len() % 2))
+                .pin(None, Some(5.0), Some(5.0), None)
                 .size(5.0, 5.0)
                 .radius(2.5)
-                .fill(dot_color),
+                .fill(dot_color)
+                .scale(if typing { 1.25 } else { 1.0 })
+                .scale_motion(Spring::new(0.30, 0.22))
+                .transition(
+                    Transition::asymmetric(
+                        Transition::scale(0.65)
+                            .allow_small_scale()
+                            .combined(Transition::opacity()),
+                        Transition::none(),
+                    )
+                    .springs(theme::ENTER_SPRINGS),
+                ),
         )
 }
 
@@ -187,33 +274,56 @@ fn header(s: &AppState) -> El {
         input = input.active_descendant(key);
     }
 
-    let input_slot = if use_highlight_overlay {
-        let tokens = crate::eval::tokenize(&s.query.text);
-        let spans = eval_token_spans(&s.query.text, &tokens);
-        el().grow(1.0)
-            .min_w(0.0)
-            .h(28.0)
-            .child(
-                row()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .center_y()
-                    .child(
-                        text(s.query.text.clone())
-                            .font(theme::style(19.0, 450.0))
-                            .color(INK)
-                            .spans(spans)
-                            .truncate(),
-                    ),
-            )
-            .child(
-                row()
-                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .center_y()
-                    .child(input),
-            )
+    // Approximate visual width in logical points inside the ~608 pt header input slot
+    // (window 752 - 24 inset - 32 padding - 32 brand - 32 settings - 24 gaps).
+    const QUERY_VIEWPORT_PT: f32 = 600.0;
+    let total_width = estimate_query_width_pt(&s.query.text);
+    let caret_byte = clamp_char_boundary(&s.query.text, s.query.focus);
+    let caret_width = estimate_query_width_pt(&s.query.text[..caret_byte]);
+    let overflows_x = total_width > QUERY_VIEWPORT_PT;
+    let fade_left = if overflows_x && caret_width > QUERY_VIEWPORT_PT * 0.85 {
+        0.05
     } else {
-        input
+        0.0
     };
+    let fade_right = if overflows_x && (total_width - caret_width) > QUERY_VIEWPORT_PT * 0.15 {
+        0.04
+    } else {
+        0.0
+    };
+
+    // Unconditional wrapper & tree path so toggling syntax highlighting or horizontal edge
+    // fades never remounts the focused `text_input` or flickers its caret.
+    let mut input_slot = el()
+        .key("query-slot")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(28.0)
+        .child(
+            row()
+                .key("query-highlight-layer")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center_y()
+                .children(use_highlight_overlay.then(|| {
+                    let tokens = crate::eval::tokenize(&s.query.text);
+                    let spans = eval_token_spans(&s.query.text, &tokens);
+                    text(s.query.text.clone())
+                        .font(theme::style(19.0, 450.0))
+                        .color(INK)
+                        .spans(spans)
+                        .truncate_fade()
+                })),
+        )
+        .child(
+            row()
+                .key("query-input-layer")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center_y()
+                .child(input),
+        );
+    if fade_left > 0.0 || fade_right > 0.0 {
+        input_slot = input_slot.mask_fade_x(fade_left, fade_right);
+    }
 
     let settings_active = s.subview == Some(SubView::Settings);
     let settings_btn = row()
@@ -339,7 +449,7 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(Spring::new(0.18, 0.0))
+        .motion(theme::CARD_MOTION)
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_scope(scope, tx))
         .child(
@@ -528,8 +638,20 @@ fn results_area(s: &AppState) -> El {
         })
         .child(list);
     let mut list_wrap = col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(scroll);
-    if overflow {
-        list_wrap = list_wrap.mask_fade_y(0.0, 0.07);
+    let top_fade = if overflow && s.list_scroll_offset > 4.0 {
+        0.05
+    } else {
+        0.0
+    };
+    let bottom_fade = if overflow
+        && (!s.list_scroll_measured || s.list_scroll_max - s.list_scroll_offset > 4.0)
+    {
+        0.07
+    } else {
+        0.0
+    };
+    if top_fade > 0.0 || bottom_fade > 0.0 {
+        list_wrap = list_wrap.mask_fade_y(top_fade, bottom_fade);
     }
     let mut area = row()
         .key("results-area")
@@ -682,6 +804,7 @@ fn clip_filter_bar(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
+                .motion(theme::CARD_MOTION)
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_clip_filter(filter, tx))
                 .child(
@@ -702,6 +825,7 @@ fn clip_filter_bar(s: &AppState) -> El {
 
 fn section_header(section: crate::model::Section) -> El {
     let mut header = row()
+        .key(format!("section-{}", section.label()))
         .w_full()
         .h(SECTION_HEIGHT)
         .px(11.0)
@@ -709,6 +833,7 @@ fn section_header(section: crate::model::Section) -> El {
         .center_y()
         .role("heading")
         .label(section.label())
+        .transition(enter_anim(0.0, 4.0))
         .child(
             text("$")
                 .font(theme::style(10.0, 700.0))
@@ -827,7 +952,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let mut expr_text = text(expression.clone())
         .font(theme::style(12.5, 520.0))
         .color(if selected { INK } else { MUTED })
-        .truncate();
+        .truncate_fade();
     if !expr_spans.is_empty() {
         expr_text = expr_text.spans(expr_spans);
     }
@@ -868,6 +993,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     }
 
     row()
+        .key(format!("eval-card-{module_label}"))
         .w_full()
         .h(CALC_CARD_HEIGHT)
         .px(11.0)
@@ -902,7 +1028,16 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             b: 0.008,
             a: 1.0,
         })
-        .motion(Spring::new(0.18, 0.0))
+        .motion(theme::CARD_MOTION)
+        .transition(
+            Transition::asymmetric(
+                Transition::offset(0.0, 8.0)
+                    .combined(Transition::scale(0.985))
+                    .combined(Transition::opacity()),
+                Transition::none(),
+            )
+            .springs(theme::ENTER_SPRINGS),
+        )
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -934,9 +1069,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                 .child(result_header)
                 .child(
                     text(result.clone())
+                        .key(format!("eval-val-{result}"))
                         .font(theme::style(19.0, 680.0))
                         .color(if selected { Color::WHITE } else { theme::INK })
-                        .truncate(),
+                        .truncate_fade()
+                        .transition(enter_anim(0.0, 6.0)),
                 ),
         )
 }
@@ -983,7 +1120,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let mut title = text(row_data.title.clone())
         .font(theme::style(13.5, if selected { 560.0 } else { 500.0 }))
         .color(title_color)
-        .truncate()
+        .truncate_fade()
         .min_w(0.0);
     if !spans.is_empty() {
         title = title.spans(spans);
@@ -995,7 +1132,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             text(row_data.subtitle.clone())
                 .font(theme::style(11.0, 450.0))
                 .color(subtitle_color)
-                .truncate()
+                .truncate_fade()
                 .min_w(0.0),
         );
     }
@@ -1011,6 +1148,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     };
 
     let mut row_el = row()
+        .key(format!("row-enter-{}", row_data.id))
         .w_full()
         .h(ROW_HEIGHT)
         .px(9.0)
@@ -1051,7 +1189,8 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(Spring::new(0.16, 0.0))
+        .motion(theme::ROW_MOTION)
+        .transition(enter_anim(0.0, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -1115,6 +1254,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         Color::TRANSPARENT
     };
     row()
+        .key(format!("clip-enter-{}", row_data.id))
         .w_full()
         .h(ROW_HEIGHT)
         .px(9.0)
@@ -1138,7 +1278,8 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         } else {
             Color::WHITE.alpha(0.05)
         })
-        .motion(Spring::new(0.16, 0.0))
+        .motion(theme::ROW_MOTION)
+        .transition(enter_anim(0.0, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
@@ -1152,7 +1293,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
             text(title)
                 .font(theme::style(13.5, if selected { 560.0 } else { 500.0 }))
                 .color(if selected { Color::WHITE } else { INK })
-                .truncate()
+                .truncate_fade()
                 .grow(1.0)
                 .min_w(0.0),
         )
@@ -1466,8 +1607,14 @@ fn clipboard_preview(s: &AppState) -> El {
                 .fill(Color::BLACK.alpha(0.24))
                 .border(1.0, BORDER_FAINT)
                 .child(scroll);
-            if preview_more {
-                body_wrap = body_wrap.mask_fade_y(0.0, 0.10);
+            let preview_top_fade = if s.preview_scroll_offset > 4.0 {
+                0.07
+            } else {
+                0.0
+            };
+            let preview_bottom_fade = if preview_more { 0.10 } else { 0.0 };
+            if preview_top_fade > 0.0 || preview_bottom_fade > 0.0 {
+                body_wrap = body_wrap.mask_fade_y(preview_top_fade, preview_bottom_fade);
             }
             let line_word = if clip.lines == 1 { "line" } else { "lines" };
             let meta = format!(
@@ -1581,6 +1728,7 @@ fn action_panel(s: &AppState) -> El {
         .h_full()
         .padding(12.0)
         .gap(4.0)
+        .transition(enter_anim(6.0, 0.0))
         .fill(Color {
             r: 0.002,
             g: 0.0025,
@@ -1655,7 +1803,7 @@ fn action_panel(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.055)
                 })
-                .motion(Spring::new(0.16, 0.0))
+                .motion(theme::ROW_MOTION)
                 .preserve_focus_on_press(true)
                 .on_hover(move |s: &mut AppState| s.hover_panel(index))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
@@ -1730,7 +1878,7 @@ fn eval_history_view(s: &AppState) -> El {
                             .color(MUTED)
                             .grow(1.0)
                             .min_w(0.0)
-                            .truncate(),
+                            .truncate_fade(),
                     )
                     .child(
                         text(entry.formatted_output.clone())
@@ -1765,6 +1913,7 @@ fn eval_history_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
+        .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             SubView::EvalHistory.title(),
             "eval-hist-back",
@@ -1775,14 +1924,24 @@ fn eval_history_view(s: &AppState) -> El {
                 .font(theme::style(10.5, 460.0))
                 .color(FAINT),
         )
-        .child(
+        .child(scroll_fade_wrap(
+            "eval-hist-fade-wrap",
             col()
+                .key("eval-hist-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                    s.update_eval_hist_scroll(pos.offset[1], pos.max[1]);
+                })
                 .child(list),
-        )
+            s.eval_hist_scroll_offset,
+            s.eval_hist_scroll_max,
+            s.eval_hist_scroll_measured,
+            0.05,
+            0.06,
+        ))
 }
 
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
@@ -1814,7 +1973,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         } else {
             Color::WHITE.alpha(0.11)
         })
-        .motion(Spring::new(0.18, 0.0))
+        .motion(theme::CARD_MOTION)
         .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
 }
 
@@ -2028,6 +2187,7 @@ fn settings_view(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
+                .motion(theme::CARD_MOTION)
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
                 .child(
@@ -2058,15 +2218,30 @@ fn settings_view(s: &AppState) -> El {
             "settings-back",
             Some(tab_bar),
         ))
-        .child(
+        .child(scroll_fade_wrap(
+            "settings-fade-wrap",
             col()
+                .key("settings-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .gap(4.0)
                 .scroll(ScrollSpec::default())
-                .child(content),
-        )
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                    s.update_settings_scroll(pos.offset[1], pos.max[1]);
+                })
+                .child(
+                    el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
+                        .w_full()
+                        .transition(enter_anim(0.0, 5.0))
+                        .child(content),
+                ),
+            s.settings_scroll_offset,
+            s.settings_scroll_max,
+            s.settings_scroll_measured,
+            0.05,
+            0.06,
+        ))
 }
 
 fn settings_hotkey_row(
@@ -3389,21 +3564,30 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Click", "Activate"));
     } else {
         let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
-        hints = hints
-            .child(footer_hint("↑↓", "Navigate"))
-            .child(footer_hint("Enter", enter_label));
+        hints = hints.child(footer_hint("↑↓", "Navigate")).child(
+            el().key(format!("footer-enter-{enter_label}"))
+                .transition(enter_anim(0.0, 4.0))
+                .child(footer_hint("Enter", enter_label)),
+        );
         if s.selected_row().is_some() {
             let copy_only = s
                 .selected_row()
                 .is_some_and(|row| matches!(row.kind, RowKind::Clipboard | RowKind::Snippet));
             if copy_only {
-                hints = hints.child(footer_hint("Ctrl+Enter", "Copy"));
+                hints = hints.child(
+                    el().key("footer-ctrl-enter")
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint("Ctrl+Enter", "Copy")),
+                );
             }
             hints = hints.child(footer_hint("Ctrl+K", "Actions"));
         }
-        hints = hints
-            .child(footer_hint("Tab", "Scope"))
-            .child(footer_hint("Esc", esc_label(s)));
+        let esc = esc_label(s);
+        hints = hints.child(footer_hint("Tab", "Scope")).child(
+            el().key(format!("footer-esc-{esc}"))
+                .transition(enter_anim(0.0, 4.0))
+                .child(footer_hint("Esc", esc)),
+        );
     }
     if s.scope == Scope::Clipboard && s.subview.is_none() && !s.panel_open {
         hints = hints.child(footer_hint("Ctrl+T", "Filter"));
@@ -3435,7 +3619,13 @@ fn footer(s: &AppState) -> El {
         })
         .child(hints)
         .child(el().grow(1.0))
-        .child(text(position).font(theme::style(10.5, 600.0)).color(FAINT))
+        .child(
+            text(position.clone())
+                .key(format!("footer-pos-{position}"))
+                .font(theme::style(10.5, 600.0))
+                .color(FAINT)
+                .transition(enter_anim(0.0, 4.0)),
+        )
 }
 
 // ---- Modal -----------------------------------------------------------------------------------
@@ -3468,7 +3658,7 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         .fill(fill)
         .border(1.0, border)
         .hover_fill(hover)
-        .motion(Spring::new(0.18, 0.0))
+        .motion(theme::CARD_MOTION)
         .child(
             text(label)
                 .font(theme::style(12.5, 600.0))
@@ -3638,7 +3828,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
         .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
         .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
-        .motion(Spring::new(0.18, 0.0))
+        .motion(theme::CARD_MOTION)
         .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_set_alias(tx))
         .child(
             text("Save")
