@@ -689,6 +689,18 @@ pub fn scene_notes_empty(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_gen(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("gen");
+}
+
+pub fn scene_notes_scope(state: &mut AppState) {
+    apply_demo(state);
+    state.notes = demo_notes();
+    state.scope = Scope::Notes;
+    state.set_query_text("");
+}
+
 pub fn scene_timers(state: &mut AppState) {
     use crate::timers::{StopwatchState, TimerKind, TimerState};
     apply_demo(state);
@@ -743,6 +755,8 @@ pub const SCENES: &[Scene] = &[
     ("kill-confirm", scene_kill_confirm),
     ("error-notice", scene_error_notice),
     ("timers", scene_timers),
+    ("gen", scene_gen),
+    ("notes-scope", scene_notes_scope),
     ("notes", scene_notes),
     ("notes-empty", scene_notes_empty),
 ];

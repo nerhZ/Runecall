@@ -26,10 +26,10 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
-  - **Developer generators:** `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
+  - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
-- **Named notes scratchpad** - `note`, `notes`, or `scratchpad` opens a split-pane editor with multiple notes, filtering, `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
+- **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
@@ -58,7 +58,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, and **Files** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
+| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `Alt+Left` / `Alt+Right` | Go back / forward through path history |
 | `Ctrl+Space` | Toggle multi-select while browsing a path |
@@ -83,7 +83,8 @@ Try typing any of these directly into Runecall:
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
 | `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
-| `notes` | Open named scratchpad notes (also `note` or `scratchpad`) |
+| `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |
+| `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |
 | `hash sha256 hello` / `192.168.1.10/24` | Hash text or inspect an IPv4 CIDR block |
 | `my ip` | Live public IP lookup (keyless) |

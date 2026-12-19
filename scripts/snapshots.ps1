@@ -43,6 +43,8 @@ $allScenes = @(
     "kill-confirm",
     "error-notice",
     "timers",
+    "gen",
+    "notes-scope",
     "notes",
     "notes-empty"
 )

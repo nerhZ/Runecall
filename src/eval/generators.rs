@@ -8,6 +8,85 @@ use sha2::{Digest, Sha256};
 
 use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction};
 
+/// One row in the `gen` command catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeneratorCatalogEntry {
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    /// Text placed in the query field when the catalog row is accepted.
+    pub fill: &'static str,
+    pub keywords: &'static str,
+}
+
+pub const CATALOG: &[GeneratorCatalogEntry] = &[
+    GeneratorCatalogEntry {
+        title: "UUID v4",
+        subtitle: "Random UUID - press Enter to generate",
+        fill: "uuid",
+        keywords: "uuid guid random v4 identifier",
+    },
+    GeneratorCatalogEntry {
+        title: "UUID v7",
+        subtitle: "Time-ordered UUID - press Enter to generate",
+        fill: "uuid v7",
+        keywords: "uuid guid time ordered v7 identifier",
+    },
+    GeneratorCatalogEntry {
+        title: "Password",
+        subtitle: "Strong random password - add a length, for example password 24",
+        fill: "password ",
+        keywords: "password passcode secret random passphrase",
+    },
+    GeneratorCatalogEntry {
+        title: "Lorem ipsum",
+        subtitle: "Placeholder paragraphs - add a count, for example lorem 3",
+        fill: "lorem ",
+        keywords: "lorem ipsum placeholder dummy text paragraphs",
+    },
+    GeneratorCatalogEntry {
+        title: "Hash SHA-256",
+        subtitle: "SHA-256 digest - type hash sha256 followed by text",
+        fill: "hash sha256 ",
+        keywords: "hash sha256 sha-256 digest checksum",
+    },
+    GeneratorCatalogEntry {
+        title: "Hash MD5",
+        subtitle: "MD5 digest - type hash md5 followed by text",
+        fill: "hash md5 ",
+        keywords: "hash md5 digest checksum",
+    },
+    GeneratorCatalogEntry {
+        title: "Cron preview",
+        subtitle: "Next local runs for a cron expression, for example */15 * * * *",
+        fill: "cron ",
+        keywords: "cron schedule expression timer recurring",
+    },
+    GeneratorCatalogEntry {
+        title: "IPv4 CIDR",
+        subtitle: "Subnet network, broadcast, mask, and host range, for example 192.168.1.10/24",
+        fill: "cidr ",
+        keywords: "cidr subnet ipv4 network mask host range ip",
+    },
+];
+
+/// Recognize `gen`, `generator`, or `generators` (optionally with a filter after a space).
+pub fn catalog_rest(query: &str) -> Option<&str> {
+    let trimmed = query.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["generators", "generator", "gen"] {
+        if lower == prefix {
+            return Some("");
+        }
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && rest.starts_with(char::is_whitespace)
+            && trimmed.is_char_boundary(prefix.len())
+        {
+            return Some(trimmed[prefix.len()..].trim());
+        }
+    }
+    None
+}
+
 fn generator_result(
     raw_input: &str,
     normalized: impl Into<String>,

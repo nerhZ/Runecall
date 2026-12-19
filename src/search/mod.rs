@@ -71,6 +71,7 @@ pub struct SearchInput<'a> {
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
     pub timers: &'a TimerState,
+    pub notes: &'a crate::notes::NoteStore,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -95,6 +96,7 @@ pub struct SearchSnapshot {
     pub options: SearchOptions,
     pub files: Vec<FileEntry>,
     pub timers: TimerState,
+    pub notes: crate::notes::NoteStore,
 }
 
 impl SearchSnapshot {
@@ -121,6 +123,7 @@ impl SearchSnapshot {
             options: &self.options,
             files: &self.files,
             timers: &self.timers,
+            notes: &self.notes,
         }
     }
 }
@@ -235,6 +238,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
+    // Generator catalog: typing `gen` lists every developer generator.
+    if matches!(input.scope, Scope::All | Scope::Commands)
+        && let Some(rest) = crate::eval::generators::catalog_rest(raw_query)
+    {
+        return generator_catalog_output(input, rest);
+    }
+
     // Timers, stopwatch, and Pomodoro: start rows and live active timer rows.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = timer_query_output(input, raw_query)
@@ -341,6 +351,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
         Scope::Emoji => {
             return emoji_search_output(input, raw_query);
+        }
+        Scope::Notes => {
+            return notes_scope_output(input, raw_query);
         }
         Scope::Windows if needle.is_empty() => {
             let mut rows: Vec<ResultRow> = input
@@ -960,16 +973,17 @@ fn noexcept_pinned(input: &SearchInput<'_>, id: &str) -> bool {
 fn section_order(section: Section) -> u8 {
     match section {
         Section::Top => 0,
-        Section::Timers => 1,
-        Section::Pinned => 2,
-        Section::Applications => 3,
-        Section::Commands => 4,
-        Section::Actions => 5,
-        Section::OpenWindows => 6,
-        Section::Files => 7,
-        Section::Fallbacks => 8,
-        Section::Recent => 9,
-        Section::Clipboard => 10,
+        Section::Generators => 1,
+        Section::Timers => 2,
+        Section::Pinned => 3,
+        Section::Applications => 4,
+        Section::Commands => 5,
+        Section::Actions => 6,
+        Section::OpenWindows => 7,
+        Section::Files => 8,
+        Section::Fallbacks => 9,
+        Section::Recent => 10,
+        Section::Clipboard => 11,
     }
 }
 
@@ -1515,6 +1529,106 @@ fn notes_row() -> ResultRow {
         Action::Builtin(BuiltinAction::OpenNotes),
     )
     .in_section(Section::Top)
+}
+
+fn generator_catalog_output(input: &SearchInput<'_>, filter: &str) -> SearchOutput {
+    let tokens: Vec<String> = filter
+        .split_whitespace()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let rows = crate::eval::generators::CATALOG
+        .iter()
+        .filter(|entry| {
+            if tokens.is_empty() {
+                return true;
+            }
+            let haystack = format!(
+                "{} {} {} {}",
+                entry.title, entry.subtitle, entry.fill, entry.keywords
+            )
+            .to_ascii_lowercase();
+            tokens.iter().all(|token| haystack.contains(token))
+        })
+        .take(input.max_rows)
+        .map(|entry| {
+            ResultRow::new(
+                format!("generator:{}", entry.fill.trim().replace(' ', "-")),
+                RowKind::Generator,
+                entry.title,
+                entry.subtitle,
+                Action::CompleteQuery {
+                    query: entry.fill.to_owned(),
+                },
+            )
+            .in_section(Section::Generators)
+        })
+        .collect();
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
+fn note_snippet(body: &str, max_chars: usize) -> String {
+    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max_chars {
+        return text;
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('.');
+    out
+}
+
+fn notes_scope_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
+    let query = raw_query.trim();
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let mut rows = Vec::new();
+    if tokens.is_empty() {
+        rows.push(notes_row());
+    }
+    for note in &input.notes.notes {
+        if input.tokens_match_note(note, &tokens) {
+            let snippet = note_snippet(&note.body, 72);
+            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
+            let subtitle = if snippet.is_empty() {
+                format!("Updated {age}")
+            } else {
+                format!("{snippet} - {age}")
+            };
+            rows.push(
+                ResultRow::new(
+                    format!("note:{}", note.id),
+                    RowKind::Note,
+                    note.display_title(),
+                    subtitle,
+                    Action::OpenNote {
+                        id: note.id.clone(),
+                    },
+                )
+                .in_section(Section::Top),
+            );
+        }
+        if rows.len() >= input.max_rows {
+            break;
+        }
+    }
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
+impl SearchInput<'_> {
+    fn tokens_match_note(&self, note: &crate::notes::NoteEntry, tokens: &[String]) -> bool {
+        if tokens.is_empty() {
+            return true;
+        }
+        let haystack = format!("{}\n{}", note.title, note.body).to_ascii_lowercase();
+        tokens.iter().all(|token| haystack.contains(token))
+    }
 }
 
 fn timer_entry_row(entry: &crate::timers::TimerEntry) -> ResultRow {
@@ -2792,6 +2906,7 @@ mod tests {
         options: SearchOptions,
         files: Vec<FileEntry>,
         timers: crate::timers::TimerState,
+        notes: crate::notes::NoteStore,
     }
 
     impl Default for Fixture {
@@ -2813,6 +2928,7 @@ mod tests {
                 options: SearchOptions::default(),
                 files: vec![],
                 timers: crate::timers::TimerState::default(),
+                notes: crate::notes::NoteStore::default(),
             }
         }
     }
@@ -2841,6 +2957,7 @@ mod tests {
                 options: &self.options,
                 files: &self.files,
                 timers: &self.timers,
+                notes: &self.notes,
             })
         }
     }
@@ -3515,6 +3632,7 @@ mod tests {
             options: &f.options,
             files: &f.files,
             timers: &f.timers,
+            notes: &f.notes,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -3652,6 +3770,7 @@ mod tests {
             options: f.options.clone(),
             files: f.files.clone(),
             timers: f.timers.clone(),
+            notes: f.notes.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);
@@ -3864,6 +3983,7 @@ mod tests {
                 Scope::Commands,
                 Scope::Emoji,
                 Scope::Files,
+                Scope::Notes,
             ]
         );
         let f = Fixture::default();
@@ -3882,5 +4002,11 @@ mod tests {
         assert!(emojis.rows[0].title.contains('🚀'));
         let files = f.run("", Scope::Files);
         assert!(files.rows.iter().all(|r| r.kind == RowKind::File));
+        let notes = f.run("", Scope::Notes);
+        assert_eq!(notes.rows[0].id, "builtin:notes");
+        assert!(matches!(
+            notes.rows[0].action,
+            Action::Builtin(BuiltinAction::OpenNotes)
+        ));
     }
 }

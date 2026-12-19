@@ -19,10 +19,11 @@ pub enum Scope {
     Commands,
     Emoji,
     Files,
+    Notes,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [
+    pub const ALL: [Scope; 8] = [
         Scope::All,
         Scope::Windows,
         Scope::Clipboard,
@@ -30,6 +31,7 @@ impl Scope {
         Scope::Commands,
         Scope::Emoji,
         Scope::Files,
+        Scope::Notes,
     ];
 
     #[cfg(test)]
@@ -42,6 +44,7 @@ impl Scope {
             Scope::Commands => 4,
             Scope::Emoji => 5,
             Scope::Files => 6,
+            Scope::Notes => 7,
         }
     }
 
@@ -54,6 +57,7 @@ impl Scope {
             4 => Scope::Commands,
             5 => Scope::Emoji,
             6 => Scope::Files,
+            7 => Scope::Notes,
             _ => Scope::All,
         }
     }
@@ -65,6 +69,7 @@ impl Scope {
             Scope::Clipboard => "Clipboard",
             Scope::System => "System",
             Scope::Files => "Files",
+            Scope::Notes => "Notes",
             Scope::Commands => "Commands",
             Scope::Emoji => "Emoji",
         }
@@ -77,6 +82,7 @@ impl Scope {
             Scope::Clipboard => "clipboard",
             Scope::System => "system",
             Scope::Files => "files",
+            Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
         }
@@ -108,6 +114,8 @@ pub enum RowKind {
     Action,
     File,
     Timer,
+    Note,
+    Generator,
     Fallback,
 }
 
@@ -127,6 +135,8 @@ impl RowKind {
             RowKind::Action => "Command",
             RowKind::File => "File",
             RowKind::Timer => "Timer",
+            RowKind::Note => "Note",
+            RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
         }
     }
@@ -146,6 +156,8 @@ impl RowKind {
             RowKind::Action => 8,
             RowKind::File => 9,
             RowKind::Timer => 0,
+            RowKind::Note => 4,
+            RowKind::Generator => 0,
             RowKind::Fallback => 10,
         }
     }
@@ -156,6 +168,7 @@ impl RowKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     Top,
+    Generators,
     Timers,
     Pinned,
     Recent,
@@ -172,6 +185,7 @@ impl Section {
     pub const fn label(self) -> &'static str {
         match self {
             Section::Top => "Top Result",
+            Section::Generators => "Generators",
             Section::Timers => "Timers",
             Section::Pinned => "Pinned",
             Section::Recent => "Recent",
@@ -188,6 +202,7 @@ impl Section {
     /// Short alias badge shown beside the section header and supported as `<alias> <query>`.
     pub const fn alias(self) -> Option<&'static str> {
         match self {
+            Section::Generators => Some("gen"),
             Section::OpenWindows => Some("win"),
             Section::Clipboard => Some("cb"),
             Section::Commands => Some("cmd"),
@@ -557,6 +572,9 @@ pub enum Action {
         name: String,
     },
     Timer(crate::timers::TimerAction),
+    OpenNote {
+        id: String,
+    },
     OpenFile {
         path: PathBuf,
     },
@@ -597,6 +615,7 @@ impl Action {
             | Action::PasteSnippet { .. }
             | Action::PasteEmoji { .. } => "Paste",
             Action::Timer(action) => action.primary_verb(),
+            Action::OpenNote { .. } => "Open",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
@@ -716,6 +735,12 @@ impl ResultRow {
 
     /// Muted category label shown on the right of the row.
     pub fn category(&self) -> &'static str {
+        if self.kind == RowKind::Generator {
+            return "Generator";
+        }
+        if self.kind == RowKind::Note {
+            return "Note";
+        }
         if matches!(self.action, Action::CompleteQuery { .. }) {
             return "Eval";
         }
@@ -1806,8 +1831,9 @@ mod tests {
         assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
         assert_eq!(Scope::Emoji.next(), Scope::Files);
-        assert_eq!(Scope::Files.next(), Scope::All);
-        assert_eq!(Scope::All.previous(), Scope::Files);
+        assert_eq!(Scope::Files.next(), Scope::Notes);
+        assert_eq!(Scope::Notes.next(), Scope::All);
+        assert_eq!(Scope::All.previous(), Scope::Notes);
         for scope in Scope::ALL {
             assert_eq!(Scope::from_index(scope.index()), scope);
         }

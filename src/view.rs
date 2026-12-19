@@ -287,6 +287,7 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Clipboard => clipboard_glyph(15.0, color),
         Scope::System => system_glyph(14.0, color),
         Scope::Files => files_glyph(14.0, color),
+        Scope::Notes => text("N").font(theme::style(13.5, 750.0)).color(color),
         Scope::Commands => commands_glyph(12.5, color),
         Scope::Emoji => emoji_glyph(15.0, color),
     }
@@ -300,6 +301,7 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
         Scope::Files => "Search indexed files or type a path...",
+        Scope::Notes => "Search notes or press Enter to open the scratchpad...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search emojis & symbols (Enter pastes)...",
     }
@@ -399,7 +401,7 @@ fn brand_mark(s: &AppState) -> El {
         }
         Scope::Windows | Scope::System => theme::GREEN,
         Scope::Clipboard | Scope::Emoji => theme::ORANGE_SOFT,
-        Scope::Files | Scope::Commands => CYAN,
+        Scope::Files | Scope::Notes | Scope::Commands => CYAN,
     };
     let border_color = if has_eval {
         theme::alpha(theme::ORANGE, 0.52)
@@ -747,6 +749,7 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
             crate::search::system_command_count(s.paused, !s.clipboard.is_empty(), &s.local.hidden)
         }
         Scope::Files => s.files.len(),
+        Scope::Notes => s.notes.notes.len(),
         Scope::Commands => {
             let hidden = &s.local.hidden;
             s.catalog
@@ -2104,6 +2107,8 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
         },
         RowKind::File => ("▤".into(), CYAN),
         RowKind::Timer => ("T".into(), AMBER),
+        RowKind::Note => ("N".into(), CYAN),
+        RowKind::Generator => ("G".into(), theme::ORANGE_SOFT),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
                 if row_data.title.starts_with("Resume") {
@@ -4132,7 +4137,7 @@ fn settings_guide_tab() -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(guide_key_row("Tab / Alt+1-7", "Switch scope"))
+        .child(guide_key_row("Tab / Alt+1-8", "Switch scope"))
         .child(guide_key_row("Tab / Arrows", "Switch dialog buttons"))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
@@ -4156,7 +4161,7 @@ fn settings_guide_tab() -> El {
         ("14:30 utc to jst", "Time zone"),
         ("now to unix", "Timestamp"),
         ("timer 15m tea", "Timer"),
-        ("uuid", "Generator"),
+        ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {
         examples = examples.child(
@@ -5041,6 +5046,12 @@ fn empty_state(s: &AppState) -> El {
         && let Some((title, subtitle)) = file_mode_title(s)
     {
         ("▤", title, subtitle)
+    } else if s.subview.is_none() && s.scope == Scope::Notes && !query.is_empty() {
+        (
+            "N",
+            "No matching notes".to_owned(),
+            "Try fewer words, or press Esc to clear the query and open the scratchpad.".to_owned(),
+        )
     } else if !query.is_empty() {
         (
             "?",
@@ -5138,6 +5149,11 @@ fn empty_state(s: &AppState) -> El {
                     )
                 }
             }
+            Scope::Notes => (
+                "N",
+                "No notes yet".to_owned(),
+                "Press Enter to open Notes, then Ctrl+N to create your first note.".to_owned(),
+            ),
             Scope::Commands => (
                 "C",
                 "No custom commands yet".to_owned(),

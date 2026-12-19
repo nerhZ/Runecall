@@ -724,6 +724,7 @@ impl AppState {
             options: self.search_options(),
             files: self.files.clone(),
             timers: self.timers.clone(),
+            notes: self.notes.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -1636,6 +1637,7 @@ impl AppState {
                     out.push(PanelAction::TimerCopyLabel);
                 }
             }
+            Action::OpenNote { .. } => {}
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
                 out.push(PanelAction::PutInSearchBar);
@@ -2544,6 +2546,10 @@ impl AppState {
                         self.reopen_with_error(format!("Could not launch: {err}"), tx);
                     }
                 }
+            }
+            Action::OpenNote { id } => {
+                self.notes.set_active(&id);
+                self.open_subview(SubView::Notes, tx);
             }
             Action::OpenFile { path } => {
                 self.record_usage(&row_id);

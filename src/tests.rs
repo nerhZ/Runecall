@@ -3643,3 +3643,98 @@ fn generator_search_handles_cidr_and_hash_cards() {
     });
     assert_eq!(rt.state.results[0].title, "203.0.113.7");
 }
+
+#[test]
+fn gen_catalog_lists_all_generators_and_fills_queries() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "gen");
+    assert_eq!(rt.state.results.len(), 8);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|r| r.kind == RowKind::Generator)
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|r| r.section == crate::model::Section::Generators)
+    );
+    let titles: Vec<&str> = rt.state.results.iter().map(|r| r.title.as_str()).collect();
+    assert_eq!(
+        titles,
+        vec![
+            "UUID v4",
+            "UUID v7",
+            "Password",
+            "Lorem ipsum",
+            "Hash SHA-256",
+            "Hash MD5",
+            "Cron preview",
+            "IPv4 CIDR",
+        ]
+    );
+    // Select Password, accept the template, and finish typing a length.
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.results[rt.state.selected].title, "Password");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "password ");
+    paste(&mut rt, "24");
+    assert_eq!(rt.state.query.text, "password 24");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title.chars().count(), 24);
+
+    // Filtering after `gen` narrows the catalog.
+    rt.state.set_query_text("gen cron");
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "Cron preview");
+    assert_eq!(
+        rt.state.results[0].action,
+        crate::model::Action::CompleteQuery {
+            query: "cron ".to_owned()
+        }
+    );
+}
+
+#[test]
+fn notes_scope_after_files_lists_searches_and_opens_notes() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        let now = s.now;
+        let _ = s.notes.create_note(now);
+        s.notes.update_active("Groceries", "oat milk\nlemons", now);
+        let _ = s.notes.create_note(now);
+        s.notes.update_active("Ideas", "build a launcher", now);
+    });
+
+    // Alt+8 jumps to the Notes scope after Files.
+    send(&mut rt, with_mods(Key::Text("8".into()), Mods::ALT));
+    assert_eq!(rt.state.scope, Scope::Notes);
+    assert!(rt.find("scope-notes").is_some());
+    assert_eq!(rt.state.results[0].id, "builtin:notes");
+    assert_eq!(rt.state.results[1].kind, RowKind::Note);
+    assert_eq!(rt.state.results[1].title, "Ideas");
+    assert_eq!(rt.state.results[2].title, "Groceries");
+
+    // Enter on a note opens the editor focused on its body.
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+
+    // Esc returns to the Notes scope; searching filters its notes.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.scope, Scope::Notes);
+    paste(&mut rt, "groceries");
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].kind, RowKind::Note);
+    assert_eq!(rt.state.results[0].title, "Groceries");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
+    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+}
