@@ -238,6 +238,56 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return file_search_output(input, input.query.trim_start());
     }
 
+    // Explicit web search alias: `web <query>`, `search <query>`, or `g <query>`.
+    // Always works even when passive web search fallback is turned off.
+    if input.scope == Scope::All
+        && let Some(rest) = parse_web_alias(input.query)
+    {
+        let query = rest.trim();
+        let row = if query.is_empty() {
+            ResultRow::new(
+                "web:prompt",
+                RowKind::Action,
+                "Search the web…",
+                "Type a query or URL and press Enter (uses browser default)",
+                Action::CompleteQuery {
+                    query: "web ".to_owned(),
+                },
+            )
+            .in_section(Section::Top)
+            .with_alias(Some("web".to_owned()))
+        } else if let Some(typed) = url::detect(query) {
+            ResultRow::new(
+                format!("typed-url:{}", typed.url),
+                RowKind::Url,
+                typed.display,
+                "Open in default browser",
+                Action::Launch {
+                    name: typed.url.clone(),
+                    target: LaunchTarget::Url(typed.url),
+                },
+            )
+            .in_section(Section::Top)
+            .with_alias(Some("web".to_owned()))
+        } else {
+            ResultRow::new(
+                format!("web:{query}"),
+                RowKind::Fallback,
+                format!("Search the web for “{query}”"),
+                "Search with browser default",
+                Action::SearchWeb {
+                    query: query.to_owned(),
+                },
+            )
+            .in_section(Section::Top)
+            .with_alias(Some("web".to_owned()))
+        };
+        return SearchOutput {
+            rows: vec![row],
+            calc_error: None,
+        };
+    }
+
     // Section alias queries (`cb `, `win `, `app `, `cmd `, `sys `, `snip ` followed by space)
     // filter strictly to that section without hijacking bare prefixes like `winrar`.
     let alias_filter = if input.scope == Scope::All {
@@ -782,17 +832,23 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     if input.scope == Scope::All
         && alias_kind.is_none()
         && !raw_query.is_empty()
-        && weak
         && dynamic.is_empty()
     {
         let query = raw_query.to_owned();
         if input.options.web_fallback {
+            let subtitle = if candidates.is_empty() {
+                "No local matches · Search with browser default"
+            } else if weak {
+                "No strong local match · Search with browser default"
+            } else {
+                "Search with browser default"
+            };
             fallback_rows.push(
                 ResultRow::new(
                     format!("fallback:web:{query}"),
                     RowKind::Fallback,
                     format!("Search the web for “{query}”"),
-                    "No strong local match",
+                    subtitle,
                     Action::SearchWeb {
                         query: query.clone(),
                     },
@@ -800,7 +856,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 .in_section(Section::Fallbacks),
             );
         }
-        if input.options.run_command_fallback && !query.contains(['\n', '\r']) {
+        if weak && input.options.run_command_fallback && !query.contains(['\n', '\r']) {
             fallback_rows.push(
                 ResultRow::new(
                     format!("fallback:run:{query}"),
@@ -817,14 +873,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let remaining = input
         .max_rows
         .saturating_sub(dynamic.len() + fallback_rows.len());
+    let mut non_clipboard_candidates = Vec::new();
+    let mut clipboard_candidates = Vec::new();
+    for candidate in candidates.into_iter().take(remaining) {
+        if candidate.row.section == Section::Clipboard {
+            clipboard_candidates.push(candidate.row);
+        } else {
+            non_clipboard_candidates.push(candidate.row);
+        }
+    }
     let mut rows: Vec<ResultRow> = dynamic;
-    rows.extend(
-        candidates
-            .into_iter()
-            .take(remaining)
-            .map(|candidate| candidate.row),
-    );
+    rows.extend(non_clipboard_candidates);
     rows.extend(fallback_rows);
+    rows.extend(clipboard_candidates);
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
             row.spans = highlight_spans(&row.title, needle, &mut matcher);
@@ -858,10 +919,10 @@ fn section_order(section: Section) -> u8 {
         Section::Commands => 3,
         Section::Actions => 4,
         Section::OpenWindows => 5,
-        Section::Clipboard => 6,
-        Section::Files => 7,
-        Section::Fallbacks => 8,
-        Section::Recent => 9,
+        Section::Files => 6,
+        Section::Fallbacks => 7,
+        Section::Recent => 8,
+        Section::Clipboard => 9,
     }
 }
 
@@ -873,6 +934,21 @@ enum AliasSection {
     Windows,
     Clipboard,
     System,
+}
+
+/// Match an explicit web search alias prefix followed by whitespace (`"web "`, `"search "`, `"g "`).
+fn parse_web_alias(query: &str) -> Option<&str> {
+    let trimmed = query.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["web", "search", "g"] {
+        if let Some(rest) = lower.strip_prefix(prefix)
+            && rest.starts_with(char::is_whitespace)
+            && trimmed.is_char_boundary(prefix.len())
+        {
+            return Some(&trimmed[prefix.len()..]);
+        }
+    }
+    None
 }
 
 /// Match an explicit section alias prefix followed by whitespace (e.g. `"cb "`, `"win code"`).
@@ -2730,6 +2806,95 @@ mod tests {
         f.options.run_command_fallback = false;
         let out = f.run("zzzqqq nonexistent thing", Scope::All);
         assert!(out.rows.iter().all(|r| r.section != Section::Fallbacks));
+    }
+
+    #[test]
+    fn web_alias_and_always_offered_web_option() {
+        let mut f = Fixture::default();
+        // Bare `web ` prompts cleanly even when passive web fallback is off.
+        f.options.web_fallback = false;
+        let prompt = f.run("web ", Scope::All);
+        assert_eq!(prompt.rows.len(), 1);
+        assert_eq!(prompt.rows[0].section, Section::Top);
+        assert!(matches!(
+            prompt.rows[0].action,
+            Action::CompleteQuery { .. }
+        ));
+
+        // Explicit `web <query>` routes directly to SearchWeb.
+        for prefix in ["web ", "search ", "g "] {
+            let out = f.run(&format!("{prefix}rust async"), Scope::All);
+            assert_eq!(out.rows.len(), 1);
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert_eq!(
+                out.rows[0].action,
+                Action::SearchWeb {
+                    query: "rust async".into()
+                }
+            );
+        }
+
+        // Bare word without whitespace (`website`) is not hijacked.
+        let bare = f.run("website", Scope::All);
+        assert!(bare.rows.iter().all(|r| r.id != "web:prompt"));
+
+        // With web_fallback on, web search appears even alongside a strong local match.
+        f.options.web_fallback = true;
+        let strong = f.run("note", Scope::All);
+        assert!(strong.rows.iter().any(|r| r.section != Section::Fallbacks));
+        assert!(strong.rows.iter().any(
+            |r| matches!(r.action, Action::SearchWeb { .. }) && r.section == Section::Fallbacks
+        ));
+        // And when nothing matches locally, web search is the sole row with the empty-match hint.
+        let none = f.run("zzzqqq nonexistent thing", Scope::All);
+        assert!(matches!(
+            none.rows.first().map(|r| &r.action),
+            Some(Action::SearchWeb { .. })
+        ));
+        assert!(none.rows[0].subtitle.contains("No local matches"));
+
+        // Direct domains open the exact site both bare and via `web <domain>`.
+        for (input, expected) in [
+            ("youtube.com", "https://youtube.com/"),
+            ("roblox.com", "https://roblox.com/"),
+            ("www.youtube.com", "https://www.youtube.com/"),
+            ("web youtube.com", "https://youtube.com/"),
+            ("g roblox.com", "https://roblox.com/"),
+        ] {
+            let out = f.run(input, Scope::All);
+            assert!(
+                matches!(
+                    out.rows.first().map(|r| &r.action),
+                    Some(Action::Launch { target: LaunchTarget::Url(url), .. }) if url == expected
+                ),
+                "expected {input:?} to open {expected:?}, got {:?}",
+                out.rows.first().map(|r| &r.action)
+            );
+        }
+
+        // Clipboard matches appear last, strictly below the web search row.
+        f.clipboard
+            .push(clip("clip-order-test", "zxqvcliponly phrase", 5));
+        let clip_query = f.run("zxqvcliponly", Scope::All);
+        let web_pos = clip_query
+            .rows
+            .iter()
+            .position(|r| matches!(r.action, Action::SearchWeb { .. }))
+            .expect("web search row should be present");
+        let clip_pos = clip_query
+            .rows
+            .iter()
+            .position(|r| r.section == Section::Clipboard)
+            .expect("clipboard row should be present");
+        assert!(
+            web_pos < clip_pos,
+            "expected web search ({web_pos}) before clipboard ({clip_pos})"
+        );
+        assert_eq!(
+            clip_query.rows.last().map(|r| r.section),
+            Some(Section::Clipboard)
+        );
+        assert!(section_order(Section::Fallbacks) < section_order(Section::Clipboard));
     }
 
     #[test]

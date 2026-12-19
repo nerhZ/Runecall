@@ -1749,12 +1749,8 @@ impl AppState {
                 }
             }
             Action::SearchWeb { query } => {
-                let url = format!(
-                    "https://duckduckgo.com/?q={}",
-                    crate::search::url::encode_component(&query)
-                );
                 self.hide(tx);
-                if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                if let Err(err) = self.host.search_web(&query) {
                     self.reopen_with_error(format!("Could not open browser: {err}"), tx);
                 }
             }

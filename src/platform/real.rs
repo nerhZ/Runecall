@@ -177,6 +177,11 @@ impl UiHost for RealHost {
         shell::launch_target(target)
     }
 
+    fn search_web(&self, query: &str) -> Result<(), String> {
+        self.restore_for_launch();
+        shell::search_web(query)
+    }
+
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String> {
         self.restore_for_launch();
         shell::launch_admin(target)

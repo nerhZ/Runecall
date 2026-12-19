@@ -231,6 +231,14 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
+    fn search_web(&self, query: &str) -> Result<(), String> {
+        let url = format!(
+            "https://duckduckgo.com/?q={}",
+            crate::search::url::encode_component(query)
+        );
+        self.launch(&LaunchTarget::Url(url))
+    }
+
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String> {
         if let Some(message) = self.inner.admin_error.borrow().as_ref() {
             return Err(message.clone());

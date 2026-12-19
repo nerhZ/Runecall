@@ -1562,7 +1562,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 _ => ("?".into(), IRIS_SOFT),
             },
         },
-        RowKind::Fallback => ("?".into(), IRIS_SOFT),
+        RowKind::Fallback => match &row_data.action {
+            Action::SearchWeb { .. } => ("↗".into(), theme::GREEN_SOFT),
+            _ => (">_".into(), theme::ORANGE_SOFT),
+        },
     }
 }
 
@@ -2662,8 +2665,8 @@ fn settings_general_tab(s: &AppState) -> El {
         ))
         .child(settings_toggle_row(
             "toggle-web-fallback",
-            "Web search fallback",
-            "Offer a DuckDuckGo search row when local matches are weak.",
+            "Web search in results",
+            "Show a web search row using your browser's default engine (also via web ).",
             s.settings.web_fallback,
             |s, _tx| s.toggle_web_fallback(),
         ))
@@ -2764,6 +2767,11 @@ fn settings_guide_tab() -> El {
             "calc ",
             "calc",
             "Browse recent calculator & converter history",
+        ))
+        .child(guide_alias_row(
+            "web ",
+            "web",
+            "Search the web in your default browser (also g / search)",
         ))
         .child(guide_alias_row(
             "f ",

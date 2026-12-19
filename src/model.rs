@@ -154,7 +154,8 @@ impl Section {
             Section::Applications => Some("app"),
             Section::Files => Some("f"),
             Section::Actions => Some("sys"),
-            Section::Top | Section::Pinned | Section::Recent | Section::Fallbacks => None,
+            Section::Fallbacks => Some("web"),
+            Section::Top | Section::Pinned | Section::Recent => None,
         }
     }
 }

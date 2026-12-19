@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
+    RegOpenKeyExW, RegQueryValueExW,
+};
 use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -236,6 +240,162 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
     }
 }
 
+/// Read a `REG_SZ` / `REG_EXPAND_SZ` value from the Windows registry.
+fn read_reg_string(root: HKEY, subkey: &str, value_name: Option<&str>) -> Option<String> {
+    let subkey_w = wide(OsStr::new(subkey));
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status = unsafe { RegOpenKeyExW(root, subkey_w.as_ptr(), 0, KEY_READ, &mut key) };
+    if status != 0 {
+        return None;
+    }
+    let name_w = value_name.map(|n| wide(OsStr::new(n)));
+    let name_ptr = name_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
+    let mut kind: u32 = 0;
+    let mut bytes: u32 = 0;
+    // SAFETY: queries value type and required byte size with a null data buffer.
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            name_ptr,
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if q != 0 || bytes == 0 || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
+        // SAFETY: matches successful RegOpenKeyExW.
+        unsafe { RegCloseKey(key) };
+        return None;
+    }
+    let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    let mut out_bytes = (buf.len() * 2) as u32;
+    // SAFETY: `buf` is allocated to hold `out_bytes` bytes of UTF-16 data.
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            name_ptr,
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut out_bytes,
+        )
+    };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe { RegCloseKey(key) };
+    if q != 0 {
+        return None;
+    }
+    let len = (out_bytes as usize / 2).min(buf.len());
+    let slice = &buf[..len];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let raw = String::from_utf16_lossy(&slice[..end]);
+    (!raw.is_empty()).then_some(raw)
+}
+
+/// Extract the executable path from a registry `shell\open\command` string.
+fn parse_command_exe(command: &str) -> Option<PathBuf> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split_once('"')?.0
+    } else {
+        trimmed.split_whitespace().next()?
+    };
+    let path = PathBuf::from(exe);
+    (!exe.is_empty()).then_some(path)
+}
+
+fn default_browser_exe() -> Option<PathBuf> {
+    let prog_id = read_reg_string(
+        HKEY_CURRENT_USER,
+        r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        Some("ProgId"),
+    )?;
+    let cmd = read_reg_string(
+        HKEY_CLASSES_ROOT,
+        &format!(r"{prog_id}\shell\open\command"),
+        None,
+    )?;
+    parse_command_exe(&cmd)
+}
+
+fn is_gecko_browser(exe_name: &str) -> bool {
+    matches!(
+        exe_name,
+        "zen.exe"
+            | "firefox.exe"
+            | "librewolf.exe"
+            | "floorp.exe"
+            | "waterfox.exe"
+            | "palemoon.exe"
+            | "mullvadbrowser.exe"
+            | "tor.exe"
+    )
+}
+
+fn chromium_prefs_relpath(exe_name: &str) -> Option<&'static str> {
+    match exe_name {
+        "chrome.exe" => Some(r"Google\Chrome\User Data\Default\Preferences"),
+        "msedge.exe" => Some(r"Microsoft\Edge\User Data\Default\Preferences"),
+        "brave.exe" => Some(r"BraveSoftware\Brave-Browser\User Data\Default\Preferences"),
+        "vivaldi.exe" => Some(r"Vivaldi\User Data\Default\Preferences"),
+        "chromium.exe" => Some(r"Chromium\User Data\Default\Preferences"),
+        _ => None,
+    }
+}
+
+fn read_chromium_search_url(exe_name: &str, query: &str) -> Option<String> {
+    let rel = chromium_prefs_relpath(exe_name)?;
+    let local_app_data = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let raw = std::fs::read_to_string(local_app_data.join(rel)).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let template = json
+        .pointer("/default_search_provider_data/template_url_data/url")
+        .and_then(|v| v.as_str())?;
+    if !template.starts_with("http://") && !template.starts_with("https://") {
+        return None;
+    }
+    if !template.contains("{searchTerms}") {
+        return None;
+    }
+    let encoded = crate::search::url::encode_component(query);
+    Some(template.replace("{searchTerms}", &encoded))
+}
+
+/// Search the web using the default browser's own search engine when possible.
+///
+/// - Gecko/Firefox-family browsers (Zen, Firefox, LibreWolf, Floorp, Waterfox, etc.) accept
+///   `--search <query>` directly and open a tab with the user's configured default engine.
+/// - Chromium-family browsers fall back to their `Default\Preferences` search URL template when
+///   exposed.
+/// - Otherwise opens a standard search URL in the default browser via `ShellExecuteW`.
+pub fn search_web(query: &str) -> Result<(), String> {
+    if let Some(exe) = default_browser_exe()
+        && exe.is_file()
+        && let Some(name) = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase())
+    {
+        if is_gecko_browser(&name) {
+            let args = vec!["--search".to_owned(), query.to_owned()];
+            return spawn_detached(exe.as_os_str(), &args, None);
+        }
+        if let Some(url) = read_chromium_search_url(&name, query) {
+            return open_url(&url);
+        }
+    }
+    let url = format!(
+        "https://duckduckgo.com/?q={}",
+        crate::search::url::encode_component(query)
+    );
+    open_url(&url)
+}
+
 /// Show a file in File Explorer, selecting it when possible via `SHOpenFolderAndSelectItems`
 /// (avoiding `explorer.exe /select,` comma-splitting and argument injection).
 pub fn reveal_path(path: &Path) -> Result<(), String> {
@@ -374,5 +534,18 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains("file not found"), "err: {err}");
+    }
+
+    #[test]
+    fn parse_command_exe_handles_quoted_and_unquoted_paths() {
+        assert_eq!(
+            parse_command_exe(r#""C:\Program Files\Zen Browser\zen.exe" -osint -url "%1""#),
+            Some(PathBuf::from(r"C:\Program Files\Zen Browser\zen.exe"))
+        );
+        assert_eq!(
+            parse_command_exe(r"C:\firefox\firefox.exe -url %1"),
+            Some(PathBuf::from(r"C:\firefox\firefox.exe"))
+        );
+        assert_eq!(parse_command_exe(""), None);
     }
 }

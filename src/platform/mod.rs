@@ -43,6 +43,8 @@ pub trait UiHost {
     fn queue_entrance(&self) -> bool;
     fn quit(&self);
     fn launch(&self, target: &LaunchTarget) -> Result<(), String>;
+    /// Search the web using the default browser's own search engine when possible.
+    fn search_web(&self, query: &str) -> Result<(), String>;
     /// Launch elevated through the shell (`runas`).
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String>;
     /// Open a file or document through the Windows shell association.
