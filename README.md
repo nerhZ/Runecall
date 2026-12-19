@@ -19,7 +19,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 ## Highlights
 
-- **Clean app launcher** - Fuzzy-searches installed and packaged apps while hiding noisy Start Menu clutter (uninstallers, docs, VS command prompts, dead shortcuts) until you specifically search for them.
+- **Clean app launcher** - Fuzzy-searches installed and packaged apps while hiding noisy Start Menu clutter (uninstallers, docs, VS command prompts, dead shortcuts) until you specifically search for them. Application Action Panels add **Uninstall…** with confirmation: classic apps launch their matched registered uninstaller, and packaged apps are removed directly.
 - **Unified instant evaluation** - One live engine with syntax highlighting right in the search bar, 90-day history, and Windows-locale defaults:
   - **Math:** `52% of 900`, `20% off 80`, `square root of 625`, `3.14159 to nearest hundredth`, `255 to hex`, trig (`sin`, `cot`, `asin`, `sinh`…)
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`

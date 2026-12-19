@@ -1526,6 +1526,10 @@ pub enum Modal {
         pid: u32,
         name: String,
     },
+    ConfirmUninstall {
+        name: String,
+        target: LaunchTarget,
+    },
     ConfirmSystem(SystemAction),
     SetAlias {
         id: String,
@@ -1658,6 +1662,7 @@ impl SubView {
 pub enum PanelAction {
     Primary,
     RunAsAdmin,
+    Uninstall,
     OpenFileLocation,
     OpenFolder,
     OpenInTerminal,
@@ -1716,6 +1721,7 @@ impl PanelAction {
         match self {
             PanelAction::Primary => "Open".to_owned(),
             PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
+            PanelAction::Uninstall => "Uninstall…".to_owned(),
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
@@ -1773,7 +1779,8 @@ impl PanelAction {
     pub const fn destructive(self) -> bool {
         matches!(
             self,
-            PanelAction::KillProcess
+            PanelAction::Uninstall
+                | PanelAction::KillProcess
                 | PanelAction::DeleteClipboard
                 | PanelAction::RecycleFile
                 | PanelAction::TimerCancel
@@ -1785,6 +1792,7 @@ impl PanelAction {
         match self {
             PanelAction::Primary => "open run launch enter",
             PanelAction::RunAsAdmin => "elevate admin uac administrator",
+            PanelAction::Uninstall => "uninstall remove app application program",
             PanelAction::OpenFileLocation => "reveal explorer location containing folder",
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",

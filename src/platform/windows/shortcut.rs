@@ -68,6 +68,65 @@ pub fn strip_extended_prefix(path: &Path) -> PathBuf {
     })
 }
 
+/// Expand `%VAR%` environment references in a path string. Unknown references are left intact.
+pub(crate) fn expand_env_vars(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        if !name.is_empty()
+            && let Some(expanded) = std::env::var_os(name)
+        {
+            out.push_str(&expanded.to_string_lossy());
+        } else {
+            out.push('%');
+            out.push_str(name);
+            out.push('%');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// True when `target` is definitely missing. Unresolved `%VAR%` references are treated as
+/// unknown rather than missing so valid shortcuts are not pruned.
+pub fn target_path_missing(target: &Path) -> bool {
+    let raw = target.to_string_lossy();
+    if raw.contains('%') {
+        let expanded = expand_env_vars(&raw);
+        if expanded.contains('%') {
+            return false;
+        }
+        return !Path::new(&expanded).exists();
+    }
+    !target.exists()
+}
+
+/// True when `path` is missing or is a `.lnk` shortcut whose resolved target is definitely gone.
+pub fn shortcut_target_missing(path: &Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    let is_lnk = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    if !is_lnk {
+        return false;
+    }
+    match resolve_shortcut_target(path) {
+        Some(target) => target_path_missing(&target),
+        None => true,
+    }
+}
+
 const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
 const IID_ISHELL_LINK_W: GUID = GUID::from_u128(0x000214f9_0000_0000_c000_000000000046);
 const IID_IPERSIST_FILE: GUID = GUID::from_u128(0x0000010b_0000_0000_c000_000000000046);
@@ -233,6 +292,41 @@ mod tests {
         let b = canonical_path_key(Path::new(&a.replace('\\', "/")));
         assert_eq!(a, b);
         assert!(a.contains("app.exe"));
+    }
+
+    #[test]
+    fn detects_missing_targets_and_keeps_unresolved_environment_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir
+            .path()
+            .join("Program Files")
+            .join("Demo App")
+            .join("demo.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "x").unwrap();
+        assert!(!target_path_missing(&exe));
+        assert!(target_path_missing(&dir.path().join("missing.exe")));
+        assert!(
+            !target_path_missing(Path::new(
+                r"%RUNECALL_DEFINITELY_UNSET_ENV_VAR%\missing.exe"
+            )),
+            "unresolved environment references must not be treated as missing"
+        );
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let cmd = Path::new(&root).join("System32").join("cmd.exe");
+            if cmd.exists() {
+                assert!(!target_path_missing(Path::new(
+                    r"%SystemRoot%\System32\cmd.exe"
+                )));
+            }
+        }
+        let url = dir.path().join("site.url");
+        fs::write(&url, "https://example.com").unwrap();
+        assert!(!shortcut_target_missing(&url));
+        assert!(shortcut_target_missing(&dir.path().join("missing.lnk")));
+        let dummy = dir.path().join("dead.lnk");
+        fs::write(&dummy, "not a real link").unwrap();
+        assert!(shortcut_target_missing(&dummy));
     }
 
     #[test]

@@ -18,8 +18,8 @@ use crate::model::{
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{
-    ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest,
-    OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest,
+    IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -1721,16 +1721,25 @@ impl AppState {
         }
     }
 
+    fn app_row_is_uninstallable(&self, id: &str) -> bool {
+        self.catalog
+            .apps
+            .iter()
+            .find(|app| app.id == id)
+            .is_some_and(|app| app.tier != crate::model::AppTier::Noise)
+    }
+
     fn panel_actions_for(&self, row: &ResultRow) -> Vec<PanelAction> {
         let mut out = vec![PanelAction::Primary];
         match &row.action {
             Action::Launch { target, .. } => {
-                if matches!(
+                let uninstallable = matches!(
                     target,
                     LaunchTarget::Shortcut(_)
                         | LaunchTarget::App { .. }
                         | LaunchTarget::PackagedApp { .. }
-                ) {
+                );
+                if uninstallable {
                     out.push(PanelAction::RunAsAdmin);
                 }
                 if target.physical_path().is_some() {
@@ -1742,6 +1751,12 @@ impl AppState {
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::SetAlias);
                 out.push(PanelAction::ToggleHidden);
+                if row.kind == RowKind::App
+                    && is_uninstallable_app_target(target)
+                    && self.app_row_is_uninstallable(&row.id)
+                {
+                    out.push(PanelAction::Uninstall);
+                }
             }
             Action::FocusWindow { pid, .. } => {
                 if *pid != 0 {
@@ -2197,6 +2212,23 @@ impl AppState {
                 self.modal = Modal::KillProcess { pid: *pid, name };
                 self.notice = None;
                 tx.focus_when_shown("modal-kill", true);
+            }
+            PanelAction::Uninstall => {
+                let Action::Launch { target, .. } = &row.action else {
+                    return;
+                };
+                if row.kind != RowKind::App
+                    || !is_uninstallable_app_target(target)
+                    || !self.app_row_is_uninstallable(&id)
+                {
+                    return;
+                }
+                self.modal = Modal::ConfirmUninstall {
+                    name: row.title.clone(),
+                    target: target.clone(),
+                };
+                self.notice = None;
+                tx.focus_when_shown("modal-uninstall", true);
             }
             PanelAction::CopyOnly => {
                 self.panel_open = false;
@@ -2829,7 +2861,30 @@ impl AppState {
                 } else {
                     self.hide(tx);
                     if let Err(err) = self.host.launch(&target) {
-                        self.reopen_with_error(format!("Could not launch: {err}"), tx);
+                        let missing_shortcut = match &target {
+                            LaunchTarget::Shortcut(path)
+                                if self.host.shortcut_target_missing(path) =>
+                            {
+                                Some(path.clone())
+                            }
+                            _ => None,
+                        };
+                        if let Some(path) = missing_shortcut
+                            && self.remove_catalog_app_for_shortcut(&path)
+                        {
+                            self.host.refresh_apps();
+                            self.reopen_with_notice(
+                                Notice::info(format!(
+                                    "{name} is no longer installed - removed from results"
+                                )),
+                                tx,
+                            );
+                            self.invalidate_snapshot();
+                            self.recompute(false);
+                            tx.focus("query", false);
+                        } else {
+                            self.reopen_with_error(format!("Could not launch: {err}"), tx);
+                        }
                     }
                 }
             }
@@ -4082,12 +4137,16 @@ impl AppState {
         }
     }
 
-    fn reopen_with_error(&mut self, message: String, tx: &mut Tx) {
+    fn reopen_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
         self.visible = true;
         self.entered = true;
         self.visible_signal.store(true, Ordering::Release);
-        self.notice = Some(Notice::error(message));
+        self.notice = Some(notice);
         self.host.set_visible(true, tx);
+    }
+
+    fn reopen_with_error(&mut self, message: String, tx: &mut Tx) {
+        self.reopen_with_notice(Notice::error(message), tx);
     }
 
     fn record_usage(&mut self, id: &str) {
@@ -6092,6 +6151,85 @@ impl AppState {
         tx.focus("query", false);
     }
 
+    pub fn confirm_uninstall_app(&mut self, tx: &mut Tx) {
+        let Modal::ConfirmUninstall { name, target } = self.modal.clone() else {
+            return;
+        };
+        self.modal = Modal::None;
+        let Some(request) = app_uninstall_request(&name, &target) else {
+            self.reopen_with_error(format!("{name} cannot be uninstalled"), tx);
+            return;
+        };
+        match self.host.uninstall_app(request) {
+            Ok(UninstallOutcome::Launched) => {
+                self.hide(tx);
+                self.host.show_hud("Opened uninstaller", &name);
+            }
+            Ok(UninstallOutcome::Started) => {
+                self.hide(tx);
+                self.host.show_hud("Uninstalling", &name);
+            }
+            Err(err) => {
+                // A late launch failure can happen after restore_for_launch queued a blur event;
+                // hiding first clears focused_once so that stale blur cannot dismiss the error.
+                self.hide(tx);
+                self.reopen_with_error(format!("Could not uninstall {name}: {err}"), tx);
+            }
+        }
+    }
+
+    pub fn finish_uninstall_app(&mut self, name: String, result: Result<(), String>, _tx: &mut Tx) {
+        match result {
+            Ok(()) => {
+                self.notice = Some(Notice::success(format!("Uninstalled {name}")));
+                self.host.show_hud("Uninstalled", &name);
+                self.host.refresh_apps();
+                self.invalidate_snapshot();
+                if self.visible {
+                    self.recompute(false);
+                }
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not uninstall {name}: {err}")));
+                self.host
+                    .show_hud("Uninstall failed", &format!("{name}: {err}"));
+            }
+        }
+    }
+
+    fn remove_catalog_app_for_shortcut(&mut self, path: &Path) -> bool {
+        let before = self.catalog.apps.len();
+        self.catalog.apps.retain(|app| {
+            app.packaged_id.is_some() || !crate::path_browse::same_path(&app.path, path)
+        });
+        self.catalog.apps.len() != before
+    }
+
+    /// Called by the host once a classic uninstaller removes the app shortcut or target.
+    pub fn finish_classic_uninstall(&mut self, name: String, shortcut_path: PathBuf, tx: &mut Tx) {
+        self.remove_catalog_app_for_shortcut(&shortcut_path);
+        self.finish_uninstall_app(name, Ok(()), tx);
+    }
+
+    /// Called by the host after a packaged app removal finishes.
+    pub fn finish_packaged_uninstall(
+        &mut self,
+        name: String,
+        packaged_id: String,
+        result: Result<(), String>,
+        tx: &mut Tx,
+    ) {
+        if result.is_ok() {
+            let family = packaged_family_prefix(&packaged_id);
+            self.catalog.apps.retain(|app| {
+                app.packaged_id
+                    .as_deref()
+                    .is_none_or(|id| !packaged_family_prefix(id).eq_ignore_ascii_case(family))
+            });
+        }
+        self.finish_uninstall_app(name, result, tx);
+    }
+
     pub fn confirm_system_action(&mut self, tx: &mut Tx) {
         let Modal::ConfirmSystem(action) = self.modal.clone() else {
             return;
@@ -6877,6 +7015,43 @@ impl AppState {
             return true;
         }
         false
+    }
+}
+
+/// Package family prefix of a packaged app AUMID (`PackageFamilyName!AppId`).
+fn packaged_family_prefix(app_id: &str) -> &str {
+    app_id.split_once('!').map_or(app_id, |(family, _)| family)
+}
+
+fn is_uninstallable_app_target(target: &LaunchTarget) -> bool {
+    match target {
+        LaunchTarget::Shortcut(path) => !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("url")),
+        LaunchTarget::App { .. } | LaunchTarget::PackagedApp { .. } => true,
+        LaunchTarget::Url(_) | LaunchTarget::Script { .. } => false,
+    }
+}
+
+fn app_uninstall_request(name: &str, target: &LaunchTarget) -> Option<AppUninstallRequest> {
+    if !is_uninstallable_app_target(target) {
+        return None;
+    }
+    match target {
+        LaunchTarget::Shortcut(path) | LaunchTarget::App { path, .. } => {
+            Some(AppUninstallRequest {
+                name: name.to_owned(),
+                shortcut_path: Some(path.clone()),
+                packaged_id: None,
+            })
+        }
+        LaunchTarget::PackagedApp { app_id, .. } => Some(AppUninstallRequest {
+            name: name.to_owned(),
+            shortcut_path: None,
+            packaged_id: Some(app_id.clone()),
+        }),
+        LaunchTarget::Url(_) | LaunchTarget::Script { .. } => None,
     }
 }
 

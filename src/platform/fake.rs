@@ -10,7 +10,8 @@ use crate::audio::{AudioDevice, AudioFlow, AudioInfo};
 use crate::media::{MediaAction, MediaCommandAck, MediaInfo, MediaPlayback, MediaState};
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
-    ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest, ScriptRunRequest, UiHost,
+    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest,
+    ScriptRunRequest, UiHost, UninstallOutcome,
 };
 
 #[derive(Clone, Debug)]
@@ -97,6 +98,10 @@ struct FakeHostInner {
     quit_requested: Cell<bool>,
     launches: RefCell<Vec<LaunchTarget>>,
     admin_launches: RefCell<Vec<LaunchTarget>>,
+    uninstall_requests: RefCell<Vec<AppUninstallRequest>>,
+    uninstall_error: RefCell<Option<String>>,
+    uninstall_outcome: Cell<UninstallOutcome>,
+    dead_shortcuts: RefCell<Vec<PathBuf>>,
     copied_files: RefCell<Vec<Vec<PathBuf>>>,
     renamed_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
     created_folders: RefCell<Vec<PathBuf>>,
@@ -193,6 +198,33 @@ impl FakeHost {
 
     pub fn set_admin_error(&self, message: Option<&str>) {
         *self.inner.admin_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn uninstall_requests(&self) -> Vec<AppUninstallRequest> {
+        self.inner.uninstall_requests.borrow().clone()
+    }
+
+    pub fn set_uninstall_error(&self, message: Option<&str>) {
+        *self.inner.uninstall_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn set_uninstall_outcome(&self, outcome: UninstallOutcome) {
+        self.inner.uninstall_outcome.set(outcome);
+    }
+
+    /// Simulate an existing shortcut whose resolved target is missing.
+    pub fn set_shortcut_dead(&self, path: &Path, dead: bool) {
+        let mut dead_paths = self.inner.dead_shortcuts.borrow_mut();
+        let existing = dead_paths
+            .iter()
+            .position(|dead_path| crate::path_browse::same_path(dead_path, path));
+        match (dead, existing) {
+            (true, None) => dead_paths.push(path.to_path_buf()),
+            (false, Some(index)) => {
+                dead_paths.remove(index);
+            }
+            _ => {}
+        }
     }
 
     pub fn set_copy_error(&self, message: Option<&str>) {
@@ -541,6 +573,14 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
+    fn uninstall_app(&self, request: AppUninstallRequest) -> Result<UninstallOutcome, String> {
+        if let Some(message) = self.inner.uninstall_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.uninstall_requests.borrow_mut().push(request);
+        Ok(self.inner.uninstall_outcome.get())
+    }
+
     fn open_path(&self, path: &Path) -> Result<(), String> {
         if let Some(message) = self.inner.launch_error.borrow().as_ref() {
             return Err(message.clone());
@@ -558,6 +598,16 @@ impl UiHost for FakeHost {
 
     fn path_is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+
+    fn shortcut_target_missing(&self, path: &Path) -> bool {
+        !self.path_exists(path)
+            || self
+                .inner
+                .dead_shortcuts
+                .borrow()
+                .iter()
+                .any(|dead| crate::path_browse::same_path(dead, path))
     }
 
     fn focus_window(&self, hwnd: isize) -> Result<(), String> {

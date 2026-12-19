@@ -103,7 +103,7 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     shell_open(clean.as_os_str()).map_err(|err| format!("{}: {err}", clean.display()))
 }
 
-fn shell_execute_verb(
+pub(crate) fn shell_execute_verb(
     verb: &str,
     file: &OsStr,
     params: Option<&str>,

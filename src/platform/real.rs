@@ -23,11 +23,12 @@ use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{
-    audio, brightness, icons, input, media as win_media, shell, system, windows as win_windows,
+    audio, brightness, icons, input, media as win_media, shell, shortcut, system, uninstall,
+    windows as win_windows,
 };
 use crate::platform::{
-    ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest,
-    OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest,
+    IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -549,6 +550,58 @@ impl UiHost for RealHost {
         shell::launch_admin(target)
     }
 
+    fn uninstall_app(&self, request: AppUninstallRequest) -> Result<UninstallOutcome, String> {
+        if let Some(packaged_id) = request.packaged_id {
+            uninstall::package_family_name(&packaged_id)?;
+            let handle = self.handle.clone();
+            let name = request.name;
+            let spawned = std::thread::Builder::new()
+                .name("runecall-uninstall".to_owned())
+                .spawn(move || {
+                    let update_package = packaged_id.clone();
+                    let result = uninstall::remove_packaged_app(&packaged_id);
+                    handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                        s.finish_packaged_uninstall(name, update_package, result, tx);
+                    });
+                });
+            if let Err(err) = spawned {
+                return Err(format!("could not start uninstall worker: {err}"));
+            }
+            return Ok(UninstallOutcome::Started);
+        }
+        let path = request
+            .shortcut_path
+            .ok_or_else(|| "No uninstaller target is available for this application".to_owned())?;
+        let prepared = uninstall::prepare_uninstall_for_app(&request.name, &path)?;
+        self.restore_for_launch();
+        uninstall::launch_prepared_uninstaller(&request.name, &prepared)?;
+        let target = prepared.target;
+        let handle = self.handle.clone();
+        let name = request.name;
+        let watched_shortcut = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-uninstall-watch".to_owned())
+            .spawn(move || {
+                // Interactive uninstallers can take a while; watch for the Start Menu shortcut or
+                // target executable disappearing, then prune the cached app row and rescan.
+                for _ in 0..600 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if !watched_shortcut.exists() || shortcut::target_path_missing(&target) {
+                        let name = name.clone();
+                        let shortcut = watched_shortcut.clone();
+                        handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                            s.finish_classic_uninstall(name, shortcut, tx);
+                        });
+                        return;
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            eprintln!("runecall: could not start uninstall watcher: {err}");
+        }
+        Ok(UninstallOutcome::Launched)
+    }
+
     fn open_path(&self, path: &Path) -> Result<(), String> {
         self.restore_for_launch();
         shell::open_path(path)
@@ -560,6 +613,10 @@ impl UiHost for RealHost {
 
     fn path_is_dir(&self, path: &Path) -> bool {
         path.is_dir()
+    }
+
+    fn shortcut_target_missing(&self, path: &Path) -> bool {
+        shortcut::shortcut_target_missing(path)
     }
 
     fn focus_window(&self, hwnd: isize) -> Result<(), String> {

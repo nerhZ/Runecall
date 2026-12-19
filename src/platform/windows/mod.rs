@@ -14,6 +14,7 @@ pub mod reparse;
 pub mod shell;
 pub mod shortcut;
 pub mod system;
+pub mod uninstall;
 pub mod version;
 #[allow(clippy::module_inception)]
 pub mod windows;

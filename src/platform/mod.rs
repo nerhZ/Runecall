@@ -121,6 +121,27 @@ pub struct FilePreviewRequest {
     pub path: PathBuf,
 }
 
+/// Request to uninstall a selected Start Menu application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppUninstallRequest {
+    pub name: String,
+    /// Shortcut or executable path for classic Win32/MSI applications.
+    pub shortcut_path: Option<PathBuf>,
+    /// Application User Model ID (`PackageFamilyName!AppId`) for packaged apps.
+    pub packaged_id: Option<String>,
+}
+
+/// How an uninstall request was started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UninstallOutcome {
+    /// An interactive classic uninstaller was launched.
+    #[default]
+    Launched,
+    /// Packaged app removal started on a background worker; completion arrives via
+    /// `AppState::finish_uninstall_app`.
+    Started,
+}
+
 /// One captured script invocation handled by the native host worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRunRequest {
@@ -175,11 +196,15 @@ pub trait UiHost {
     fn search_web(&self, query: &str) -> Result<(), String>;
     /// Launch elevated through the shell (`runas`).
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String>;
+    /// Start uninstalling an application (classic uninstaller or packaged app removal).
+    fn uninstall_app(&self, request: AppUninstallRequest) -> Result<UninstallOutcome, String>;
     /// Open a file or document through the Windows shell association.
     fn open_path(&self, path: &Path) -> Result<(), String>;
     /// Read-only filesystem probes routed through the host so headless tests stay deterministic.
     fn path_exists(&self, path: &Path) -> bool;
     fn path_is_dir(&self, path: &Path) -> bool;
+    /// True when a classic shortcut is missing or its resolved target is definitely gone.
+    fn shortcut_target_missing(&self, path: &Path) -> bool;
     fn focus_window(&self, hwnd: isize) -> Result<(), String>;
     /// Put one or more real files/folders on the clipboard as `CF_HDROP`.
     fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String>;

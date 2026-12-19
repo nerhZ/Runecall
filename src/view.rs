@@ -5769,6 +5769,25 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             "Kill process",
             |s, tx| s.confirm_kill_process(tx),
         )),
+        Modal::ConfirmUninstall { name, target } => {
+            let body = if matches!(target, crate::model::LaunchTarget::PackagedApp { .. }) {
+                format!(
+                    "Uninstall \"{name}\"? Windows will remove the packaged app for your account. Save your work and close the app first."
+                )
+            } else {
+                format!(
+                    "Uninstall \"{name}\"? This launches the app's own uninstaller. Save your work and close the app first."
+                )
+            };
+            Some(confirm_dialog(
+                "uninstall-dialog",
+                "Uninstall app?",
+                &body,
+                "modal-uninstall",
+                "Uninstall",
+                |s, tx| s.confirm_uninstall_app(tx),
+            ))
+        }
         Modal::ConfirmSystem(action) => Some(confirm_dialog(
             "system-dialog",
             action.title(),

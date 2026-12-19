@@ -895,6 +895,8 @@ fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
     assert!(actions.contains(&PanelAction::CopyPath));
     assert!(actions.contains(&PanelAction::TogglePin));
     assert!(actions.contains(&PanelAction::ToggleHidden));
+    assert!(actions.contains(&PanelAction::Uninstall));
+    assert_eq!(actions.last(), Some(&PanelAction::Uninstall));
     assert_eq!(rt.state.panel_label(PanelAction::Primary), "Open");
 
     // Navigate to Copy Path and activate it.
@@ -912,6 +914,357 @@ fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
     assert!(host.copied()[0].ends_with("Visual Studio Code.lnk"));
     assert!(!rt.state.visible);
     assert_eq!(host.huds()[0].0, "Copied path");
+}
+
+#[test]
+fn action_panel_uninstall_flow_confirms_and_reports_errors() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let actions = rt.state.panel_actions.clone();
+    assert!(actions.contains(&PanelAction::Uninstall));
+    assert_eq!(actions.last(), Some(&PanelAction::Uninstall));
+    assert!(PanelAction::Uninstall.destructive());
+    assert_eq!(rt.state.panel_label(PanelAction::Uninstall), "Uninstall…");
+
+    // Filter to Uninstall, verify the confirmation modal, and cancel first.
+    paste(&mut rt, "uninstall");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Uninstall]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::ConfirmUninstall { .. }));
+    assert_eq!(rt.presented_focus_key(), Some("modal-uninstall"));
+    assert!(rt.state.visible);
+    assert!(host.uninstall_requests().is_empty());
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Confirming a classic app launches the matched uninstaller request.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    let requests = host.uninstall_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].name, "Visual Studio Code");
+    assert!(
+        requests[0]
+            .shortcut_path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("Visual Studio Code.lnk"))
+    );
+    assert_eq!(requests[0].packaged_id, None);
+    assert!(!rt.state.visible);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Opened uninstaller" && body == "Visual Studio Code")
+    );
+
+    // Host failures surface as an error notice and keep the deck open, even if a queued blur
+    // event from restore_for_launch arrives on the next event-loop turn.
+    let (mut rt, host) = runtime();
+    host.set_uninstall_error(Some(
+        "No unique uninstaller was found for Visual Studio Code",
+    ));
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    rt.update(|s, _| s.focused_once = true);
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    rt.update(|s, tx| s.on_window_focus(false, tx));
+    assert!(rt.state.visible);
+    let notice = rt.state.notice.as_ref().expect("uninstall error notice");
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(
+        notice
+            .text
+            .contains("Could not uninstall Visual Studio Code")
+    );
+
+    // Non-app rows do not offer Uninstall.
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(!rt.state.panel_actions.contains(&PanelAction::Uninstall));
+
+    // Noise/documentation rows do not offer Uninstall even when revealed by a noise search.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "uninstall");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Uninstall Helper" && row.kind == RowKind::App)
+        .expect("noise app row should be revealed by searching uninstall");
+    rt.update(|s, _| s.selected = index);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(
+        !rt.state.panel_actions.contains(&PanelAction::Uninstall),
+        "noise app rows must not expose Uninstall"
+    );
+}
+
+#[test]
+fn packaged_app_uninstall_starts_background_removal_and_completes() {
+    let (mut rt, host) = runtime();
+    let before_refresh = host.refresh_apps_calls();
+    rt.update(|s, _| {
+        s.catalog.apps = vec![
+            crate::model::AppEntry {
+                id: "uwp-zeta".into(),
+                name: "Zeta Calc".into(),
+                path: std::path::PathBuf::from(
+                    r"shell:AppsFolder\Microsoft.ZetaCalc_8wekyb3d8bbwe!App",
+                ),
+                keywords: vec!["zcalc".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into()),
+                icon_key: None,
+            },
+            crate::model::AppEntry {
+                id: "uwp-zeta-mail".into(),
+                name: "Zeta Mail".into(),
+                path: std::path::PathBuf::from(
+                    r"shell:AppsFolder\Microsoft.ZetaCalc_8wekyb3d8bbwe!Mail",
+                ),
+                keywords: vec!["zmail".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!Mail".into()),
+                icon_key: None,
+            },
+            crate::model::AppEntry {
+                id: "uwp-other".into(),
+                name: "Unrelated App".into(),
+                path: std::path::PathBuf::from(r"shell:AppsFolder\Other.Vendor_1234567890!App"),
+                keywords: vec!["zother".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Other.Vendor_1234567890!App".into()),
+                icon_key: None,
+            },
+        ];
+        s.catalog.apps_loaded = true;
+        s.invalidate_snapshot();
+        s.recompute(true);
+    });
+    host.set_uninstall_outcome(crate::platform::UninstallOutcome::Started);
+    paste(&mut rt, "zcalc");
+    assert_eq!(rt.state.results[0].id, "uwp-zeta");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    let requests = host.uninstall_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].packaged_id.as_deref(),
+        Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!App")
+    );
+    assert_eq!(requests[0].shortcut_path, None);
+    assert!(!rt.state.visible);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalling" && body == "Zeta Calc")
+    );
+
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Zeta Calc".into(),
+            "Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into(),
+            Ok(()),
+            tx,
+        )
+    });
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.id != "uwp-zeta" && app.id != "uwp-zeta-mail"),
+        "all sibling entries sharing the package family are pruned immediately"
+    );
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .any(|app| app.id == "uwp-other"),
+        "unrelated packaged apps are retained"
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Success && notice.text == "Uninstalled Zeta Calc"
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalled" && body == "Zeta Calc")
+    );
+
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Zeta Calc".into(),
+            "Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into(),
+            Err("Access denied".into()),
+            tx,
+        )
+    });
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Error
+            && notice
+                .text
+                .contains("Could not uninstall Zeta Calc: Access denied")
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstall failed" && body.contains("Access denied"))
+    );
+}
+
+#[test]
+fn classic_uninstall_completion_prunes_cached_app_immediately() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let shortcut = rt
+        .state
+        .catalog
+        .apps
+        .iter()
+        .find(|app| app.name == "Visual Studio Code")
+        .unwrap()
+        .path
+        .clone();
+    let before_refresh = host.refresh_apps_calls();
+    rt.update(|s, tx| s.finish_classic_uninstall("Visual Studio Code".into(), shortcut, tx));
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code")
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code"),
+        "stale app row is removed from the visible results"
+    );
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Success && notice.text == "Uninstalled Visual Studio Code"
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalled" && body == "Visual Studio Code")
+    );
+}
+
+#[test]
+fn uninstall_completion_does_not_steal_focus_from_open_panel() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Other App".into(),
+            "Other.Publisher_1234567890!App".into(),
+            Ok(()),
+            tx,
+        )
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("panel-filter"),
+        "background uninstall completion must not pull focus back to the query"
+    );
+}
+
+#[test]
+fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let shortcut = dir.path().join("Visual Studio Code.lnk");
+    std::fs::write(&shortcut, "not a real link").unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        let app = s
+            .catalog
+            .apps
+            .iter_mut()
+            .find(|app| app.name == "Visual Studio Code")
+            .expect("fixture app");
+        app.path = shortcut.clone();
+    });
+    host.set_shortcut_dead(&shortcut, true);
+    host.set_launch_error(Some("file not found (error 2)"));
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let before_refresh = host.refresh_apps_calls();
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code"),
+        "dead shortcut with an existing .lnk should be pruned"
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code")
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Info
+            && notice
+                .text
+                .contains("Visual Studio Code is no longer installed")
+    }));
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+}
+
+#[test]
+fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
+    let (mut rt, host) = runtime();
+    host.set_launch_error(Some("file not found (error 2)"));
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let before_refresh = host.refresh_apps_calls();
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code")
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code")
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Info
+            && notice
+                .text
+                .contains("Visual Studio Code is no longer installed")
+    }));
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
 }
 
 #[test]

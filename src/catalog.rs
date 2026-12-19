@@ -287,7 +287,7 @@ fn is_shell_wrapper(target: &Path, args: &str) -> bool {
         || SCRIPT_EXTS.iter().any(|ext| lower.contains(ext))
 }
 
-fn is_noise_target(target: &Path) -> bool {
+pub(crate) fn is_noise_target(target: &Path) -> bool {
     if let Some(ext) = target.extension().and_then(|e| e.to_str())
         && NOISE_TARGET_EXTENSIONS
             .iter()
