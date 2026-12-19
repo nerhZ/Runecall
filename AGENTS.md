@@ -1,0 +1,41 @@
+# AGENTS.md — Runecall
+
+Runecall is a keyboard-first Windows command overlay built with Rust (`edition = "2024"`) and [Rune](https://github.com/anomalyco/rune).
+
+## Before Finishing Changes
+- Run all checks and fix every issue:
+  - `cargo fmt --check`
+  - `cargo clippy --all-targets -- -D warnings`
+  - `cargo test --quiet`
+- On Windows, stop any running `runecall.exe` before running `cargo build --release` (executable file lock).
+- Never commit temporary scratch outputs in `target/`.
+
+## Docs & Screenshots
+- Keep `README.md` short, attractive, and user-focused (with the 6 screenshots under `docs/images/`).
+- Put technical details, config schemas, architecture notes, testing instructions, and limitations in `DOCS.md`. Update both when adding or changing user-visible features or config keys.
+- When UI changes visibly, regenerate screenshots with the **debug** binary (release uses `windows_subsystem = "windows"`):
+  - `cargo build`
+  - `target\debug\runecall.exe --scene <name> --snap docs\images\<name>.png --size 728x608 --scale 2`
+  - Or run `scripts\snapshots.ps1` for the full set.
+- README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`. Visually inspect regenerated PNGs before committing.
+
+## Architecture & Safety Boundaries
+- `#![deny(unsafe_code)]` outside `src/platform/windows/*`. Every `unsafe` block needs a clear `// SAFETY:` comment.
+- Keep all OS side effects behind `UiHost` (`src/platform/mod.rs`) so headless tests and snapshots remain deterministic through `FakeHost`.
+- Preserve `build.rs`'s `/STACK:8388608` stack size for Rune on Windows.
+- All instant evaluation (math, units/CSS/PPI, FX/crypto, dates/TZ, colors/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
+- Keep `config.toml` backwards-compatible using `#[serde(default)]` and keep legacy migration from prior names working in `src/config.rs`.
+
+## Rune UI Gotchas
+- `on_input_change` forces instant commits and background worker `handle.update(...)` callbacks skip transitions by default; call `self.animate_if_enabled(tx)` in `src/app.rs` when typing or async results should animate.
+- Always apply `mask_fade_y` on a **non-scrolling wrapper** around `.scroll(...)` (use `scroll_fade_wrap`), driven by measured scroll offset/max — never directly on the scroll viewport.
+- Gate every new `.motion(...)`, `.scale_motion(...)`, `.offset_motion(...)`, `.opacity_motion(...)`, and `.transition(...)` through `spring_or_none`, `enter_anim`, or `tab_enter_anim` so `reduced_motion` disables them cleanly (default is `reduced_motion = false`, animations on).
+- Keep tab switches and rows mounted by tab switches crisp via `TAB_MOTION` / `TAB_ENTER_SPRINGS` / `tab_switch_anim`; reserve `ENTER_SPRINGS` for typing/card entrances.
+- Never conditionally wrap/unwrap the focused header `text_input` (`query-slot` must keep a stable tree path so toggling highlighting or edge fades never remounts it).
+- Keep `PANEL_INSET = 0.0` with no outer `.shadow(...)` on the main card (`src/view.rs`) or HUD toast (`src/hud.rs`) — large blur radii clip flat against the transparent Windows HWND bounds.
+- Rune `Color` stores linear-light sRGB, not raw sRGB; use pre-decoded constants or `theme::from_srgb8`.
+
+## Product & UX Conventions
+- Follow the Carbon Quiet palette (`src/theme.rs`): ~92% carbon/white/grey, warm orange (`#EB7B3E`) secondary, muted green accents.
+- UI-first Settings: never nudge users to manually edit `.toml` files in normal UI screens.
+- Search ordering: `Section::Fallbacks` (web search) comes **above** `Section::Clipboard` (last in query results). Bare domains (e.g. `youtube.com`) and `web <domain>` open directly; `web `, `g `, and `search ` launch the default browser's configured search engine (`--search` on Gecko/Firefox/Zen).

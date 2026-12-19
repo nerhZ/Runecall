@@ -6,9 +6,10 @@
 
 use rune::{Color, Spring, SpringPair, TextStyle};
 
-/// Outer window size in logical points. The 12 pt inset leaves room for the card shadow.
-pub const WINDOW_SIZE: (f32, f32) = (752.0, 632.0);
-pub const PANEL_INSET: f32 = 12.0;
+/// Outer window size in logical points. Fits the card flush with zero outer padding so no
+/// clipped rectangular shadow halo appears around rounded corners on Windows.
+pub const WINDOW_SIZE: (f32, f32) = (728.0, 608.0);
+pub const PANEL_INSET: f32 = 0.0;
 pub const CARD_RADIUS: f32 = 18.0;
 
 pub const HEADER_HEIGHT: f32 = 58.0;

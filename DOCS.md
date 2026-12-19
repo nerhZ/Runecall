@@ -244,7 +244,7 @@ Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comme
 rune doctor
 rune check
 cargo run -- --list-scenes
-cargo run -- --scene default --snap target\snapshot.png --size 752x632 --scale 2
+cargo run -- --scene default --snap target\snapshot.png --size 728x608 --scale 2
 cargo run -- --scene clipboard-preview --tree target\tree.json
 cargo run -- --script scripts\demo.json --snap target\demo.png --size 752x632 --scale 2
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1

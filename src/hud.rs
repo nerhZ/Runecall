@@ -1,6 +1,6 @@
 //! Small non-activating feedback toast shown after the overlay hides.
 
-use rune::{Align, Color, Cx, El, Spring, SystemMaterial, col, el, row, text};
+use rune::{Align, Cx, El, Spring, SystemMaterial, col, el, row, text};
 
 use crate::theme;
 
@@ -11,7 +11,7 @@ pub struct HudState {
     pub seq: u64,
 }
 
-pub const HUD_SIZE: (f32, f32) = (392.0, 64.0);
+pub const HUD_SIZE: (f32, f32) = (380.0, 52.0);
 
 pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
     let is_error = s.title.contains("couldn't") || s.title.contains("Could not");
@@ -31,16 +31,6 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
         .system_material(SystemMaterial::Popover)
         .fill(theme::CARD_TINT)
         .border(1.0, theme::BORDER_SOFT)
-        .shadow(
-            10.0,
-            26.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.55,
-            },
-        )
         .motion(Spring::new(0.2, 0.0))
         .child(
             el().size(28.0, 28.0)
@@ -74,12 +64,7 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
                 ),
         );
 
-    row()
-        .key("hud-root")
-        .w_full()
-        .h_full()
-        .padding(6.0)
-        .child(card)
+    row().key("hud-root").w_full().h_full().child(card)
 }
 
 /// Placement for the HUD: centered just above the taskbar on the active monitor.

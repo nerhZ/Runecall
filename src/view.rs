@@ -95,16 +95,6 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .radius(CARD_RADIUS)
-        .shadow(
-            12.0,
-            34.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.46,
-            },
-        )
         .system_material(SystemMaterial::Popover)
         .fill(CARD_TINT)
         .border(1.0, BORDER_SOFT)
