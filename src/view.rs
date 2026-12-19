@@ -546,7 +546,7 @@ fn header(s: &AppState) -> El {
     let settings_btn = row()
         .key("settings-button")
         .role("button")
-        .label("Settings and guide (Ctrl+,)")
+        .label("Settings and guide (Ctrl+, or Alt+S)")
         .size(32.0, 32.0)
         .radius(9.0)
         .center()
@@ -820,9 +820,9 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     let first = &issues[0];
     let extra = issues.len().saturating_sub(1);
     let message = if extra > 0 {
-        format!("{first}  (+{extra} more · Ctrl+, for diagnostics)")
+        format!("{first}  (+{extra} more · Alt+S for diagnostics)")
     } else {
-        format!("{first}  · Ctrl+, for diagnostics")
+        format!("{first}  · Alt+S for diagnostics")
     };
     vec![
         row()
@@ -3647,7 +3647,7 @@ fn settings_general_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "toggle-file-search",
             "File search",
-            "Index Desktop, Documents, and Downloads automatically; search with f or file.",
+            "Index Desktop, Documents, and Downloads automatically (20,000-file limit); search with f or file.",
             s.settings.file_search,
             |s, _tx| s.toggle_file_search(),
         ))
@@ -3724,7 +3724,7 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("Tab / Alt+1-7", "Switch scope"))
         .child(guide_key_row("Ctrl+T", "Filter clipboard type"))
         .child(guide_key_row("Ctrl+Del", "Delete clipboard item"))
-        .child(guide_key_row("Ctrl+,", "Open Settings"))
+        .child(guide_key_row("Alt+S / Ctrl+,", "Open Settings"))
         .child(guide_key_row("Ctrl+/ / Esc", "Guide / Back or hide"));
 
     let mut examples = row().w_full().gap(6.0).flex_wrap().pt(2.0);
@@ -4184,7 +4184,7 @@ fn settings_library_tab(s: &AppState) -> El {
         .child(snip_list)
         .child(section_label("File search folders"))
         .child(
-            text("Desktop, Documents, and Downloads are indexed automatically when file search is on. Add extra folders below.")
+            text("Desktop, Documents, and Downloads are indexed automatically when file search is on (up to 20,000 files, depth 8). Add extra folders below.")
                 .font(theme::style(11.0, 450.0))
                 .color(MUTED)
                 .wrap(),
@@ -4361,9 +4361,18 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
     } else if file_roots.is_empty() {
         "On (no folders found)".to_owned()
     } else if s.files_loading {
-        format!("Indexing {} folder(s)…", file_roots.len())
+        format!(
+            "Indexing {} folder(s)… (max {} files)",
+            file_roots.len(),
+            crate::file_index::MAX_FILES
+        )
     } else {
-        format!("{} files · {} folder(s)", s.files.len(), file_roots.len())
+        format!(
+            "{} files of {} max · {} folder(s)",
+            s.files.len(),
+            crate::file_index::MAX_FILES,
+            file_roots.len()
+        )
     };
 
     let issues = s.persistent_issues();

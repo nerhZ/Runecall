@@ -34,7 +34,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
-- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Ctrl+,** or the header cog).
+- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
 
 ## Quick Start
 
@@ -59,7 +59,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
-| `Ctrl+,` | Open Settings |
+| `Alt+S` / `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |
 | `Esc` | Go back one step, clear query, or hide |
 

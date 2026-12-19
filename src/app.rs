@@ -4518,6 +4518,10 @@ impl AppState {
                 _ => {}
             }
         }
+        if settings_shortcut(ev) {
+            self.toggle_settings(tx);
+            return true;
+        }
         if let Some(scope) = scope_shortcut(ev, &self.available_scopes()) {
             self.set_scope(scope, tx);
             return true;
@@ -4584,6 +4588,10 @@ impl AppState {
         }
         if ev.key == Key::Escape {
             self.handle_escape(tx);
+            return true;
+        }
+        if settings_shortcut(ev) {
+            self.toggle_settings(tx);
             return true;
         }
         if ev.mods.alt
@@ -4813,6 +4821,19 @@ fn path_contains(parent: &Path, child: &Path) -> bool {
             && (parent.ends_with('\\') || child.as_bytes().get(parent.len()) == Some(&b'\\')))
 }
 
+/// Detect `Alt+S` across Rune's `Command` and modified-text forms (opens/closes Settings).
+fn settings_shortcut(ev: &KeyEvent) -> bool {
+    if !ev.mods.alt || ev.mods.ctrl || ev.mods.shift {
+        return false;
+    }
+    let ch = match &ev.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
+        _ => None,
+    };
+    ch.is_some_and(|c| c.eq_ignore_ascii_case(&'s'))
+}
+
 /// Detect `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and modified-text forms.
 fn ctrl_char(ev: &KeyEvent) -> Option<char> {
     if !(ev.mods.ctrl || ev.mods.cmd) || ev.mods.alt {
@@ -4859,6 +4880,10 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.panel_open {
         return s.handle_panel_filter_key(ev, tx);
+    }
+    if s.modal == Modal::None && settings_shortcut(ev) {
+        s.toggle_settings(tx);
+        return true;
     }
     false
 }

@@ -48,7 +48,7 @@ For isolated development or testing without touching your real data, set `RUNECA
 
 ## Configuration (`config.toml`)
 
-All settings can be edited directly in **Settings (`Ctrl+,`)** without touching text files. Below is the underlying `config.toml` schema for reference or backup:
+All settings can be edited directly in **Settings (`Alt+S` or `Ctrl+,`)** without touching text files. Below is the underlying `config.toml` schema for reference or backup:
 
 ```toml
 hotkey = "alt+space"
@@ -184,6 +184,7 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Storage note:** `clipboard.json` (v3) and every file under `clipboard-images\` are encrypted at rest with Windows DPAPI for the current user; legacy plaintext files are migrated when the clipboard worker starts. `Ctrl+T` cycles All/Text/URL/Color/Image/Files filters; file clips expose **Copy Files** and paste back through Explorer-compatible `CF_HDROP`, while `Ctrl+Enter` copies without pasting.
 - **Polling:** checks `GetClipboardSequenceNumber()` every 400 ms and opens the clipboard only when the sequence changes.
 - **Paste verification:** captures the previous `HWND` before showing, restores and verifies it after hiding, and only then sends `Ctrl+V` (plus optional caret-left presses for `{cursor}`). Elevated/blocked targets keep the item copied and show a HUD notice instead of pasting blindly.
+- **Settings shortcut:** `Alt+S` (or `Ctrl+,`) toggles Settings from the query field or the open Action Panel.
 - **Action Panel (`→` / `Ctrl+K`):** Always visible beside results (and beside the clipboard list + preview) with contextual actions for the selected row. Press `→` at the end of the query or `Ctrl+K` to focus it; in the clipboard split view both the preview and action rail remain visible. When focused, the filter field matches action labels and keywords; `↑↓`/`Ctrl+N`/`Ctrl+P` navigate and `Enter` runs the selected action. `←` with an empty filter, `Esc`, or `Ctrl+K` returns focus to the query while the panel remains visible. Direct shortcuts are shown as keycaps when available (and work while the panel is focused): `Ctrl+Enter` copy-only, `Ctrl+Shift+C` copy path/URL/title, `Ctrl+Shift+E` reveal in Explorer, `Ctrl+Shift+T` open in terminal, `Ctrl+Shift+Enter` run as administrator, `Ctrl+Shift+P` pin, `Ctrl+Shift+H` hide, `Ctrl+Shift+V` paste as plain text, and `Ctrl+Del` delete the clipboard item. `Right` enters the panel only when the query caret is at the end with no selection; otherwise it moves the caret normally.
 - **Text transforms (`src/transforms.rs`):** The Action Panel on text clips offers Uppercase, Lowercase, Title Case, camelCase, PascalCase, snake_case, kebab-case, Trim, Pretty/Minify JSON, URL Encode/Decode, Base64 Encode/Decode, Sort Lines A-Z, Dedupe Lines, JWT Header + Payload decode, SHA-256, and MD5, plus **Save as Snippet**. Contextual transforms only appear when relevant to the text.
 
@@ -201,7 +202,7 @@ Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedup
 
 ### Background File Search (`src/file_index.rs`)
 - **On by default:** indexes Desktop, Documents, and Downloads (Windows known folders) plus any extra folders added in **Settings -> Library** (`file_search_roots`). Turn indexing off from **Settings -> General -> File search** (or `file_search = false` in `config.toml`); when off, the Files scope is hidden but explicit path browsing still works.
-- **Bounds & filtering:** the background worker indexes up to 20,000 files (depth 8, breadth-first so shallow files across all roots are represented before one deep folder can consume the cap) and skips dotfiles, hidden/system entries, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`.
+- **Bounds & filtering:** the background worker indexes up to 20,000 files (depth 8, breadth-first so shallow files across all roots are represented before one deep folder can consume the cap) and skips dotfiles, hidden/system entries, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`. The limits are shown in **Settings -> General/Library/Diagnostics** instead of raising a warning banner when reached.
 - **Relevance ranking:** broad/empty queries list useful files first — images, documents/text, source/config files, then media/archives — ahead of generated or low-value blobs (`.bin`, `.dat`, hashes, digit/hex names, extensionless junk). Generated names and low-value extensions are down-ranked but remain indexed and searchable (pinned rows still sort first); an exact filename match still wins for targeted queries.
 - **Disk cache:** the index is persisted with its root list and a version to `%LOCALAPPDATA%\runecall\file-index.json`, then loaded synchronously at startup so `f ` works immediately; the background scan refreshes and rewrites the cache afterward. A cache with a different root set, version, or corrupt JSON is ignored.
 - **Live updates:** a debounced `notify` watcher (~400 ms) recursively watches the indexed roots. Create/remove/rename events are applied incrementally to the in-memory index and cache instead of rescanning unrelated folders; scan completions are generation-tagged so stale scans are ignored. Folder creates rescan only that subtree, and deleted/renamed prefixes are removed directly.
@@ -330,7 +331,7 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **240 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **241 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
 - Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, config roundtrips, and legacy migration.
 - Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, geometry, overflow scrollbars, springs, and accessibility roles.

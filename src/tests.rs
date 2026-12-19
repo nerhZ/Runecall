@@ -2383,6 +2383,29 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
 }
 
 #[test]
+fn alt_s_toggles_settings_from_query_and_action_panel() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert_eq!(rt.state.subview, None);
+
+    // Command-form Alt+S (platform key event variant) works too.
+    send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
+    assert_eq!(rt.state.subview, None);
+
+    // From the focused Action Panel filter, Alt+S closes the panel and opens Settings.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(!rt.state.panel_open);
+}
+
+#[test]
 fn settings_records_and_clears_hotkeys_live() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));

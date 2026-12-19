@@ -275,11 +275,8 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
     'queue: while let Some((dir, depth)) = queue.pop_front() {
         visited_dirs += 1;
         if visited_dirs > MAX_DIRS {
+            // Bounds are informational in Settings diagnostics, not a banner-level error.
             scan.capped = true;
-            push_issue(
-                &mut scan,
-                format!("File search scan stopped after {MAX_DIRS} folders"),
-            );
             break;
         }
         let read = match fs::read_dir(&dir) {
@@ -327,10 +324,6 @@ pub fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
             }
             if scan.files.len() >= MAX_FILES {
                 scan.capped = true;
-                push_issue(
-                    &mut scan,
-                    format!("File search index capped at {MAX_FILES} files"),
-                );
                 break 'queue;
             }
             scan.files.push(FileEntry::from_path(path));
