@@ -43,7 +43,11 @@ clipboard_history = true
 # default results unless explicitly searched. Set true to always include it.
 include_start_menu_noise = false
 
-# Opt-in folders for background file indexing (use `f ` or `file ` in the search box).
+# Background file search indexes Desktop, Documents, and Downloads automatically.
+# Set to false to turn file search off (use `f ` or `file ` to search when enabled).
+# file_search = true
+
+# Optional extra folders indexed in addition to the defaults above.
 # file_search_roots = ["C:/Users/you/projects"]
 
 # Offer a web search row when local matches are weak.
@@ -119,6 +123,7 @@ pub struct AppPaths {
     pub state: PathBuf,
     pub eval_history: PathBuf,
     pub clipboard_images: PathBuf,
+    pub file_index: PathBuf,
 }
 
 impl AppPaths {
@@ -156,6 +161,7 @@ impl AppPaths {
             state: data_dir.join("state.json"),
             eval_history: data_dir.join("eval_history.json"),
             clipboard_images: data_dir.join("clipboard-images"),
+            file_index: data_dir.join("file-index.json"),
             config_dir,
             data_dir,
         }
@@ -171,6 +177,7 @@ impl AppPaths {
             state: Some(self.state.clone()),
             eval_history: Some(self.eval_history.clone()),
             clipboard_images: Some(self.clipboard_images.clone()),
+            file_index: Some(self.file_index.clone()),
         }
     }
 }
@@ -353,12 +360,13 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
         list(&settings.clipboard_denylist),
         settings.include_start_menu_noise,
+        settings.file_search,
         list(&settings.file_search_roots),
         settings.web_fallback,
         settings.run_command_fallback,
@@ -1275,6 +1283,7 @@ mod tests {
             clipboard_history: false,
             clipboard_denylist: vec!["keepass".into()],
             include_start_menu_noise: true,
+            file_search: false,
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,
@@ -1805,6 +1814,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             clipboard_history: true,
             clipboard_denylist: vec!["KeePassXC".into(), "1Password".into()],
             include_start_menu_noise: true,
+            file_search: false,
             file_search_roots: vec!["C:/dev".into()],
             web_fallback: false,
             run_command_fallback: true,

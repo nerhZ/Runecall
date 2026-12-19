@@ -17,7 +17,9 @@ use crate::model::{
     LaunchTarget, LocalPrefs, Modal, Notice, PanelAction, ResultRow, RowKind, Scope,
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
-use crate::platform::{ClipboardCommand, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost};
+use crate::platform::{
+    ClipboardCommand, FileScanRequest, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+};
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
 use crate::usage::Usage;
@@ -49,6 +51,7 @@ pub struct StatePaths {
     pub state: Option<PathBuf>,
     pub eval_history: Option<PathBuf>,
     pub clipboard_images: Option<PathBuf>,
+    pub file_index: Option<PathBuf>,
 }
 
 pub struct StateInit {
@@ -262,10 +265,11 @@ pub struct AppState {
     pub commands_mtime: Option<std::time::SystemTime>,
     /// Extracted icon pixels keyed by app id or icon key. Monogram fallback is used on a miss.
     pub icons: HashMap<String, Pixels>,
-    /// Opt-in background-built file index (searched only through `f ` / `file `).
+    /// Background-built file index (searched through `f ` / `file ` or direct paths).
     pub files: Vec<FileEntry>,
     pub files_loading: bool,
     pub file_issues: Vec<String>,
+    pub file_index_generation: u64,
     /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
     pub local_writable: bool,
     pub usage_writable: bool,
@@ -420,6 +424,7 @@ impl AppState {
             files: Vec::new(),
             files_loading: false,
             file_issues: Vec::new(),
+            file_index_generation: 0,
             local_writable: true,
             usage_writable: true,
             search_service,
@@ -1175,7 +1180,7 @@ impl AppState {
     }
 
     pub fn available_scopes(&self) -> Vec<Scope> {
-        let has_files = !self.settings.file_search_roots.is_empty() || !self.files.is_empty();
+        let has_files = self.settings.file_search || !self.files.is_empty();
         Scope::ALL
             .into_iter()
             .filter(|&scope| scope != Scope::Files || has_files)
@@ -2262,22 +2267,18 @@ impl AppState {
         true
     }
 
-    fn refresh_file_sources(&mut self) {
-        if !self.settings.file_search_roots.is_empty() {
-            let roots: Vec<PathBuf> = self
-                .settings
-                .file_search_roots
-                .iter()
-                .map(PathBuf::from)
-                .collect();
-            self.files_loading = true;
-            self.host.refresh_files(roots);
-        }
-    }
-
     /// Recompute after a file/folder is renamed or removed, updating path queries appropriately.
     fn refresh_after_path_change(&mut self, old_path: &Path, new_path: Option<&Path>, tx: &mut Tx) {
-        self.refresh_file_sources();
+        if self.settings.file_search {
+            let roots = self.effective_file_roots();
+            let mut changed = vec![old_path.to_path_buf()];
+            if let Some(new_path) = new_path {
+                changed.push(new_path.to_path_buf());
+            }
+            if crate::file_index::apply_path_changes(&mut self.files, &roots, &changed) {
+                self.save_file_index_cache();
+            }
+        }
         let path_query = crate::path_browse::parse_path_query(&self.query.text);
         if let Some(parsed) = path_query
             && crate::path_browse::same_path(&parsed.path, old_path)
@@ -3273,28 +3274,28 @@ impl AppState {
                     self.notice = Some(Notice::error(format!("Folder does not exist: {target}")));
                     return;
                 }
-                if !self
+                let already_indexed = self
                     .settings
                     .file_search_roots
                     .iter()
-                    .any(|r| r.eq_ignore_ascii_case(&target))
-                {
+                    .any(|root| crate::file_index::same_root(Path::new(root), &path))
+                    || crate::file_index::default_root_entries()
+                        .iter()
+                        .any(|root| crate::file_index::same_root(&root.path, &path));
+                if !already_indexed {
                     self.settings.file_search_roots.push(target.clone());
                 }
                 if let Some(err) = self.persist_settings() {
                     self.notice = Some(Notice::error(err));
                     return;
                 }
-                self.files_loading = true;
-                let roots: Vec<PathBuf> = self
-                    .settings
-                    .file_search_roots
-                    .iter()
-                    .map(PathBuf::from)
-                    .collect();
-                self.host.refresh_files(roots);
+                self.start_file_index();
                 self.set_lib_mode(LibAddMode::None, tx);
-                self.notice = Some(Notice::success(format!("Added folder {target}")));
+                self.notice = Some(Notice::success(if already_indexed {
+                    format!("Folder already indexed: {target}")
+                } else {
+                    format!("Added folder {target}")
+                }));
             }
         }
     }
@@ -3326,21 +3327,16 @@ impl AppState {
             self.notice = Some(Notice::error(err));
             return;
         }
-        let roots: Vec<PathBuf> = self
-            .settings
-            .file_search_roots
-            .iter()
-            .map(PathBuf::from)
-            .collect();
-        if roots.is_empty() {
-            self.files.clear();
-            self.files_loading = false;
-        } else {
-            self.files_loading = true;
-            self.host.refresh_files(roots);
-        }
-        self.invalidate_snapshot();
+        self.start_file_index();
         self.notice = Some(Notice::info("Removed file search folder"));
+    }
+
+    pub fn toggle_file_search(&mut self) {
+        self.settings.file_search = !self.settings.file_search;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+        self.start_file_index();
     }
 
     pub fn toggle_include_noise(&mut self) {
@@ -3656,6 +3652,7 @@ impl AppState {
         to_save.run_command_fallback = self.settings.run_command_fallback;
         to_save.reduced_motion = self.settings.reduced_motion;
         to_save.auto_update = self.settings.auto_update;
+        to_save.file_search = self.settings.file_search;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
         crate::config::save_settings(&path, &to_save).err()
     }
@@ -3931,36 +3928,116 @@ impl AppState {
         }
     }
 
-    /// Start (or clear) the opt-in file index from `file_search_roots`.
-    pub fn start_file_index(&mut self) {
-        let roots: Vec<PathBuf> = self
-            .settings
-            .file_search_roots
-            .iter()
-            .map(|r| r.trim())
-            .filter(|r| !r.is_empty())
-            .map(PathBuf::from)
-            .collect();
-        self.file_issues.clear();
-        if roots.is_empty() {
-            self.files.clear();
-            self.files_loading = false;
-            self.invalidate_snapshot();
-            return;
-        }
-        self.files_loading = true;
-        self.host.refresh_files(roots);
+    /// Effective roots for background file search: defaults plus custom folders.
+    pub fn effective_file_roots(&self) -> Vec<PathBuf> {
+        crate::file_index::configured_roots(&self.settings)
     }
 
-    /// Called by the native worker when the opt-in file scan completes.
+    fn save_file_index_cache(&self) {
+        let Some(path) = self.paths.file_index.as_deref() else {
+            return;
+        };
+        if !self.settings.file_search {
+            return;
+        }
+        let roots = self.effective_file_roots();
+        if roots.is_empty() {
+            return;
+        }
+        if let Err(err) = crate::file_index::save_cache(path, &roots, &self.files) {
+            eprintln!("runecall: file index cache: {err}");
+        }
+    }
+
+    /// Start (or clear) the background file index for the effective roots. A matching disk cache
+    /// is loaded synchronously first so `f ` works immediately on startup, then a background scan
+    /// refreshes it.
+    pub fn start_file_index(&mut self) {
+        self.file_index_generation = self.file_index_generation.wrapping_add(1);
+        let generation = self.file_index_generation;
+        self.file_issues.clear();
+        let roots = self.effective_file_roots();
+        if !self.settings.file_search || roots.is_empty() {
+            self.files.clear();
+            self.files_loading = false;
+            if self.scope == Scope::Files {
+                self.scope = Scope::All;
+                self.selected = 0;
+            }
+            self.host.refresh_files(FileScanRequest {
+                generation,
+                roots: Vec::new(),
+            });
+            self.invalidate_snapshot();
+            if self.visible {
+                self.recompute(false);
+            }
+            return;
+        }
+        let mut cache_loaded = false;
+        if let Some(path) = self.paths.file_index.as_deref()
+            && let Some(cached) = crate::file_index::load_cache(path, &roots)
+        {
+            self.files = cached;
+            cache_loaded = true;
+        }
+        if !cache_loaded && !self.files.is_empty() {
+            crate::file_index::retain_files_under_roots(&mut self.files, &roots);
+        }
+        self.files_loading = true;
+        self.host
+            .refresh_files(FileScanRequest { generation, roots });
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    /// Called by the native worker when the background file scan completes.
+    #[cfg(test)]
     pub fn finish_file_index(&mut self, files: Vec<FileEntry>, issues: Vec<String>) {
+        let generation = self.file_index_generation;
+        self.finish_file_index_for(generation, files, issues);
+    }
+
+    /// Completion hook carrying the scan generation so stale scans are ignored.
+    pub fn finish_file_index_for(
+        &mut self,
+        generation: u64,
+        files: Vec<FileEntry>,
+        issues: Vec<String>,
+    ) {
+        if generation != self.file_index_generation || !self.settings.file_search {
+            return;
+        }
         self.files = files;
         self.file_issues = issues;
         self.files_loading = false;
+        self.save_file_index_cache();
         self.reset_list_scroll();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
+        }
+    }
+
+    /// Apply debounced create/remove/rename paths from the file watcher incrementally.
+    pub fn on_file_paths_changed(&mut self, paths: Vec<PathBuf>) {
+        if !self.settings.file_search || paths.is_empty() {
+            return;
+        }
+        let roots = self.effective_file_roots();
+        if roots.is_empty() {
+            return;
+        }
+        if crate::file_index::apply_path_changes(&mut self.files, &roots, &paths) {
+            self.save_file_index_cache();
+            let prev_id = self.previous_row_id();
+            self.invalidate_snapshot();
+            if self.visible {
+                self.recompute(false);
+                self.select_preserving_id(prev_id);
+            }
         }
     }
 

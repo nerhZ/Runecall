@@ -707,7 +707,9 @@ pub struct Settings {
     pub clipboard_denylist: Vec<String>,
     /// Include noise shortcuts (Help, Uninstall, ReadMe, Manual, URL-only junk) even in default results.
     pub include_start_menu_noise: bool,
-    /// Opt-in roots for background file indexing. Empty disables file search.
+    /// Background file search (Desktop, Documents, Downloads plus custom roots). Enabled by default.
+    pub file_search: bool,
+    /// Additional folders to index beyond the built-in Desktop, Documents, and Downloads folders.
     pub file_search_roots: Vec<String>,
     /// Offer a web-search fallback when local matches are weak.
     pub web_fallback: bool,
@@ -729,6 +731,7 @@ impl Default for Settings {
             clipboard_history: true,
             clipboard_denylist: Vec::new(),
             include_start_menu_noise: false,
+            file_search: true,
             file_search_roots: Vec::new(),
             web_fallback: true,
             run_command_fallback: false,
@@ -862,7 +865,7 @@ impl WindowEntry {
     }
 }
 
-/// One indexed local file for opt-in async file search (`f ` / `file ` prefix).
+/// One indexed local file for background async file search (`f ` / `file ` prefix).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: PathBuf,

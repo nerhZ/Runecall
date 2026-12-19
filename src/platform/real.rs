@@ -23,10 +23,12 @@ use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{icons, input, shell, system, windows as win_windows};
-use crate::platform::{ClipboardCommand, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost};
+use crate::platform::{
+    ClipboardCommand, FileScanRequest, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+};
 use crate::theme;
 use crate::tray::{self, TraySlot};
-use crate::watcher::{self, CommandsWatcher};
+use crate::watcher::{self, CommandsWatcher, FileWatcher};
 
 struct ResetFlag(Arc<AtomicBool>);
 
@@ -71,6 +73,12 @@ fn read_capped(mut reader: impl Read) -> (String, bool) {
     (String::from_utf8_lossy(&kept).into_owned(), truncated)
 }
 
+#[derive(Default)]
+struct FileScanSchedule {
+    in_flight: bool,
+    pending: Option<FileScanRequest>,
+}
+
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
@@ -78,11 +86,12 @@ pub struct RealHost {
     icon_pending: Arc<Mutex<Vec<IconRequest>>>,
     clip_image_in_flight: Arc<Mutex<HashSet<String>>>,
     clip_image_failed: Arc<Mutex<HashSet<String>>>,
-    file_scan_in_flight: Arc<AtomicBool>,
+    file_scan_schedule: Arc<Mutex<FileScanSchedule>>,
     script_children: Arc<Mutex<HashMap<u64, ScriptChildSlot>>>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
+    file_watcher: Mutex<Option<FileWatcher>>,
     _commands_watcher: Option<CommandsWatcher>,
     hud: Option<OverlayHandle<crate::hud::HudState>>,
     hud_seq: Arc<std::sync::atomic::AtomicU64>,
@@ -134,11 +143,12 @@ impl RealHost {
             icon_pending: Arc::new(Mutex::new(Vec::new())),
             clip_image_in_flight: Arc::new(Mutex::new(HashSet::new())),
             clip_image_failed: Arc::new(Mutex::new(HashSet::new())),
-            file_scan_in_flight: Arc::new(AtomicBool::new(false)),
+            file_scan_schedule: Arc::new(Mutex::new(FileScanSchedule::default())),
             script_children: Arc::new(Mutex::new(HashMap::new())),
             icon_cache_dir,
             clipboard_worker,
             tray_slot,
+            file_watcher: Mutex::new(None),
             _commands_watcher: commands_watcher,
             hud,
             hud_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -158,6 +168,58 @@ impl RealHost {
         let previous = self.previous_foreground();
         if previous != 0 {
             let _ = win_windows::focus_window(previous);
+        }
+    }
+
+    fn sync_file_watcher(&self, roots: &[PathBuf]) {
+        let mut slot = self
+            .file_watcher
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if roots.is_empty() {
+            *slot = None;
+            return;
+        }
+        match watcher::spawn_file_watcher(self.handle.clone(), roots.to_vec()) {
+            Ok(watcher) => *slot = Some(watcher),
+            Err(err) => {
+                eprintln!("runecall: file watcher: {err}");
+                *slot = None;
+            }
+        }
+    }
+
+    fn spawn_file_scan(&self, mut request: FileScanRequest) {
+        let handle = self.handle.clone();
+        let schedule = Arc::clone(&self.file_scan_schedule);
+        let spawned = std::thread::Builder::new()
+            .name("runecall-files".to_owned())
+            .spawn(move || {
+                loop {
+                    let scan = crate::file_index::scan_file_roots(&request.roots);
+                    let generation = request.generation;
+                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.finish_file_index_for(generation, scan.files, scan.issues);
+                    });
+                    let next = {
+                        let mut guard = schedule.lock().unwrap_or_else(|err| err.into_inner());
+                        if let Some(next) = guard.pending.take() {
+                            Some(next)
+                        } else {
+                            guard.in_flight = false;
+                            None
+                        }
+                    };
+                    let Some(next) = next else { break };
+                    request = next;
+                }
+            });
+        if let Err(err) = spawned {
+            self.file_scan_schedule
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .in_flight = false;
+            eprintln!("runecall: could not start file indexer: {err}");
         }
     }
 }
@@ -513,25 +575,28 @@ impl UiHost for RealHost {
         }
     }
 
-    fn refresh_files(&self, roots: Vec<PathBuf>) {
-        if roots.is_empty() || self.file_scan_in_flight.swap(true, Ordering::AcqRel) {
+    fn refresh_files(&self, request: FileScanRequest) {
+        self.sync_file_watcher(&request.roots);
+        if request.roots.is_empty() {
+            // A generation bump in the app already discards any in-flight result.
+            self.file_scan_schedule
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .pending = None;
             return;
         }
-        let handle = self.handle.clone();
-        let in_flight = Arc::clone(&self.file_scan_in_flight);
-        let spawned = std::thread::Builder::new()
-            .name("runecall-files".to_owned())
-            .spawn(move || {
-                let _reset = ResetFlag(in_flight);
-                let scan = crate::file_index::scan_file_roots(&roots);
-                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.finish_file_index(scan.files, scan.issues);
-                });
-            });
-        if let Err(err) = spawned {
-            self.file_scan_in_flight.store(false, Ordering::Release);
-            eprintln!("runecall: could not start file indexer: {err}");
+        {
+            let mut schedule = self
+                .file_scan_schedule
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if schedule.in_flight {
+                schedule.pending = Some(request);
+                return;
+            }
+            schedule.in_flight = true;
         }
+        self.spawn_file_scan(request);
     }
 
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {

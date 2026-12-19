@@ -298,7 +298,7 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
-        Scope::Files => "Search indexed files...",
+        Scope::Files => "Search indexed files or type a path...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search emojis & symbols (Enter pastes)...",
     }
@@ -599,12 +599,18 @@ fn scope_bar(s: &AppState) -> El {
     let show_file_scan = (s.scope == Scope::Files
         || file_index::file_prefix_len(&s.query.text).is_some())
         && s.files_loading;
-    let status = if show_file_scan {
-        Some(("Indexing files…", CYAN))
+    let trimmed_query = s.query.text.trim();
+    let bare_file_hint = s.scope == Scope::All
+        && s.settings.file_search
+        && (trimmed_query.eq_ignore_ascii_case("f") || trimmed_query.eq_ignore_ascii_case("file"));
+    let status = if bare_file_hint {
+        Some(("file-search-hint", "Press Space to search files", MUTED))
+    } else if show_file_scan {
+        Some(("index-status", "Indexing files…", CYAN))
     } else if s.apps_loading {
-        Some(("Indexing apps…", IRIS_SOFT))
+        Some(("index-status", "Indexing apps…", IRIS_SOFT))
     } else if s.scope == Scope::Clipboard && s.paused {
-        Some(("Paused · recording off", AMBER))
+        Some(("index-status", "Paused · recording off", AMBER))
     } else {
         None
     };
@@ -617,10 +623,10 @@ fn scope_bar(s: &AppState) -> El {
         .center_y()
         .child(tabs)
         .child(el().grow(1.0));
-    if let Some((label, color)) = status {
+    if let Some((key, label, color)) = status {
         bar = bar.child(
             row()
-                .key("index-status")
+                .key(key)
                 .gap(6.0)
                 .center_y()
                 .child(el().size(5.0, 5.0).radius(2.5).fill(color))
@@ -3286,6 +3292,13 @@ fn settings_general_tab(s: &AppState) -> El {
             |s, tx| s.toggle_clipboard(tx),
         ))
         .child(settings_toggle_row(
+            "toggle-file-search",
+            "File search",
+            "Index Desktop, Documents, and Downloads automatically; search with f or file.",
+            s.settings.file_search,
+            |s, _tx| s.toggle_file_search(),
+        ))
+        .child(settings_toggle_row(
             "toggle-noise",
             "Include Start Menu tools & noise",
             "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
@@ -3422,7 +3435,7 @@ fn settings_guide_tab() -> El {
         .child(guide_alias_row(
             "f ",
             "f",
-            "Search indexed files (opt-in roots)",
+            "Search indexed files (Desktop, Documents, Downloads + extra)",
         ))
         .child(section_label("Keyboard shortcuts"))
         .child(row().w_full().gap(12.0).child(left_keys).child(right_keys))
@@ -3710,10 +3723,69 @@ fn settings_library_tab(s: &AppState) -> El {
         }
     }
 
+    let default_roots = file_index::default_root_entries();
     let mut root_list = col().w_full().gap(4.0);
+    if !s.settings.file_search {
+        root_list = root_list.child(
+            text("File search is off. Turn it on in General to index these folders.")
+                .font(theme::style(11.0, 500.0))
+                .color(AMBER)
+                .wrap(),
+        );
+    }
+    for (i, root) in default_roots.iter().enumerate() {
+        root_list = root_list.child(
+            row()
+                .key(format!("lib-default-root-{i}"))
+                .w_full()
+                .min_h(32.0)
+                .px(10.0)
+                .py(4.0)
+                .gap(8.0)
+                .radius(8.0)
+                .center_y()
+                .fill(Color::WHITE.alpha(0.03))
+                .border(1.0, BORDER_FAINT)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(root.label.to_owned())
+                                .font(theme::style(11.5, 560.0))
+                                .color(INK),
+                        )
+                        .child(
+                            text(root.path.display().to_string())
+                                .font(theme::style(10.0, 450.0))
+                                .color(MUTED)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .h(18.0)
+                        .px(6.0)
+                        .radius(4.0)
+                        .center()
+                        .fill(theme::SURFACE_RAISED)
+                        .border(1.0, BORDER_SOFT)
+                        .child(text("Default").font(theme::style(9.5, 600.0)).color(FAINT)),
+                ),
+        );
+    }
+    if default_roots.is_empty() {
+        root_list = root_list.child(
+            text("No standard Desktop, Documents, or Downloads folders were found.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED)
+                .wrap(),
+        );
+    }
     if s.settings.file_search_roots.is_empty() {
         root_list = root_list.child(
-            text("No file search folders added. Add one to search files with `f `.")
+            text("No extra folders added. Add one to search beyond the defaults.")
                 .font(theme::style(11.0, 450.0))
                 .color(MUTED),
         );
@@ -3751,6 +3823,12 @@ fn settings_library_tab(s: &AppState) -> El {
         .child(section_label("Snippets"))
         .child(snip_list)
         .child(section_label("File search folders"))
+        .child(
+            text("Desktop, Documents, and Downloads are indexed automatically when file search is on. Add extra folders below.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
         .child(root_list)
 }
 
@@ -3917,16 +3995,15 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
         .or(s.paths.config_dir.as_deref())
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Unavailable in headless mode".to_owned());
-    let file_search = if s.settings.file_search_roots.is_empty() {
-        "Off (opt-in)".to_owned()
+    let file_roots = s.effective_file_roots();
+    let file_search = if !s.settings.file_search {
+        "Off".to_owned()
+    } else if file_roots.is_empty() {
+        "On (no folders found)".to_owned()
     } else if s.files_loading {
-        format!("Indexing {} root(s)…", s.settings.file_search_roots.len())
+        format!("Indexing {} folder(s)…", file_roots.len())
     } else {
-        format!(
-            "{} files · {} root(s)",
-            s.files.len(),
-            s.settings.file_search_roots.len()
-        )
+        format!("{} files · {} folder(s)", s.files.len(), file_roots.len())
     };
 
     let issues = s.persistent_issues();
@@ -4118,21 +4195,27 @@ fn empty_state(s: &AppState) -> El {
         if s.files_loading {
             return Some((
                 "Indexing files…".to_owned(),
-                "Scanning the configured roots in the background. Keep typing; matches appear as soon as the index is ready."
+                "Scanning your indexed folders in the background. Keep typing; matches appear as soon as the index is ready."
                     .to_owned(),
             ));
         }
-        if s.settings.file_search_roots.is_empty() {
+        if !s.settings.file_search {
             return Some((
                 "File search is off".to_owned(),
-                "Add file_search_roots to config.toml (for example [\"C:/dev\"]) and restart, then type f or file followed by a name."
+                "Turn it on in Settings -> General to search Desktop, Documents, Downloads, and any folders you add."
                     .to_owned(),
+            ));
+        }
+        if s.effective_file_roots().is_empty() {
+            return Some((
+                "No folders to index".to_owned(),
+                "Add a folder in Settings -> Library to search files with f or file.".to_owned(),
             ));
         }
         if s.files.is_empty() {
             return Some((
                 "No files indexed".to_owned(),
-                "The configured roots produced no indexable files. Hidden folders, system folders, and links are skipped."
+                "The indexed folders produced no indexable files. Hidden folders, system folders, and links are skipped."
                     .to_owned(),
             ));
         }
@@ -4220,11 +4303,43 @@ fn empty_state(s: &AppState) -> El {
                 "No matching system command".to_owned(),
                 "Try lock, sleep, dark mode, mute, snap, or flush dns.".to_owned(),
             ),
-            Scope::Files => (
-                "F",
-                "No indexed files match".to_owned(),
-                "Configure folders in Settings -> Library to index files.".to_owned(),
-            ),
+            Scope::Files => {
+                if s.files_loading {
+                    (
+                        "F",
+                        "Indexing files…".to_owned(),
+                        "Scanning your indexed folders in the background. Matches appear as soon as the index is ready."
+                            .to_owned(),
+                    )
+                } else if !s.settings.file_search {
+                    (
+                        "F",
+                        "File search is off".to_owned(),
+                        "Turn it on in Settings -> General to search Desktop, Documents, Downloads, and any folders you add."
+                            .to_owned(),
+                    )
+                } else if s.effective_file_roots().is_empty() {
+                    (
+                        "F",
+                        "No folders to index".to_owned(),
+                        "Add a folder in Settings -> Library to search files with f or file."
+                            .to_owned(),
+                    )
+                } else if s.files.is_empty() {
+                    (
+                        "F",
+                        "No files indexed".to_owned(),
+                        "The indexed folders produced no indexable files. Hidden folders, system folders, and links are skipped."
+                            .to_owned(),
+                    )
+                } else {
+                    (
+                        "F",
+                        "No indexed files match".to_owned(),
+                        "Try fewer characters, or browse a path like C:\\ directly.".to_owned(),
+                    )
+                }
+            }
             Scope::Commands => (
                 "C",
                 "No custom commands yet".to_owned(),

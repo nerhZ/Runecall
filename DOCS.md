@@ -27,11 +27,12 @@ On first launch, Runecall creates its configuration and local data directories a
 
 | Path | Purpose |
 |---|---|
-| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search roots, and `[evaluation]` settings |
+| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search toggle and extra roots, and `[evaluation]` settings |
 | `%APPDATA%\runecall\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets |
 | `%LOCALAPPDATA%\runecall\clipboard.json` | Versioned (v2) clipboard history metadata and text (local plaintext) |
 | `%LOCALAPPDATA%\runecall\clipboard-images\` | Content-addressed PNGs (`img-<hash>.png`) for captured images |
 | `%LOCALAPPDATA%\runecall\eval_history.json` | 90-day evaluation engine history |
+| `%LOCALAPPDATA%\runecall\file-index.json` | Versioned cached background file index (root list + indexed paths) |
 | `%LOCALAPPDATA%\runecall\currency.json` | Cached fiat + crypto exchange rates (24h TTL) |
 | `%LOCALAPPDATA%\runecall\state.json` | Pinned IDs, hidden IDs, and custom user aliases |
 | `%LOCALAPPDATA%\runecall\usage.json` | Frecency counters |
@@ -53,7 +54,8 @@ clipboard_hotkey = ""
 clipboard_history = true
 clipboard_denylist = ["keepass", "1password", "bitwarden"]
 include_start_menu_noise = false
-file_search_roots = ["C:/dev", "C:/Users/you/Documents"]
+file_search = true
+file_search_roots = ["C:/dev", "D:/Projects"]
 web_fallback = true
 run_command_fallback = false
 reduced_motion = false
@@ -74,6 +76,7 @@ ctrl_enter_action = "paste" # "paste" | "put_in_search_bar"
 
 - Hotkeys use Rune shortcut syntax and require a modifier (`alt`, `ctrl`, `shift`, `win`) or an `F1`–`F24`/Print Screen key. Both hotkeys rebind live from Settings without restarting.
 - Unknown keys in `config.toml` are rejected with a non-fatal banner issue and defaults are used.
+- `file_search` is on by default (`true`): Desktop, Documents, and Downloads are indexed automatically from Windows known folders, plus any extra `file_search_roots`. Toggle it in **Settings -> General** or manage extra folders in **Settings -> Library**. Old configs without the key default to `true`.
 - `run_command_fallback` stays `false` by default so typing never executes shell commands implicitly.
 
 ## Releases & Auto-Updates
@@ -191,11 +194,15 @@ Shortcuts from `%APPDATA%` and `%PROGRAMDATA%` Start Menu plus packaged apps fro
 
 Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedupe by URL; packaged apps dedupe by AUMID and name.
 
-### Opt-in File Search (`src/file_index.rs`)
-Configure `file_search_roots` in **Settings → Library** (or `config.toml`). A background worker indexes up to 20,000 files (depth 8, skipping dotfiles, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`). Search exclusively with the `f ` or `file ` prefix.
+### Background File Search (`src/file_index.rs`)
+- **On by default:** indexes Desktop, Documents, and Downloads (Windows known folders) plus any extra folders added in **Settings -> Library** (`file_search_roots`). Turn indexing off from **Settings -> General -> File search** (or `file_search = false` in `config.toml`); when off, the Files scope is hidden but explicit path browsing still works.
+- **Bounds & filtering:** the background worker indexes up to 20,000 files (depth 8) and skips dotfiles, hidden/system entries, symlinks/reparse points, `$RECYCLE.BIN`, `System Volume Information`, `WindowsApps`, and `WinSxS`.
+- **Disk cache:** the index is persisted with its root list and a version to `%LOCALAPPDATA%\runecall\file-index.json`, then loaded synchronously at startup so `f ` works immediately; the background scan refreshes and rewrites the cache afterward. A cache with a different root set, version, or corrupt JSON is ignored.
+- **Live updates:** a debounced `notify` watcher (~400 ms) recursively watches the indexed roots. Create/remove/rename events are applied incrementally to the in-memory index and cache instead of rescanning unrelated folders; scan completions are generation-tagged so stale scans are ignored. Folder creates rescan only that subtree, and deleted/renamed prefixes are removed directly.
+- **Searching:** use `f ` or `file ` with a query. Typing bare `f` or `file` keeps normal app search and shows a subtle **Press Space to search files** hint in the scope bar. Explicit paths (`C:\`, `~/Downloads`, UNC) browse directories directly without the background index.
 
 ### Direct Path Browsing & File Actions (`src/path_browse.rs`)
-- Type an explicit path in **All** or **Files** scope — `C:\`, `C:/dev`, `~\`, `~/Documents`, `~`, or a UNC path such as `\\server\share` — to list that directory on demand, without configuring `file_search_roots` or using the background index. Explicit paths to a single file show that file directly.
+- Type an explicit path in **All** or **Files** scope — `C:\`, `C:/dev`, `~\`, `~/Documents`, `~`, or a UNC path such as `\\server\share` — to list that directory on demand, without using the background index or configuring extra folders. Explicit paths to a single file show that file directly.
 - Listings sort folders first, then files, case-insensitively by name. Dotfiles, hidden/system entries, symlinks, and reparse points are skipped; listings are bounded to 500 visible entries (up to 5,000 read).
 - Navigation: `Enter` on a folder drills into it (updating the query to that folder path with a trailing separator), `Tab` on a highlighted folder does the same, and `Alt+Up` (or the Action Panel **Parent Folder** action) goes up one level. `Enter` on a file opens it normally. Other rows keep normal scope/argument behavior for Tab.
 - File/folder Action Panel additions:
@@ -203,7 +210,7 @@ Configure `file_search_roots` in **Settings → Library** (or `config.toml`). A 
   - **Rename…** — inline modal with validation (empty, `.`/`..`, control characters, `< > : " / \ | ? *`, trailing dot, >255 UTF-16 units, reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; trims outer whitespace; refuses existing names except case-only renames). Errors appear inline; success refreshes the path listing and configured index roots.
   - **Move to Recycle Bin** — confirmation modal, then silent `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` so the item is recoverable in the Recycle Bin; success refreshes results.
   - Existing `Open File Location`, `Open Folder` / `Open in Explorer`, `Open in Terminal`, `Copy Path`, pin, and hide actions remain.
-- `UiHost` exposes `copy_files`, `rename_path`, and `recycle_path`; `FakeHost` records them for deterministic tests. Explicit `f ` / `file ` queries still search only the configured background index.
+- `UiHost` exposes `copy_files`, `rename_path`, and `recycle_path`; `FakeHost` records them for deterministic tests. Explicit `f ` / `file ` queries still search only the background index (default folders plus extra roots).
 - The empty state explains invalid/empty explicit path queries (`No visible path entries`).
 
 ---
@@ -225,12 +232,12 @@ src/
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
   catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
   clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
-  file_index.rs                  bounded opt-in background file index scanner + prefix helpers
+  file_index.rs                  bounded background file index scanner, disk cache, incremental updates + prefix helpers
   path_browse.rs                 explicit path parsing, on-demand directory listing, file-name validation
   snippets.rs                    snippet placeholder expansion and cursor offset calculation
   transforms.rs                  clipboard text transforms (case, JSON, URL, Base64, hashes, JWT, lines)
   emoji.rs                       offline emoji & symbol dataset + keyword search
-  watcher.rs                     debounced notify watcher for commands.toml
+  watcher.rs                     debounced notify watchers for commands.toml and indexed file roots
   usage.rs                       frecency ledger and capped boost
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
   fixtures.rs                    deterministic scenes (26) for snapshots, scripted runs, and demo data
@@ -307,10 +314,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **214 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **222 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
-- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, geometry, overflow scrollbars, springs, and accessibility roles.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, file-index cache/incremental path updates, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, file search defaults/toggle/hints/cache, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -323,7 +330,7 @@ cargo build --release
 - [ ] Clipboard history captures text, URLs, CSS colors, and images; transforms and Save as Snippet work; denylisted/excluded apps are skipped; `Enter` pastes vs `Ctrl+Enter` copies.
 - [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.
 - [ ] Tray menu (`Open Runecall`, `Settings`, `Quit Runecall`) and **Start with Windows** toggle work.
-- [ ] `f ` file search indexes configured roots and opens files/folders/terminal.
+- [ ] `f ` file search indexes Desktop, Documents, Downloads, and extra folders; cached results appear immediately on restart; live create/rename/delete updates the index; opening files/folders/terminal works; toggling **File search** off hides the Files scope and stops watching.
 - [ ] Direct path browsing (`C:\`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up; Copy File pastes a real file in Explorer; Rename validates/renames; Move to Recycle Bin confirms and is recoverable.
 ---
 
@@ -331,9 +338,9 @@ cargo build --release
 
 - **Windows-first:** OS integration targets Windows 10/11 (Acrylic requires Windows 11 + hardware DX12/DirectComposition).
 - **UIPI / Elevated windows:** A non-elevated Runecall cannot focus, paste into, or kill elevated processes; failed pastes keep the item copied and show a HUD notice.
-- **Plaintext local storage:** Clipboard history, eval history, prefs, usage, and config are unencrypted files under the current user's profile.
+- **Plaintext local storage:** Clipboard history, eval history, file index cache, prefs, usage, and config are unencrypted files under the current user's profile.
 - **Packaged-app discovery:** Relies on PowerShell `Get-StartApps`; if unavailable, classic `.lnk`/`.url` indexing still works.
-- **File search:** Opt-in, snapshot-based (rescanned on startup/reload), and restricted to `f ` / `file `.
+- **File search:** Indexes bounded default/custom folders (max 20,000 files, depth 8; skips hidden/system entries, links/reparse points, and well-known system folders) and is restricted to `f ` / `file ` plus direct path browsing. It is not a whole-drive or Everything-style index; add folders in Settings or browse other locations by explicit path.
 - **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
 - **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
 

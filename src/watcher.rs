@@ -1,22 +1,25 @@
-//! Debounced filesystem watcher for `commands.toml`.
+//! Debounced filesystem watchers for `commands.toml` and indexed file roots.
 //!
 //! Editors often save by writing a temporary file and renaming it over the target, so we watch
 //! the containing directory and filter events to the file name. Bursts of change notifications
-//! are coalesced into one reload after roughly 300 ms of quiet.
+//! are coalesced into one reload after roughly 300 ms of quiet. Indexed file roots use a recursive
+//! watcher that batches create/remove/rename paths for incremental index updates.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rune::{AppHandle, Tx};
 
 use crate::app::AppState;
 
 const QUIET: Duration = Duration::from_millis(300);
 const MAX_BATCH: Duration = Duration::from_millis(2_000);
+const FILE_QUIET: Duration = Duration::from_millis(400);
 
 /// Keeps the watcher and its debounce thread alive for the app lifetime.
 pub struct CommandsWatcher {
@@ -90,6 +93,88 @@ pub fn spawn_commands_watcher(
         .map_err(|err| format!("could not start commands watcher thread: {err}"))?;
 
     Ok(CommandsWatcher { _watcher: watcher })
+}
+
+/// Keeps the recursive file-root watcher and its debounce thread alive for the app lifetime.
+pub struct FileWatcher {
+    _watcher: RecommendedWatcher,
+}
+
+/// Watch indexed roots recursively and call `AppState::on_file_paths_changed` after debounced
+/// create/remove/rename bursts. Returns an error only when no root could be watched.
+pub fn spawn_file_watcher(
+    handle: AppHandle<AppState>,
+    roots: Vec<PathBuf>,
+) -> Result<FileWatcher, String> {
+    let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+    let mut watcher = notify::recommended_watcher(move |event: Result<Event, notify::Error>| {
+        let event = match event {
+            Ok(event) => event,
+            Err(err) => {
+                eprintln!("runecall: file watcher error: {err}");
+                return;
+            }
+        };
+        let relevant = matches!(
+            event.kind,
+            EventKind::Create(_)
+                | EventKind::Remove(_)
+                | EventKind::Modify(notify::event::ModifyKind::Name(_))
+        );
+        if relevant && !event.paths.is_empty() {
+            let _ = tx.send(event.paths);
+        }
+    })
+    .map_err(|err| format!("could not create file watcher: {err}"))?;
+
+    let mut watched = 0usize;
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        match watcher.watch(&root, RecursiveMode::Recursive) {
+            Ok(()) => watched += 1,
+            Err(err) => eprintln!(
+                "runecall: could not watch file search folder {}: {err}",
+                root.display()
+            ),
+        }
+    }
+    if watched == 0 {
+        return Err("no file search folders could be watched".to_owned());
+    }
+
+    thread::Builder::new()
+        .name("runecall-file-watch".to_owned())
+        .spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let start = Instant::now();
+                let mut pending: HashSet<PathBuf> = first.into_iter().collect();
+                loop {
+                    match rx.recv_timeout(FILE_QUIET) {
+                        Ok(paths) => {
+                            pending.extend(paths);
+                            if start.elapsed() >= MAX_BATCH {
+                                break;
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => break,
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                if pending.is_empty() {
+                    continue;
+                }
+                let batch: Vec<PathBuf> = pending.into_iter().collect();
+                let handle = handle.clone();
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.on_file_paths_changed(batch);
+                });
+            }
+        })
+        .map_err(|err| format!("could not start file watcher thread: {err}"))?;
+
+    Ok(FileWatcher { _watcher: watcher })
 }
 
 #[cfg(test)]

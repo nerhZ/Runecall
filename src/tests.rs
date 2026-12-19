@@ -1857,10 +1857,25 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.files_loading);
-    assert_eq!(
-        host.file_scan_roots(),
-        vec![std::path::PathBuf::from("C:/dev/projects")]
+    let request = host.last_file_scan_request().expect("scan request");
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| root == &std::path::PathBuf::from("C:/dev/projects")),
+        "custom root missing from {:?}",
+        request.roots
     );
+    for default in crate::file_index::default_root_entries() {
+        assert!(
+            request
+                .roots
+                .iter()
+                .any(|root| crate::file_index::same_root(root, &default.path)),
+            "default root missing: {}",
+            default.path.display()
+        );
+    }
     paste(&mut rt, "f report");
     assert!(rt.state.results.is_empty());
     assert!(rt.find("empty").is_some());
@@ -1878,11 +1893,163 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
     assert!(!rt.state.results.is_empty());
     assert!(rt.state.results.iter().all(|r| r.kind == RowKind::File));
 
-    // With no configured roots the prefix explains how to opt in.
+    // With file search disabled, the prefix explains how to turn it back on.
     let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.settings.file_search = false);
     paste(&mut rt, "f report");
     assert!(rt.state.results.is_empty());
     assert!(rt.find("empty").is_some());
+}
+
+#[test]
+fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
+    let (mut rt, host) = runtime();
+    assert!(rt.state.settings.file_search);
+    assert!(rt.state.available_scopes().contains(&Scope::Files));
+
+    // Bare f / file shapes show a subtle hint without hijacking normal search.
+    paste(&mut rt, "f");
+    assert!(rt.find("file-search-hint").is_some());
+    assert!(rt.state.results.iter().all(|r| r.kind != RowKind::File));
+    paste(&mut rt, "f report");
+    assert!(rt.find("file-search-hint").is_none());
+
+    // Starting the index requests default + custom roots and carries a generation.
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().to_string_lossy().into_owned();
+    rt.update(|s, _| {
+        s.settings.file_search_roots = vec![custom.clone()];
+        s.start_file_index();
+    });
+    rt.frame(1.0 / 60.0);
+    let request = host.last_file_scan_request().expect("scan request");
+    assert!(request.generation > 0);
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| crate::file_index::same_root(root, std::path::Path::new(&custom)))
+    );
+
+    // Stale scan generations are ignored, and file issues survive only current results.
+    let stale_generation = request.generation;
+    rt.update(|s, _| {
+        s.start_file_index();
+        s.finish_file_index_for(stale_generation, Vec::new(), vec!["stale".into()]);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files_loading);
+    assert!(rt.state.file_issues.is_empty());
+    rt.update(|s, _| {
+        let generation = s.file_index_generation;
+        s.finish_file_index_for(generation, fixtures::demo_files(), Vec::new());
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.files_loading);
+    assert_eq!(rt.state.files.len(), fixtures::demo_files().len());
+
+    // Toggling off clears the index, hides the Files scope, and drops the watcher.
+    rt.update(|s, _| s.toggle_file_search());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings.file_search);
+    assert!(rt.state.files.is_empty());
+    assert!(!rt.state.files_loading);
+    assert!(!rt.state.available_scopes().contains(&Scope::Files));
+    let last = host.last_file_scan_request().expect("disable request");
+    assert!(last.roots.is_empty());
+    paste(&mut rt, "f");
+    assert!(rt.find("file-search-hint").is_none());
+
+    // Toggling back on restarts indexing for the effective roots.
+    rt.update(|s, _| s.toggle_file_search());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings.file_search);
+    assert!(rt.state.files_loading);
+    assert!(rt.state.available_scopes().contains(&Scope::Files));
+    let last = host.last_file_scan_request().expect("re-enable request");
+    assert!(!last.roots.is_empty());
+}
+
+#[test]
+fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cached_file = dir.path().join("cached.txt");
+    std::fs::write(&cached_file, "hello").unwrap();
+    let cache_path = dir.path().join("file-index.json");
+    let (mut rt, host) = runtime();
+    let cached_files = vec![crate::model::FileEntry::from_path(cached_file.clone())];
+
+    rt.update(|s, _| {
+        s.paths.file_index = Some(cache_path.clone());
+        s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
+        let roots = s.effective_file_roots();
+        crate::file_index::save_cache(&cache_path, &roots, &cached_files).unwrap();
+        s.files.clear();
+        s.start_file_index();
+        assert_eq!(s.files, cached_files, "cache loaded before scan completes");
+        assert!(s.files_loading, "background refresh still starts");
+    });
+    rt.frame(1.0 / 60.0);
+    let request = host.last_file_scan_request().expect("scan request");
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| crate::file_index::same_root(root, dir.path()))
+    );
+
+    // Finishing the scan replaces the cached contents and rewrites the cache.
+    let refreshed_file = dir.path().join("refreshed.txt");
+    std::fs::write(&refreshed_file, "new").unwrap();
+    let refreshed = vec![crate::model::FileEntry::from_path(refreshed_file)];
+    rt.update(|s, _| {
+        let generation = s.file_index_generation;
+        s.finish_file_index_for(generation, refreshed.clone(), Vec::new());
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        let roots = s.effective_file_roots();
+        let loaded = crate::file_index::load_cache(&cache_path, &roots).expect("cache written");
+        assert_eq!(loaded, refreshed);
+    });
+}
+
+#[test]
+fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let cache_path = dir.path().join("file-index.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.file_index = Some(cache_path.clone());
+        s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
+        s.files.clear();
+        s.start_file_index();
+        let generation = s.file_index_generation;
+        s.finish_file_index_for(generation, Vec::new(), Vec::new());
+    });
+    rt.frame(1.0 / 60.0);
+
+    let file = root.join("live-report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    rt.update(|s, _| s.on_file_paths_changed(vec![file.clone()]));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files.iter().any(|entry| entry.path == file));
+    paste(&mut rt, "f live-report");
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "live-report.txt");
+
+    std::fs::remove_file(&file).unwrap();
+    rt.update(|s, _| s.on_file_paths_changed(vec![file.clone()]));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files.is_empty());
+    assert!(rt.state.results.is_empty());
+    rt.update(|s, _| {
+        let roots = s.effective_file_roots();
+        let loaded = crate::file_index::load_cache(&cache_path, &roots).expect("cache saved");
+        assert!(loaded.is_empty());
+    });
 }
 
 #[test]
@@ -1901,7 +2068,13 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     assert!(rt.find("hotkey-clipboard").is_some());
     assert!(rt.find("toggle-startup").is_some());
     assert!(rt.find("toggle-clipboard").is_some());
+    assert!(rt.find("toggle-file-search").is_some());
     assert!(rt.find("settings-reload").is_some());
+    tap_key(&mut rt, "settings-tab-library");
+    assert!(rt.find("lib-add-root").is_some());
+    if !crate::file_index::default_root_entries().is_empty() {
+        assert!(rt.find("lib-default-root-0").is_some());
+    }
     // No persistent app-count label in the main header, and no scope chip inside the input.
     assert!(rt.find("scope-chip").is_none());
     // Starting to type closes the subview and searches again.

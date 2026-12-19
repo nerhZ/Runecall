@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
-use crate::platform::{ClipboardCommand, ScriptRunRequest, UiHost};
+use crate::platform::{ClipboardCommand, FileScanRequest, ScriptRunRequest, UiHost};
 
 #[derive(Default)]
 struct FakeHostInner {
@@ -46,6 +46,7 @@ struct FakeHostInner {
     icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
     clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
+    file_scan_requests: RefCell<Vec<FileScanRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
     script_runs: RefCell<Vec<ScriptRunRequest>>,
     cancelled_scripts: RefCell<Vec<u64>>,
@@ -216,6 +217,14 @@ impl FakeHost {
 
     pub fn file_scan_roots(&self) -> Vec<PathBuf> {
         self.inner.file_scan_roots.borrow().clone()
+    }
+
+    pub fn file_scan_requests(&self) -> Vec<FileScanRequest> {
+        self.inner.file_scan_requests.borrow().clone()
+    }
+
+    pub fn last_file_scan_request(&self) -> Option<FileScanRequest> {
+        self.inner.file_scan_requests.borrow().last().cloned()
     }
 
     pub fn system_actions(&self) -> Vec<SystemAction> {
@@ -449,8 +458,12 @@ impl UiHost for FakeHost {
             .push((key, path));
     }
 
-    fn refresh_files(&self, roots: Vec<PathBuf>) {
-        self.inner.file_scan_roots.borrow_mut().extend(roots);
+    fn refresh_files(&self, request: FileScanRequest) {
+        self.inner
+            .file_scan_roots
+            .borrow_mut()
+            .extend(request.roots.iter().cloned());
+        self.inner.file_scan_requests.borrow_mut().push(request);
     }
 
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {

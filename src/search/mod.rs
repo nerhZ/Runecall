@@ -206,7 +206,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let needle_storage = compact_query(raw_query);
 
-    // Opt-in file search: `f ` / `file ` prefix searches only the background-built file index.
+    // Background file search: `f ` / `file ` prefix searches only the indexed file list.
     // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
     if input.scope == Scope::All && file_index::has_explicit_file_prefix(input.query) {
         return file_search_output(input, input.query.trim_start());

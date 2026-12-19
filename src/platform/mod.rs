@@ -15,6 +15,13 @@ use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 
+/// Background file-index scan request. `generation` lets the app discard stale results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileScanRequest {
+    pub generation: u64,
+    pub roots: Vec<PathBuf>,
+}
+
 /// One captured script invocation handled by the native host worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRunRequest {
@@ -102,8 +109,9 @@ pub trait UiHost {
     fn refresh_icons(&self, requests: Vec<IconRequest>);
     /// Decode a cached clipboard image PNG off-thread and deliver it under `clipimage:<id>`.
     fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
-    /// Scan opt-in file roots off-thread; completion calls `AppState::finish_file_index`.
-    fn refresh_files(&self, roots: Vec<std::path::PathBuf>);
+    /// Sync the live file watcher and scan roots off-thread; completion calls
+    /// `AppState::finish_file_index_for`. An empty root list disables the watcher.
+    fn refresh_files(&self, request: FileScanRequest);
     /// Start a captured script run on a background worker. Completion is delivered via
     /// `AppState::finish_script_run`.
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String>;

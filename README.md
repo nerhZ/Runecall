@@ -29,11 +29,12 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Live weather & travel time (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
-- **Path browsing & file actions** - Type an explicit path like `C:\` or `~/Downloads` to browse folders directly without configuring file search. Enter/Tab drills into folders, Alt+Up goes to the parent, and the Action Panel can copy the real file (`CF_HDROP`), rename it, or move it to the Recycle Bin.
+- **Automatic file search** - Desktop, Documents, and Downloads are indexed automatically in the background, with an on-disk cache for instant startup and live incremental updates as files are created, renamed, or removed. Search with `f ` or `file ` (type bare `f` for a hint); add extra folders or toggle indexing in Settings.
+- **Path browsing & file actions** - Type an explicit path like `C:\` or `~/Downloads` to browse folders directly without using the background index. Enter/Tab drills into folders, Alt+Up goes to the parent, and the Action Panel can copy the real file (`CF_HDROP`), rename it, or move it to the Recycle Bin.
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
-- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, search folders, and aliases directly inside the app (**Ctrl+,** or the header cog).
+- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Ctrl+,** or the header cog).
 
 ## Quick Start
 
@@ -53,7 +54,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
+| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files**, **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
@@ -74,6 +75,7 @@ Try typing any of these directly into Runecall:
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
 | `em rocket` | Emoji & symbol picker |
+| `f report` | Search indexed files across Desktop, Documents, Downloads, and extra folders |
 | `cb ` / `win ` / `sys ` | Jump straight to Clipboard, Open Windows, or System commands |
 | `C:\` or `~/Downloads` | Browse a folder directly; Enter/Tab drills into folders and Alt+Up goes to the parent |
 | `=` | Explicit calculator mode (or recent evaluation history when empty) |
