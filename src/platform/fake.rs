@@ -135,6 +135,8 @@ struct FakeHostInner {
     file_scan_roots: RefCell<Vec<PathBuf>>,
     file_scan_requests: RefCell<Vec<FileScanRequest>>,
     ocr_requests: RefCell<Vec<OcrRequest>>,
+    screen_ocr_requests: RefCell<Vec<u64>>,
+    screen_ocr_error: RefCell<Option<String>>,
     file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
     brightness: RefCell<Option<crate::brightness::BrightnessInfo>>,
@@ -353,6 +355,14 @@ impl FakeHost {
 
     pub fn ocr_requests(&self) -> Vec<OcrRequest> {
         self.inner.ocr_requests.borrow().clone()
+    }
+
+    pub fn screen_ocr_requests(&self) -> Vec<u64> {
+        self.inner.screen_ocr_requests.borrow().clone()
+    }
+
+    pub fn set_screen_ocr_error(&self, message: Option<&str>) {
+        *self.inner.screen_ocr_error.borrow_mut() = message.map(str::to_owned);
     }
 
     pub fn file_preview_requests(&self) -> Vec<FilePreviewRequest> {
@@ -753,6 +763,14 @@ impl UiHost for FakeHost {
 
     fn run_ocr(&self, request: OcrRequest) {
         self.inner.ocr_requests.borrow_mut().push(request);
+    }
+
+    fn run_screen_ocr(&self, generation: u64) -> Result<(), String> {
+        if let Some(message) = self.inner.screen_ocr_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.screen_ocr_requests.borrow_mut().push(generation);
+        Ok(())
     }
 
     fn load_file_preview(&self, request: FilePreviewRequest) {

@@ -324,9 +324,11 @@ pub fn apply_demo(state: &mut AppState) {
     state.panel_filter = rune::TextEdit::new("");
     state.reset_panel_scroll();
     state.script_view = None;
+    state.screen_ocr = None;
     state.script_toasts.clear();
     state.script_run_seq = 0;
     state.reset_script_scroll();
+    state.reset_screen_ocr_scroll();
     state.subview = None;
     state
         .icons
@@ -773,6 +775,25 @@ pub fn scene_media_none(state: &mut AppState) {
     state.recompute(true);
 }
 
+pub fn scene_screen_ocr(state: &mut AppState) {
+    apply_demo(state);
+    state.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Text(
+        "Quarterly roadmap\n\nShip clipboard OCR\nDesign review notes\nCapture text from the screen with Runecall"
+            .to_owned(),
+    ));
+    state.subview = Some(SubView::ScreenOcr);
+    state.reset_screen_ocr_scroll();
+    state.refresh_overlays();
+}
+
+pub fn scene_screen_ocr_empty(state: &mut AppState) {
+    apply_demo(state);
+    state.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Empty);
+    state.subview = Some(SubView::ScreenOcr);
+    state.reset_screen_ocr_scroll();
+    state.refresh_overlays();
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -809,6 +830,8 @@ pub const SCENES: &[Scene] = &[
     ("audio-devices", scene_audio_devices),
     ("media", scene_media),
     ("media-none", scene_media_none),
+    ("screen-ocr", scene_screen_ocr),
+    ("screen-ocr-empty", scene_screen_ocr_empty),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

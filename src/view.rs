@@ -2184,6 +2184,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::MediaPlayPause) => ("P".into(), MINT),
             Some(BuiltinAction::MediaNext) => (">".into(), MINT),
             Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
+            Some(BuiltinAction::ScreenOcr) => ("OCR".into(), CYAN),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -2743,8 +2744,144 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::HiddenPinned => hidden_pinned_view(s),
         SubView::EvalHistory => eval_history_view(s),
         SubView::ScriptOutput => script_output_view(s),
+        SubView::ScreenOcr => screen_ocr_view(s),
         SubView::Notes => notes_view(s),
     }
+}
+
+fn screen_ocr_view(s: &AppState) -> El {
+    use crate::screen_ocr::ScreenOcrOutcome;
+
+    let outcome = s.screen_ocr.clone().unwrap_or(ScreenOcrOutcome::Empty);
+    let (status_label, status_color) = match &outcome {
+        ScreenOcrOutcome::Running => ("Capturing...".to_owned(), AMBER),
+        ScreenOcrOutcome::Text(text) => {
+            (format!("{} chars", text.chars().count()), theme::GREEN_SOFT)
+        }
+        ScreenOcrOutcome::Empty => ("No text found".to_owned(), AMBER),
+        ScreenOcrOutcome::Error(_) => ("OCR failed".to_owned(), ROSE),
+    };
+    let status_badge = row()
+        .key("screen-ocr-status")
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center()
+        .fill(theme::alpha(status_color, 0.12))
+        .border(1.0, theme::alpha(status_color, 0.36))
+        .child(
+            text(status_label)
+                .font(theme::style(10.0, 650.0))
+                .color(status_color),
+        );
+
+    let mut actions = row().w_full().gap(6.0).center_y();
+    if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
+        actions = actions.child(
+            small_button("screen-ocr-copy", "Copy Text", true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_screen_ocr_text(tx))
+                .preserve_focus_on_press(true),
+        );
+    }
+    if !outcome.is_running() {
+        actions = actions.child(
+            small_button("screen-ocr-retry", "Retry", false)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.retry_screen_ocr(tx))
+                .preserve_focus_on_press(true),
+        );
+    }
+    if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
+        actions = actions.child(
+            text("Enter / Ctrl+Enter: copy text")
+                .font(theme::style(10.0, 500.0))
+                .color(FAINT),
+        );
+    }
+
+    let (display_text, is_placeholder, text_key) = match &outcome {
+        ScreenOcrOutcome::Running => (
+            "Capturing the display under the pointer...".to_owned(),
+            true,
+            "screen-ocr-running",
+        ),
+        ScreenOcrOutcome::Text(text) => (text.clone(), false, "screen-ocr-text"),
+        ScreenOcrOutcome::Empty => (
+            "No text was found on the captured display. Try Retry to capture again, or press Esc to go back."
+                .to_owned(),
+            true,
+            "screen-ocr-empty",
+        ),
+        ScreenOcrOutcome::Error(error) => (
+            format!(
+                "Could not extract screen text: {error}\n\nTry Retry to capture again, or press Esc to go back."
+            ),
+            false,
+            "screen-ocr-error",
+        ),
+    };
+    let output_el = if is_placeholder {
+        text(display_text.clone())
+            .key(text_key)
+            .font(theme::style(12.0, 480.0))
+            .color(MUTED)
+            .wrap()
+    } else {
+        text(display_text.clone())
+            .key(text_key)
+            .font(theme::style(11.5, 450.0).lh(17.0))
+            .span_family(0..display_text.len(), SpanFamily::Mono)
+            .color(theme::alpha(INK, 0.92))
+            .wrap()
+    };
+
+    let output_scroll = col()
+        .key("screen-ocr-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+            s.update_screen_ocr_scroll(pos.offset[1], pos.max[1]);
+        })
+        .child(col().w_full().padding(12.0).child(output_el));
+    let output_box = col()
+        .key("screen-ocr-box")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(INSET_TINT)
+        .border(1.0, BORDER_FAINT)
+        .child(scroll_fade_wrap(
+            "screen-ocr-fade-wrap",
+            output_scroll,
+            s.screen_ocr_scroll_offset,
+            s.screen_ocr_scroll_max,
+            s.screen_ocr_scroll_measured,
+            0.06,
+            0.08,
+        ));
+
+    col()
+        .key("screen-ocr-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .transition(enter_anim(0.0, 8.0))
+        .child(subview_title(
+            SubView::ScreenOcr.title(),
+            "screen-ocr-back",
+            Some(status_badge),
+        ))
+        .child(
+            text("Captured the monitor under the pointer with Windows OCR. Text is extracted locally.")
+                .font(theme::style(10.5, 460.0))
+                .color(FAINT),
+        )
+        .child(actions)
+        .child(output_box)
 }
 
 fn notes_view(s: &AppState) -> El {
@@ -4194,6 +4331,7 @@ fn settings_guide_tab() -> El {
         ("volume 30", "Volume"),
         ("output devices", "Audio devices"),
         ("now playing", "Media"),
+        ("screen ocr", "Screen OCR"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {
@@ -5287,6 +5425,17 @@ fn footer(s: &AppState) -> El {
                     if running { "Cancel & close" } else { "Back" },
                 ))
                 .child(footer_hint("Click", "Copy / Rerun / Cancel"));
+        } else if s.subview == Some(SubView::ScreenOcr) {
+            hints = hints.child(footer_hint("Esc", "Back"));
+            if matches!(
+                s.screen_ocr,
+                Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
+            ) {
+                hints = hints
+                    .child(footer_hint("Enter", "Copy text"))
+                    .child(footer_hint("Ctrl+Enter", "Copy"));
+            }
+            hints = hints.child(footer_hint("Click", "Copy / Retry"));
         } else if s.subview == Some(SubView::Notes) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))

@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod brightness;
+pub mod capture;
 pub mod clipboard;
 pub mod dpapi;
 pub mod icons;

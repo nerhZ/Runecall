@@ -264,6 +264,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return output;
     }
 
+    // Full-screen OCR: capture the pointer monitor and extract its text.
+    if matches!(input.scope, Scope::All | Scope::System) && crate::screen_ocr::is_query(raw_query) {
+        return SearchOutput {
+            rows: vec![screen_ocr_row()],
+            calc_error: None,
+        };
+    }
+
     // Media controls: Now Playing status and play/pause/next/previous transport commands.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = media_query_output(input, raw_query)
@@ -1831,6 +1839,18 @@ fn brightness_unavailable_subtitle(message: &str) -> String {
     }
 }
 
+fn screen_ocr_row() -> ResultRow {
+    ResultRow::new(
+        "screen-ocr",
+        RowKind::Action,
+        "Screen OCR",
+        "Capture the monitor under the pointer and extract visible text",
+        Action::Builtin(BuiltinAction::ScreenOcr),
+    )
+    .in_section(Section::Top)
+    .with_alias(Some("OCR".to_owned()))
+}
+
 fn media_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::media::parse_query(raw_query)?;
     let row = match input.media {
@@ -3168,6 +3188,28 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "skip back",
             "media",
             "music",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:screen-ocr".into(),
+        row: ResultRow::new(
+            "builtin:screen-ocr",
+            RowKind::Action,
+            "Screen OCR",
+            "Capture screen text - hides Runecall while capturing",
+            Action::Builtin(BuiltinAction::ScreenOcr),
+        ),
+        action: BuiltinAction::ScreenOcr,
+        keywords: &[
+            "ocr",
+            "screen ocr",
+            "capture screen text",
+            "screen text",
+            "capture text",
+            "text from screen",
+            "scan screen",
+            "copy text from screen",
         ],
         alias: None,
     });

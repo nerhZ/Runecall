@@ -22,6 +22,7 @@ mod path_browse;
 mod platform;
 mod prefs;
 mod quicklink;
+mod screen_ocr;
 mod search;
 mod secure_store;
 mod snippets;

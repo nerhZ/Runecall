@@ -257,6 +257,8 @@ pub struct AppState {
     pub panel_filter: TextEdit,
     pub subview: Option<SubView>,
     pub script_view: Option<ScriptViewState>,
+    pub screen_ocr: Option<crate::screen_ocr::ScreenOcrOutcome>,
+    screen_ocr_generation: u64,
     pub(crate) script_toasts: HashMap<u64, String>,
     pub(crate) script_run_seq: u64,
     pub notes: crate::notes::NoteStore,
@@ -317,6 +319,9 @@ pub struct AppState {
     pub script_scroll_offset: f32,
     pub script_scroll_max: f32,
     pub script_scroll_measured: bool,
+    pub screen_ocr_scroll_offset: f32,
+    pub screen_ocr_scroll_max: f32,
+    pub screen_ocr_scroll_measured: bool,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -468,6 +473,8 @@ impl AppState {
             panel_filter: TextEdit::new(""),
             subview: None,
             script_view: None,
+            screen_ocr: None,
+            screen_ocr_generation: 0,
             script_toasts: HashMap::new(),
             script_run_seq: 0,
             notes,
@@ -526,6 +533,9 @@ impl AppState {
             script_scroll_offset: 0.0,
             script_scroll_max: 0.0,
             script_scroll_measured: false,
+            screen_ocr_scroll_offset: 0.0,
+            screen_ocr_scroll_max: 0.0,
+            screen_ocr_scroll_measured: false,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -695,6 +705,25 @@ impl AppState {
         self.script_scroll_offset = 0.0;
         self.script_scroll_max = 0.0;
         self.script_scroll_measured = false;
+    }
+
+    pub fn update_screen_ocr_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.screen_ocr_scroll_measured
+            || (self.screen_ocr_scroll_max - max).abs() > 0.25
+            || (self.screen_ocr_scroll_offset - offset).abs() > 0.25
+        {
+            self.screen_ocr_scroll_max = max;
+            self.screen_ocr_scroll_offset = offset;
+            self.screen_ocr_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_screen_ocr_scroll(&mut self) {
+        self.screen_ocr_scroll_offset = 0.0;
+        self.screen_ocr_scroll_max = 0.0;
+        self.screen_ocr_scroll_measured = false;
     }
 
     pub fn invalidate_snapshot(&mut self) {
@@ -3931,6 +3960,7 @@ impl AppState {
             BuiltinAction::MediaPrevious => {
                 self.run_media_action(crate::media::MediaAction::Previous, tx)
             }
+            BuiltinAction::ScreenOcr => self.start_screen_ocr(tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -4680,6 +4710,7 @@ impl AppState {
     }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
+        let previous = self.subview;
         if self.subview == Some(SubView::Notes) && view != SubView::Notes {
             self.flush_notes();
         }
@@ -4691,6 +4722,9 @@ impl AppState {
         self.notice = None;
         self.reset_settings_scroll();
         self.reset_eval_hist_scroll();
+        if view == SubView::ScreenOcr || previous == Some(SubView::ScreenOcr) {
+            self.reset_screen_ocr_scroll();
+        }
         if view == SubView::Notes {
             self.enter_notes_view();
             self.rebuild_entries();
@@ -4714,12 +4748,22 @@ impl AppState {
             self.reset_settings_scroll();
             self.reset_eval_hist_scroll();
             self.reset_script_scroll();
+            self.reset_screen_ocr_scroll();
             self.rebuild_entries();
             tx.focus("query", false);
         }
     }
 
     fn subview_submit(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::ScreenOcr)
+            && matches!(
+                self.screen_ocr,
+                Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
+            )
+        {
+            self.copy_screen_ocr_text(tx);
+            return;
+        }
         // Settings rows are pointer-activated; Enter on the empty query simply keeps the view.
         tx.focus("query", false);
     }
@@ -5159,6 +5203,72 @@ impl AppState {
             }
         }
         tx.focus("query", false);
+    }
+
+    // ---- Full-screen OCR --------------------------------------------------------------------
+
+    pub fn start_screen_ocr(&mut self, tx: &mut Tx) {
+        self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
+        let generation = self.screen_ocr_generation;
+        self.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Running);
+        self.reset_screen_ocr_scroll();
+        self.notice = None;
+        self.hide(tx);
+        if let Err(err) = self.host.run_screen_ocr(generation)
+            && generation == self.screen_ocr_generation
+        {
+            self.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Error(err));
+            self.open_screen_ocr_view(tx);
+        }
+    }
+
+    pub fn retry_screen_ocr(&mut self, tx: &mut Tx) {
+        self.start_screen_ocr(tx);
+    }
+
+    pub fn finish_screen_ocr(
+        &mut self,
+        generation: u64,
+        result: Result<String, String>,
+        tx: &mut Tx,
+    ) {
+        if generation != self.screen_ocr_generation {
+            return;
+        }
+        self.screen_ocr = Some(match result {
+            Ok(text) if text.trim().is_empty() => crate::screen_ocr::ScreenOcrOutcome::Empty,
+            Ok(text) => crate::screen_ocr::ScreenOcrOutcome::Text(text),
+            Err(err) => crate::screen_ocr::ScreenOcrOutcome::Error(err),
+        });
+        self.reset_screen_ocr_scroll();
+        self.open_screen_ocr_view(tx);
+    }
+
+    fn open_screen_ocr_view(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.visible = true;
+            self.entered = true;
+            self.focused_once = false;
+            self.visible_signal.store(true, Ordering::Release);
+            self.host.set_visible(true, tx);
+        }
+        self.open_subview(SubView::ScreenOcr, tx);
+    }
+
+    pub fn copy_screen_ocr_text(&mut self, _tx: &mut Tx) {
+        let Some(text) = self
+            .screen_ocr
+            .as_ref()
+            .and_then(|outcome| outcome.text())
+            .map(str::to_owned)
+        else {
+            self.notice = Some(Notice::info("No screen text to copy"));
+            return;
+        };
+        match self.host.copy_text(&text) {
+            Ok(()) => self.notice = Some(Notice::success("Copied screen text")),
+            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+        }
     }
 
     // ---- Named notes -----------------------------------------------------------------------
@@ -6193,6 +6303,13 @@ impl AppState {
         }
         if self.panel_open {
             return self.handle_panel_filter_key(ev, tx);
+        }
+        if self.subview == Some(SubView::ScreenOcr)
+            && (ev.mods.ctrl || ev.mods.cmd)
+            && ev.key == Key::Enter
+        {
+            self.copy_screen_ocr_text(tx);
+            return true;
         }
         if ev.mods.alt
             && !ev.mods.ctrl

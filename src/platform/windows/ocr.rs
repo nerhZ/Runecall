@@ -23,6 +23,13 @@ pub fn recognize_file(path: &Path) -> Result<String, String> {
     recognize_image_bytes(&bytes)
 }
 
+/// Capture the monitor containing the pointer and extract its visible text.
+pub fn recognize_pointer_monitor() -> Result<String, String> {
+    let (width, height, rgba) = super::capture::capture_pointer_monitor()?;
+    let png = super::icons::encode_png(width, height, &rgba)?;
+    recognize_image_bytes(&png)
+}
+
 pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
     let _com = super::shortcut::ComGuard::init_sta();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()

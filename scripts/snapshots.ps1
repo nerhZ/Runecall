@@ -49,6 +49,8 @@ $allScenes = @(
     "audio-devices",
     "media",
     "media-none",
+    "screen-ocr",
+    "screen-ocr-empty",
     "gen",
     "commands",
     "notes-scope",

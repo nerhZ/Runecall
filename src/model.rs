@@ -539,6 +539,7 @@ pub enum BuiltinAction {
     MediaPlayPause,
     MediaNext,
     MediaPrevious,
+    ScreenOcr,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -566,6 +567,7 @@ impl BuiltinAction {
                 | BuiltinAction::MediaPlayPause
                 | BuiltinAction::MediaNext
                 | BuiltinAction::MediaPrevious
+                | BuiltinAction::ScreenOcr
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -673,6 +675,7 @@ impl Action {
             Action::Builtin(BuiltinAction::MediaPlayPause) => "Play/Pause",
             Action::Builtin(BuiltinAction::MediaNext) => "Next",
             Action::Builtin(BuiltinAction::MediaPrevious) => "Previous",
+            Action::Builtin(BuiltinAction::ScreenOcr) => "Capture",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1624,6 +1627,8 @@ pub enum SubView {
     EvalHistory,
     /// Captured output from a script command running/finished in `panel` output mode.
     ScriptOutput,
+    /// Extracted text from full-screen OCR capture.
+    ScreenOcr,
     /// Named scratchpad notes with a filterable list and editor.
     Notes,
 }
@@ -1635,6 +1640,7 @@ impl SubView {
             SubView::HiddenPinned => "Hidden & Pinned",
             SubView::EvalHistory => "Evaluation History",
             SubView::ScriptOutput => "Script Output",
+            SubView::ScreenOcr => "Screen OCR",
             SubView::Notes => "Notes",
         }
     }

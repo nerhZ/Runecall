@@ -4676,3 +4676,186 @@ fn media_no_session_and_unavailable_states() {
             .is_some_and(|notice| notice.text.contains("access denied"))
     );
 }
+
+// ---- Phase B: full-screen OCR -----------------------------------------------------------------
+
+#[test]
+fn screen_ocr_queries_capture_and_show_copyable_text() {
+    use crate::screen_ocr::ScreenOcrOutcome;
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "ocr");
+    assert_eq!(rt.state.results[0].title, "Screen OCR");
+    assert_eq!(
+        rt.state.results[0].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
+    );
+    assert_eq!(rt.state.results[0].alias.as_deref(), Some("OCR"));
+    assert_eq!(rt.state.results[0].enter_hint(), "Capture");
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+    let generation = *host
+        .screen_ocr_requests()
+        .last()
+        .expect("screen OCR request should be recorded");
+
+    let text = "Quarterly report\nRevenue grew 18%";
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(generation, Ok(text.to_owned()), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(
+        rt.state.screen_ocr,
+        Some(ScreenOcrOutcome::Text(text.to_owned()))
+    );
+    assert!(rt.find("screen-ocr-view").is_some());
+    assert!(rt.find("screen-ocr-text").is_some());
+    assert!(rt.find("screen-ocr-copy").is_some());
+    assert!(rt.find("screen-ocr-retry").is_some());
+    assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
+
+    // Enter and Ctrl+Enter copy the extracted text and keep the view open.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied().last().map(String::as_str), Some(text));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Copied screen text")
+    );
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied().len(), 2);
+    tap_key(&mut rt, "screen-ocr-copy");
+    assert_eq!(host.copied().len(), 3);
+
+    // Esc returns to the original query.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "ocr");
+}
+
+#[test]
+fn screen_ocr_keywords_and_partial_discovery() {
+    let (mut rt, host) = runtime();
+    for query in ["ocr", "screen ocr", "capture screen text"] {
+        rt.update(|s, _| s.set_query_text(query));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.results[0].action,
+            crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr),
+            "query {query:?} should map to Screen OCR"
+        );
+        assert_eq!(rt.state.results[0].title, "Screen OCR");
+    }
+
+    rt.update(|s, _| {
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_text(
+                "clip-screen".into(),
+                "screen ocr helper".into(),
+                1,
+            )]);
+        s.local.pinned = vec!["clip-screen".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+        s.set_query_text("screen o");
+    });
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Screen OCR")
+        .expect("partial query should surface Screen OCR");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.screen_ocr_requests().len(), 1);
+}
+
+#[test]
+fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
+    use crate::screen_ocr::ScreenOcrOutcome;
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.set_query_text("screen ocr"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    let first_generation = host.screen_ocr_requests()[0];
+
+    // Empty OCR result reopens with an empty state and no Copy button.
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(first_generation, Ok("  \n ".into()), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Empty));
+    assert!(rt.find("screen-ocr-empty").is_some());
+    assert!(rt.find("screen-ocr-copy").is_none());
+    assert!(rt.find("screen-ocr-retry").is_some());
+
+    // Retry hides the overlay and starts a fresh generation; stale results are ignored.
+    tap_key(&mut rt, "screen-ocr-retry");
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+    assert_eq!(host.screen_ocr_requests().len(), 2);
+    let second_generation = host.screen_ocr_requests()[1];
+    assert!(second_generation > first_generation);
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(first_generation, Ok("Stale text".into()), tx);
+    });
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+
+    // Errors reopen in the sub-view with the reason and a Retry button.
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(
+            second_generation,
+            Err("Windows OCR is unavailable: no language pack".into()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert!(matches!(
+        &rt.state.screen_ocr,
+        Some(ScreenOcrOutcome::Error(message)) if message.contains("no language pack")
+    ));
+    assert!(rt.find("screen-ocr-error").is_some());
+    assert!(rt.find("screen-ocr-copy").is_none());
+    assert!(rt.find("screen-ocr-retry").is_some());
+    send(&mut rt, key(Key::Enter));
+    assert!(host.copied().is_empty());
+
+    // Immediate host startup failure reopens with the error state too.
+    host.set_screen_ocr_error(Some("Screen OCR worker is unavailable"));
+    tap_key(&mut rt, "screen-ocr-retry");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert!(matches!(
+        &rt.state.screen_ocr,
+        Some(ScreenOcrOutcome::Error(message)) if message.contains("worker is unavailable")
+    ));
+}
