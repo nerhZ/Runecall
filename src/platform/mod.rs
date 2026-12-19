@@ -234,6 +234,10 @@ pub trait UiHost {
     fn copy_image(&self, path: &Path) -> Result<(), String>;
     /// Small non-activating feedback toast after the overlay hides.
     fn show_hud(&self, title: &str, body: &str);
+    /// Show a HUD toast with a custom display duration.
+    fn show_hud_for(&self, title: &str, body: &str, _duration: std::time::Duration) {
+        self.show_hud(title, body);
+    }
     /// Background completion notification (timer done, Pomodoro phase change, etc.).
     fn notify(&self, title: &str, body: &str);
     fn open_in_editor(&self, path: &Path) -> Result<(), String>;

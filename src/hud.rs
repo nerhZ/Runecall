@@ -1,8 +1,15 @@
 //! Small non-activating feedback toast shown after the overlay hides.
 
+use std::time::Duration;
+
 use rune::{Align, Cx, El, Spring, SystemMaterial, col, el, row, text};
 
 use crate::theme;
+
+/// Standard HUD toast visibility after hide/notification actions.
+pub const DEFAULT_TOAST_DURATION: Duration = Duration::from_millis(2500);
+/// Longer visibility for update lifecycle and result toasts.
+pub const UPDATE_TOAST_DURATION: Duration = Duration::from_millis(3500);
 
 #[derive(Clone, Default)]
 pub struct HudState {
@@ -14,8 +21,13 @@ pub struct HudState {
 
 pub const HUD_SIZE: (f32, f32) = (380.0, 52.0);
 
+fn title_is_error(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    lower.contains("could not") || lower.contains("couldn't") || lower.contains("failed")
+}
+
 pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
-    let is_error = s.title.contains("couldn't") || s.title.contains("Could not");
+    let is_error = title_is_error(&s.title);
     let badge_accent = if is_error {
         theme::ORANGE
     } else {
@@ -79,5 +91,38 @@ pub fn overlay_placement() -> rune::OverlayPlacement {
         margin: 72.0,
         align: Align::Center,
         inset: 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_error_titles_cover_failed_and_could_not_phrasing() {
+        for title in [
+            "Uninstall failed",
+            "Install failed",
+            "Could not check for updates",
+            "Could not install update",
+            "Copied - couldn't paste here",
+            "timer failed",
+        ] {
+            assert!(
+                title_is_error(title),
+                "{title:?} should use the error badge"
+            );
+        }
+        for title in [
+            "Copied result",
+            "Up to date",
+            "Pasted",
+            "Updated to version 0.4.0",
+        ] {
+            assert!(
+                !title_is_error(title),
+                "{title:?} should use the success badge"
+            );
+        }
     }
 }

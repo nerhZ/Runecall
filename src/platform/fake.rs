@@ -119,6 +119,7 @@ struct FakeHostInner {
     opened_paths: RefCell<Vec<String>>,
     copied_images: RefCell<Vec<String>>,
     huds: RefCell<Vec<(String, String)>>,
+    hud_durations: RefCell<Vec<std::time::Duration>>,
     notifications: RefCell<Vec<(String, String)>>,
     keep_awake: Cell<bool>,
     clipboard_commands: RefCell<Vec<ClipboardCommand>>,
@@ -337,6 +338,10 @@ impl FakeHost {
 
     pub fn huds(&self) -> Vec<(String, String)> {
         self.inner.huds.borrow().clone()
+    }
+
+    pub fn hud_durations(&self) -> Vec<std::time::Duration> {
+        self.inner.hud_durations.borrow().clone()
     }
 
     pub fn notifications(&self) -> Vec<(String, String)> {
@@ -757,6 +762,18 @@ impl UiHost for FakeHost {
             .huds
             .borrow_mut()
             .push((title.to_owned(), body.to_owned()));
+        self.inner
+            .hud_durations
+            .borrow_mut()
+            .push(crate::hud::DEFAULT_TOAST_DURATION);
+    }
+
+    fn show_hud_for(&self, title: &str, body: &str, duration: std::time::Duration) {
+        self.inner
+            .huds
+            .borrow_mut()
+            .push((title.to_owned(), body.to_owned()));
+        self.inner.hud_durations.borrow_mut().push(duration);
     }
 
     fn notify(&self, title: &str, body: &str) {
@@ -764,10 +781,7 @@ impl UiHost for FakeHost {
             .notifications
             .borrow_mut()
             .push((title.to_owned(), body.to_owned()));
-        self.inner
-            .huds
-            .borrow_mut()
-            .push((title.to_owned(), body.to_owned()));
+        self.show_hud(title, body);
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {

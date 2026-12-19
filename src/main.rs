@@ -378,12 +378,11 @@ fn main() {
             // app. Scenes make the deck visible; scripts can summon it with the virtual shortcut.
             fixtures::arm_hidden(&mut state);
         } else {
+            state.report_updated_on_launch();
             config::reload_commands_if_changed(&mut state);
             state.start_initial_index();
             state.start_file_index();
-            if state.settings.auto_update {
-                state.host.check_for_updates(false);
-            }
+            state.start_auto_update_check();
         }
         state
     });

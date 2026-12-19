@@ -55,6 +55,7 @@ pub struct StatePaths {
     pub file_index: Option<PathBuf>,
     pub timers: Option<PathBuf>,
     pub notes: Option<PathBuf>,
+    pub pending_update: Option<PathBuf>,
 }
 
 pub struct StateInit {
@@ -373,6 +374,8 @@ pub struct AppState {
     pub tab_switch_anim: bool,
     pub update_checking: bool,
     pub update_status: Option<String>,
+    pub update_manual: bool,
+    pub update_installing: bool,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
@@ -582,6 +585,8 @@ impl AppState {
             tab_switch_anim: false,
             update_checking: false,
             update_status: None,
+            update_manual: false,
+            update_installing: false,
             freeze_clock: false,
             now: now_unix(),
         }
@@ -4917,37 +4922,169 @@ impl AppState {
         }
     }
 
+    /// Start the launch auto-check (its HUD only appears once the delayed check begins).
+    pub fn start_auto_update_check(&mut self) {
+        if !self.settings.auto_update {
+            return;
+        }
+        self.update_manual = false;
+        self.update_installing = false;
+        self.host.check_for_updates(false);
+    }
+
     pub fn check_for_updates(&mut self, _tx: &mut Tx) {
+        if self.update_installing {
+            return;
+        }
         if self.update_checking {
+            if !self.update_manual {
+                self.update_manual = true;
+                self.update_status = Some("Update check already running...".to_owned());
+                self.host.show_hud_for(
+                    "Already checking for updates",
+                    "",
+                    crate::hud::UPDATE_TOAST_DURATION,
+                );
+            }
             return;
         }
         self.update_checking = true;
+        self.update_manual = true;
         self.update_status = Some("Checking GitHub Releases...".to_owned());
         self.host.check_for_updates(true);
     }
 
-    pub fn finish_update_check(&mut self, result: crate::updater::UpdateCheckResult, tx: &mut Tx) {
-        self.update_checking = false;
-        match result {
-            crate::updater::UpdateCheckResult::UpToDate(ver) => {
-                self.update_status = Some(format!("Up to date (v{ver})"));
+    pub fn on_update_event(&mut self, event: crate::updater::UpdateCheckEvent, tx: &mut Tx) {
+        use crate::updater::UpdateCheckEvent;
+        match event {
+            UpdateCheckEvent::Checking => {
+                self.update_checking = true;
+                self.update_installing = false;
+                self.update_status = Some("Checking GitHub Releases...".to_owned());
+                self.host.show_hud_for(
+                    "Checking for updates...",
+                    "GitHub Releases",
+                    crate::hud::UPDATE_TOAST_DURATION,
+                );
             }
-            crate::updater::UpdateCheckResult::SkippedLocalBuild => {
-                self.update_status = Some("Skipped on local Cargo build".to_owned());
-            }
-            crate::updater::UpdateCheckResult::AlreadyChecking => {
-                self.update_status = Some("Update check already running...".to_owned());
-            }
-            crate::updater::UpdateCheckResult::Installing(ver) => {
+            UpdateCheckEvent::Installing(ver) => {
+                let ver = ver.trim().trim_start_matches('v').to_owned();
+                self.update_checking = false;
+                self.update_installing = true;
                 self.update_status = Some(format!("Installing v{ver}..."));
-                self.host
-                    .show_hud("Updating Runecall", &format!("Restarting into v{ver}"));
+                if let Some(path) = &self.paths.pending_update
+                    && let Err(err) = crate::updater::write_pending_update(path, &ver)
+                {
+                    eprintln!("runecall: could not write pending update marker: {err}");
+                }
+                self.host.show_hud_for(
+                    &format!("Installing v{ver}..."),
+                    "Restarting automatically",
+                    crate::hud::UPDATE_TOAST_DURATION,
+                );
                 let _ = tx;
+            }
+            UpdateCheckEvent::Launched => {
+                self.flush_notes();
+                if self.timers.active_count() > 0 {
+                    self.persist_timers();
+                }
                 self.host.quit();
             }
-            crate::updater::UpdateCheckResult::Failed(err) => {
-                self.update_status = Some(format!("Update failed: {err}"));
+            UpdateCheckEvent::Finished(result) => self.finish_update_check(result, tx),
+        }
+    }
+
+    pub fn finish_update_check(&mut self, result: crate::updater::UpdateCheckResult, _tx: &mut Tx) {
+        use crate::updater::UpdateCheckResult;
+        self.update_checking = false;
+        let manual = self.update_manual;
+        let installing = self.update_installing;
+        let already_checking = matches!(&result, UpdateCheckResult::AlreadyChecking);
+        // A manual click that collides with an in-flight auto check should still report that
+        // check's terminal result as a manual outcome. An in-flight install keeps its own
+        // Installing status/HUD and its launch-failure handling instead.
+        let preserve_manual = already_checking && manual && !installing;
+        match result {
+            UpdateCheckResult::UpToDate(ver) => {
+                self.update_installing = false;
+                let ver = ver.trim().trim_start_matches('v');
+                if manual {
+                    self.update_status = Some(format!("Up to date (v{ver})"));
+                    self.host.show_hud_for(
+                        "Up to date",
+                        &format!("Runecall v{ver}"),
+                        crate::hud::UPDATE_TOAST_DURATION,
+                    );
+                } else {
+                    self.update_status = None;
+                }
             }
+            UpdateCheckResult::SkippedLocalBuild => {
+                self.update_installing = false;
+                if manual {
+                    self.update_status = Some("Skipped on local Cargo build".to_owned());
+                    self.host.show_hud_for(
+                        "Update check skipped",
+                        "Local Cargo build",
+                        crate::hud::UPDATE_TOAST_DURATION,
+                    );
+                } else {
+                    self.update_status = None;
+                }
+            }
+            UpdateCheckResult::AlreadyChecking => {
+                if !installing {
+                    if manual {
+                        self.update_status = Some("Update check already running...".to_owned());
+                        self.host.show_hud_for(
+                            "Already checking for updates",
+                            "",
+                            crate::hud::UPDATE_TOAST_DURATION,
+                        );
+                    } else {
+                        self.update_status = None;
+                    }
+                }
+            }
+            UpdateCheckResult::Failed(err) => {
+                self.update_installing = false;
+                if let Some(path) = &self.paths.pending_update
+                    && installing
+                {
+                    crate::updater::clear_pending_update(path);
+                }
+                if manual || installing {
+                    self.update_status = Some(format!("Update failed: {err}"));
+                    let title = if installing {
+                        "Could not install update"
+                    } else {
+                        "Could not check for updates"
+                    };
+                    self.host
+                        .show_hud_for(title, &err, crate::hud::UPDATE_TOAST_DURATION);
+                } else {
+                    self.update_status = None;
+                }
+            }
+        }
+        if !preserve_manual {
+            self.update_manual = false;
+        }
+    }
+
+    /// Show the post-update HUD when the pending marker matches the running version.
+    pub fn report_updated_on_launch(&mut self) {
+        let Some(path) = self.paths.pending_update.clone() else {
+            return;
+        };
+        if let Some(version) = crate::updater::take_pending_update(&path, crate::model::APP_VERSION)
+        {
+            self.host.show_hud_for(
+                &format!("Updated to version {version}"),
+                "Runecall restarted",
+                crate::hud::UPDATE_TOAST_DURATION,
+            );
         }
     }
 

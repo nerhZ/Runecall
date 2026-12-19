@@ -5,8 +5,9 @@
 //! runs it silently (`/S`) so it replaces and relaunches Runecall cleanly.
 
 use std::collections::HashMap;
+use std::path::Path;
 #[cfg(target_os = "windows")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
@@ -32,6 +33,15 @@ const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
 #[cfg(target_os = "windows")]
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(target_os = "windows")]
+const INSTALL_TOAST_MARGIN: std::time::Duration = std::time::Duration::from_millis(200);
+#[cfg(target_os = "windows")]
+const LAUNCH_FALLBACK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(target_os = "windows")]
+fn install_launch_delay() -> std::time::Duration {
+    crate::hud::UPDATE_TOAST_DURATION + INSTALL_TOAST_MARGIN
+}
+#[cfg(target_os = "windows")]
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
 #[cfg(target_os = "windows")]
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
@@ -43,10 +53,49 @@ static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckResult {
     UpToDate(String),
-    Installing(String),
     SkippedLocalBuild,
     AlreadyChecking,
     Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckEvent {
+    Checking,
+    Installing(String),
+    /// The installer spawned successfully; emitted only if the old process survives the launch
+    /// grace period so the app can flush state and quit cleanly.
+    Launched,
+    Finished(UpdateCheckResult),
+}
+
+/// Persist the target update version so the relaunched app can show the Updated toast.
+pub fn write_pending_update(path: &Path, version: &str) -> Result<(), String> {
+    let version = version.trim().trim_start_matches('v');
+    if version.is_empty() {
+        return Err("missing update version".to_owned());
+    }
+    crate::secure_store::write_encrypted(path, version.as_bytes())
+}
+
+/// Consume the pending-update marker on startup. Returns the version only when it matches the
+/// currently running build; stale or corrupt markers are removed silently.
+pub fn take_pending_update(path: &Path, current_version: &str) -> Option<String> {
+    let raw = match crate::secure_store::read_to_string(path) {
+        Ok(Some(raw)) => raw,
+        _ => {
+            let _ = std::fs::remove_file(path);
+            return None;
+        }
+    };
+    let _ = std::fs::remove_file(path);
+    let pending = raw.trim().trim_start_matches('v');
+    let current = current_version.trim().trim_start_matches('v');
+    (!pending.is_empty() && pending == current).then(|| pending.to_owned())
+}
+
+/// Remove a pending-update marker after a failed installer launch.
+pub fn clear_pending_update(path: &Path) {
+    let _ = std::fs::remove_file(path);
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,7 +321,13 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_if_newer(manifest_bytes: &[u8]) -> Result<Option<String>, String> {
+struct PreparedUpdate {
+    version: String,
+    installer: PathBuf,
+}
+
+#[cfg(target_os = "windows")]
+fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<Option<PreparedUpdate>, String> {
     let manifest: LatestManifest = serde_json::from_slice(manifest_bytes)
         .map_err(|err| format!("failed to parse latest.json: {err}"))?;
     let current = crate::model::APP_VERSION;
@@ -301,16 +356,14 @@ fn apply_if_newer(manifest_bytes: &[u8]) -> Result<Option<String>, String> {
         return Err("update SHA-256 verification failed".to_owned());
     }
 
-    std::process::Command::new(&temp_path)
-        .arg("/S")
-        .spawn()
-        .map_err(|err| format!("failed to launch installer: {err}"))?;
-
-    Ok(Some(manifest.version))
+    Ok(Some(PreparedUpdate {
+        version: manifest.version,
+        installer: temp_path,
+    }))
 }
 
 #[cfg(target_os = "windows")]
-fn run_check(retry: bool) -> Result<Option<String>, String> {
+fn run_check(retry: bool) -> Result<Option<PreparedUpdate>, String> {
     let manifest_bytes = match fetch_bytes(MANIFEST_URL, MAX_MANIFEST_BYTES) {
         Ok(bytes) => bytes,
         Err(_) if retry => {
@@ -319,31 +372,41 @@ fn run_check(retry: bool) -> Result<Option<String>, String> {
         }
         Err(err) => return Err(err),
     };
-    apply_if_newer(&manifest_bytes)
+    prepare_if_newer(&manifest_bytes)
+}
+
+#[cfg(target_os = "windows")]
+fn launch_installer(path: &Path) -> Result<(), String> {
+    std::process::Command::new(path)
+        .arg("/S")
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("failed to launch installer: {err}"))
 }
 
 /// Check GitHub Releases in the background. Boot checks wait briefly so logon is not slowed.
-pub fn spawn_update_check(
-    manual: bool,
-    on_result: impl FnOnce(UpdateCheckResult) + Send + 'static,
-) {
+pub fn spawn_update_check(manual: bool, on_event: impl Fn(UpdateCheckEvent) + Send + 'static) {
     if cfg!(debug_assertions) || is_local_cargo_build() {
         if manual {
-            on_result(UpdateCheckResult::SkippedLocalBuild);
+            on_event(UpdateCheckEvent::Finished(
+                UpdateCheckResult::SkippedLocalBuild,
+            ));
         }
         return;
     }
     if CHECK_IN_PROGRESS.swap(true, Ordering::SeqCst) {
         if manual {
-            on_result(UpdateCheckResult::AlreadyChecking);
+            on_event(UpdateCheckEvent::Finished(
+                UpdateCheckResult::AlreadyChecking,
+            ));
         }
         return;
     }
 
     #[cfg(target_os = "windows")]
     {
-        let on_result = std::sync::Arc::new(std::sync::Mutex::new(Some(on_result)));
-        let cb = std::sync::Arc::clone(&on_result);
+        let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
+        let cb = std::sync::Arc::clone(&on_event);
         let spawned = std::thread::Builder::new()
             .name("runecall-updater".to_owned())
             .spawn(move || {
@@ -351,38 +414,38 @@ pub fn spawn_update_check(
                 if !manual {
                     std::thread::sleep(STARTUP_DELAY);
                 }
-                let notify = |res: UpdateCheckResult| {
-                    if let Ok(mut slot) = cb.lock()
-                        && let Some(f) = slot.take()
-                    {
-                        f(res);
+                let notify = |event: UpdateCheckEvent| {
+                    if let Ok(callback) = cb.lock() {
+                        (*callback)(event);
                     }
                 };
+                notify(UpdateCheckEvent::Checking);
                 match run_check(!manual) {
-                    Ok(Some(version)) => notify(UpdateCheckResult::Installing(version)),
-                    Ok(None) => {
-                        if manual {
-                            notify(UpdateCheckResult::UpToDate(
-                                crate::model::APP_VERSION.to_owned(),
-                            ));
+                    Ok(Some(prepared)) => {
+                        notify(UpdateCheckEvent::Installing(prepared.version));
+                        std::thread::sleep(install_launch_delay());
+                        match launch_installer(&prepared.installer) {
+                            Ok(()) => {
+                                std::thread::sleep(LAUNCH_FALLBACK_DELAY);
+                                notify(UpdateCheckEvent::Launched);
+                            }
+                            Err(err) => {
+                                notify(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(err)));
+                            }
                         }
                     }
-                    Err(err) => {
-                        if manual {
-                            notify(UpdateCheckResult::Failed(err));
-                        }
-                    }
+                    Ok(None) => notify(UpdateCheckEvent::Finished(UpdateCheckResult::UpToDate(
+                        crate::model::APP_VERSION.to_owned(),
+                    ))),
+                    Err(err) => notify(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(err))),
                 }
             });
         if spawned.is_err() {
             CHECK_IN_PROGRESS.store(false, Ordering::SeqCst);
-            if manual
-                && let Ok(mut slot) = on_result.lock()
-                && let Some(f) = slot.take()
-            {
-                f(UpdateCheckResult::Failed(
+            if let Ok(callback) = on_event.lock() {
+                (*callback)(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(
                     "failed to start updater thread".to_owned(),
-                ));
+                )));
             }
         }
     }
@@ -391,9 +454,9 @@ pub fn spawn_update_check(
     {
         CHECK_IN_PROGRESS.store(false, Ordering::SeqCst);
         if manual {
-            on_result(UpdateCheckResult::Failed(
+            on_event(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(
                 "auto-update is only supported on Windows".to_owned(),
-            ));
+            )));
         }
     }
 }
@@ -427,6 +490,40 @@ mod tests {
             sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn installer_launch_delay_covers_update_toast_duration() {
+        assert!(install_launch_delay() >= crate::hud::UPDATE_TOAST_DURATION);
+    }
+
+    #[test]
+    fn pending_update_marker_matches_installed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending-update.txt");
+        write_pending_update(&path, "v0.5.0").unwrap();
+        assert!(path.is_file());
+        assert!(crate::secure_store::is_encrypted(
+            &std::fs::read(&path).unwrap()
+        ));
+        assert_eq!(
+            take_pending_update(&path, "0.5.0"),
+            Some("0.5.0".to_owned())
+        );
+        assert!(!path.exists());
+
+        write_pending_update(&path, "0.5.0").unwrap();
+        assert_eq!(take_pending_update(&path, "0.4.0"), None);
+        assert!(!path.exists());
+
+        std::fs::write(&path, "corrupt").unwrap();
+        assert_eq!(take_pending_update(&path, "0.5.0"), None);
+        assert!(!path.exists());
+
+        write_pending_update(&path, "0.6.0").unwrap();
+        clear_pending_update(&path);
+        assert!(!path.exists());
     }
 
     #[test]

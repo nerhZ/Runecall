@@ -4330,7 +4330,9 @@ fn settings_general_tab(s: &AppState) -> El {
         false,
         |s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx),
     );
-    let update_label = if s.update_checking {
+    let update_label = if s.update_installing {
+        "Installing..."
+    } else if s.update_checking {
         "Checking..."
     } else {
         "Check for updates"

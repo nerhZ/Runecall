@@ -5555,6 +5555,358 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
 }
 
 #[test]
+fn update_hud_progression_and_updated_launch_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("pending-update.txt");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.paths.pending_update = Some(marker.clone()));
+
+    // Manual check: checking HUD then up-to-date result HUD.
+    rt.update(|s, tx| s.check_for_updates(tx));
+    assert!(rt.state.update_checking);
+    assert!(rt.state.update_manual);
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
+    });
+    let huds = host.huds();
+    assert_eq!(
+        huds.last()
+            .map(|(title, body)| (title.as_str(), body.as_str())),
+        Some(("Checking for updates...", "GitHub Releases"))
+    );
+    assert_eq!(
+        host.hud_durations().last(),
+        Some(&crate::hud::UPDATE_TOAST_DURATION)
+    );
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::UpToDate(crate::model::APP_VERSION.to_owned()),
+            ),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_checking);
+    assert!(!rt.state.update_manual);
+    let huds = host.huds();
+    assert_eq!(huds.last().unwrap().0, "Up to date");
+    assert_eq!(
+        huds.last().unwrap().1,
+        format!("Runecall v{}", crate::model::APP_VERSION)
+    );
+
+    // Manual failure and skipped outcomes also surface HUD toasts.
+    rt.update(|s, tx| s.check_for_updates(tx));
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(crate::updater::UpdateCheckResult::Failed(
+                "network down".into(),
+            )),
+            tx,
+        );
+    });
+    let huds = host.huds();
+    assert_eq!(huds.last().unwrap().0, "Could not check for updates");
+    assert!(huds.last().unwrap().1.contains("network down"));
+    rt.update(|s, tx| s.check_for_updates(tx));
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::SkippedLocalBuild,
+            ),
+            tx,
+        );
+    });
+    assert_eq!(host.huds().last().unwrap().0, "Update check skipped");
+
+    // Installing writes the marker, shows the HUD, and leaves the installer to relaunch.
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Installing("0.9.0".into()),
+            tx,
+        );
+    });
+    assert!(marker.is_file());
+    assert!(rt.state.update_installing);
+    assert_eq!(
+        rt.state.update_status.as_deref(),
+        Some("Installing v0.9.0...")
+    );
+    let huds = host.huds();
+    assert_eq!(
+        huds.last()
+            .map(|(title, body)| (title.as_str(), body.as_str())),
+        Some(("Installing v0.9.0...", "Restarting automatically"))
+    );
+    assert_eq!(
+        host.hud_durations().last(),
+        Some(&crate::hud::UPDATE_TOAST_DURATION)
+    );
+    assert!(!host.quit_requested());
+
+    // A failed installer launch clears the marker and shows an install error toast.
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(crate::updater::UpdateCheckResult::Failed(
+                "launch failed".into(),
+            )),
+            tx,
+        );
+    });
+    assert!(!marker.exists());
+    assert!(!rt.state.update_installing);
+    assert_eq!(host.huds().last().unwrap().0, "Could not install update");
+
+    // A pending marker matching the relaunched version shows the Updated toast.
+    crate::updater::write_pending_update(&marker, crate::model::APP_VERSION).unwrap();
+    rt.update(|s, _| s.report_updated_on_launch());
+    let huds = host.huds();
+    let expected_title = format!("Updated to version {}", crate::model::APP_VERSION);
+    assert_eq!(
+        huds.last()
+            .map(|(title, body)| (title.as_str(), body.as_str())),
+        Some((expected_title.as_str(), "Runecall restarted"))
+    );
+    assert_eq!(
+        host.hud_durations().last(),
+        Some(&crate::hud::UPDATE_TOAST_DURATION)
+    );
+    assert!(!marker.exists());
+
+    // Stale or mismatched markers are removed silently.
+    crate::updater::write_pending_update(&marker, "9.9.9").unwrap();
+    let before = host.huds().len();
+    rt.update(|s, _| s.report_updated_on_launch());
+    assert_eq!(host.huds().len(), before);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn manual_check_during_install_delay_preserves_launch_failure_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("pending-update.txt");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.paths.pending_update = Some(marker.clone()));
+
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Installing("0.9.0".into()),
+            tx,
+        );
+    });
+    assert!(rt.state.update_installing);
+    assert!(marker.is_file());
+
+    // A manual click during the install delay returns AlreadyChecking but must not erase
+    // the in-flight install state.
+    rt.update(|s, tx| s.check_for_updates(tx));
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::AlreadyChecking,
+            ),
+            tx,
+        );
+    });
+    assert!(rt.state.update_installing);
+    assert_eq!(
+        rt.state.update_status.as_deref(),
+        Some("Installing v0.9.0...")
+    );
+    let huds = host.huds();
+    assert_eq!(
+        huds.last().map(|(title, _)| title.as_str()),
+        Some("Installing v0.9.0...")
+    );
+    assert!(
+        !huds
+            .iter()
+            .any(|(title, _)| title == "Already checking for updates"),
+        "a click during the install delay must not replace the Installing HUD"
+    );
+
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(crate::updater::UpdateCheckResult::Failed(
+                "launch failed".into(),
+            )),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_installing);
+    assert!(!marker.exists());
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Could not install update")
+    );
+}
+
+#[test]
+fn manual_check_during_auto_check_reports_in_flight_result() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.start_auto_update_check());
+    rt.update(|s, tx| s.check_for_updates(tx));
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::AlreadyChecking,
+            ),
+            tx,
+        );
+    });
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Already checking for updates")
+    );
+    assert!(
+        rt.state.update_manual,
+        "manual intent must survive for the in-flight auto check result"
+    );
+
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::UpToDate(crate::model::APP_VERSION.to_owned()),
+            ),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_manual);
+    assert_eq!(
+        rt.state.update_status.as_deref(),
+        Some(format!("Up to date (v{})", crate::model::APP_VERSION).as_str())
+    );
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Up to date")
+    );
+}
+
+#[test]
+fn manual_click_during_active_auto_check_reports_result() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.start_auto_update_check());
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
+    });
+    assert!(rt.state.update_checking);
+    assert!(!rt.state.update_manual);
+
+    rt.update(|s, tx| s.check_for_updates(tx));
+    assert!(rt.state.update_manual);
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Already checking for updates")
+    );
+    assert_eq!(
+        rt.state.update_status.as_deref(),
+        Some("Update check already running...")
+    );
+
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::UpToDate(crate::model::APP_VERSION.to_owned()),
+            ),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_manual);
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Up to date")
+    );
+    assert_eq!(
+        rt.state.update_status.as_deref(),
+        Some(format!("Up to date (v{})", crate::model::APP_VERSION).as_str())
+    );
+}
+
+#[test]
+fn launched_update_event_flushes_and_quits_when_installer_leaves_app_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_path = dir.path().join("notes.json");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.notes = Some(notes_path.clone());
+        s.notes.create_note(10).unwrap();
+        s.notes.update_active("Draft", "Unsaved notes", 11);
+        s.notes_dirty = true;
+    });
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Launched, tx);
+    });
+    assert!(host.quit_requested());
+    assert!(
+        notes_path.is_file(),
+        "dirty notes should flush before quitting"
+    );
+    assert!(!rt.state.notes_dirty);
+}
+
+#[test]
+fn hud_durations_use_centralized_defaults() {
+    assert_eq!(
+        crate::hud::DEFAULT_TOAST_DURATION,
+        std::time::Duration::from_millis(2500)
+    );
+    assert_eq!(
+        crate::hud::UPDATE_TOAST_DURATION,
+        std::time::Duration::from_millis(3500)
+    );
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.copy_with_hud("test-value", "Copied test", tx));
+    assert_eq!(
+        host.hud_durations(),
+        vec![crate::hud::DEFAULT_TOAST_DURATION]
+    );
+}
+
+#[test]
+fn auto_update_checking_hud_and_silent_terminal_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("pending-update.txt");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.paths.pending_update = Some(marker.clone()));
+    rt.update(|s, _| s.start_auto_update_check());
+    assert!(!rt.state.update_manual);
+
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
+    });
+    assert!(rt.state.update_checking);
+    assert_eq!(host.huds().len(), 1);
+    assert_eq!(host.huds()[0].0, "Checking for updates...");
+
+    rt.update(|s, tx| {
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::UpToDate(crate::model::APP_VERSION.to_owned()),
+            ),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_checking);
+    assert!(rt.state.update_status.is_none());
+    assert_eq!(
+        host.huds().len(),
+        1,
+        "auto up-to-date stays silent after the checking toast"
+    );
+
+    rt.update(|s, tx| {
+        s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Installing("0.5.0".into()),
+            tx,
+        );
+    });
+    assert!(marker.is_file());
+    assert_eq!(host.huds().last().unwrap().0, "Installing v0.5.0...");
+}
+
+#[test]
 fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
     let dir = tempfile::tempdir().unwrap();
     let config_path = dir.path().join("config.toml");

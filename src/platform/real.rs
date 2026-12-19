@@ -380,6 +380,44 @@ impl RealHost {
         }
     }
 
+    fn show_hud_for_duration(&self, title: &str, body: &str, duration: std::time::Duration) {
+        let Some(hud) = &self.hud else {
+            return;
+        };
+        let seq = self
+            .hud_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let title = title.to_owned();
+        let body = body.to_owned();
+        let reduced_motion = self.reduced_motion.load(Ordering::Acquire);
+        hud.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
+            s.title = title;
+            s.body = body;
+            s.seq = seq;
+            s.reduced_motion = reduced_motion;
+        });
+        hud.show();
+        let hud_for_thread = hud.clone();
+        let seqs = Arc::clone(&self.hud_seq);
+        let spawned = std::thread::Builder::new()
+            .name("runecall-hud".to_owned())
+            .spawn(move || {
+                std::thread::sleep(duration);
+                if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                    let hud_for_hide = hud_for_thread.clone();
+                    hud_for_thread.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
+                        if s.seq == seq {
+                            hud_for_hide.hide();
+                        }
+                    });
+                }
+            });
+        if spawned.is_err() {
+            hud.hide();
+        }
+    }
+
     fn previous_foreground(&self) -> isize {
         self.previous_foreground.load(Ordering::Acquire)
     }
@@ -705,41 +743,11 @@ impl UiHost for RealHost {
     }
 
     fn show_hud(&self, title: &str, body: &str) {
-        let Some(hud) = &self.hud else {
-            return;
-        };
-        let seq = self
-            .hud_seq
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
-        let title = title.to_owned();
-        let body = body.to_owned();
-        let reduced_motion = self.reduced_motion.load(Ordering::Acquire);
-        hud.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
-            s.title = title;
-            s.body = body;
-            s.seq = seq;
-            s.reduced_motion = reduced_motion;
-        });
-        hud.show();
-        let hud_for_thread = hud.clone();
-        let seqs = Arc::clone(&self.hud_seq);
-        let spawned = std::thread::Builder::new()
-            .name("runecall-hud".to_owned())
-            .spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1700));
-                if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
-                    let hud_for_hide = hud_for_thread.clone();
-                    hud_for_thread.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
-                        if s.seq == seq {
-                            hud_for_hide.hide();
-                        }
-                    });
-                }
-            });
-        if spawned.is_err() {
-            hud.hide();
-        }
+        self.show_hud_for_duration(title, body, crate::hud::DEFAULT_TOAST_DURATION);
+    }
+
+    fn show_hud_for(&self, title: &str, body: &str, duration: std::time::Duration) {
+        self.show_hud_for_duration(title, body, duration);
     }
 
     fn notify(&self, title: &str, body: &str) {
@@ -1255,9 +1263,10 @@ impl UiHost for RealHost {
 
     fn check_for_updates(&self, manual: bool) {
         let handle = self.handle.clone();
-        crate::updater::spawn_update_check(manual, move |result| {
+        crate::updater::spawn_update_check(manual, move |event| {
+            let handle = handle.clone();
             handle.update(move |s: &mut AppState, tx: &mut Tx| {
-                s.finish_update_check(result, tx);
+                s.on_update_event(event, tx);
             });
         });
     }
