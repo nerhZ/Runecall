@@ -3842,6 +3842,10 @@ fn alt_up_and_alt_down_flip_between_result_sections() {
         rt.state.results[rt.state.selected].section,
         crate::model::Section::Actions
     );
+    assert!(
+        rt.find("footer-alt-section").is_some(),
+        "footer should advertise Alt+Up/Down section navigation"
+    );
 
     // Alt+Down moves Runecall Commands -> Search & Run -> Clipboard and wraps.
     send(&mut rt, with_mods(Key::Down, Mods::ALT));

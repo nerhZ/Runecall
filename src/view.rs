@@ -5277,7 +5277,20 @@ fn footer(s: &AppState) -> El {
         }
     } else {
         let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
-        hints = hints.child(footer_hint("↑↓", "Navigate")).child(
+        let has_sections = s
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, ListEntry::Header { .. }))
+            .count()
+            >= 2;
+        hints = hints.child(footer_hint("↑↓", "Navigate"));
+        if has_sections {
+            hints = hints.child(
+                el().key("footer-alt-section")
+                    .child(footer_hint("Alt+↑↓", "Section")),
+            );
+        }
+        hints = hints.child(
             el().key(format!("footer-enter-{enter_label}"))
                 .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Enter", enter_label)),
