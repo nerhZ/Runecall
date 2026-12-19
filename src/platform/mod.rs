@@ -15,11 +15,62 @@ use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 
+/// Encrypt local data for the current Windows user with DPAPI.
+#[cfg(windows)]
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    windows::dpapi::protect(data)
+}
+
+/// Decrypt local data previously protected for the current Windows user with DPAPI.
+#[cfg(windows)]
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    windows::dpapi::unprotect(data)
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(data.to_vec())
+}
+
+#[cfg(not(windows))]
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    Ok(data.to_vec())
+}
+
+/// Load a bounded thumbnail (decoded RGBA pixels) for a previewed image file.
+#[cfg(windows)]
+pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    windows::icons::extract_thumbnail(path, width, height).ok()
+}
+
+#[cfg(not(windows))]
+pub fn load_image_thumbnail(
+    _path: &Path,
+    _width: u32,
+    _height: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    None
+}
+
 /// Background file-index scan request. `generation` lets the app discard stale results.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileScanRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+}
+
+/// Background OCR request for one stored clipboard image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OcrRequest {
+    pub id: String,
+    pub path: PathBuf,
+}
+
+/// Background file-preview request. `generation` lets the app discard stale previews.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePreviewRequest {
+    pub generation: u64,
+    pub path: PathBuf,
 }
 
 /// One captured script invocation handled by the native host worker.
@@ -81,6 +132,8 @@ pub trait UiHost {
     fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String>;
     /// Rename a file or folder on disk.
     fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Move a file or folder to a new path without overwriting existing items.
+    fn move_path(&self, from: &Path, to: &Path) -> Result<(), String>;
     /// Move a file or folder to the Windows Recycle Bin.
     fn recycle_path(&self, path: &Path) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
@@ -112,6 +165,12 @@ pub trait UiHost {
     /// Sync the live file watcher and scan roots off-thread; completion calls
     /// `AppState::finish_file_index_for`. An empty root list disables the watcher.
     fn refresh_files(&self, request: FileScanRequest);
+    /// Extract text from a stored clipboard image off-thread; completion calls
+    /// `AppState::finish_clipboard_ocr`.
+    fn run_ocr(&self, request: OcrRequest);
+    /// Build a bounded file/folder preview off-thread; completion calls
+    /// `AppState::finish_file_preview`.
+    fn load_file_preview(&self, request: FilePreviewRequest);
     /// Start a captured script run on a background worker. Completion is delivered via
     /// `AppState::finish_script_run`.
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String>;

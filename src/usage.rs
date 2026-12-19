@@ -4,8 +4,6 @@
 //! appear. Counts and last-used times are stored in `%LOCALAPPDATA%\runecall\usage.json`.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -108,10 +106,9 @@ impl Usage {
     }
 
     pub fn load_file(path: &Path) -> Result<Self, String> {
-        let raw = match fs::read_to_string(path) {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+        let raw = match crate::secure_store::read_to_string(path)? {
+            Some(raw) => raw,
+            None => return Ok(Self::default()),
         };
         let mut usage: Self = serde_json::from_str(&raw)
             .map_err(|err| format!("Could not parse {}: {err}", path.display()))?;
@@ -124,13 +121,14 @@ impl Usage {
         pruned.prune(now);
         let json = serde_json::to_string_pretty(&pruned)
             .map_err(|err| format!("Could not encode usage data: {err}"))?;
-        crate::config::write_atomic_bytes(path, json.as_bytes())
+        crate::secure_store::write_encrypted(path, json.as_bytes())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const NOW: u64 = 1_800_000_000;
     const DAY: u64 = 86_400;

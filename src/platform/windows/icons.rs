@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
     SHCreateItemFromIDList, SHCreateItemFromParsingName, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName, SIIGBF, SIIGBF_ICONONLY,
+    SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_THUMBNAILONLY,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 use windows_sys::core::GUID;
@@ -111,10 +112,13 @@ fn create_image_factory(source: &str, shell_parse: bool) -> Result<ComRef, Strin
     }
 }
 
-/// Extract an icon through the shell's `IShellItemImageFactory` (premultiplied ARGB).
+/// Extract an image through the shell's `IShellItemImageFactory` (premultiplied ARGB).
 fn extract_via_image_factory(
     source: &str,
     shell_parse: bool,
+    cx: i32,
+    cy: i32,
+    flags: SIIGBF,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let factory = create_image_factory(source, shell_parse)?;
     // SAFETY: `factory` is a live interface; GetImage returns an owned HBITMAP or an error.
@@ -125,12 +129,7 @@ fn extract_via_image_factory(
         let mut hbitmap: *mut c_void = std::ptr::null_mut();
         let mut hr = E_PENDING_HRESULT;
         for attempt in 0..4 {
-            hr = ((*vtbl).get_image)(
-                factory.0,
-                IconSize { cx: 64, cy: 64 },
-                SIIGBF_ICONONLY,
-                &mut hbitmap,
-            );
+            hr = ((*vtbl).get_image)(factory.0, IconSize { cx, cy }, flags, &mut hbitmap);
             if hr != E_PENDING_HRESULT {
                 break;
             }
@@ -139,12 +138,47 @@ fn extract_via_image_factory(
             }
         }
         if hr < 0 || hbitmap.is_null() {
-            return Err(format!("shell returned no icon image (0x{hr:08x})"));
+            return Err(format!("shell returned no image (0x{hr:08x})"));
         }
         let result = hbitmap_to_rgba(hbitmap, true);
         DeleteObject(hbitmap);
         result
     }
+}
+
+fn extract_icon_via_factory(
+    source: &str,
+    shell_parse: bool,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    extract_via_image_factory(source, shell_parse, 64, 64, SIIGBF_ICONONLY)
+}
+
+/// Extract a bounded thumbnail for file previews (decodes PNG pixels directly; other image
+/// formats and documents go through the shell thumbnail handler).
+pub fn extract_thumbnail(
+    path: &Path,
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let is_png = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+    if is_png
+        && let Ok(bytes) = fs::read(path)
+        && let Ok(image) = decode_png(&bytes)
+    {
+        return Ok(image);
+    }
+    let source = path.to_string_lossy();
+    let _com = init_com_guard();
+    extract_via_image_factory(
+        &source,
+        false,
+        width.clamp(1, 1024) as i32,
+        height.clamp(1, 1024) as i32,
+        SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
+    )
 }
 
 /// Convert an owned 32-bit HBITMAP to RGBA. Shell image-factory bitmaps are premultiplied;
@@ -470,7 +504,7 @@ fn effective_icon_source(source: &str, shell_parse: bool) -> (String, bool) {
 pub fn extract_icon(source: &str, shell_parse: bool) -> Result<(u32, u32, Vec<u8>), String> {
     let _com = init_com_guard();
     // Prefer the shell's alpha-aware image factory; fall back to the GDI path without overlays.
-    match extract_via_image_factory(source, shell_parse) {
+    match extract_icon_via_factory(source, shell_parse) {
         Ok(icon) => Ok(icon),
         Err(factory_err) => extract_via_shell_info(source, shell_parse)
             .map_err(|fallback_err| format!("{factory_err}; fallback: {fallback_err}")),

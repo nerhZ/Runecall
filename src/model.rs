@@ -1,7 +1,7 @@
 //! Shared data types for the command overlay.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -204,15 +204,17 @@ pub enum ClipFilter {
     Url,
     Color,
     Image,
+    Files,
 }
 
 impl ClipFilter {
-    pub const ALL: [ClipFilter; 5] = [
+    pub const ALL: [ClipFilter; 6] = [
         ClipFilter::All,
         ClipFilter::Text,
         ClipFilter::Url,
         ClipFilter::Color,
         ClipFilter::Image,
+        ClipFilter::Files,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -222,6 +224,7 @@ impl ClipFilter {
             ClipFilter::Url => "URL",
             ClipFilter::Color => "Color",
             ClipFilter::Image => "Image",
+            ClipFilter::Files => "Files",
         }
     }
 
@@ -231,7 +234,8 @@ impl ClipFilter {
             ClipFilter::Text => ClipFilter::Url,
             ClipFilter::Url => ClipFilter::Color,
             ClipFilter::Color => ClipFilter::Image,
-            ClipFilter::Image => ClipFilter::All,
+            ClipFilter::Image => ClipFilter::Files,
+            ClipFilter::Files => ClipFilter::All,
         }
     }
 
@@ -242,6 +246,7 @@ impl ClipFilter {
             ClipFilter::Url => matches!(kind, ClipKind::Url),
             ClipFilter::Color => matches!(kind, ClipKind::Color),
             ClipFilter::Image => matches!(kind, ClipKind::Image),
+            ClipFilter::Files => matches!(kind, ClipKind::Files),
         }
     }
 }
@@ -711,6 +716,8 @@ pub struct Settings {
     pub file_search: bool,
     /// Additional folders to index beyond the built-in Desktop, Documents, and Downloads folders.
     pub file_search_roots: Vec<String>,
+    /// Extract searchable text from clipboard images locally with Windows OCR. Enabled by default.
+    pub ocr_images: bool,
     /// Offer a web-search fallback when local matches are weak.
     pub web_fallback: bool,
     /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
@@ -733,6 +740,7 @@ impl Default for Settings {
             include_start_menu_noise: false,
             file_search: true,
             file_search_roots: Vec::new(),
+            ocr_images: true,
             web_fallback: true,
             run_command_fallback: false,
             reduced_motion: false,
@@ -899,6 +907,7 @@ pub enum ClipKind {
     Url,
     Color,
     Image,
+    Files,
 }
 
 impl ClipKind {
@@ -908,6 +917,7 @@ impl ClipKind {
             ClipKind::Url => "URL",
             ClipKind::Color => "Color",
             ClipKind::Image => "Image",
+            ClipKind::Files => "Files",
         }
     }
 }
@@ -934,6 +944,12 @@ pub struct ClipEntry {
     pub image_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_height: Option<u32>,
+    /// Real filesystem paths for `CF_HDROP` file/folder clipboard entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Locally extracted OCR text for image entries (`Some("")` means no text was found).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
     /// Owning application name at capture time (e.g. "Zen Browser"), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
@@ -954,6 +970,8 @@ impl ClipEntry {
             image_file: None,
             image_width: None,
             image_height: None,
+            files: Vec::new(),
+            ocr_text: None,
             source_app: None,
         }
     }
@@ -975,6 +993,26 @@ impl ClipEntry {
             image_file: Some(image_file),
             image_width: Some(width),
             image_height: Some(height),
+            files: Vec::new(),
+            ocr_text: None,
+            source_app: None,
+        }
+    }
+
+    pub fn from_files(id: String, files: Vec<String>, copied_at: u64) -> Self {
+        let text = files.join("\n");
+        Self {
+            id,
+            kind: ClipKind::Files,
+            chars: text.chars().count(),
+            lines: files.len().max(1) as u32,
+            text,
+            copied_at,
+            image_file: None,
+            image_width: None,
+            image_height: None,
+            files,
+            ocr_text: None,
             source_app: None,
         }
     }
@@ -984,8 +1022,38 @@ impl ClipEntry {
         self
     }
 
+    pub fn with_ocr_text(mut self, ocr_text: Option<String>) -> Self {
+        self.ocr_text = ocr_text;
+        self
+    }
+
     pub fn is_image(&self) -> bool {
         self.kind == ClipKind::Image
+    }
+
+    pub fn is_files(&self) -> bool {
+        self.kind == ClipKind::Files
+    }
+
+    pub fn file_summary(&self) -> String {
+        if !self.is_files() {
+            return self.text.clone();
+        }
+        let first = self
+            .files
+            .first()
+            .map(|path| {
+                Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone())
+            })
+            .unwrap_or_else(|| "Files".to_owned());
+        if self.files.len() > 1 {
+            format!("{first} +{} more", self.files.len() - 1)
+        } else {
+            first
+        }
     }
 
     /// Title for the simplified clipboard split-view row: images read `Image 738×620`, other
@@ -995,6 +1063,15 @@ impl ClipEntry {
             match (self.image_width, self.image_height) {
                 (Some(width), Some(height)) => format!("Image {width}×{height}"),
                 _ => "Image".to_owned(),
+            }
+        } else if self.is_files() {
+            let summary = self.file_summary();
+            if summary.chars().count() > max_chars {
+                let mut out: String = summary.chars().take(max_chars).collect();
+                out.push('.');
+                out
+            } else {
+                summary
             }
         } else {
             self.collapsed(max_chars)
@@ -1029,6 +1106,9 @@ impl ClipEntry {
     pub fn collapsed(&self, max_chars: usize) -> String {
         if self.kind == ClipKind::Image {
             return self.text.clone();
+        }
+        if self.is_files() {
+            return self.file_summary();
         }
         let mut out = String::new();
         let mut count = 0usize;
@@ -1067,6 +1147,23 @@ impl ClipEntry {
     pub fn preview(&self, max_lines: usize, max_line_chars: usize) -> String {
         if self.kind == ClipKind::Image {
             return self.text.clone();
+        }
+        if self.is_files() {
+            let mut out = String::new();
+            for (i, path) in self.files.iter().take(max_lines).enumerate() {
+                if i > 0 {
+                    out.push('\n');
+                }
+                let clipped: String = path.chars().take(max_line_chars).collect();
+                out.push_str(&clipped);
+                if path.chars().count() > max_line_chars {
+                    out.push('.');
+                }
+            }
+            if self.files.len() > max_lines {
+                out.push_str("\n.");
+            }
+            return out;
         }
         let mut out = String::new();
         for (i, raw) in self.text.lines().enumerate() {
@@ -1312,6 +1409,10 @@ pub enum Modal {
         path: PathBuf,
         name: String,
     },
+    MoveFile {
+        path: PathBuf,
+        name: String,
+    },
     ConfirmRecycle {
         path: PathBuf,
         name: String,
@@ -1400,6 +1501,7 @@ pub enum PanelAction {
     CopyPath,
     CopyFile,
     RenameFile,
+    MoveFile,
     RecycleFile,
     ParentFolder,
     PastePlainText,
@@ -1431,6 +1533,7 @@ impl PanelAction {
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::RenameFile => "Rename…".to_owned(),
+            PanelAction::MoveFile => "Move To…".to_owned(),
             PanelAction::RecycleFile => "Move to Recycle Bin".to_owned(),
             PanelAction::ParentFolder => "Parent Folder".to_owned(),
             PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
@@ -1469,7 +1572,8 @@ impl PanelAction {
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
             PanelAction::CopyPath => "copy path url title",
             PanelAction::CopyFile => "copy file folder clipboard paste actual",
-            PanelAction::RenameFile => "rename name move",
+            PanelAction::RenameFile => "rename name",
+            PanelAction::MoveFile => "move relocate destination folder file",
             PanelAction::RecycleFile => "recycle delete remove trash bin",
             PanelAction::ParentFolder => "parent up directory folder navigate",
             PanelAction::PastePlainText => "paste plain unformatted text",

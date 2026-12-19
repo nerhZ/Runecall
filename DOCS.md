@@ -27,16 +27,18 @@ On first launch, Runecall creates its configuration and local data directories a
 
 | Path | Purpose |
 |---|---|
-| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search toggle and extra roots, and `[evaluation]` settings |
-| `%APPDATA%\runecall\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets |
-| `%LOCALAPPDATA%\runecall\clipboard.json` | Versioned (v2) clipboard history metadata and text (local plaintext) |
-| `%LOCALAPPDATA%\runecall\clipboard-images\` | Content-addressed PNGs (`img-<hash>.png`) for captured images |
-| `%LOCALAPPDATA%\runecall\eval_history.json` | 90-day evaluation engine history |
-| `%LOCALAPPDATA%\runecall\file-index.json` | Versioned cached background file index (root list + indexed paths) |
-| `%LOCALAPPDATA%\runecall\currency.json` | Cached fiat + crypto exchange rates (24h TTL) |
-| `%LOCALAPPDATA%\runecall\state.json` | Pinned IDs, hidden IDs, and custom user aliases |
-| `%LOCALAPPDATA%\runecall\usage.json` | Frecency counters |
+| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search and OCR toggles, extra roots, and `[evaluation]` settings (plaintext TOML) |
+| `%APPDATA%\runecall\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets (plaintext TOML) |
+| `%LOCALAPPDATA%\runecall\clipboard.json` | Versioned (v3) DPAPI-encrypted clipboard history metadata (text, OCR text, file lists, image references) |
+| `%LOCALAPPDATA%\runecall\clipboard-images\` | DPAPI-encrypted content-addressed PNGs (`img-<hash>.png`) for captured images |
+| `%LOCALAPPDATA%\runecall\eval_history.json` | DPAPI-encrypted 90-day evaluation engine history |
+| `%LOCALAPPDATA%\runecall\file-index.json` | DPAPI-encrypted cached background file index (root list + indexed paths) |
+| `%LOCALAPPDATA%\runecall\currency.json` | Cached public fiat + crypto exchange rates (24h TTL) |
+| `%LOCALAPPDATA%\runecall\state.json` | DPAPI-encrypted pinned IDs, hidden IDs, and custom user aliases |
+| `%LOCALAPPDATA%\runecall\usage.json` | DPAPI-encrypted frecency counters |
 | `%LOCALAPPDATA%\runecall\icon-cache\` | Extracted Windows icon PNGs |
+
+**Encryption at rest:** Local data files are wrapped with a versioned magic prefix and Windows DPAPI ciphertext bound to the current Windows user plus an application-specific entropy value. Existing plaintext files remain readable for migration and are re-encrypted on the next save; the clipboard worker also migrates `clipboard.json` and referenced clipboard images at startup. `config.toml` and `commands.toml` remain plaintext TOML because they are user-owned and editable.
 
 **Legacy migration:** On first launch, if `%APPDATA%\runecall` or `%LOCALAPPDATA%\runecall` does not exist yet, Runecall automatically renames the first matching legacy folder from `["runekeeper", "runekey", "rune-command"]`, preserving existing config, commands, clipboard history, pins, usage, and icon cache.
 
@@ -56,6 +58,7 @@ clipboard_denylist = ["keepass", "1password", "bitwarden"]
 include_start_menu_noise = false
 file_search = true
 file_search_roots = ["C:/dev", "D:/Projects"]
+ocr_images = true
 web_fallback = true
 run_command_fallback = false
 reduced_motion = false
@@ -77,6 +80,7 @@ ctrl_enter_action = "paste" # "paste" | "put_in_search_bar"
 - Hotkeys use Rune shortcut syntax and require a modifier (`alt`, `ctrl`, `shift`, `win`) or an `F1`–`F24`/Print Screen key. Both hotkeys rebind live from Settings without restarting.
 - Unknown keys in `config.toml` are rejected with a non-fatal banner issue and defaults are used.
 - `file_search` is on by default (`true`): Desktop, Documents, and Downloads are indexed automatically from Windows known folders, plus any extra `file_search_roots`. Toggle it in **Settings -> General** or manage extra folders in **Settings -> Library**. Old configs without the key default to `true`.
+- `ocr_images` is on by default (`true`): clipboard images are OCR'd locally with the built-in `Windows.Media.Ocr` engine so their text appears in search and preview. Toggle it in **Settings -> General**; old configs without the key default to `true`.
 - `run_command_fallback` stays `false` by default so typing never executes shell commands implicitly.
 
 ## Releases & Auto-Updates
@@ -172,11 +176,12 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 
 ## Clipboard History & Privacy
 
-- **Types:** plain text, URLs (`http://`/`https://`), CSS colors (shared parser with `eval::color`), and images (`CF_DIBV5`/`CF_DIB` → content-addressed PNGs).
+- **Types:** plain text, URLs (`http://`/`https://`), CSS colors (shared parser with `eval::color`), images (`CF_DIBV5`/`CF_DIB` → content-addressed PNGs), and copied files/folders (`CF_HDROP` → up to 64 paths per capture, stored as normalized path lists and copy/pasted back as real `CF_HDROP`).
 - **Caps:** 200 non-pinned entries, 30-day expiry, 16,000 characters per text entry, 60 non-pinned images, 8,192 px max dimension, 16 MP max area, 12 MB max PNG. **Pinned entries are exempt** from trimming.
-- **Deduplication:** identical text moves to the top; images hash to `img-<hash>.png`.
-- **Exclusions honored:** `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, `clipboard_denylist`, and Runecall's own copies.
-- **Storage note:** `clipboard.json` (v2) and `clipboard-images\` are stored unencrypted under `%LOCALAPPDATA%\runecall\` for the current Windows user.
+- **Deduplication:** identical text or image content moves to the top; file lists dedupe by normalized path list; images hash to `img-<hash>.png`.
+- **Image OCR:** after an image is stored, a background worker runs the built-in Windows OCR engine (`Windows.Media.Ocr`, offline, current Windows user language packs) on the encrypted PNG. Extracted text (up to 16,000 characters) is stored as `ocr_text` in `clipboard.json` (v3), included in Clipboard/All fuzzy search, and shown in the image preview. Toggle **OCR clipboard images** in **Settings -> General**; disabling clears stored OCR text and stops new extraction. OCR failures leave the image unprocessed for a later retry. Requires an installed Windows OCR language pack.
+- **Exclusions honored:** `ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, `clipboard_denylist`, and Runecall's own copies (including self-copies of copied files via `CF_HDROP`).
+- **Storage note:** `clipboard.json` (v3) and every file under `clipboard-images\` are encrypted at rest with Windows DPAPI for the current user; legacy plaintext files are migrated when the clipboard worker starts. `Ctrl+T` cycles All/Text/URL/Color/Image/Files filters; file clips expose **Copy Files** and paste back through Explorer-compatible `CF_HDROP`, while `Ctrl+Enter` copies without pasting.
 - **Polling:** checks `GetClipboardSequenceNumber()` every 400 ms and opens the clipboard only when the sequence changes.
 - **Paste verification:** captures the previous `HWND` before showing, restores and verifies it after hiding, and only then sends `Ctrl+V` (plus optional caret-left presses for `{cursor}`). Elevated/blocked targets keep the item copied and show a HUD notice instead of pasting blindly.
 - **Action Panel (`→` / `Ctrl+K`):** Always visible beside results (and beside the clipboard list + preview) with contextual actions for the selected row. Press `→` at the end of the query or `Ctrl+K` to focus it; in the clipboard split view both the preview and action rail remain visible. When focused, the filter field matches action labels and keywords; `↑↓`/`Ctrl+N`/`Ctrl+P` navigate and `Enter` runs the selected action. `←` with an empty filter, `Esc`, or `Ctrl+K` returns focus to the query while the panel remains visible. Direct shortcuts are shown as keycaps when available (and work while the panel is focused): `Ctrl+Enter` copy-only, `Ctrl+Shift+C` copy path/URL/title, `Ctrl+Shift+E` reveal in Explorer, `Ctrl+Shift+T` open in terminal, `Ctrl+Shift+Enter` run as administrator, `Ctrl+Shift+P` pin, `Ctrl+Shift+H` hide, `Ctrl+Shift+V` paste as plain text, and `Ctrl+Del` delete the clipboard item. `Right` enters the panel only when the query caret is at the end with no selection; otherwise it moves the caret normally.
@@ -207,10 +212,16 @@ Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedup
 - Navigation: `Enter` on a folder drills into it (updating the query to that folder path with a trailing separator), `Tab` on a highlighted folder does the same, and `Alt+Up` (or the Action Panel **Parent Folder** action) goes up one level. `Enter` on a file opens it normally. Other rows keep normal scope/argument behavior for Tab.
 - File/folder Action Panel additions:
   - **Copy File / Copy Folder** — writes the real path(s) to the Windows clipboard as `CF_HDROP` via `UiHost::copy_files` so Explorer/apps paste the actual file/folder, then hides and shows a HUD.
-  - **Rename…** — inline modal with validation (empty, `.`/`..`, control characters, `< > : " / \ | ? *`, trailing dot, >255 UTF-16 units, reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; trims outer whitespace; refuses existing names except case-only renames). Errors appear inline; success refreshes the path listing and configured index roots.
+  - **Rename File… / Rename Folder…** — inline modal with validation (empty, `.`/`..`, control characters, `< > : " / \ | ? *`, trailing dot, >255 UTF-16 units, reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; trims outer whitespace; refuses existing names except case-only renames). Errors appear inline; success refreshes the path listing and configured index roots.
+  - **Move File… / Move Folder…** — modal asks for an absolute destination folder (or `~\...`). Rejects missing/non-folder destinations, moving a folder into itself or a descendant, already-in-that-folder, and collisions; preserves the item's name and never overwrites. Same-volume moves use `std::fs::rename`; other failures fall back to `SHFileOperationW(FO_MOVE)` for cross-volume moves. Success refreshes the path listing, previews, and file index.
   - **Move to Recycle Bin** — confirmation modal, then silent `SHFileOperationW(FO_DELETE, FOF_ALLOWUNDO)` so the item is recoverable in the Recycle Bin; success refreshes results.
   - Existing `Open File Location`, `Open Folder` / `Open in Explorer`, `Open in Terminal`, `Copy Path`, pin, and hide actions remain.
-- `UiHost` exposes `copy_files`, `rename_path`, and `recycle_path`; `FakeHost` records them for deterministic tests. Explicit `f ` / `file ` queries still search only the background index (default folders plus extra roots).
+- **File previews (`src/file_preview.rs`):** selecting a file or folder row splits the list with a bounded preview pane between the results and the Action Panel (and always shows metadata). The background preview worker is generation-tagged and latest-wins:
+  - Text: first 64 KiB / 24,000 characters; NUL/control sniffing falls back to metadata-only for binary files; monospace when code-like; truncated indicator.
+  - Images: decoded PNG pixels or shell thumbnail extraction for other image formats up to 480×360; metadata fallback when unavailable.
+  - Folders: bounded visible entry count (up to 500, dotfiles skipped).
+  - Unavailable/missing paths show a readable error instead of failing the UI; preview requests go through `UiHost::load_file_preview` and `FakeHost` records them for deterministic tests.
+- `UiHost` exposes `copy_files`, `rename_path`, `move_path`, and `recycle_path`; `FakeHost` records them for deterministic tests. Explicit `f ` / `file ` queries still search only the background index (default folders plus extra roots).
 - The empty state explains invalid/empty explicit path queries (`No visible path entries`).
 
 ---
@@ -222,17 +233,19 @@ src/
   main.rs                        bootstrap: single instance, config/prefs, tray, HUD overlay, Rune App wiring
   app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals, script runs
   view.rs                        pure Rune view: Carbon Quiet header + highlight overlay, scope rail, virtualized rows,
-                                 eval card, split clipboard preview, Action Panel, 6-tab Settings, Eval History,
+                                 eval card, split clipboard/file previews, Action Panel, 6-tab Settings, Eval History,
                                  Script Output detail view, modals
   hud.rs                         non-activating Rune overlay toast surface
   theme.rs                       Carbon Quiet linear-sRGB palette, layout tokens, typography, motion
   model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
-  prefs.rs                       versioned state.json persistence (pins, hidden IDs, custom aliases)
+  prefs.rs                       versioned DPAPI-encrypted state.json persistence (pins, hidden IDs, custom aliases)
   quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
+  secure_store.rs                DPAPI-encrypted local file envelope with plaintext migration support
   catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
-  clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
-  file_index.rs                  bounded background file index scanner, disk cache, incremental updates + prefix helpers
+  clipboard.rs                   typed clipboard store (text/images/files/OCR), dedupe, retention caps, atomic encrypted JSON persistence
+  file_index.rs                  bounded background file index scanner, encrypted disk cache, incremental updates + prefix helpers
+  file_preview.rs                bounded text/image/folder preview builder for the selected file row
   path_browse.rs                 explicit path parsing, on-demand directory listing, file-name validation
   snippets.rs                    snippet placeholder expansion and cursor offset calculation
   transforms.rs                  clipboard text transforms (case, JSON, URL, Base64, hashes, JWT, lines)
@@ -245,7 +258,7 @@ src/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
     token.rs                     UTF-8-safe tokenizer for live syntax highlighting
     locale.rs                    Windows locale formatting & regional currency/unit defaults
-    history.rs                   90-day eval_history.json persistence
+    history.rs                   90-day DPAPI-encrypted eval_history.json persistence
     math.rs                      arithmetic, NL powers/roots, %, rounding, trig, number bases
     units.rs                     physical units, temperature, print/PPI, CSS rem/em <-> px
     currency.rs                  fiat + crypto cache & sync, shorthand, minor units, compound rates
@@ -264,13 +277,15 @@ src/
   platform/
     mod.rs                       UiHost trait, IconRequest, clipboard commands, script run request/result types
     fake.rs                      recorded in-memory host for tests and headless runs
-    real.rs                      Rune window/placement, live hotkeys, background workers, captured script runner, HUD
+    real.rs                      Rune window/placement, live hotkeys, background workers (icons/preview/OCR/files/clipboard), captured script runner, HUD
     windows/
-      shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers, captured script spawn
+      shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers, rename/move/recycle, captured script spawn
       windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
       system.rs                  power/Recycle Bin/dark mode/mute/DNS/IP/startup registry/user locale
-      clipboard.rs               Win32 text/image capture/copy, DIB conversion, exclusions, worker
-      icons.rs                   IShellItemImageFactory + GDI alpha icon extraction, PNG cache
+      clipboard.rs               Win32 text/image/CF_HDROP capture/copy, DIB conversion, exclusions, encrypted image store, worker
+      dpapi.rs                   CryptProtectData/CryptUnprotectData wrapper for local encryption at rest
+      ocr.rs                     Windows.Media.Ocr offline clipboard-image text extraction
+      icons.rs                   IShellItemImageFactory + GDI alpha icon extraction, preview thumbnails, PNG cache
       shortcut.rs                .lnk target resolution via IShellLinkW/IPersistFile
       version.rs                 executable FileDescription/ProductName + fallbacks
       input.rs                   verified foreground restore + SendInput Ctrl+V / caret-left
@@ -314,10 +329,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **222 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **238 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
-- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/v1→v2 migration/DIB conversion, text transforms, emoji search, snippet expansion, quicklinks, file-index cache/incremental path updates, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, Settings/Hidden views, file search defaults/toggle/hints/cache, geometry, overflow scrollbars, springs, and accessibility roles.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates, file preview builders, OCR image pipeline, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -327,20 +342,24 @@ cargo build --release
 - [ ] Windows 11 Acrylic renders with clean contrast; disabling transparency falls back cleanly.
 - [ ] Start Menu apps, packaged apps, scripts (silent/toast/panel output modes, patterns), quicklinks (`{query}`, named placeholders, `{clipboard}`, local paths), and snippets launch/paste properly.
 - [ ] Windows scope lists real windows, restores minimized windows, snaps windows (Left/Right/Top/Bottom/Maximize/Center/Next/Prev Display), and confirms Kill Process.
-- [ ] Clipboard history captures text, URLs, CSS colors, and images; transforms and Save as Snippet work; denylisted/excluded apps are skipped; `Enter` pastes vs `Ctrl+Enter` copies.
+- [ ] Clipboard history captures text, URLs, CSS colors, images, and copied files/folders (`CF_HDROP`); files appear under the Files filter, `Enter` pastes real files into Explorer, `Ctrl+Enter` copies only, and Copy File does not duplicate history; transforms and Save as Snippet work; denylisted/excluded apps are skipped.
+- [ ] Copied screenshots with text get local OCR text in their preview and become searchable; toggling OCR off clears extracted text; images and JSON files under `%LOCALAPPDATA%\runecall\` are DPAPI-encrypted at rest and still load across restarts (legacy plaintext migrates).
 - [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.
 - [ ] Tray menu (`Open Runecall`, `Settings`, `Quit Runecall`) and **Start with Windows** toggle work.
 - [ ] `f ` file search indexes Desktop, Documents, Downloads, and extra folders; cached results appear immediately on restart; live create/rename/delete updates the index; opening files/folders/terminal works; toggling **File search** off hides the Files scope and stops watching.
-- [ ] Direct path browsing (`C:\`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up; Copy File pastes a real file in Explorer; Rename validates/renames; Move to Recycle Bin confirms and is recoverable.
+- [ ] Direct path browsing (`C:\`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up; selected files/folders preview text, images, and folder counts; Copy File pastes a real file in Explorer; Rename Folder/File validates/renames; Move File/Folder validates destinations, moves on the same volume (and cross-volume when available), and never overwrites; Move to Recycle Bin confirms and is recoverable.
 ---
 
 ## Known Limitations
 
 - **Windows-first:** OS integration targets Windows 10/11 (Acrylic requires Windows 11 + hardware DX12/DirectComposition).
 - **UIPI / Elevated windows:** A non-elevated Runecall cannot focus, paste into, or kill elevated processes; failed pastes keep the item copied and show a HUD notice.
-- **Plaintext local storage:** Clipboard history, eval history, file index cache, prefs, usage, and config are unencrypted files under the current user's profile.
+- **Local encryption:** Clipboard history/images, eval history, file index cache, prefs, and usage are DPAPI-encrypted for the current Windows user; `config.toml`, `commands.toml`, currency cache, and icon cache remain plaintext. DPAPI-protected files do not roam between Windows accounts/machines and cannot be recovered if the user's Windows credentials are reset or lost.
+- **OCR:** Runs locally with installed Windows OCR language packs; unavailable or unsupported languages leave images without OCR text. Accuracy/latency vary with resolution, contrast, and fonts, and OCR currently applies to clipboard images only.
 - **Packaged-app discovery:** Relies on PowerShell `Get-StartApps`; if unavailable, classic `.lnk`/`.url` indexing still works.
 - **File search:** Indexes bounded default/custom folders (max 20,000 files, depth 8; skips hidden/system entries, links/reparse points, and well-known system folders) and is restricted to `f ` / `file ` plus direct path browsing. It is not a whole-drive or Everything-style index; add folders in Settings or browse other locations by explicit path.
+- **File previews:** Bounded text/image-thumbnail/folder-metadata previews only; Office documents, PDFs, and video are shown as metadata-only/binary fallbacks. Image thumbnails rely on the shell thumbnail handler (PNG decodes directly).
+- **File moves:** Moves preserve the original name, refuse overwrites, and rely on the shell fallback for cross-volume moves; locked/open files can fail, and there is no undo beyond the Recycle Bin.
 - **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
 - **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
 

@@ -1327,6 +1327,295 @@ fn clipboard_image_entries_request_off_thread_decode() {
 }
 
 #[test]
+fn clipboard_files_entries_paste_copy_filter_and_panel() {
+    let (mut rt, host) = runtime();
+    let files = vec![r"C:\Temp\one.txt".to_owned(), r"C:\Temp\two.txt".to_owned()];
+    rt.update(|s, tx| {
+        s.clipboard.replace_all(vec![
+            crate::model::ClipEntry::from_files("clip-files".into(), files.clone(), s.now),
+            crate::model::ClipEntry::from_text("clip-text".into(), "ordinary text".into(), s.now),
+        ]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 2);
+    let files_row = rt
+        .state
+        .results
+        .iter()
+        .find(|row| row.id == "clip-files")
+        .unwrap();
+    assert_eq!(files_row.title, "one.txt +1 more");
+    assert!(files_row.subtitle.contains("2 files"));
+    rt.update(|s, tx| s.set_clip_filter(crate::model::ClipFilter::Files, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].id, "clip-files");
+    assert!(rt.find("clip-files-preview").is_some());
+
+    // Action panel offers Copy Files.
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panel_actions.contains(&PanelAction::CopyOnly));
+    assert_eq!(rt.state.panel_label(PanelAction::CopyOnly), "Copy Files");
+    rt.update(|s, tx| s.close_panel(tx));
+    rt.frame(1.0 / 60.0);
+
+    // Enter copies CF_HDROP and pastes into the previous window.
+    send(&mut rt, key(Key::Enter));
+    let expected: Vec<std::path::PathBuf> = files.iter().map(std::path::PathBuf::from).collect();
+    assert_eq!(host.copied_files(), vec![expected.clone()]);
+    assert_eq!(host.pasted(), vec![(String::new(), 0)]);
+    assert_eq!(host.huds().last().unwrap().0, "Pasted files");
+    assert!(!rt.state.visible);
+
+    // Ctrl+Enter copies only.
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_files(
+                "clip-files".into(),
+                files.clone(),
+                s.now,
+            )]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied_files(), vec![expected]);
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds().last().unwrap().0, "Copied files");
+}
+
+#[test]
+fn clipboard_ocr_requests_search_preview_and_toggle() {
+    let (mut rt, host) = runtime();
+    let image_path = std::path::PathBuf::from(r"C:\data\clipboard-images\img-ocr.png");
+    rt.update(|s, tx| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_image(
+                "clip-ocr".into(),
+                "img-ocr.png".into(),
+                320,
+                200,
+                s.now,
+            )]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+        s.on_clipboard_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    let requests = host.ocr_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.id == "clip-ocr" && request.path == image_path)
+    );
+    // Pending requests are not duplicated when the clipboard updates again.
+    rt.update(|s, _| s.on_clipboard_changed());
+    assert_eq!(host.ocr_requests().len(), requests.len());
+
+    rt.update(|s, _| {
+        s.finish_clipboard_ocr("clip-ocr", Some("Quarterly roadmap".into()));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.clipboard.read().entries[0].ocr_text.as_deref(),
+        Some("Quarterly roadmap")
+    );
+    assert!(
+        host.clipboard_commands()
+            .contains(&crate::platform::ClipboardCommand::Persist)
+    );
+    assert!(rt.find("clip-ocr-text").is_some());
+
+    paste(&mut rt, "roadmap");
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].id, "clip-ocr");
+
+    // Turning OCR off clears stored text and search matches; turning it on re-requests OCR.
+    rt.update(|s, _| s.toggle_ocr_images());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings.ocr_images);
+    assert!(rt.state.clipboard.read().entries[0].ocr_text.is_none());
+    assert!(rt.state.results.is_empty());
+    let before = host.ocr_requests().len();
+    rt.update(|s, _| s.toggle_ocr_images());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings.ocr_images);
+    assert_eq!(host.ocr_requests().len(), before + 1);
+}
+
+#[test]
+fn file_preview_requests_and_renders_bounded_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "alpha\nbeta\n").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    assert_eq!(rt.state.results.len(), 1);
+    let request = host.last_file_preview_request().expect("preview request");
+    assert_eq!(request.path, file);
+    assert!(rt.find("file-preview").is_some());
+    assert!(rt.find("file-preview-scroll").is_none());
+
+    // Stale generations are discarded and the latest preview renders.
+    let stale = request.generation;
+    rt.update(|s, _| s.reset_file_preview());
+    rt.update(|s, _| {
+        s.finish_file_preview(stale, crate::file_preview::build_preview(&file));
+    });
+    assert!(rt.state.file_preview.is_none());
+    rt.update(|s, _| s.refresh_overlays());
+    rt.frame(1.0 / 60.0);
+    let current = host
+        .last_file_preview_request()
+        .expect("new preview request");
+    assert_ne!(current.generation, stale);
+    rt.update(|s, _| {
+        s.finish_file_preview(
+            current.generation,
+            crate::file_preview::build_preview(&file),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.file_preview.is_some());
+    assert!(rt.find("file-preview-scroll").is_some());
+}
+
+#[test]
+fn move_modal_validates_and_moves_folders_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("inside.txt"), "x").unwrap();
+    let dest = dir.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    let folder_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "folder")
+        .expect("folder row");
+    rt.update(|s, _| {
+        s.selected = folder_index;
+        s.refresh_overlays();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panel_actions.contains(&PanelAction::MoveFile));
+    assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move Folder…");
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "move folder");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::MoveFile]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    assert!(rt.find("move-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("move-input"));
+
+    // Missing destination stays inline.
+    rt.update(|s, _| {
+        let focused = s.move_draft.focused;
+        s.move_draft = rune::TextEdit::new(dir.path().join("missing").display().to_string());
+        s.move_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        rt.state
+            .move_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("does not exist")
+    );
+
+    // Moving a folder into itself is rejected.
+    rt.update(|s, _| {
+        let focused = s.move_draft.focused;
+        s.move_draft = rune::TextEdit::new(crate::path_browse::dir_query(&folder));
+        s.move_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        rt.state
+            .move_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("into itself")
+    );
+
+    // Valid destination calls the host and closes the modal.
+    rt.update(|s, _| {
+        let focused = s.move_draft.focused;
+        s.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.move_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        host.moved_paths(),
+        vec![(folder.clone(), dest.join("folder"))]
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.starts_with("Moved \"folder\""))
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // File move and collision validation.
+    let file = dir.path().join("note.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let existing = dest.join("note.txt");
+    std::fs::write(&existing, "existing").unwrap();
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    let file_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "note.txt")
+        .expect("file row");
+    rt.update(|s, _| {
+        s.selected = file_index;
+        s.refresh_overlays();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move File…");
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "move file");
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    rt.update(|s, _| {
+        let focused = s.move_draft.focused;
+        s.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.move_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        rt.state
+            .move_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already exists")
+    );
+    assert!(host.moved_paths().is_empty());
+    assert!(rt.state.modal != Modal::None);
+}
+
+#[test]
 fn clipboard_split_rows_use_simplified_titles_short_ages_and_scope_placeholders() {
     use rune::a11y::Role;
     assert_eq!(

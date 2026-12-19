@@ -193,7 +193,7 @@ pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
     if roots.is_empty() {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::secure_store::read_bytes(path).ok()??;
     let cache: FileIndexCache = serde_json::from_slice(&bytes).ok()?;
     if cache.version != CACHE_VERSION {
         return None;
@@ -235,7 +235,7 @@ pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result
     };
     let bytes = serde_json::to_vec(&cache)
         .map_err(|err| format!("Could not serialize file index cache: {err}"))?;
-    crate::config::write_atomic_bytes(path, &bytes)
+    crate::secure_store::write_encrypted(path, &bytes)
 }
 
 /// Scan the given roots without following links/reparse points. Files are returned sorted by
@@ -726,8 +726,11 @@ mod tests {
         let loaded = load_cache(&path, &roots).expect("matching cache");
         assert_eq!(loaded, files);
         assert!(load_cache(&path, &[dir.path().join("other")]).is_none());
+        let encrypted = fs::read(&path).unwrap();
+        assert!(crate::secure_store::is_encrypted(&encrypted));
 
-        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let plain = crate::secure_store::read_bytes(&path).unwrap().unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&plain).unwrap();
         raw["version"] = serde_json::json!(CACHE_VERSION + 1);
         fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
         assert!(load_cache(&path, &roots).is_none(), "future version");

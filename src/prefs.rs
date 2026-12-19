@@ -3,17 +3,14 @@
 //! Kept in `%LOCALAPPDATA%\runecall\state.json` so config edits and pin changes never
 //! overwrite each other.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use crate::model::LocalPrefs;
 
 pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LocalPrefs::default()),
-        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    let raw = match crate::secure_store::read_to_string(path)? {
+        Some(raw) => raw,
+        None => return Ok(LocalPrefs::default()),
     };
     let mut prefs: LocalPrefs = serde_json::from_str(&raw)
         .map_err(|err| format!("Could not parse {}: {err}", path.display()))?;
@@ -41,12 +38,13 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     clean.pinned.retain(|id| !clean.hidden.contains(id));
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode local state: {err}"))?;
-    crate::config::write_atomic_bytes(path, json.as_bytes())
+    crate::secure_store::write_encrypted(path, json.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn prefs_roundtrip_and_missing_file_defaults() {
@@ -57,6 +55,13 @@ mod tests {
         prefs.toggle_pin("app:terminal");
         prefs.toggle_hidden("clip-1");
         save_file(&path, &prefs).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(crate::secure_store::is_encrypted(&raw));
+        assert!(
+            crate::secure_store::read_to_string(&path)
+                .unwrap()
+                .is_some()
+        );
         let loaded = load_file(&path).unwrap();
         assert!(loaded.is_pinned("app:terminal"));
         assert!(loaded.is_hidden("clip-1"));

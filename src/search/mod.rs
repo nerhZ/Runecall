@@ -568,7 +568,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 let clip_text = input
                     .clipboard
                     .iter()
-                    .find(|c| !c.is_image())
+                    .find(|c| !c.is_image() && !c.is_files())
                     .map(|c| c.text.as_str())
                     .unwrap_or("");
                 let mut row = quicklink_row(command, link, raw_query, clip_text)
@@ -1769,6 +1769,14 @@ fn clip_row(clip: &ClipEntry, now: u64) -> ResultRow {
         ClipKind::Color => format!("Color · {age}"),
         // The title already carries the dimensions for images.
         ClipKind::Image => age,
+        ClipKind::Files => {
+            let noun = if clip.files.len() == 1 {
+                "file"
+            } else {
+                "files"
+            };
+            format!("{} {noun} · {age}", clip.files.len())
+        }
     };
     ResultRow::new(
         clip.id.clone(),
@@ -2265,15 +2273,19 @@ fn window_match(window: &WindowEntry, needle: &str, matcher: &mut Matcher) -> Op
 fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f32> {
     let collapsed = clip.collapsed(CLIP_TITLE_CHARS);
     let title_score = fuzzy_score(&collapsed, needle, matcher);
-    let full_score = if clip.kind == ClipKind::Image {
+    let searchable = if clip.kind == ClipKind::Image {
+        clip.ocr_text.as_deref().unwrap_or("")
+    } else {
+        clip.text.as_str()
+    };
+    let full_score = if searchable.trim().is_empty() {
         None
     } else {
-        let prefix_end = clip
-            .text
+        let prefix_end = searchable
             .char_indices()
             .nth(MAX_SEARCH_CHARS)
-            .map_or(clip.text.len(), |(index, _)| index);
-        fuzzy_score(&clip.text[..prefix_end], needle, matcher)
+            .map_or(searchable.len(), |(index, _)| index);
+        fuzzy_score(&searchable[..prefix_end], needle, matcher)
     };
     let mut best: Option<f32> = None;
     if let Some(score) = title_score {

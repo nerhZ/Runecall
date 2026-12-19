@@ -1,0 +1,99 @@
+//! Encrypted local-storage helpers backed by Windows DPAPI.
+//!
+//! Files written through this module carry a small magic prefix followed by DPAPI ciphertext.
+//! Existing plaintext files are still readable for backwards-compatible migration and are
+//! re-encrypted on the next save.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+pub const MAGIC: &[u8] = b"RNCDPAPI1";
+
+pub fn is_encrypted(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
+pub fn encrypt_bytes(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let cipher = crate::platform::dpapi_protect(plaintext)?;
+    let mut out = Vec::with_capacity(MAGIC.len() + cipher.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&cipher);
+    Ok(out)
+}
+
+pub fn decrypt_bytes(data: &[u8]) -> Result<Vec<u8>, String> {
+    match data.strip_prefix(MAGIC) {
+        Some(cipher) => crate::platform::dpapi_unprotect(cipher),
+        None => Ok(data.to_vec()),
+    }
+}
+
+/// Read and decrypt a local file. Returns `None` when the file does not exist.
+pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+    decrypt_bytes(&data)
+        .map(Some)
+        .map_err(|err| format!("Could not decrypt {}: {err}", path.display()))
+}
+
+/// Read, decrypt, and decode a UTF-8 local file. Returns `None` when the file does not exist.
+pub fn read_to_string(path: &Path) -> Result<Option<String>, String> {
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok(None);
+    };
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|err| format!("Could not read {}: {err}", path.display()))
+}
+
+/// Encrypt plaintext bytes and atomically replace `path`.
+pub fn write_encrypted(path: &Path, plaintext: &[u8]) -> Result<(), String> {
+    let encrypted = encrypt_bytes(plaintext)?;
+    crate::config::write_atomic_bytes(path, &encrypted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_file_roundtrips_and_plaintext_legacy_is_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.json");
+        let plaintext = br#"{"hello":"world","secret":"value"}"#;
+        write_encrypted(&path, plaintext).unwrap();
+        let raw = fs::read(&path).unwrap();
+        assert!(is_encrypted(&raw));
+        assert!(
+            !raw.windows(plaintext.len()).any(|w| w == plaintext),
+            "ciphertext must not contain plaintext"
+        );
+        assert_eq!(read_bytes(&path).unwrap().unwrap(), plaintext);
+        assert_eq!(
+            read_to_string(&path).unwrap().unwrap(),
+            String::from_utf8_lossy(plaintext)
+        );
+
+        // Legacy plaintext files remain readable for migration.
+        let legacy = dir.path().join("legacy.json");
+        fs::write(&legacy, plaintext).unwrap();
+        assert_eq!(read_bytes(&legacy).unwrap().unwrap(), plaintext);
+        assert!(
+            read_bytes(&dir.path().join("missing.json"))
+                .unwrap()
+                .is_none()
+        );
+
+        // Corrupted ciphertext fails rather than returning garbage.
+        let mut corrupted = raw;
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 0xff;
+        fs::write(&path, corrupted).unwrap();
+        assert!(read_bytes(&path).is_err());
+    }
+}

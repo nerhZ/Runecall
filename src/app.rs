@@ -3,7 +3,7 @@
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
 //! and headless runs use the exact same logic against recorded fakes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +18,8 @@ use crate::model::{
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{
-    ClipboardCommand, FileScanRequest, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+    ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
+    ScriptRunRequest, ScriptRunResult, UiHost,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -190,6 +191,8 @@ pub struct AppState {
     pub alias_draft: TextEdit,
     pub rename_draft: TextEdit,
     pub rename_error: Option<String>,
+    pub move_draft: TextEdit,
+    pub move_error: Option<String>,
     pub scope: Scope,
     pub clip_filter: ClipFilter,
     pub selected: usize,
@@ -270,6 +273,14 @@ pub struct AppState {
     pub files_loading: bool,
     pub file_issues: Vec<String>,
     pub file_index_generation: u64,
+    /// Clipboard image IDs with an OCR request currently in flight.
+    pub ocr_pending: HashSet<String>,
+    /// Image IDs whose OCR request failed this session (retried after restart/toggle).
+    pub ocr_failed: HashSet<String>,
+    /// Latest bounded preview for the selected file/folder row.
+    pub file_preview: Option<crate::file_preview::FilePreview>,
+    pub file_preview_generation: u64,
+    file_preview_path: Option<PathBuf>,
     /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
     pub local_writable: bool,
     pub usage_writable: bool,
@@ -353,6 +364,8 @@ impl AppState {
             alias_draft: TextEdit::new(""),
             rename_draft: TextEdit::new(""),
             rename_error: None,
+            move_draft: TextEdit::new(""),
+            move_error: None,
             scope: Scope::All,
             clip_filter: ClipFilter::All,
             selected: 0,
@@ -425,6 +438,11 @@ impl AppState {
             files_loading: false,
             file_issues: Vec::new(),
             file_index_generation: 0,
+            ocr_pending: HashSet::new(),
+            ocr_failed: HashSet::new(),
+            file_preview: None,
+            file_preview_generation: 0,
+            file_preview_path: None,
             local_writable: true,
             usage_writable: true,
             search_service,
@@ -667,6 +685,7 @@ impl AppState {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
         self.ensure_clip_images_loaded();
+        self.ensure_clipboard_ocr();
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
@@ -1370,6 +1389,53 @@ impl AppState {
         } else {
             self.panel_selected = 0;
         }
+        self.sync_file_preview();
+    }
+
+    fn sync_file_preview(&mut self) {
+        let path = if self.subview.is_some() {
+            None
+        } else {
+            self.selected_row().and_then(|row| match &row.action {
+                Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
+                _ => None,
+            })
+        };
+        if path == self.file_preview_path {
+            return;
+        }
+        self.file_preview_path = path.clone();
+        self.file_preview_generation = self.file_preview_generation.wrapping_add(1);
+        self.file_preview = None;
+        if let Some(path) = path {
+            let generation = self.file_preview_generation;
+            self.host
+                .load_file_preview(FilePreviewRequest { generation, path });
+        }
+    }
+
+    pub fn reset_file_preview(&mut self) {
+        self.file_preview_generation = self.file_preview_generation.wrapping_add(1);
+        self.file_preview_path = None;
+        self.file_preview = None;
+    }
+
+    /// Completion hook from the preview worker; stale generations are discarded.
+    pub fn finish_file_preview(
+        &mut self,
+        generation: u64,
+        preview: crate::file_preview::FilePreview,
+    ) {
+        if generation != self.file_preview_generation {
+            return;
+        }
+        if self
+            .file_preview_path
+            .as_deref()
+            .is_some_and(|path| crate::path_browse::same_path(path, &preview.path))
+        {
+            self.file_preview = Some(preview);
+        }
     }
 
     fn panel_actions_for(&self, row: &ResultRow) -> Vec<PanelAction> {
@@ -1403,20 +1469,20 @@ impl AppState {
                 out.push(PanelAction::ToggleHidden);
             }
             Action::PasteClipboard { .. } => {
-                let is_image = self
-                    .find_clip_by_text_or_id(&row.id)
-                    .is_some_and(|clip| clip.kind == crate::model::ClipKind::Image);
-                if !is_image {
-                    out.push(PanelAction::CopyOnly);
-                    out.push(PanelAction::PastePlainText);
-                    out.push(PanelAction::SaveAsSnippet);
-                    if let Some(clip) = self.find_clip_by_text_or_id(&row.id) {
-                        for tr in crate::transforms::TextTransform::available_for(&clip.text) {
-                            out.push(PanelAction::Transform(tr));
+                let clip = self.find_clip_by_text_or_id(&row.id);
+                match clip.as_ref().map(|clip| clip.kind) {
+                    Some(crate::model::ClipKind::Image) => out.push(PanelAction::CopyImage),
+                    Some(crate::model::ClipKind::Files) => out.push(PanelAction::CopyOnly),
+                    _ => {
+                        out.push(PanelAction::CopyOnly);
+                        out.push(PanelAction::PastePlainText);
+                        out.push(PanelAction::SaveAsSnippet);
+                        if let Some(clip) = clip {
+                            for tr in crate::transforms::TextTransform::available_for(&clip.text) {
+                                out.push(PanelAction::Transform(tr));
+                            }
                         }
                     }
-                } else {
-                    out.push(PanelAction::CopyImage);
                 }
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
@@ -1454,6 +1520,7 @@ impl AppState {
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
                 out.push(PanelAction::RenameFile);
+                out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 if self.browse_parent_target().is_some() {
                     out.push(PanelAction::ParentFolder);
@@ -1470,6 +1537,7 @@ impl AppState {
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
                 out.push(PanelAction::RenameFile);
+                out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::ToggleHidden);
@@ -1539,6 +1607,20 @@ impl AppState {
                     "Copy File".to_owned()
                 }
             }
+            PanelAction::RenameFile => {
+                if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Rename Folder…".to_owned()
+                } else {
+                    "Rename File…".to_owned()
+                }
+            }
+            PanelAction::MoveFile => {
+                if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Move Folder…".to_owned()
+                } else {
+                    "Move File…".to_owned()
+                }
+            }
             PanelAction::OpenFolder => {
                 if matches!(row.action, Action::BrowseFolder { .. }) {
                     "Open in Explorer".to_owned()
@@ -1547,7 +1629,16 @@ impl AppState {
                 }
             }
             PanelAction::CopyOnly => match row.kind {
-                RowKind::Clipboard => "Copy".to_owned(),
+                RowKind::Clipboard => {
+                    if self
+                        .find_clip_by_text_or_id(&row.id)
+                        .is_some_and(|clip| clip.is_files())
+                    {
+                        "Copy Files".to_owned()
+                    } else {
+                        "Copy".to_owned()
+                    }
+                }
                 RowKind::Snippet => "Copy Snippet".to_owned(),
                 RowKind::Emoji => "Copy Emoji".to_owned(),
                 RowKind::Calculator => "Copy Result".to_owned(),
@@ -1946,6 +2037,26 @@ impl AppState {
                 };
                 tx.focus_when_shown("rename-input", false);
             }
+            PanelAction::MoveFile => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file or folder to move"));
+                    return;
+                };
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| row.title.clone());
+                self.move_draft = TextEdit::new("");
+                self.move_draft.focused = true;
+                self.move_error = None;
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::MoveFile {
+                    path,
+                    name: name.clone(),
+                };
+                tx.focus_when_shown("move-input", false);
+            }
             PanelAction::RecycleFile => {
                 let Some(path) = self.context_path(&row) else {
                     self.notice = Some(Notice::error("No file or folder to remove"));
@@ -2269,6 +2380,7 @@ impl AppState {
 
     /// Recompute after a file/folder is renamed or removed, updating path queries appropriately.
     fn refresh_after_path_change(&mut self, old_path: &Path, new_path: Option<&Path>, tx: &mut Tx) {
+        self.reset_file_preview();
         if self.settings.file_search {
             let roots = self.effective_file_roots();
             let mut changed = vec![old_path.to_path_buf()];
@@ -2358,6 +2470,86 @@ impl AppState {
             }
             Err(err) => {
                 self.rename_error = Some(format!("Could not rename: {err}"));
+            }
+        }
+    }
+
+    pub fn handle_move_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::MoveFile { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_move_path(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_move_path(&mut self, tx: &mut Tx) {
+        let Modal::MoveFile { path, name } = self.modal.clone() else {
+            return;
+        };
+        let raw = self.move_draft.text.trim().to_owned();
+        if raw.is_empty() {
+            self.move_error = Some("Enter a destination folder path".to_owned());
+            return;
+        }
+        let Some(parsed) = crate::path_browse::parse_path_query(&raw) else {
+            self.move_error =
+                Some("Enter an absolute folder path (for example C:\\ or ~\\Documents)".to_owned());
+            return;
+        };
+        let dest = parsed.path;
+        if !dest.exists() {
+            self.move_error = Some(format!("Destination folder does not exist: {raw}"));
+            return;
+        }
+        if !dest.is_dir() {
+            self.move_error = Some(format!("Destination is not a folder: {raw}"));
+            return;
+        }
+        if path.is_dir() && path_contains(&path, &dest) {
+            self.move_error = Some("Cannot move a folder into itself".to_owned());
+            return;
+        }
+        let Some(file_name) = path.file_name() else {
+            self.move_error = Some("Cannot move this item".to_owned());
+            return;
+        };
+        if path
+            .parent()
+            .is_some_and(|parent| crate::path_browse::same_path(parent, &dest))
+        {
+            self.move_error = Some("Already in that folder".to_owned());
+            return;
+        }
+        let target = dest.join(file_name);
+        if target.exists() {
+            self.move_error = Some(format!(
+                "A file or folder named \"{}\" already exists in {}",
+                file_name.to_string_lossy(),
+                dest.display()
+            ));
+            return;
+        }
+        match self.host.move_path(&path, &target) {
+            Ok(()) => {
+                self.modal = Modal::None;
+                self.move_error = None;
+                self.notice = Some(Notice::success(format!(
+                    "Moved \"{name}\" to {}",
+                    dest.display()
+                )));
+                self.refresh_after_path_change(&path, Some(&target), tx);
+            }
+            Err(err) => {
+                self.move_error = Some(format!("Could not move: {err}"));
             }
         }
     }
@@ -2577,6 +2769,10 @@ impl AppState {
             let _ = self.copy_clipboard_image(id, tx);
             return;
         }
+        if let Some(files) = self.clipboard_files(id) {
+            self.copy_clipboard_files(id, &files, hud_title, tx);
+            return;
+        }
         match self.host.copy_text(text) {
             Ok(()) => {
                 self.clipboard.promote(id, self.now);
@@ -2595,6 +2791,10 @@ impl AppState {
     fn paste_clipboard_item(&mut self, id: &str, text: &str, cursor_left: usize, tx: &mut Tx) {
         if self.clipboard_is_image(id) {
             self.paste_clipboard_image(id, tx);
+            return;
+        }
+        if let Some(files) = self.clipboard_files(id) {
+            self.paste_clipboard_files(id, &files, tx);
             return;
         }
         match self.host.copy_text(text) {
@@ -2625,6 +2825,85 @@ impl AppState {
             .entries
             .iter()
             .any(|clip| clip.id == id && clip.kind == crate::model::ClipKind::Image)
+    }
+
+    fn clipboard_files(&self, id: &str) -> Option<Vec<PathBuf>> {
+        let data = self.clipboard.read();
+        let clip = data
+            .entries
+            .iter()
+            .find(|clip| clip.id == id && clip.is_files())?;
+        if clip.files.is_empty() {
+            return None;
+        }
+        Some(clip.files.iter().map(PathBuf::from).collect())
+    }
+
+    fn files_hud_label(files: &[PathBuf], copied: bool) -> String {
+        let noun = if files.len() == 1 { "file" } else { "files" };
+        if copied {
+            format!("Copied {noun}")
+        } else {
+            format!("Pasted {noun}")
+        }
+    }
+
+    fn files_hud_body(files: &[PathBuf]) -> String {
+        let first = files
+            .first()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if files.len() > 1 {
+            format!("{first} +{} more", files.len() - 1)
+        } else {
+            first
+        }
+    }
+
+    fn copy_clipboard_files(&mut self, id: &str, files: &[PathBuf], hud_title: &str, tx: &mut Tx) {
+        match self.host.copy_files(files) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                let title = if hud_title == "Copied" {
+                    Self::files_hud_label(files, true)
+                } else {
+                    hud_title.to_owned()
+                };
+                self.host.show_hud(&title, &Self::files_hud_body(files));
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+            }
+        }
+    }
+
+    fn paste_clipboard_files(&mut self, id: &str, files: &[PathBuf], tx: &mut Tx) {
+        match self.host.copy_files(files) {
+            Ok(()) => {
+                self.clipboard.promote(id, self.now);
+                self.host.clipboard_command(ClipboardCommand::Persist);
+                self.invalidate_snapshot();
+                self.hide(tx);
+                match self.host.paste_text("", 0) {
+                    Ok(()) => {
+                        self.host.show_hud(
+                            &Self::files_hud_label(files, false),
+                            &Self::files_hud_body(files),
+                        );
+                    }
+                    Err(err) => self
+                        .host
+                        .show_hud("Copied files - couldn't paste here", &err),
+                }
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+            }
+        }
     }
 
     fn clipboard_image_path(&self, id: &str) -> Option<PathBuf> {
@@ -2699,7 +2978,7 @@ impl AppState {
             .read()
             .entries
             .iter()
-            .find(|c| !c.is_image())
+            .find(|c| !c.is_image() && !c.is_files())
             .map(|c| c.text.clone())
             .unwrap_or_default();
         let ctx = crate::snippets::SnippetContext {
@@ -3339,6 +3618,26 @@ impl AppState {
         self.start_file_index();
     }
 
+    pub fn toggle_ocr_images(&mut self) {
+        self.settings.ocr_images = !self.settings.ocr_images;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        }
+        if self.settings.ocr_images {
+            self.ensure_clipboard_ocr();
+        } else {
+            self.ocr_pending.clear();
+            self.ocr_failed.clear();
+            if self.clipboard.clear_ocr_text() {
+                self.host.clipboard_command(ClipboardCommand::Persist);
+            }
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
     pub fn toggle_include_noise(&mut self) {
         self.settings.include_start_menu_noise = !self.settings.include_start_menu_noise;
         if let Some(err) = self.persist_settings() {
@@ -3654,6 +3953,7 @@ impl AppState {
         to_save.auto_update = self.settings.auto_update;
         to_save.file_search = self.settings.file_search;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
+        to_save.ocr_images = self.settings.ocr_images;
         crate::config::save_settings(&path, &to_save).err()
     }
 
@@ -3682,6 +3982,7 @@ impl AppState {
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
         self.modal = Modal::None;
         self.rename_error = None;
+        self.move_error = None;
         tx.focus("query", false);
     }
 
@@ -3921,6 +4222,63 @@ impl AppState {
         }
     }
 
+    /// Request off-thread OCR for clipboard images that have not been processed yet.
+    pub fn ensure_clipboard_ocr(&mut self) {
+        if !self.settings.ocr_images {
+            return;
+        }
+        let Some(dir) = self.paths.clipboard_images.clone() else {
+            return;
+        };
+        let pending: Vec<(String, String)> = {
+            let data = self.clipboard.read();
+            data.entries
+                .iter()
+                .filter_map(|clip| {
+                    if !clip.is_image()
+                        || clip.ocr_text.is_some()
+                        || self.ocr_pending.contains(&clip.id)
+                        || self.ocr_failed.contains(&clip.id)
+                    {
+                        return None;
+                    }
+                    let file = clip.image_file.clone()?;
+                    if !crate::clipboard::is_safe_image_filename(&file) {
+                        return None;
+                    }
+                    Some((clip.id.clone(), file))
+                })
+                .collect()
+        };
+        for (id, file) in pending {
+            self.ocr_pending.insert(id.clone());
+            self.host.run_ocr(OcrRequest {
+                id,
+                path: dir.join(file),
+            });
+        }
+    }
+
+    /// Completion hook from the OCR worker. `None` means extraction failed.
+    pub fn finish_clipboard_ocr(&mut self, id: &str, text: Option<String>) {
+        self.ocr_pending.remove(id);
+        if !self.settings.ocr_images {
+            return;
+        }
+        let Some(text) = text else {
+            self.ocr_failed.insert(id.to_owned());
+            return;
+        };
+        self.ocr_failed.remove(id);
+        if self.clipboard.set_ocr_text(id, text) {
+            self.host.clipboard_command(ClipboardCommand::Persist);
+            self.invalidate_snapshot();
+            if self.visible {
+                self.recompute(false);
+            }
+        }
+    }
+
     /// Receive a batch of extracted icons from the native host worker.
     pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
         for (key, pixels) in batch {
@@ -4064,6 +4422,7 @@ impl AppState {
     /// Called by the native worker after it persists the store (and cleans orphaned images).
     pub fn on_clipboard_changed(&mut self) {
         self.ensure_clip_images_loaded();
+        self.ensure_clipboard_ocr();
         self.reset_list_scroll();
         self.invalidate_snapshot();
         if self.visible {
@@ -4433,6 +4792,25 @@ fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
     let chord = parts.join("+");
     chord.parse::<rune::Shortcut>().ok()?;
     Some(chord)
+}
+
+fn path_contains(parent: &Path, child: &Path) -> bool {
+    let norm = |path: &Path| {
+        let mut text = path.to_string_lossy().replace('/', "\\");
+        while text.len() > 3 && text.ends_with('\\') {
+            text.pop();
+        }
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text
+        }
+    };
+    let parent = norm(parent);
+    let child = norm(child);
+    child == parent
+        || (child.starts_with(&parent)
+            && (parent.ends_with('\\') || child.as_bytes().get(parent.len()) == Some(&b'\\')))
 }
 
 /// Detect `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and modified-text forms.

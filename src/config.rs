@@ -50,6 +50,9 @@ include_start_menu_noise = false
 # Optional extra folders indexed in addition to the defaults above.
 # file_search_roots = ["C:/Users/you/projects"]
 
+# Extract searchable text from copied images locally with Windows OCR.
+# ocr_images = true
+
 # Offer a web search row when local matches are weak.
 web_fallback = true
 
@@ -360,7 +363,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -368,6 +371,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.include_start_menu_noise,
         settings.file_search,
         list(&settings.file_search_roots),
+        settings.ocr_images,
         settings.web_fallback,
         settings.run_command_fallback,
         settings.reduced_motion,
@@ -1285,6 +1289,7 @@ mod tests {
             include_start_menu_noise: true,
             file_search: false,
             file_search_roots: vec!["C:/dev".into()],
+            ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
             reduced_motion: true,
@@ -1816,6 +1821,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             include_start_menu_noise: true,
             file_search: false,
             file_search_roots: vec!["C:/dev".into()],
+            ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
             reduced_motion: true,

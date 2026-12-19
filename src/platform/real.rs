@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use rune::{
@@ -24,7 +24,8 @@ use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{icons, input, shell, system, windows as win_windows};
 use crate::platform::{
-    ClipboardCommand, FileScanRequest, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost,
+    ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
+    ScriptRunRequest, ScriptRunResult, UiHost,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -39,6 +40,56 @@ impl Drop for ResetFlag {
 }
 
 const SCRIPT_OUTPUT_CAP: usize = 32 * 1024;
+
+fn spawn_preview_worker(handle: AppHandle<AppState>) -> mpsc::Sender<FilePreviewRequest> {
+    let (tx, rx) = mpsc::channel::<FilePreviewRequest>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-preview".to_owned())
+        .spawn(move || {
+            while let Ok(mut request) = rx.recv() {
+                // Hovering quickly across rows changes selection often; only the latest matters.
+                while let Ok(next) = rx.try_recv() {
+                    request = next;
+                }
+                let preview = crate::file_preview::build_preview(&request.path);
+                let generation = request.generation;
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_file_preview(generation, preview);
+                });
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start preview worker: {err}");
+    }
+    tx
+}
+
+fn spawn_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<OcrRequest> {
+    let (tx, rx) = mpsc::channel::<OcrRequest>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-ocr".to_owned())
+        .spawn(move || {
+            while let Ok(request) = rx.recv() {
+                let result = crate::platform::windows::ocr::recognize_file(&request.path);
+                let id = request.id;
+                match result {
+                    Ok(text) => handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.finish_clipboard_ocr(&id, Some(text));
+                    }),
+                    Err(err) => {
+                        eprintln!("runecall: OCR failed: {err}");
+                        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.finish_clipboard_ocr(&id, None);
+                        });
+                    }
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start OCR worker: {err}");
+    }
+    tx
+}
 
 #[derive(Clone)]
 struct ScriptChildSlot {
@@ -92,6 +143,8 @@ pub struct RealHost {
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
     file_watcher: Mutex<Option<FileWatcher>>,
+    ocr_sender: mpsc::Sender<OcrRequest>,
+    preview_sender: mpsc::Sender<FilePreviewRequest>,
     _commands_watcher: Option<CommandsWatcher>,
     hud: Option<OverlayHandle<crate::hud::HudState>>,
     hud_seq: Arc<std::sync::atomic::AtomicU64>,
@@ -136,6 +189,8 @@ impl RealHost {
             clipboard_path,
             clipboard_denylist,
         );
+        let ocr_sender = spawn_ocr_worker(handle.clone());
+        let preview_sender = spawn_preview_worker(handle.clone());
         Self {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
@@ -149,6 +204,8 @@ impl RealHost {
             clipboard_worker,
             tray_slot,
             file_watcher: Mutex::new(None),
+            ocr_sender,
+            preview_sender,
             _commands_watcher: commands_watcher,
             hud,
             hud_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -299,11 +356,23 @@ impl UiHost for RealHost {
     }
 
     fn copy_files(&self, paths: &[PathBuf]) -> Result<(), String> {
-        win_clipboard::copy_files(paths)
+        let token = win_clipboard::SelfCopy::Files(win_clipboard::file_copy_token(paths));
+        self.clipboard_worker.expect_self_copy(token.clone());
+        match win_clipboard::copy_files(paths) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.clipboard_worker.cancel_self_copy(&token);
+                Err(err)
+            }
+        }
     }
 
     fn rename_path(&self, from: &Path, to: &Path) -> Result<(), String> {
         shell::rename_path(from, to)
+    }
+
+    fn move_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        shell::move_path(from, to)
     }
 
     fn recycle_path(&self, path: &Path) -> Result<(), String> {
@@ -548,7 +617,7 @@ impl UiHost for RealHost {
                     }
                 }
                 let _guard = RemoveKey(in_flight, key_for_guard.clone());
-                let Ok(bytes) = std::fs::read(&path) else {
+                let Ok(Some(bytes)) = crate::secure_store::read_bytes(&path) else {
                     failed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -572,6 +641,18 @@ impl UiHost for RealHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
+        }
+    }
+
+    fn run_ocr(&self, request: OcrRequest) {
+        if let Err(err) = self.ocr_sender.send(request) {
+            eprintln!("runecall: OCR worker unavailable: {err}");
+        }
+    }
+
+    fn load_file_preview(&self, request: FilePreviewRequest) {
+        if let Err(err) = self.preview_sender.send(request) {
+            eprintln!("runecall: preview worker unavailable: {err}");
         }
     }
 

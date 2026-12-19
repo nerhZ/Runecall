@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use rune::Pixels;
 
 use crate::app::AppState;
+use crate::file_preview::{FilePreview, FilePreviewContent};
 use crate::model::{
     AppEntry, Catalog, ClipEntry, CommandEntry, FileEntry, LaunchTarget, LocalPrefs, Modal,
     Quicklink, RowKind, Scope, SnippetEntry, SubView, WindowEntry,
@@ -236,6 +237,7 @@ pub fn demo_clips() -> Vec<ClipEntry> {
             64,
             NOW - 8 * 3600,
         )
+        .with_ocr_text(Some("Design review\nShip clipboard OCR".into()))
         .with_source_app(Some("Snipping Tool".into())),
         text(
             "clip-demo-6",
@@ -296,6 +298,11 @@ pub fn apply_demo(state: &mut AppState) {
     state.notice = None;
     state.rename_draft = rune::TextEdit::new("");
     state.rename_error = None;
+    state.move_draft = rune::TextEdit::new("");
+    state.move_error = None;
+    state.reset_file_preview();
+    state.ocr_pending.clear();
+    state.ocr_failed.clear();
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();
@@ -536,6 +543,25 @@ pub fn scene_files(state: &mut AppState) {
     state.files = demo_files();
     state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
     state.set_query_text("f report");
+    if let Some(path) = state.selected_row().and_then(|row| match &row.action {
+        crate::model::Action::OpenFile { path } => Some(path.clone()),
+        _ => None,
+    }) {
+        state.file_preview = Some(FilePreview {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string()),
+            size: 18_432,
+            modified: Some("2026-03-12 09:30".into()),
+            content: FilePreviewContent::Text {
+                text: "Quarterly report\n\nRevenue grew 18% with strong demand across all regions.\nNext release focuses on clipboard OCR, previews, and faster search."
+                    .into(),
+                truncated: false,
+            },
+            path,
+        });
+    }
 }
 
 pub fn scene_paused(state: &mut AppState) {

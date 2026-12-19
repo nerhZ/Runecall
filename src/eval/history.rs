@@ -1,7 +1,5 @@
 //! Persisted 90-day evaluation history (`eval_history.json`).
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -100,10 +98,9 @@ impl EvalHistory {
 }
 
 pub fn load_file(path: &Path, now_unix: u64) -> Result<EvalHistory, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(EvalHistory::default()),
-        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    let raw = match crate::secure_store::read_to_string(path)? {
+        Some(raw) => raw,
+        None => return Ok(EvalHistory::default()),
     };
     let mut history: EvalHistory = serde_json::from_str(&raw)
         .map_err(|err| format!("Could not parse {}: {err}", path.display()))?;
@@ -125,7 +122,7 @@ pub fn save_file(path: &Path, history: &EvalHistory, now_unix: u64) -> Result<()
     clean.prune(now_unix);
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode evaluation history: {err}"))?;
-    crate::config::write_atomic_bytes(path, json.as_bytes())
+    crate::secure_store::write_encrypted(path, json.as_bytes())
 }
 
 #[cfg(test)]

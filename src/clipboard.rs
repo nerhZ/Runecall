@@ -26,8 +26,10 @@ pub const MAX_CLIP_CHARS: usize = 16_000;
 pub const MAX_SEARCH_CHARS: usize = 4_000;
 /// Non-pinned images retained in history. Pinned images are exempt.
 pub const MAX_IMAGES: usize = 60;
+/// Upper bound on files captured from a single `CF_HDROP` clipboard copy.
+pub const MAX_FILES_CAPTURED: usize = 64;
 
-const FILE_VERSION: u32 = 2;
+const FILE_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpsertOutcome {
@@ -202,7 +204,7 @@ impl ClipboardStore {
         if let Some(index) = data
             .entries
             .iter()
-            .position(|entry| !entry.is_image() && entry.text == text)
+            .position(|entry| !entry.is_image() && !entry.is_files() && entry.text == text)
         {
             let mut entry = data.entries.remove(index);
             entry.copied_at = copied_at;
@@ -218,6 +220,59 @@ impl ClipboardStore {
             UpsertOutcome::Deduped(existing_id)
         } else {
             let entry = ClipEntry::from_text(id.clone(), text, copied_at)
+                .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
+            data.entries.insert(0, entry);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
+            UpsertOutcome::Added(id)
+        }
+    }
+
+    /// Insert a captured `CF_HDROP` file/folder clip. Dedupes by the normalized path list.
+    #[cfg(test)]
+    pub fn upsert_files(&self, id: String, files: Vec<String>, copied_at: u64) -> UpsertOutcome {
+        self.upsert_files_with_source(id, files, copied_at, None)
+    }
+
+    /// Insert a captured `CF_HDROP` file/folder clip with its owning application label.
+    pub fn upsert_files_with_source(
+        &self,
+        id: String,
+        files: Vec<String>,
+        copied_at: u64,
+        source_app: Option<String>,
+    ) -> UpsertOutcome {
+        let files: Vec<String> = files
+            .into_iter()
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .take(MAX_FILES_CAPTURED)
+            .collect();
+        if files.is_empty() {
+            return UpsertOutcome::SkippedEmpty;
+        }
+        let key = file_list_key(&files);
+        let pinned = self.pinned_ids();
+        let mut data = self.write();
+        if let Some(index) = data
+            .entries
+            .iter()
+            .position(|entry| entry.is_files() && file_list_key(&entry.files) == key)
+        {
+            let mut entry = data.entries.remove(index);
+            entry.copied_at = copied_at;
+            entry.text = files.join("\n");
+            entry.lines = files.len().max(1) as u32;
+            entry.chars = entry.text.chars().count();
+            entry.files = files;
+            if source_app.is_some() {
+                entry.source_app = source_app;
+            }
+            let existing_id = entry.id.clone();
+            data.entries.insert(0, entry);
+            prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
+            UpsertOutcome::Deduped(existing_id)
+        } else {
+            let entry = ClipEntry::from_files(id.clone(), files, copied_at)
                 .with_source_app(source_app.filter(|s| !s.trim().is_empty()));
             data.entries.insert(0, entry);
             prune_entries_with_pins(&mut data.entries, copied_at, &pinned);
@@ -273,6 +328,35 @@ impl ClipboardStore {
         }
     }
 
+    /// Store OCR text for an image entry. Returns true when the entry changed.
+    pub fn set_ocr_text(&self, id: &str, text: String) -> bool {
+        let mut data = self.write();
+        let Some(entry) = data
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.is_image())
+        else {
+            return false;
+        };
+        if entry.ocr_text.as_deref() == Some(text.as_str()) {
+            return false;
+        }
+        entry.ocr_text = Some(text);
+        true
+    }
+
+    /// Remove all stored OCR text (used when the OCR setting is turned off).
+    pub fn clear_ocr_text(&self) -> bool {
+        let mut data = self.write();
+        let mut changed = false;
+        for entry in &mut data.entries {
+            if entry.is_image() && entry.ocr_text.take().is_some() {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Move an existing entry back to the top (used when copying it again).
     pub fn promote(&self, id: &str, now: u64) -> bool {
         let pinned = self.pinned_ids();
@@ -291,6 +375,22 @@ impl ClipboardStore {
 
 /// Prune non-pinned entries by age/size/count. Pinned entries always survive regardless of age
 /// or the 200-entry cap.
+fn normalized_file_key(path: &str) -> String {
+    let mut raw = path.trim().replace('/', "\\");
+    while raw.len() > 3 && raw.ends_with('\\') {
+        raw.pop();
+    }
+    if cfg!(windows) {
+        raw.to_ascii_lowercase()
+    } else {
+        raw
+    }
+}
+
+fn file_list_key(files: &[String]) -> Vec<String> {
+    files.iter().map(|path| normalized_file_key(path)).collect()
+}
+
 pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &[String]) {
     let is_pinned = |entry: &ClipEntry| pinned.iter().any(|p| p == &entry.id);
     let mut kept_non_pinned = 0usize;
@@ -298,9 +398,14 @@ pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &
         if is_pinned(entry) {
             return true;
         }
-        let valid = (entry.is_image()
-            || (entry.chars <= MAX_CLIP_CHARS && !entry.text.trim().is_empty()))
-            && now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS;
+        let valid = if entry.is_image() {
+            entry.image_file.is_some()
+        } else if entry.is_files() {
+            !entry.files.is_empty()
+        } else {
+            entry.chars <= MAX_CLIP_CHARS && !entry.text.trim().is_empty()
+        };
+        let valid = valid && now.saturating_sub(entry.copied_at) <= MAX_AGE_SECS;
         if !valid || kept_non_pinned >= MAX_ENTRIES {
             return false;
         }
@@ -345,10 +450,9 @@ pub fn load_file_with_pins(
     now: u64,
     pinned: &[String],
 ) -> Result<Vec<ClipEntry>, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    let raw = match crate::secure_store::read_to_string(path)? {
+        Some(raw) => raw,
+        None => return Ok(Vec::new()),
     };
     let mut file: ClipboardFile = serde_json::from_str(&raw)
         .map_err(|err| format!("Could not parse {}: {err}", path.display()))?;
@@ -372,16 +476,32 @@ pub fn load_file_with_pins(
             if entry.image_file.is_some() {
                 entry.lines = 0;
                 entry.chars = 0;
+                entry.files.clear();
             } else {
                 entry.kind = classify_text(&entry.text);
                 entry.lines = entry.text.lines().count().max(1) as u32;
                 entry.chars = entry.text.chars().count();
+                entry.files.clear();
+                entry.ocr_text = None;
             }
+        } else if entry.is_files() && !entry.files.is_empty() {
+            entry.image_file = None;
+            entry.image_width = None;
+            entry.image_height = None;
+            entry.ocr_text = None;
+            entry.kind = crate::model::ClipKind::Files;
+            if entry.text.trim().is_empty() {
+                entry.text = entry.files.join("\n");
+            }
+            entry.lines = entry.files.len().max(1) as u32;
+            entry.chars = entry.text.chars().count();
         } else {
             // Clear any stray image metadata from pre-fix text-over-image collisions.
             entry.image_file = None;
             entry.image_width = None;
             entry.image_height = None;
+            entry.files.clear();
+            entry.ocr_text = None;
             // Older files have no `kind`; recompute from content so URLs/colors become typed.
             entry.kind = classify_text(&entry.text);
             entry.lines = entry.text.lines().count().max(1) as u32;
@@ -401,7 +521,7 @@ pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
     };
     let json = serde_json::to_string_pretty(&payload)
         .map_err(|err| format!("Could not encode clipboard history: {err}"))?;
-    crate::config::write_atomic_bytes(path, json.as_bytes())
+    crate::secure_store::write_encrypted(path, json.as_bytes())
 }
 
 /// Folder holding content-addressed clipboard image PNGs next to `clipboard.json`.
@@ -654,8 +774,16 @@ mod tests {
         let loaded = load_file(&path, now).unwrap();
         assert_eq!(loaded, entries);
         assert!(loaded[2].text.contains('\n'));
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"version\": 2"));
+        let encrypted = fs::read(&path).unwrap();
+        assert!(crate::secure_store::is_encrypted(&encrypted));
+        assert!(
+            !encrypted
+                .windows(b"first".len())
+                .any(|window| window == b"first"),
+            "plaintext must not appear in the encrypted file"
+        );
+        let raw = crate::secure_store::read_to_string(&path).unwrap().unwrap();
+        assert!(raw.contains("\"version\": 3"));
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
@@ -684,11 +812,100 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].kind, ClipKind::Url);
         assert_eq!(loaded[1].kind, ClipKind::Text);
-        // Saving writes the new schema.
+        // Saving writes the new schema (encrypted at rest).
         save_file(&path, &loaded).unwrap();
-        let raw = fs::read_to_string(&path).unwrap();
-        assert!(raw.contains("\"version\": 2"));
+        let raw = crate::secure_store::read_to_string(&path).unwrap().unwrap();
+        assert!(raw.contains("\"version\": 3"));
         assert!(raw.contains("\"kind\": \"url\""));
+    }
+
+    #[test]
+    fn file_entries_dedupe_and_ocr_text_roundtrip_through_store() {
+        let store = ClipboardStore::new(Vec::new());
+        assert_eq!(
+            store.upsert_files("f0".into(), vec!["  ".into()], 1),
+            UpsertOutcome::SkippedEmpty
+        );
+        assert_eq!(
+            store.upsert_files(
+                "f1".into(),
+                vec![r"C:\Temp\One.txt".into(), r"C:\Temp\Two.txt".into()],
+                100
+            ),
+            UpsertOutcome::Added("f1".into())
+        );
+        assert_eq!(
+            store.upsert_files(
+                "f2".into(),
+                vec!["c:/temp/one.txt".into(), r"C:\Temp\Two.txt\".into()],
+                120
+            ),
+            UpsertOutcome::Deduped("f1".into())
+        );
+        let entries = store.read().entries.clone();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, ClipKind::Files);
+        assert_eq!(entries[0].copied_at, 120);
+        assert_eq!(entries[0].files.len(), 2);
+
+        assert_eq!(
+            store.upsert_image("img".into(), "img-a.png".into(), 4, 3, 130),
+            UpsertOutcome::Added("img".into())
+        );
+        assert!(store.set_ocr_text("img", "Hello OCR".into()));
+        assert!(!store.set_ocr_text("img", "Hello OCR".into()));
+        assert_eq!(
+            store.read().entries[0].ocr_text.as_deref(),
+            Some("Hello OCR")
+        );
+        assert!(store.clear_ocr_text());
+        assert!(store.read().entries[0].ocr_text.is_none());
+        assert!(!store.clear_ocr_text());
+    }
+
+    #[test]
+    fn file_entries_are_pruned_only_when_empty_or_expired() {
+        let now = 1_000_000_000u64;
+        let mut files = ClipEntry::from_files("f".into(), vec![r"C:\one.txt".into()], now - 10);
+        let mut empty = files.clone();
+        empty.id = "empty".into();
+        empty.files.clear();
+        files.chars = MAX_CLIP_CHARS + 50;
+        let mut entries = vec![files, empty];
+        prune_entries_with_pins(&mut entries, now, &[]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "f");
+    }
+
+    #[test]
+    fn file_and_ocr_entries_roundtrip_encrypted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clipboard.json");
+        let now = 2_000_000_000u64;
+        let entries = vec![
+            ClipEntry::from_files(
+                "files".into(),
+                vec![r"C:\Temp\one.txt".into(), r"C:\Temp\folder".into()],
+                now - 5,
+            ),
+            ClipEntry::from_image("img".into(), "img-a.png".into(), 10, 20, now - 10)
+                .with_ocr_text(Some("Extracted invoice text".into())),
+        ];
+        save_file(&path, &entries).unwrap();
+        let loaded = load_file(&path, now).unwrap();
+        assert_eq!(loaded, entries);
+        assert_eq!(loaded[0].kind, ClipKind::Files);
+        assert_eq!(loaded[0].files.len(), 2);
+        assert_eq!(
+            loaded[1].ocr_text.as_deref(),
+            Some("Extracted invoice text")
+        );
+        let raw = fs::read(&path).unwrap();
+        assert!(crate::secure_store::is_encrypted(&raw));
+        assert!(
+            !raw.windows(b"invoice".len())
+                .any(|window| window == b"invoice")
+        );
     }
 
     #[test]

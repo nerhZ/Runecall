@@ -12,6 +12,7 @@ use rune::{
 
 use crate::app::{AppState, ListEntry};
 use crate::file_index;
+use crate::file_preview::FilePreviewContent;
 use crate::model::{
     Action, BuiltinAction, ClipEntry, ClipKind, LaunchTarget, Modal, NoticeTone, ResultRow,
     RowKind, Scope, SubView,
@@ -929,6 +930,26 @@ fn body(s: &AppState) -> El {
     if s.results.is_empty() {
         return row_el.child(main_pane(s));
     }
+    let file_preview_visible = s.subview.is_none()
+        && s.selected_row().is_some_and(|row| {
+            matches!(
+                row.action,
+                Action::OpenFile { .. } | Action::BrowseFolder { .. }
+            )
+        });
+    if file_preview_visible && panel_visible {
+        let list_pane = col()
+            .w(SPLIT_LIST_WIDTH)
+            .min_w(0.0)
+            .h_full()
+            .child(results_area(s));
+        return row_el
+            .child(list_pane)
+            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(file_preview_pane(s))
+            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(action_panel(s));
+    }
     let main = col().grow(1.0).min_w(0.0).h_full().child(main_pane(s));
     if panel_visible {
         return row_el
@@ -937,6 +958,245 @@ fn body(s: &AppState) -> El {
             .child(action_panel(s));
     }
     row_el.child(main)
+}
+
+fn file_preview_pane(s: &AppState) -> El {
+    let Some(selected_row) = s.selected_row() else {
+        return el().grow(1.0);
+    };
+    let path = match &selected_row.action {
+        Action::OpenFile { path } | Action::BrowseFolder { path } => path.clone(),
+        _ => return el().grow(1.0),
+    };
+    let preview = s
+        .file_preview
+        .as_ref()
+        .filter(|preview| crate::path_browse::same_path(&preview.path, &path));
+    let header = preview
+        .map(|preview| match &preview.content {
+            FilePreviewContent::Text { .. } => "TEXT PREVIEW",
+            FilePreviewContent::Image { .. } => "IMAGE PREVIEW",
+            FilePreviewContent::Folder { .. } => "FOLDER",
+            FilePreviewContent::Binary => "FILE",
+            FilePreviewContent::Unavailable(_) => "UNAVAILABLE",
+        })
+        .unwrap_or("FILE PREVIEW");
+    let file_name = preview
+        .map(|preview| preview.name.clone())
+        .unwrap_or_else(|| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string())
+        });
+    let mut pane = col()
+        .key("file-preview")
+        .role("region")
+        .label(format!("File preview: {file_name}"))
+        .grow(1.0)
+        .h_full()
+        .min_w(0.0)
+        .padding(14.0)
+        .gap(8.0)
+        .fill(INSET_TINT)
+        .child(
+            row().w_full().gap(8.0).center_y().child(
+                text(header)
+                    .font(theme::style(9.5, 700.0))
+                    .color(theme::GREEN_SOFT)
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0),
+            ),
+        )
+        .child(
+            text(file_name)
+                .font(theme::style(15.0, 650.0))
+                .color(INK)
+                .truncate(),
+        )
+        .child(
+            text(path.display().to_string())
+                .font(theme::style(10.5, 450.0))
+                .color(FAINT)
+                .truncate(),
+        );
+    let Some(preview) = preview else {
+        return pane.child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .center()
+                .gap(6.0)
+                .child(text("▤").font(theme::style(22.0, 600.0)).color(CYAN))
+                .child(
+                    text("Loading preview…")
+                        .font(theme::style(11.5, 500.0))
+                        .color(MUTED),
+                ),
+        );
+    };
+    let meta = match preview.modified.as_deref() {
+        Some(modified) => format!(
+            "{} · modified {modified}",
+            crate::path_browse::format_size(preview.size)
+        ),
+        None => crate::path_browse::format_size(preview.size),
+    };
+    pane = pane.child(text(meta).font(theme::style(10.5, 500.0)).color(FAINT));
+    match &preview.content {
+        FilePreviewContent::Text {
+            text: preview_text,
+            truncated,
+        } => {
+            let is_code = crate::model::looks_like_code(preview_text);
+            let mut body = text(preview_text.clone())
+                .color(theme::alpha(INK, 0.92))
+                .wrap();
+            body = if is_code {
+                body.font(theme::style(11.5, 450.0).lh(17.0))
+                    .span_family(0..preview_text.len(), SpanFamily::Mono)
+                    .mono_tab_columns(NonZeroU8::new(4).unwrap_or(NonZeroU8::MIN))
+            } else {
+                body.font(theme::style(12.0, 450.0).lh(18.0))
+            };
+            let scroll = col()
+                .key("file-preview-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .radius(9.0)
+                .clip_rounded(9.0)
+                .fill(Color::BLACK.alpha(0.24))
+                .border(1.0, BORDER_FAINT)
+                .scroll(ScrollSpec::default())
+                .scroll_margin(6.0)
+                .child(col().w_full().padding(12.0).pb(16.0).pr(14.0).child(body));
+            pane = pane.child(scroll);
+            if *truncated {
+                pane = pane.child(
+                    text("Preview truncated — open the file to see the rest.")
+                        .font(theme::style(10.0, 500.0))
+                        .color(FAINT),
+                );
+            }
+        }
+        FilePreviewContent::Image {
+            width,
+            height,
+            pixels,
+        } => {
+            let area = if let Some(pixels) = pixels {
+                el().key("file-preview-image")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .radius(10.0)
+                    .clip_rounded(10.0)
+                    .fill(Color::BLACK.alpha(0.28))
+                    .border(1.0, BORDER_FAINT)
+                    .padding(10.0)
+                    .child(
+                        el().w_full()
+                            .h_full()
+                            .radius(6.0)
+                            .clip_rounded(6.0)
+                            .pixels_fit(pixels, SurfaceFit::Fit),
+                    )
+            } else {
+                col()
+                    .key("file-preview-image-placeholder")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .radius(10.0)
+                    .fill(Color::BLACK.alpha(0.28))
+                    .border(1.0, BORDER_FAINT)
+                    .center()
+                    .gap(6.0)
+                    .child(text("▧").font(theme::style(24.0, 600.0)).color(CYAN))
+                    .child(
+                        text("Image preview unavailable")
+                            .font(theme::style(11.5, 500.0))
+                            .color(MUTED),
+                    )
+            };
+            pane = pane.child(area);
+            if *width > 0 && *height > 0 {
+                pane = pane.child(
+                    text(format!("{width} × {height} px"))
+                        .font(theme::style(10.5, 600.0))
+                        .color(MUTED),
+                );
+            }
+        }
+        FilePreviewContent::Folder { entries, truncated } => {
+            let detail = match entries {
+                Some(entries) => {
+                    let noun = if *entries == 1 { "item" } else { "items" };
+                    let suffix = if *truncated { "+" } else { "" };
+                    format!("{entries}{suffix} visible {noun}")
+                }
+                None => "Folder".to_owned(),
+            };
+            pane = pane.child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(8.0)
+                    .child(
+                        el().size(48.0, 48.0)
+                            .radius(12.0)
+                            .fill(theme::alpha(theme::GREEN, 0.10))
+                            .border(1.0, theme::alpha(theme::GREEN, 0.28))
+                            .center()
+                            .child(
+                                text("▤")
+                                    .font(theme::style(20.0, 700.0))
+                                    .color(theme::GREEN_SOFT),
+                            ),
+                    )
+                    .child(text(detail).font(theme::style(12.0, 560.0)).color(MUTED)),
+            );
+        }
+        FilePreviewContent::Binary => {
+            pane = pane.child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(6.0)
+                    .child(text("▤").font(theme::style(24.0, 600.0)).color(CYAN))
+                    .child(
+                        text("No text preview available")
+                            .font(theme::style(11.5, 500.0))
+                            .color(MUTED),
+                    ),
+            );
+        }
+        FilePreviewContent::Unavailable(err) => {
+            pane = pane.child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .gap(6.0)
+                    .child(text("?").font(theme::style(24.0, 600.0)).color(ROSE))
+                    .child(
+                        text(err.clone())
+                            .font(theme::style(11.0, 480.0))
+                            .color(MUTED)
+                            .wrap()
+                            .align(rune::Align::Center),
+                    ),
+            );
+        }
+    }
+    pane
 }
 
 fn main_pane(s: &AppState) -> El {
@@ -1709,6 +1969,15 @@ fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
         if clip.kind == ClipKind::Image {
             return clipboard_thumbnail(s, &clip);
         }
+        if clip.is_files() {
+            return el()
+                .size(ICON_SIZE, ICON_SIZE)
+                .radius(6.0)
+                .fill(Color::WHITE.alpha(if selected { 0.085 } else { 0.045 }))
+                .border(1.0, BORDER_FAINT)
+                .center()
+                .child(text("▤").font(theme::style(11.5, 700.0)).color(CYAN));
+        }
         if clip.kind == ClipKind::Color
             && let Some(rgb) = color_rgb(&clip.text)
         {
@@ -2081,6 +2350,90 @@ fn clipboard_preview(s: &AppState) -> El {
                         .font(theme::style(10.5, 500.0))
                         .color(FAINT),
                 );
+            if let Some(ocr) = clip.ocr_text.as_deref() {
+                if !ocr.trim().is_empty() {
+                    pane = pane
+                        .child(
+                            text("EXTRACTED TEXT")
+                                .font(theme::style(9.0, 700.0))
+                                .color(theme::GREEN_SOFT),
+                        )
+                        .child(
+                            col()
+                                .key("clip-ocr-text")
+                                .w_full()
+                                .max_h(150.0)
+                                .min_h(0.0)
+                                .radius(9.0)
+                                .clip_rounded(9.0)
+                                .fill(Color::BLACK.alpha(0.24))
+                                .border(1.0, BORDER_FAINT)
+                                .scroll(ScrollSpec::default())
+                                .child(
+                                    col().w_full().padding(9.0).child(
+                                        text(ocr.to_owned())
+                                            .font(theme::style(11.0, 460.0).lh(16.0))
+                                            .color(theme::alpha(INK, 0.9))
+                                            .wrap(),
+                                    ),
+                                ),
+                        );
+                } else {
+                    pane = pane.child(
+                        text("No text detected in image")
+                            .font(theme::style(10.5, 500.0))
+                            .color(FAINT),
+                    );
+                }
+            } else if s.settings.ocr_images {
+                pane = pane.child(
+                    text("Extracting text…")
+                        .font(theme::style(10.5, 500.0))
+                        .color(FAINT),
+                );
+            }
+        }
+        ClipKind::Files => {
+            let count = clip.files.len();
+            let noun = if count == 1 { "file" } else { "files" };
+            let mut list = col()
+                .key("clip-files-preview")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(4.0)
+                .radius(9.0)
+                .fill(Color::BLACK.alpha(0.24))
+                .border(1.0, BORDER_FAINT)
+                .scroll(ScrollSpec::default())
+                .padding(10.0);
+            for (index, file) in clip.files.iter().enumerate() {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .min_h(26.0)
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(format!("{:02}", index + 1))
+                                .font(theme::style(9.5, 650.0))
+                                .color(FAINT),
+                        )
+                        .child(
+                            text(file.clone())
+                                .font(theme::style(11.0, 470.0))
+                                .color(theme::alpha(INK, 0.9))
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        ),
+                );
+            }
+            pane = pane.child(list).child(
+                text(format!("{count} {noun} · copied as CF_HDROP"))
+                    .font(theme::style(10.5, 500.0))
+                    .color(FAINT),
+            );
         }
     }
     pane
@@ -3297,6 +3650,13 @@ fn settings_general_tab(s: &AppState) -> El {
             "Index Desktop, Documents, and Downloads automatically; search with f or file.",
             s.settings.file_search,
             |s, _tx| s.toggle_file_search(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-ocr-images",
+            "OCR clipboard images",
+            "Extract searchable text from copied screenshots locally with Windows OCR.",
+            s.settings.ocr_images,
+            |s, _tx| s.toggle_ocr_images(),
         ))
         .child(settings_toggle_row(
             "toggle-noise",
@@ -4684,6 +5044,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         )),
         Modal::SetAlias { label, .. } => Some(alias_dialog(s, label)),
         Modal::RenameFile { name, .. } => Some(rename_dialog(s, name)),
+        Modal::MoveFile { name, .. } => Some(move_dialog(s, name)),
         Modal::ConfirmRecycle { name, .. } => Some(confirm_dialog(
             "recycle-dialog",
             "Move to Recycle Bin?",
@@ -4786,6 +5147,128 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         }))
         .child(
             text("Include the extension if needed. Invalid Windows characters and existing names are rejected.")
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
+}
+
+fn move_dialog(s: &AppState, old_name: &str) -> El {
+    let input = text_input(&s.move_draft, theme::style(14.0, 500.0))
+        .key("move-input")
+        .label(format!("Move {old_name} to folder"))
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder("Destination folder (e.g. C:\\Users\\you\\Documents)", MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.move_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.move_error = None)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_move_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_move_path(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let save = row()
+        .key("move-save")
+        .role("button")
+        .label("Move")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_move_path(tx))
+        .child(
+            text("Move")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("move-dialog")
+        .role("dialog")
+        .label(format!("Move {old_name}"))
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .w(440.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(8.0).center_y().child(alias_badge("move")).child(
+                text(format!("Move \"{old_name}\""))
+                    .font(theme::style(15.0, 640.0))
+                    .color(INK)
+                    .truncate(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .children(s.move_error.as_ref().map(|error| {
+            text(error.clone())
+                .font(theme::style(11.5, 520.0))
+                .color(ROSE)
+                .wrap()
+        }))
+        .child(
+            text("Enter an absolute destination folder. The item keeps its name and existing items are never overwritten.")
                 .font(theme::style(11.5, 450.0))
                 .color(MUTED)
                 .wrap(),

@@ -36,8 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use crate::app::{AppState, now_unix};
 use crate::clipboard::{
-    ClipboardStore, MAX_CLIP_CHARS, UpsertOutcome, cleanup_orphan_images, images_dir_for,
-    new_clip_id, save_file,
+    ClipboardStore, MAX_CLIP_CHARS, MAX_FILES_CAPTURED, UpsertOutcome, cleanup_orphan_images,
+    images_dir_for, new_clip_id, save_file,
 };
 use crate::platform::ClipboardCommand;
 use crate::platform::windows::icons;
@@ -242,7 +242,11 @@ pub enum Capture {
         rgba: Vec<u8>,
         source_app: Option<String>,
     },
-    /// No text/image, self-owned copy, excluded format, denylisted app, or oversized content.
+    Files {
+        files: Vec<String>,
+        source_app: Option<String>,
+    },
+    /// No supported content, self-owned copy, excluded format, denylisted app, or oversized content.
     Ignore,
 }
 
@@ -508,6 +512,112 @@ fn dib_to_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((width, height, out))
 }
 
+fn normalize_file_token_str(raw: &str) -> String {
+    let mut path = raw.trim().replace('/', "\\");
+    while path.len() > 3 && path.ends_with('\\') {
+        path.pop();
+    }
+    if cfg!(windows) {
+        path.to_ascii_lowercase()
+    } else {
+        path
+    }
+}
+
+pub fn file_copy_token(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| {
+            let clean = super::shortcut::strip_extended_prefix(path);
+            normalize_file_token_str(&clean.to_string_lossy())
+        })
+        .collect()
+}
+
+/// Parse a raw `DROPFILES`/`CF_HDROP` payload (wide or ANSI path list) into paths.
+fn parse_dropfiles(bytes: &[u8]) -> Vec<String> {
+    if bytes.len() < 20 {
+        return Vec::new();
+    }
+    let p_files = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let wide = i32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) != 0;
+    if p_files >= bytes.len() {
+        return Vec::new();
+    }
+    let data = &bytes[p_files..];
+    let mut paths = Vec::new();
+    let mut offset = 0usize;
+    if wide {
+        loop {
+            let mut units = Vec::new();
+            let mut terminated = false;
+            while offset + 2 <= data.len() {
+                let unit = u16::from_le_bytes([data[offset], data[offset + 1]]);
+                offset += 2;
+                if unit == 0 {
+                    terminated = true;
+                    break;
+                }
+                units.push(unit);
+            }
+            if units.is_empty() {
+                break;
+            }
+            paths.push(String::from_utf16_lossy(&units));
+            if !terminated || offset >= data.len() {
+                break;
+            }
+        }
+    } else {
+        loop {
+            let start = offset;
+            while offset < data.len() && data[offset] != 0 {
+                offset += 1;
+            }
+            if offset == start {
+                break;
+            }
+            paths.push(String::from_utf8_lossy(&data[start..offset]).into_owned());
+            if offset >= data.len() {
+                break;
+            }
+            offset += 1;
+        }
+    }
+    paths
+}
+
+fn read_hdrop_open() -> Option<Vec<String>> {
+    // SAFETY: clipboard is open; query only.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP_U32) } == 0 {
+        return None;
+    }
+    // SAFETY: caller holds the clipboard open; the returned handle is owned by the clipboard.
+    let handle: HANDLE = unsafe { GetClipboardData(CF_HDROP_U32) };
+    if handle.is_null() {
+        return None;
+    }
+    let bytes = read_handle_bytes(handle as HGLOBAL, 512 * 1024)?;
+    let raw_paths = parse_dropfiles(&bytes);
+    let mut files = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in raw_paths {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let clean = super::shortcut::strip_extended_prefix(Path::new(&raw));
+        let display = clean.to_string_lossy().into_owned();
+        let key = normalize_file_token_str(&display);
+        if seen.insert(key) {
+            files.push(display);
+        }
+        if files.len() >= MAX_FILES_CAPTURED {
+            break;
+        }
+    }
+    (!files.is_empty()).then_some(files)
+}
+
 /// Read an eligible capture. Opens and closes the clipboard around the check.
 pub fn read_clipboard_capture(denylist: &[String]) -> Result<Capture, String> {
     let _guard = open_clipboard()?;
@@ -523,6 +633,9 @@ fn read_capture_open(denylist_names: &[String]) -> Result<Capture, String> {
         return Ok(Capture::Ignore);
     }
     let source_app = owner_app_display();
+    if let Some(files) = read_hdrop_open() {
+        return Ok(Capture::Files { files, source_app });
+    }
     if let Some(text) = read_unicode_text_open()? {
         return Ok(Capture::Text { text, source_app });
     }
@@ -669,8 +782,9 @@ fn build_dibv5(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 /// Write a PNG image file back to the clipboard as CF_DIBV5 plus a PNG format for modern apps.
 pub fn copy_image_file(path: &Path) -> Result<(), String> {
-    let bytes =
-        std::fs::read(path).map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let bytes = crate::secure_store::read_bytes(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?
+        .ok_or_else(|| format!("{} no longer exists", path.display()))?;
     let (width, height, rgba) = icons::decode_png(&bytes)?;
     if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err("image dimensions are out of range".to_owned());
@@ -730,6 +844,7 @@ pub fn sequence_number() -> u32 {
 pub enum SelfCopy {
     Text(String),
     Image,
+    Files(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -850,6 +965,41 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
     }
 }
 
+/// One-time migration: encrypt legacy plaintext `clipboard.json` and referenced image files.
+fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
+    let Some(path) = path else {
+        return;
+    };
+    if !store.is_persist_enabled() {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(path)
+        && !crate::secure_store::is_encrypted(&bytes)
+    {
+        let entries = store.read().entries.clone();
+        if let Err(err) = save_file(path, &entries) {
+            eprintln!("runecall: clipboard migration: {err}");
+        }
+    }
+    let images_dir = images_dir_for(path);
+    let entries = store.read().entries.clone();
+    for clip in entries {
+        let Some(file) = clip.image_file.as_deref() else {
+            continue;
+        };
+        if !crate::clipboard::is_safe_image_filename(file) {
+            continue;
+        }
+        let image_path = images_dir.join(file);
+        if let Ok(bytes) = std::fs::read(&image_path)
+            && !crate::secure_store::is_encrypted(&bytes)
+            && let Err(err) = crate::secure_store::write_encrypted(&image_path, &bytes)
+        {
+            eprintln!("runecall: clipboard image migration: {err}");
+        }
+    }
+}
+
 fn store_image_capture(
     store: &ClipboardStore,
     images_dir: &Path,
@@ -878,7 +1028,7 @@ fn store_image_capture(
         .map_err(|err| format!("could not create {}: {err}", images_dir.display()))?;
     let target = images_dir.join(&file_name);
     if !target.exists() {
-        crate::config::write_atomic_bytes(&target, &png)
+        crate::secure_store::write_encrypted(&target, &png)
             .map_err(|err| format!("could not store image: {err}"))?;
     }
     let millis = SystemTime::now()
@@ -906,6 +1056,7 @@ fn worker_loop(
     path: Option<PathBuf>,
     denylist: Vec<String>,
 ) {
+    migrate_plaintext_storage(&store, path.as_ref());
     let mut last_seq = sequence_number();
     let mut last_poll = Instant::now();
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
@@ -1023,6 +1174,30 @@ fn poll_clipboard(
                 }
                 Ok(_) => {}
                 Err(err) => eprintln!("runecall: clipboard image: {err}"),
+            }
+        }
+        Ok(Capture::Files { files, source_app }) => {
+            if sequence_number() != seq {
+                return;
+            }
+            *last_seq = seq;
+            let token = files
+                .iter()
+                .map(|path| normalize_file_token_str(path))
+                .collect();
+            if consume_self_copy(self_copies, &SelfCopy::Files(token)) {
+                return;
+            }
+            let now = now_unix();
+            let millis = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let outcome =
+                store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
+            if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
+                persist(store, path.as_ref());
+                notify_changed(handle);
             }
         }
         Ok(Capture::Ignore) => {
@@ -1216,6 +1391,52 @@ mod tests {
     }
 
     #[test]
+    fn dropfiles_payload_parses_wide_and_ansi_path_lists() {
+        let wide = build_dropfiles(&[PathBuf::from(r"C:\a.txt"), PathBuf::from(r"C:\b c")]);
+        assert_eq!(
+            parse_dropfiles(&wide),
+            vec![r"C:\a.txt".to_owned(), r"C:\b c".to_owned()]
+        );
+
+        let mut ansi = vec![0u8; 20];
+        ansi[0..4].copy_from_slice(&20u32.to_le_bytes());
+        ansi[16..20].copy_from_slice(&0i32.to_le_bytes());
+        ansi.extend_from_slice(b"C:\\one.txt\0C:\\two.txt\0\0");
+        assert_eq!(
+            parse_dropfiles(&ansi),
+            vec![r"C:\one.txt".to_owned(), r"C:\two.txt".to_owned()]
+        );
+        assert!(parse_dropfiles(b"short").is_empty());
+    }
+
+    #[test]
+    fn file_copy_token_normalizes_paths_and_self_copy_is_consumed() {
+        let token = file_copy_token(&[PathBuf::from(r"C:\Temp\File.txt")]);
+        assert_eq!(token, vec![r"c:\temp\file.txt".to_owned()]);
+        let self_copies = std::sync::Mutex::new(Vec::new());
+        {
+            let mut guard = self_copies.lock().unwrap();
+            guard.push(PendingSelfCopy {
+                kind: SelfCopy::Files(token.clone()),
+                at: Instant::now(),
+            });
+        }
+        let captured = [r"C:\temp\file.txt".to_owned()];
+        let captured_token: Vec<String> = captured
+            .iter()
+            .map(|path| normalize_file_token_str(path))
+            .collect();
+        assert!(consume_self_copy(
+            &self_copies,
+            &SelfCopy::Files(captured_token.clone())
+        ));
+        assert!(!consume_self_copy(
+            &self_copies,
+            &SelfCopy::Files(captured_token)
+        ));
+    }
+
+    #[test]
     fn copy_image_file_reports_missing_files_and_validates_bytes() {
         let dir = tempfile::tempdir().unwrap();
         assert!(copy_image_file(&dir.path().join("missing.png")).is_err());
@@ -1238,7 +1459,9 @@ mod tests {
         let entries = store.read().entries.clone();
         let file = entries[0].image_file.clone().unwrap();
         assert!(file.starts_with("img-") && file.ends_with(".png"));
-        let png = std::fs::read(images.join(&file)).unwrap();
+        let stored = std::fs::read(images.join(&file)).unwrap();
+        assert!(crate::secure_store::is_encrypted(&stored));
+        let png = crate::secure_store::decrypt_bytes(&stored).unwrap();
         let (w, h, decoded) = icons::decode_png(&png).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(decoded, rgba);

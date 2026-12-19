@@ -7,7 +7,9 @@ use std::rc::Rc;
 use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
-use crate::platform::{ClipboardCommand, FileScanRequest, ScriptRunRequest, UiHost};
+use crate::platform::{
+    ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest, ScriptRunRequest, UiHost,
+};
 
 #[derive(Default)]
 struct FakeHostInner {
@@ -18,6 +20,7 @@ struct FakeHostInner {
     admin_launches: RefCell<Vec<LaunchTarget>>,
     copied_files: RefCell<Vec<Vec<PathBuf>>>,
     renamed_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
+    moved_paths: RefCell<Vec<(PathBuf, PathBuf)>>,
     recycled_paths: RefCell<Vec<PathBuf>>,
     file_error: RefCell<Option<String>>,
     copied: RefCell<Vec<String>>,
@@ -47,6 +50,8 @@ struct FakeHostInner {
     clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
     file_scan_requests: RefCell<Vec<FileScanRequest>>,
+    ocr_requests: RefCell<Vec<OcrRequest>>,
+    file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
     script_runs: RefCell<Vec<ScriptRunRequest>>,
     cancelled_scripts: RefCell<Vec<u64>>,
@@ -147,6 +152,10 @@ impl FakeHost {
         self.inner.renamed_paths.borrow().clone()
     }
 
+    pub fn moved_paths(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.inner.moved_paths.borrow().clone()
+    }
+
     pub fn recycled_paths(&self) -> Vec<PathBuf> {
         self.inner.recycled_paths.borrow().clone()
     }
@@ -225,6 +234,18 @@ impl FakeHost {
 
     pub fn last_file_scan_request(&self) -> Option<FileScanRequest> {
         self.inner.file_scan_requests.borrow().last().cloned()
+    }
+
+    pub fn ocr_requests(&self) -> Vec<OcrRequest> {
+        self.inner.ocr_requests.borrow().clone()
+    }
+
+    pub fn file_preview_requests(&self) -> Vec<FilePreviewRequest> {
+        self.inner.file_preview_requests.borrow().clone()
+    }
+
+    pub fn last_file_preview_request(&self) -> Option<FilePreviewRequest> {
+        self.inner.file_preview_requests.borrow().last().cloned()
     }
 
     pub fn system_actions(&self) -> Vec<SystemAction> {
@@ -324,6 +345,17 @@ impl UiHost for FakeHost {
         }
         self.inner
             .renamed_paths
+            .borrow_mut()
+            .push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    }
+
+    fn move_path(&self, from: &Path, to: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .moved_paths
             .borrow_mut()
             .push((from.to_path_buf(), to.to_path_buf()));
         Ok(())
@@ -464,6 +496,14 @@ impl UiHost for FakeHost {
             .borrow_mut()
             .extend(request.roots.iter().cloned());
         self.inner.file_scan_requests.borrow_mut().push(request);
+    }
+
+    fn run_ocr(&self, request: OcrRequest) {
+        self.inner.ocr_requests.borrow_mut().push(request);
+    }
+
+    fn load_file_preview(&self, request: FilePreviewRequest) {
+        self.inner.file_preview_requests.borrow_mut().push(request);
     }
 
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {

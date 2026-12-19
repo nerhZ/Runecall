@@ -18,8 +18,9 @@ use windows_sys::Win32::System::Registry::{
     RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, ILCreateFromPathW,
-    SHFILEOPSTRUCTW, SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteW,
+    FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
+    FOF_SILENT, ILCreateFromPathW, SHFILEOPSTRUCTW, SHFileOperationW, SHOpenFolderAndSelectItems,
+    ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -779,6 +780,60 @@ pub fn rename_path(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(&from, &to).map_err(|err| format!("could not rename {}: {err}", from.display()))
 }
 
+/// Move a file or folder to a new path. Uses rename on the same volume and falls back to the
+/// shell move handler for cross-volume moves. Never overwrites an existing destination.
+pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
+    let from = super::shortcut::strip_extended_prefix(from);
+    let to = super::shortcut::strip_extended_prefix(to);
+    if !from.exists() {
+        return Err(format!("{} no longer exists", from.display()));
+    }
+    let to_abs = std::path::absolute(&to)
+        .map_err(|err| format!("could not resolve {}: {err}", to.display()))?;
+    if to_abs.exists() {
+        return Err(format!("{} already exists", to_abs.display()));
+    }
+    let Some(dest_dir) = to_abs.parent() else {
+        return Err(format!("{} has no destination folder", to.display()));
+    };
+    if !dest_dir.is_dir() {
+        return Err(format!("{} is not a folder", dest_dir.display()));
+    }
+    let from_abs = std::path::absolute(&from)
+        .map_err(|err| format!("could not resolve {}: {err}", from.display()))?;
+    let rename_err = match std::fs::rename(&from_abs, &to_abs) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+
+    // Cross-volume fallback: SHFileOperation handles both files and folders.
+    let _com = super::shortcut::ComGuard::init_sta();
+    let mut from_w: Vec<u16> = from_abs.as_os_str().encode_wide().collect();
+    from_w.push(0);
+    from_w.push(0);
+    let mut to_w: Vec<u16> = dest_dir.as_os_str().encode_wide().collect();
+    to_w.push(0);
+    to_w.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_MOVE,
+        pFrom: from_w.as_ptr(),
+        pTo: to_w.as_ptr(),
+        fFlags: (FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMMKDIR) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    // SAFETY: `op` points to double-NUL-terminated UTF-16 path buffers that outlive the call;
+    // optional pointers are null and flags request a silent move.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.fAnyOperationsAborted == 0 && to_abs.exists() {
+        Ok(())
+    } else {
+        Err(format!("could not move {}: {rename_err}", from.display()))
+    }
+}
+
 /// Move a file or folder to the Windows Recycle Bin (recoverable via Explorer/Undo).
 pub fn recycle_path(path: &Path) -> Result<(), String> {
     let clean = super::shortcut::strip_extended_prefix(path);
@@ -936,6 +991,47 @@ mod tests {
             "destination collision leaves source intact"
         );
         let err = rename_path(&dir.path().join("missing"), &dir.path().join("x")).unwrap_err();
+        assert!(err.contains("no longer exists"), "err: {err}");
+
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("child.txt"), "c").unwrap();
+        let renamed_folder = dir.path().join("renamed-folder");
+        rename_path(&folder, &renamed_folder).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(
+            std::fs::read_to_string(renamed_folder.join("child.txt")).unwrap(),
+            "c"
+        );
+    }
+
+    #[test]
+    fn move_path_moves_files_and_folders_and_refuses_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("destination");
+        std::fs::create_dir(&destination).unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let moved_file = destination.join("note.txt");
+        move_path(&file, &moved_file).unwrap();
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_to_string(&moved_file).unwrap(), "hello");
+
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("inside.txt"), "x").unwrap();
+        let moved_folder = destination.join("folder");
+        move_path(&folder, &moved_folder).unwrap();
+        assert!(!folder.exists());
+        assert!(moved_folder.join("inside.txt").is_file());
+
+        let collision = destination.join("other.txt");
+        std::fs::write(&collision, "existing").unwrap();
+        let err = move_path(&moved_file, &collision).unwrap_err();
+        assert!(err.contains("already exists"), "err: {err}");
+        assert!(moved_file.is_file(), "source survives a collision");
+
+        let err = move_path(&dir.path().join("missing"), &destination.join("x")).unwrap_err();
         assert!(err.contains("no longer exists"), "err: {err}");
     }
 
