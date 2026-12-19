@@ -126,7 +126,7 @@ pub fn demo_catalog() -> Catalog {
                 id: "snippet:meeting-notes".into(),
                 name: "Meeting notes".into(),
                 keyword: Some(";notes".into()),
-                text: "## Meeting notes — {date}\n\nAttendees:\n- \n\nAction items:\n- {cursor}"
+                text: "## Meeting notes - {date}\n\nAttendees:\n- \n\nAction items:\n- {cursor}"
                     .into(),
             },
         ],
@@ -156,7 +156,7 @@ pub fn demo_windows() -> Vec<WindowEntry> {
     vec![
         WindowEntry {
             hwnd: 0x10a4,
-            title: "Runecall — Visual Studio Code".into(),
+            title: "Runecall - Visual Studio Code".into(),
             app: "Visual Studio Code".into(),
             pid: 4200,
             minimized: false,
@@ -164,7 +164,7 @@ pub fn demo_windows() -> Vec<WindowEntry> {
         },
         WindowEntry {
             hwnd: 0x20b8,
-            title: "Rust Documentation — Microsoft Edge".into(),
+            title: "Rust Documentation - Microsoft Edge".into(),
             app: "Microsoft Edge".into(),
             pid: 4312,
             minimized: false,

@@ -1,4 +1,4 @@
-# AGENTS.md — Runecall
+# AGENTS.md - Runecall
 
 Runecall is a keyboard-first Windows command overlay built with Rust (`edition = "2024"`) and [Rune](https://github.com/anomalyco/rune).
 
@@ -28,11 +28,11 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 
 ## Rune UI Gotchas
 - `on_input_change` forces instant commits and background worker `handle.update(...)` callbacks skip transitions by default; call `self.animate_if_enabled(tx)` in `src/app.rs` when typing or async results should animate.
-- Always apply `mask_fade_y` on a **non-scrolling wrapper** around `.scroll(...)` (use `scroll_fade_wrap`), driven by measured scroll offset/max — never directly on the scroll viewport.
+- Always apply `mask_fade_y` on a **non-scrolling wrapper** around `.scroll(...)` (use `scroll_fade_wrap`), driven by measured scroll offset/max - never directly on the scroll viewport.
 - Gate every new `.motion(...)`, `.scale_motion(...)`, `.offset_motion(...)`, `.opacity_motion(...)`, and `.transition(...)` through `spring_or_none`, `enter_anim`, or `tab_enter_anim` so `reduced_motion` disables them cleanly (default is `reduced_motion = false`, animations on).
 - Keep tab switches and rows mounted by tab switches crisp via `TAB_MOTION` / `TAB_ENTER_SPRINGS` / `tab_switch_anim`; reserve `ENTER_SPRINGS` for typing/card entrances.
 - Never conditionally wrap/unwrap the focused header `text_input` (`query-slot` must keep a stable tree path so toggling highlighting or edge fades never remounts it).
-- Keep `PANEL_INSET = 0.0` with no outer `.shadow(...)` on the main card (`src/view.rs`) or HUD toast (`src/hud.rs`) — large blur radii clip flat against the transparent Windows HWND bounds.
+- Keep `PANEL_INSET = 0.0` with no outer `.shadow(...)` on the main card (`src/view.rs`) or HUD toast (`src/hud.rs`) - large blur radii clip flat against the transparent Windows HWND bounds.
 - Rune `Color` stores linear-light sRGB, not raw sRGB; use pre-decoded constants or `theme::from_srgb8`.
 
 ## Product & UX Conventions

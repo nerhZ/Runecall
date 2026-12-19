@@ -1,6 +1,6 @@
 # Runecall
 
-A fast, keyboard-first command palette for Windows — launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
+A fast, keyboard-first command palette for Windows - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
 
 Press **Alt+Space** anywhere to call it up, get your answer, and get straight back to what you were doing.
 
@@ -19,18 +19,18 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 ## Highlights
 
-- **Clean app launcher** — Fuzzy-searches installed and packaged apps while hiding noisy Start Menu clutter (uninstallers, docs, VS command prompts, dead shortcuts) until you specifically search for them.
-- **Unified instant evaluation** — One live engine with syntax highlighting right in the search bar, 90-day history, and Windows-locale defaults:
+- **Clean app launcher** - Fuzzy-searches installed and packaged apps while hiding noisy Start Menu clutter (uninstallers, docs, VS command prompts, dead shortcuts) until you specifically search for them.
+- **Unified instant evaluation** - One live engine with syntax highlighting right in the search bar, 90-day history, and Windows-locale defaults:
   - **Math:** `52% of 900`, `20% off 80`, `square root of 625`, `3.14159 to nearest hundredth`, `255 to hex`, trig (`sin`, `cot`, `asin`, `sinh`…)
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
   - **Live weather & travel time (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`
-- **Clipboard history** — Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case, JSON, URL, Base64), **Save as Snippet**, and privacy exclusions.
-- **Window switcher & snapping** — Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
-- **Aliases, snippets & quicklinks** — Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and parameterized quicklinks.
-- **UI-first Settings** — Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, search folders, and aliases directly inside the app (**Ctrl+,** or the header cog).
+- **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case, JSON, URL, Base64), **Save as Snippet**, and privacy exclusions.
+- **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
+- **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and parameterized quicklinks.
+- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, search folders, and aliases directly inside the app (**Ctrl+,** or the header cog).
 
 ## Quick Start
 
@@ -78,4 +78,4 @@ For configuration schemas (`config.toml`, `commands.toml`), data locations, clip
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Built with [Rune](https://github.com/anomalyco/rune) (© Anomaly, MIT).
+MIT - see [LICENSE](LICENSE). Built with [Rune](https://github.com/anomalyco/rune) (© Anomaly, MIT).

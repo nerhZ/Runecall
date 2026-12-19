@@ -622,7 +622,7 @@ mod tests {
                 true, title, cloaked, ex_style, has_owner, pid, 100, class, false,
             )
         };
-        assert!(ok(0, false, "Notepad", false, 200, "notes.txt — Notepad"));
+        assert!(ok(0, false, "Notepad", false, 200, "notes.txt - Notepad"));
         assert!(
             ok(
                 WS_EX_TOOLWINDOW | WS_EX_APPWINDOW,

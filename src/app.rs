@@ -1263,7 +1263,7 @@ impl AppState {
                     self.recompute(true);
                     tx.scroll_to_instant("results-scroll", 0.0, 0.0);
                     self.notice = Some(Notice::info(
-                        "Hidden from results — manage in Settings & Diagnostics",
+                        "Hidden from results - manage in Settings & Diagnostics",
                     ));
                 } else {
                     self.recompute(false);
@@ -1338,7 +1338,7 @@ impl AppState {
                         Ok(()) => self.host.show_hud("Pasted", &value),
                         Err(err) => {
                             let _ = self.host.copy_text(&value);
-                            self.host.show_hud("Copied — couldn't paste here", &err);
+                            self.host.show_hud("Copied - couldn't paste here", &err);
                         }
                     }
                 }
@@ -1634,7 +1634,7 @@ impl AppState {
                             Ok(()) => self.host.show_hud("Pasted", &value),
                             Err(err) => {
                                 let _ = self.host.copy_text(&value);
-                                self.host.show_hud("Copied — couldn't paste here", &err);
+                                self.host.show_hud("Copied - couldn't paste here", &err);
                             }
                         }
                     }
@@ -1721,7 +1721,7 @@ impl AppState {
                         self.hide(tx);
                         match self.host.paste_text(&ch, 0) {
                             Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
-                            Err(err) => self.host.show_hud("Copied — couldn't paste here", &err),
+                            Err(err) => self.host.show_hud("Copied - couldn't paste here", &err),
                         }
                     }
                     Err(err) => {
@@ -1739,7 +1739,7 @@ impl AppState {
                                 .host
                                 .show_hud("Pasted snippet", preview_line(&expanded, 60).as_str()),
                             Err(err) => {
-                                self.host.show_hud("Copied — couldn't paste here", &err);
+                                self.host.show_hud("Copied - couldn't paste here", &err);
                             }
                         }
                     }
@@ -1823,7 +1823,7 @@ impl AppState {
                         .show_hud("Pasted", preview_line(text, 60).as_str()),
                     Err(err) => {
                         // The item is already on the clipboard; never type into the wrong window.
-                        self.host.show_hud("Copied — couldn't paste here", &err);
+                        self.host.show_hud("Copied - couldn't paste here", &err);
                     }
                 }
             }
@@ -1897,7 +1897,7 @@ impl AppState {
                     Ok(()) => self.host.show_hud("Pasted", "Image"),
                     Err(err) => self
                         .host
-                        .show_hud("Copied image — couldn't paste here", &err),
+                        .show_hud("Copied image - couldn't paste here", &err),
                 }
             }
             Err(err) => {
@@ -2063,7 +2063,7 @@ impl AppState {
             return;
         }
         if let Err(err) = self.host.set_hotkey(target, chord) {
-            self.notice = Some(Notice::error(format!("{err} — try another combination")));
+            self.notice = Some(Notice::error(format!("{err} - try another combination")));
             return;
         }
         self.recording_hotkey = None;
@@ -2984,7 +2984,7 @@ impl AppState {
         self.request_icons();
         self.start_file_index();
         self.notice = Some(Notice::success(if keep_last_good {
-            "commands.toml has syntax errors — kept last-good commands"
+            "commands.toml has syntax errors - kept last-good commands"
         } else {
             "Reloaded commands; rescanning apps…"
         }));

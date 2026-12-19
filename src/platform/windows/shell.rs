@@ -366,12 +366,241 @@ fn read_chromium_search_url(exe_name: &str, query: &str) -> Option<String> {
     Some(template.replace("{searchTerms}", &encoded))
 }
 
-/// Search the web using the default browser's own search engine when possible.
+fn gecko_app_subdir(exe_name: &str) -> Option<&'static str> {
+    match exe_name {
+        "zen.exe" => Some("zen"),
+        "firefox.exe" => Some(r"Mozilla\Firefox"),
+        "librewolf.exe" => Some("librewolf"),
+        "floorp.exe" => Some("Floorp"),
+        "waterfox.exe" => Some("Waterfox"),
+        "palemoon.exe" => Some(r"Moonchild Productions\Pale Moon"),
+        "mullvadbrowser.exe" => Some(r"Mullvad\MullvadBrowser"),
+        _ => None,
+    }
+}
+
+fn parse_profiles_ini_default(ini: &str, base_dir: &Path) -> Option<PathBuf> {
+    // Prefer `[Install...]` `Default=<rel>` (active profile on modern Firefox/Zen).
+    let mut section = "";
+    let mut install_default: Option<&str> = None;
+    let mut profile_default: Option<&str> = None;
+    let mut current_path: Option<&str> = None;
+    let mut current_is_default = false;
+    let mut current_is_relative = true;
+    let mut profile_relative = true;
+
+    for raw_line in ini.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with([';', '#']) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if section.starts_with("Profile") && current_is_default && current_path.is_some() {
+                profile_default = current_path;
+                profile_relative = current_is_relative;
+            }
+            section = name;
+            current_path = None;
+            current_is_default = false;
+            current_is_relative = true;
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if section.starts_with("Install") && k.eq_ignore_ascii_case("Default") && !v.is_empty() {
+            install_default = Some(v);
+        } else if section.starts_with("Profile") {
+            if k.eq_ignore_ascii_case("Path") && !v.is_empty() {
+                current_path = Some(v);
+            } else if k.eq_ignore_ascii_case("Default") && v == "1" {
+                current_is_default = true;
+            } else if k.eq_ignore_ascii_case("IsRelative") && v == "0" {
+                current_is_relative = false;
+            }
+        }
+    }
+    if section.starts_with("Profile") && current_is_default && current_path.is_some() {
+        profile_default = current_path;
+        profile_relative = current_is_relative;
+    }
+
+    if let Some(rel) = install_default {
+        return Some(base_dir.join(rel.replace('/', "\\")));
+    }
+    let prof = profile_default?;
+    if profile_relative {
+        Some(base_dir.join(prof.replace('/', "\\")))
+    } else {
+        Some(PathBuf::from(prof))
+    }
+}
+
+/// Decompress Mozilla's `mozLz40\0` container (8-byte magic + 4-byte LE length + raw LZ4 block).
+fn decode_mozlz4(data: &[u8]) -> Option<Vec<u8>> {
+    const MAGIC: &[u8; 8] = b"mozLz40\0";
+    const MAX_UNCOMPRESSED: usize = 4 * 1024 * 1024;
+    if data.len() < 12 || &data[..8] != MAGIC {
+        return None;
+    }
+    let expected = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+    if expected > MAX_UNCOMPRESSED {
+        return None;
+    }
+    let src = &data[12..];
+    let mut out = Vec::with_capacity(expected);
+    let mut i = 0;
+    while i < src.len() {
+        let token = src[i];
+        i += 1;
+        let mut lit_len = (token >> 4) as usize;
+        if lit_len == 15 {
+            loop {
+                let b = *src.get(i)?;
+                i += 1;
+                lit_len = lit_len.checked_add(b as usize)?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        let lit_end = i.checked_add(lit_len)?;
+        let lit = src.get(i..lit_end)?;
+        if out.len().checked_add(lit.len())? > MAX_UNCOMPRESSED {
+            return None;
+        }
+        out.extend_from_slice(lit);
+        i = lit_end;
+        if i >= src.len() {
+            break;
+        }
+        let off_lo = *src.get(i)? as usize;
+        let off_hi = *src.get(i + 1)? as usize;
+        i += 2;
+        let offset = off_lo | (off_hi << 8);
+        if offset == 0 || offset > out.len() {
+            return None;
+        }
+        let mut match_len = (token & 0x0f) as usize + 4;
+        if (token & 0x0f) == 15 {
+            loop {
+                let b = *src.get(i)?;
+                i += 1;
+                match_len = match_len.checked_add(b as usize)?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        if out.len().checked_add(match_len)? > MAX_UNCOMPRESSED {
+            return None;
+        }
+        for _ in 0..match_len {
+            let byte = out[out.len() - offset];
+            out.push(byte);
+        }
+    }
+    Some(out)
+}
+
+fn gecko_engine_url_template(json: &serde_json::Value) -> Option<String> {
+    let meta = json.get("metaData")?;
+    let engine_id = meta
+        .get("defaultEngineId")
+        .or_else(|| meta.get("appDefaultEngineId"))
+        .and_then(|v| v.as_str())?;
+    let id_lower = engine_id.to_ascii_lowercase();
+
+    // Prefer an explicit URL template stored on the engine entry (custom/OpenSearch engines).
+    if let Some(engines) = json.get("engines").and_then(|v| v.as_array())
+        && let Some(entry) = engines
+            .iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(engine_id))
+        && let Some(urls) = entry.get("_urls").and_then(|v| v.as_array())
+    {
+        for u in urls {
+            let ty = u.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if !ty.is_empty() && ty != "text/html" {
+                continue;
+            }
+            if let Some(tpl) = u.get("template").and_then(|v| v.as_str())
+                && (tpl.starts_with("https://") || tpl.starts_with("http://"))
+                && tpl.contains("{searchTerms}")
+            {
+                return Some(tpl.to_owned());
+            }
+        }
+    }
+
+    let built_in = if id_lower.starts_with("google") {
+        "https://www.google.com/search?q={searchTerms}"
+    } else if id_lower.starts_with("ddg") || id_lower.starts_with("duckduckgo") {
+        "https://duckduckgo.com/?q={searchTerms}"
+    } else if id_lower.starts_with("bing") {
+        "https://www.bing.com/search?q={searchTerms}"
+    } else if id_lower.starts_with("brave") {
+        "https://search.brave.com/search?q={searchTerms}"
+    } else if id_lower.starts_with("perplexity") {
+        "https://www.perplexity.ai/search?q={searchTerms}"
+    } else if id_lower.starts_with("kagi") {
+        "https://kagi.com/search?q={searchTerms}"
+    } else if id_lower.starts_with("ecosia") {
+        "https://www.ecosia.org/search?q={searchTerms}"
+    } else if id_lower.starts_with("qwant") {
+        "https://www.qwant.com/?q={searchTerms}"
+    } else if id_lower.starts_with("startpage") {
+        "https://www.startpage.com/do/search?q={searchTerms}"
+    } else if id_lower.starts_with("wikipedia") {
+        "https://en.wikipedia.org/wiki/Special:Search?search={searchTerms}"
+    } else if id_lower.starts_with("yahoo") {
+        "https://search.yahoo.com/search?p={searchTerms}"
+    } else {
+        return None;
+    };
+    Some(built_in.to_owned())
+}
+
+fn read_gecko_search_url(exe_name: &str, query: &str) -> Option<String> {
+    let subdir = gecko_app_subdir(exe_name)?;
+    let app_data = PathBuf::from(std::env::var_os("APPDATA")?);
+    let base_dir = app_data.join(subdir);
+    let ini = std::fs::read_to_string(base_dir.join("profiles.ini")).ok()?;
+    let profile_dir = parse_profiles_ini_default(&ini, &base_dir)?;
+    let compressed = std::fs::read(profile_dir.join("search.json.mozlz4")).ok()?;
+    let decompressed = decode_mozlz4(&compressed)?;
+    let json: serde_json::Value = serde_json::from_slice(&decompressed).ok()?;
+    let template = gecko_engine_url_template(&json)?;
+    let encoded = crate::search::url::encode_component(query);
+    Some(template.replace("{searchTerms}", &encoded))
+}
+
+fn is_browser_window_open(exe_name: &str) -> bool {
+    let stem = exe_name
+        .strip_suffix(".exe")
+        .unwrap_or(exe_name)
+        .to_ascii_lowercase();
+    super::windows::list_windows(std::process::id())
+        .into_iter()
+        .any(|w| {
+            if let Some(key) = &w.icon_key {
+                let k = key.to_ascii_lowercase();
+                if k.ends_with(&format!("\\{exe_name}")) || k.ends_with(&format!("/{exe_name}")) {
+                    return true;
+                }
+            }
+            w.app.to_ascii_lowercase().contains(&stem)
+        })
+}
+
+/// Search the web using the default browser's own search engine without forcing a new window.
 ///
-/// - Gecko/Firefox-family browsers (Zen, Firefox, LibreWolf, Floorp, Waterfox, etc.) accept
-///   `--search <query>` directly and open a tab with the user's configured default engine.
-/// - Chromium-family browsers fall back to their `Default\Preferences` search URL template when
-///   exposed.
+/// - Gecko/Firefox-family browsers (Zen, Firefox, LibreWolf, Floorp, Waterfox, etc.):
+///   - Reads the active profile's `search.json.mozlz4` so the query opens as a **new tab** in the
+///     existing browser window via `ShellExecuteW` using the user's configured default engine.
+///   - Falls back to `--search <query>` **only** when the browser is not already open, because
+///     Gecko hardcodes `--search` to force a new window even when an instance is running.
+/// - Chromium-family browsers read their `Default\Preferences` search URL template when exposed.
 /// - Otherwise opens a standard search URL in the default browser via `ShellExecuteW`.
 pub fn search_web(query: &str) -> Result<(), String> {
     if let Some(exe) = default_browser_exe()
@@ -382,10 +611,14 @@ pub fn search_web(query: &str) -> Result<(), String> {
             .map(|s| s.to_ascii_lowercase())
     {
         if is_gecko_browser(&name) {
-            let args = vec!["--search".to_owned(), query.to_owned()];
-            return spawn_detached(exe.as_os_str(), &args, None);
-        }
-        if let Some(url) = read_chromium_search_url(&name, query) {
+            if let Some(url) = read_gecko_search_url(&name, query) {
+                return open_url(&url);
+            }
+            if !is_browser_window_open(&name) {
+                let args = vec!["--search".to_owned(), query.to_owned()];
+                return spawn_detached(exe.as_os_str(), &args, None);
+            }
+        } else if let Some(url) = read_chromium_search_url(&name, query) {
             return open_url(&url);
         }
     }
@@ -547,5 +780,61 @@ mod tests {
             Some(PathBuf::from(r"C:\firefox\firefox.exe"))
         );
         assert_eq!(parse_command_exe(""), None);
+    }
+
+    #[test]
+    fn gecko_profiles_ini_and_engine_templates_parse_cleanly() {
+        let base = Path::new(r"C:\Users\u\AppData\Roaming\zen");
+        let ini = "\
+[InstallF0DC299D809B9700]
+Default=Profiles/active.Default
+Locked=1
+
+[Profile0]
+Name=Other
+IsRelative=1
+Path=Profiles/other
+Default=1
+";
+        assert_eq!(
+            parse_profiles_ini_default(ini, base),
+            Some(base.join(r"Profiles\active.Default"))
+        );
+
+        let json: serde_json::Value = serde_json::json!({
+            "metaData": { "appDefaultEngineId": "google" }
+        });
+        assert_eq!(
+            gecko_engine_url_template(&json).as_deref(),
+            Some("https://www.google.com/search?q={searchTerms}")
+        );
+
+        let custom: serde_json::Value = serde_json::json!({
+            "metaData": { "defaultEngineId": "my-engine", "appDefaultEngineId": "ddg" },
+            "engines": [{
+                "id": "my-engine",
+                "_urls": [{ "type": "text/html", "template": "https://example.com/s?q={searchTerms}" }]
+            }]
+        });
+        assert_eq!(
+            gecko_engine_url_template(&custom).as_deref(),
+            Some("https://example.com/s?q={searchTerms}")
+        );
+    }
+
+    #[test]
+    fn decode_mozlz4_handles_literals_matches_and_bad_headers() {
+        // Uncompressed "abcabcabcabc" using 3-byte literal + 9-byte overlapping back-reference.
+        let mut blob = Vec::new();
+        blob.extend_from_slice(b"mozLz40\0");
+        blob.extend_from_slice(&12u32.to_le_bytes());
+        blob.push((3 << 4) | 5); // 3 literals, match_len = 5 + 4 = 9
+        blob.extend_from_slice(b"abc");
+        blob.extend_from_slice(&3u16.to_le_bytes()); // offset 3
+        assert_eq!(
+            decode_mozlz4(&blob).as_deref(),
+            Some(b"abcabcabcabc".as_slice())
+        );
+        assert!(decode_mozlz4(b"notmozlz4").is_none());
     }
 }

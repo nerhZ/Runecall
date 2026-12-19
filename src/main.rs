@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
-//! Runecall — a keyboard-first command overlay for Windows.
+//! Runecall - a keyboard-first command overlay for Windows.
 
 mod app;
 mod catalog;
@@ -133,7 +133,7 @@ fn main() {
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()
     } else {
-        format!("Runecall — {hotkey_label}")
+        format!("Runecall - {hotkey_label}")
     };
     let (tray_slot, tray_warning): (TraySlot, Option<String>) = if headless {
         (Arc::new(Mutex::new(None)), None)

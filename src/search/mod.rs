@@ -2311,8 +2311,8 @@ mod tests {
 
     fn windows() -> Vec<WindowEntry> {
         vec![
-            window(101, "Runecall — Visual Studio Code", "Code"),
-            window(202, "Rust Documentation — Microsoft Edge", "Edge"),
+            window(101, "Runecall - Visual Studio Code", "Code"),
+            window(202, "Rust Documentation - Microsoft Edge", "Edge"),
             window(303, "Windows Terminal", "WindowsTerminal"),
         ]
     }
@@ -3176,7 +3176,7 @@ mod tests {
     #[test]
     fn window_subtitles_hide_redundant_app_names_and_keep_minimized() {
         assert!(title_ends_with_app(
-            "Runecall — Visual Studio Code",
+            "Runecall - Visual Studio Code",
             "Visual Studio Code"
         ));
         assert!(title_ends_with_app("Windows Terminal", "Windows Terminal"));
@@ -3199,7 +3199,7 @@ mod tests {
             "Notepad · Minimized"
         );
         assert_eq!(
-            window_subtitle(&make("Release notes — Notepad", "Notepad", true)),
+            window_subtitle(&make("Release notes - Notepad", "Notepad", true)),
             "Minimized"
         );
         let row = window_row(&make("Windows Terminal", "Windows Terminal", false), false);

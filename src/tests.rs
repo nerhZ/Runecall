@@ -596,7 +596,7 @@ fn failed_paste_stays_copied_and_reports_through_hud() {
     assert!(host.pasted().is_empty());
     assert!(!rt.state.visible, "failures do not reopen and steal focus");
     let hud = &host.huds()[0];
-    assert_eq!(hud.0, "Copied — couldn't paste here");
+    assert_eq!(hud.0, "Copied - couldn't paste here");
     assert!(hud.1.contains("focus"));
 }
 
@@ -878,7 +878,7 @@ fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_images().len(), 1);
     assert!(host.pasted().is_empty());
-    assert_eq!(host.huds()[0].0, "Copied image — couldn't paste here");
+    assert_eq!(host.huds()[0].0, "Copied image - couldn't paste here");
 }
 
 #[test]
@@ -1434,7 +1434,7 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     rt.frame(1.0 / 60.0);
     host.set_windows(vec![WindowEntry {
         hwnd: 0x77,
-        title: "Live Window — Editor".into(),
+        title: "Live Window - Editor".into(),
         app: "Editor".into(),
         pid: 77,
         minimized: false,
@@ -1446,6 +1446,6 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     rt.update(|s, _| s.scope = Scope::Windows);
     rt.state.recompute(true);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Live Window — Editor");
+    assert_eq!(rt.state.results[0].title, "Live Window - Editor");
     assert_eq!(rt.state.clipboard_count, 7);
 }
