@@ -291,6 +291,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.clipboard.replace_all(demo_clips());
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
+    state.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
     state.clipboard.set_pinned(&[]);
     state.paused = false;
     state.paused_signal.store(false, Ordering::SeqCst);
@@ -816,6 +817,12 @@ pub fn scene_color_palette(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_patch_notes(state: &mut AppState) {
+    apply_demo(state);
+    state.modal = Modal::PatchNotes;
+    state.refresh_overlays();
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -857,6 +864,7 @@ pub const SCENES: &[Scene] = &[
     ("color-picker", scene_color_picker),
     ("picked-color", scene_picked_color),
     ("color-palette", scene_color_palette),
+    ("patch-notes", scene_patch_notes),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

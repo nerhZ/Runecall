@@ -223,6 +223,29 @@ fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
     true
 }
 
+/// True when a previous Runecall install has config, local state, or legacy folders.
+pub fn has_existing_install(paths: &AppPaths) -> bool {
+    if paths.settings.exists()
+        || paths.state.exists()
+        || paths.clipboard.exists()
+        || paths.usage.exists()
+    {
+        return true;
+    }
+    for dir in [&paths.config_dir, &paths.data_dir] {
+        let Some(parent) = dir.parent() else {
+            continue;
+        };
+        if LEGACY_APP_DIR_NAMES
+            .iter()
+            .any(|name| parent.join(name).is_dir())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Create missing config/data folders and template files. Existing files are left untouched.
 pub fn ensure_default_files(paths: &AppPaths) -> Vec<String> {
     let mut issues = Vec::new();
@@ -1285,6 +1308,24 @@ mod tests {
 
     fn paths(dir: &tempfile::TempDir) -> AppPaths {
         AppPaths::from_roots(dir.path().join("config"), dir.path().join("data"))
+    }
+
+    #[test]
+    fn detects_existing_install_from_config_or_legacy_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        assert!(!has_existing_install(&paths));
+        ensure_default_files(&paths);
+        assert!(has_existing_install(&paths));
+
+        let legacy_root = dir.path().join("legacy");
+        let legacy_config = legacy_root.join("config").join("rune-command");
+        fs::create_dir_all(&legacy_config).unwrap();
+        let legacy_paths = AppPaths::from_roots(
+            legacy_root.join("config").join("runecall"),
+            legacy_root.join("data").join("runecall"),
+        );
+        assert!(has_existing_install(&legacy_paths));
     }
 
     #[test]

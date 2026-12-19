@@ -319,6 +319,10 @@ pub struct AppState {
     pub palette_scroll_max: f32,
     pub palette_scroll_measured: bool,
     pub palette_selected: usize,
+    pub patch_notes_scroll_offset: f32,
+    pub patch_notes_scroll_max: f32,
+    pub patch_notes_scroll_measured: bool,
+    pub patch_notes_scroll_target: f32,
     pub panel_scroll_offset: f32,
     pub panel_scroll_max: f32,
     pub panel_scroll_measured: bool,
@@ -541,6 +545,10 @@ impl AppState {
             palette_scroll_max: 0.0,
             palette_scroll_measured: false,
             palette_selected: 0,
+            patch_notes_scroll_offset: 0.0,
+            patch_notes_scroll_max: 0.0,
+            patch_notes_scroll_measured: false,
+            patch_notes_scroll_target: 0.0,
             panel_scroll_offset: 0.0,
             panel_scroll_max: 0.0,
             panel_scroll_measured: false,
@@ -702,6 +710,30 @@ impl AppState {
         self.palette_scroll_offset = 0.0;
         self.palette_scroll_max = 0.0;
         self.palette_scroll_measured = false;
+    }
+
+    pub fn update_patch_notes_scroll(&mut self, offset: f32, max: f32, resync_target: bool) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.patch_notes_scroll_measured
+            || (self.patch_notes_scroll_max - max).abs() > 0.25
+            || (self.patch_notes_scroll_offset - offset).abs() > 0.25
+            || resync_target
+        {
+            self.patch_notes_scroll_max = max;
+            self.patch_notes_scroll_offset = offset;
+            self.patch_notes_scroll_measured = true;
+            if resync_target {
+                self.patch_notes_scroll_target = offset;
+            }
+        }
+    }
+
+    pub fn reset_patch_notes_scroll(&mut self) {
+        self.patch_notes_scroll_offset = 0.0;
+        self.patch_notes_scroll_max = 0.0;
+        self.patch_notes_scroll_measured = false;
+        self.patch_notes_scroll_target = 0.0;
     }
 
     pub fn update_panel_scroll(&mut self, offset: f32, max: f32) {
@@ -897,7 +929,17 @@ impl AppState {
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
         self.recompute_sync(true);
-        let _ = tx;
+        self.maybe_show_patch_notes(tx);
+    }
+
+    fn maybe_show_patch_notes(&mut self, tx: &mut Tx) {
+        if crate::patch_notes::for_version(crate::model::APP_VERSION).is_none() {
+            return;
+        }
+        let seen = crate::patch_notes::normalize_version(&self.local.patch_notes_seen_version);
+        if seen != crate::model::APP_VERSION {
+            self.open_patch_notes(tx);
+        }
     }
 
     pub fn show(&mut self, tx: &mut Tx) {
@@ -6342,7 +6384,61 @@ impl AppState {
         tx.focus_when_shown("modal-clear", true);
     }
 
+    pub fn open_patch_notes(&mut self, tx: &mut Tx) {
+        self.modal = Modal::PatchNotes;
+        self.panel_open = false;
+        self.notice = None;
+        self.reset_patch_notes_scroll();
+        tx.focus_when_shown("patch-notes-dialog", true);
+    }
+
+    /// Keyboard controls for the patch notes modal: Enter closes, Up/Down scroll the notes.
+    pub fn handle_patch_notes_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.modal != Modal::PatchNotes || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+            return false;
+        }
+        match ev.key {
+            Key::Enter => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Up => {
+                self.scroll_patch_notes(-72.0, tx);
+                true
+            }
+            Key::Down => {
+                self.scroll_patch_notes(72.0, tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn scroll_patch_notes(&mut self, delta: f32, tx: &mut Tx) {
+        let max = self.patch_notes_scroll_max.max(0.0);
+        let target = (self.patch_notes_scroll_target + delta).clamp(0.0, max);
+        self.patch_notes_scroll_target = target;
+        if self.settings.reduced_motion {
+            tx.scroll_to_instant("patch-notes-scroll", 0.0, target);
+        } else {
+            tx.scroll_to("patch-notes-scroll", 0.0, target);
+        }
+        tx.live_only();
+    }
+
+    fn mark_patch_notes_seen(&mut self) {
+        let version = crate::model::APP_VERSION.to_owned();
+        if crate::patch_notes::normalize_version(&self.local.patch_notes_seen_version) != version {
+            self.local.patch_notes_seen_version = version;
+            self.persist_local();
+        }
+    }
+
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
+        if matches!(self.modal, Modal::PatchNotes) {
+            self.mark_patch_notes_seen();
+            self.reset_patch_notes_scroll();
+        }
         let was_delete_note = matches!(self.modal, Modal::DeleteNote { .. });
         self.modal = Modal::None;
         self.rename_error = None;
@@ -7578,6 +7674,9 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.recording_hotkey.is_some() {
         return s.handle_hotkey_record_key(ev);
+    }
+    if s.handle_patch_notes_key(ev, tx) {
+        return true;
     }
     if ev.key == Key::Escape {
         s.handle_escape(tx);

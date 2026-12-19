@@ -54,6 +54,7 @@ $allScenes = @(
     "color-picker",
     "picked-color",
     "color-palette",
+    "patch-notes",
     "gen",
     "commands",
     "notes-scope",

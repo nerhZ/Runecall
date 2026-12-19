@@ -33,6 +33,9 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
             sed -i "s/^version = .*/version = \"${VERSION}\"/" Cargo.toml
+            if grep -q '^## Unreleased$' CHANGELOG.md; then
+              sed -i "0,/^## Unreleased$/s//## ${VERSION}/" CHANGELOG.md
+            fi
             echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
             echo "Cargo.toml version -> ${VERSION}"
           else

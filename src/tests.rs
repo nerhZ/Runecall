@@ -5555,6 +5555,143 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
 }
 
 #[test]
+fn patch_notes_modal_appears_after_update_and_dismiss_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.state = Some(state_path.clone());
+        s.local.patch_notes_seen_version = "0.0.1".into();
+        s.local_writable = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert!(rt.find("patch-notes-dialog").is_some());
+    assert!(rt.find("patch-notes-scroll").is_some());
+    assert!(rt.find("patch-notes-footer").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
+    assert!(
+        rt.find(&format!(
+            "patch-notes-version-{}",
+            crate::patch_notes::normalize_version(crate::model::APP_VERSION).to_lowercase()
+        ))
+        .is_some(),
+        "current version notes should be rendered"
+    );
+    assert!(
+        rt.find("patch-notes-version-unreleased").is_some()
+            || rt.find("patch-notes-version-0.4.0").is_some(),
+        "past or upcoming notes should be included in the scroll list"
+    );
+    assert!(
+        rt.state.patch_notes_scroll_max > 0.0,
+        "patch notes content should be scrollable"
+    );
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Down));
+    settle(&mut rt);
+    assert!(
+        (rt.state.patch_notes_scroll_offset - 144.0).abs() < 2.0,
+        "two rapid Down presses should accumulate two 72 pt steps, got {}",
+        rt.state.patch_notes_scroll_offset
+    );
+    send(&mut rt, key(Key::Up));
+    send(&mut rt, key(Key::Up));
+    settle(&mut rt);
+    assert!(
+        rt.state.patch_notes_scroll_offset < 0.5,
+        "Up should scroll the patch notes back to the top"
+    );
+
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.patch_notes_seen_version,
+        crate::model::APP_VERSION
+    );
+    assert_eq!(
+        crate::prefs::load_file(&state_path)
+            .unwrap()
+            .patch_notes_seen_version,
+        crate::model::APP_VERSION
+    );
+
+    // A later summon does not show the notes again.
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+}
+
+#[test]
+fn patch_notes_reduced_motion_scrolls_instantly() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.patch_notes_seen_version = "0.0.1".into();
+        s.settings.reduced_motion = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    send(&mut rt, key(Key::Down));
+    assert!(
+        (rt.state.patch_notes_scroll_offset - 72.0).abs() < 2.0,
+        "reduced motion should jump a full step in one frame, got {}",
+        rt.state.patch_notes_scroll_offset
+    );
+    send(&mut rt, key(Key::Up));
+    assert!(
+        rt.state.patch_notes_scroll_offset < 0.5,
+        "reduced motion Up should jump back to the top"
+    );
+}
+
+#[test]
+fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.local.patch_notes_seen_version = "0.0.1".into());
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+
+    // Hiding without dismissing leaves the notes pending for the next summon.
+    rt.update(|s, tx| s.hide(tx));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.patch_notes_seen_version, "0.0.1");
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.patch_notes_seen_version,
+        crate::model::APP_VERSION
+    );
+
+    // Already-seen state does not auto-open on the next summon.
+    rt.update(|s, tx| {
+        s.hide(tx);
+        s.show(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+
+    // Settings -> Patch notes reopens the notes and closing returns to Settings.
+    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "settings-patch-notes");
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert!(rt.find("patch-notes-dialog").is_some());
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+}
+
+#[test]
 fn update_hud_progression_and_updated_launch_toast() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("pending-update.txt");

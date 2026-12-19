@@ -29,6 +29,8 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     // A hidden item cannot also be pinned.
     prefs.pinned.retain(|id| !prefs.hidden.contains(id));
     prefs.aliases.retain(|_, v| !v.trim().is_empty());
+    prefs.patch_notes_seen_version =
+        crate::patch_notes::normalize_version(&prefs.patch_notes_seen_version);
     Ok(prefs)
 }
 
@@ -39,6 +41,23 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode local state: {err}"))?;
     crate::secure_store::write_encrypted(path, json.as_bytes())
+}
+
+/// On a fresh install, silently mark the current patch notes as seen so the update popup only
+/// appears for users upgrading from an older version.
+pub fn initialize_patch_notes_seen(
+    local: &mut LocalPrefs,
+    fresh_install: bool,
+    path: Option<&Path>,
+    writable: bool,
+) -> Result<(), String> {
+    if fresh_install && local.patch_notes_seen_version.trim().is_empty() {
+        local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
+        if writable && let Some(path) = path {
+            save_file(path, local)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -76,6 +95,7 @@ mod tests {
             pinned: vec!["a".into(), "b".into(), "b".into()],
             hidden: vec!["b".into()],
             aliases: Default::default(),
+            patch_notes_seen_version: "0.4.0".into(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();
@@ -84,5 +104,39 @@ mod tests {
         assert_eq!(loaded.pinned.len(), 1);
         fs::write(&path, "not json").unwrap();
         assert!(load_file(&path).unwrap_err().contains("Could not parse"));
+    }
+
+    #[test]
+    fn patch_notes_seen_version_roundtrips_and_legacy_state_defaults_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let prefs = LocalPrefs {
+            patch_notes_seen_version: "v0.5.0".into(),
+            ..LocalPrefs::default()
+        };
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(loaded.patch_notes_seen_version, "0.5.0");
+
+        // Older state.json without the new field remains readable.
+        crate::secure_store::write_encrypted(
+            &path,
+            br#"{"version":1,"pinned":[],"hidden":[],"aliases":{}}"#,
+        )
+        .unwrap();
+        let legacy = load_file(&path).unwrap();
+        assert!(legacy.patch_notes_seen_version.is_empty());
+
+        let mut fresh = LocalPrefs::default();
+        initialize_patch_notes_seen(&mut fresh, true, Some(&path), true).unwrap();
+        assert_eq!(fresh.patch_notes_seen_version, crate::model::APP_VERSION);
+        assert_eq!(
+            load_file(&path).unwrap().patch_notes_seen_version,
+            crate::model::APP_VERSION
+        );
+
+        let mut existing = LocalPrefs::default();
+        initialize_patch_notes_seen(&mut existing, false, Some(&path), true).unwrap();
+        assert!(existing.patch_notes_seen_version.is_empty());
     }
 }

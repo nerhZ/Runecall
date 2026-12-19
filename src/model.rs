@@ -1548,6 +1548,7 @@ pub enum Modal {
         id: String,
         title: String,
     },
+    PatchNotes,
 }
 
 /// Kind of file-system entry created from the path browser.
@@ -1883,6 +1884,8 @@ pub struct LocalPrefs {
     pub hidden: Vec<String>,
     /// Map of item ID -> short lowercase alias (e.g. `"app:visual-studio-code"` -> `"v"`).
     pub aliases: BTreeMap<String, String>,
+    /// Version whose patch notes the user has dismissed; empty on pre-feature installs.
+    pub patch_notes_seen_version: String,
 }
 
 impl LocalPrefs {

@@ -3983,6 +3983,14 @@ fn settings_view(s: &AppState) -> El {
         crate::model::SettingsTab::Diagnostics => settings_diagnostics_tab(s),
     };
 
+    let patch_notes_button = small_button("settings-patch-notes", "Patch notes", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.open_patch_notes(tx));
+    let header_extra = row()
+        .gap(8.0)
+        .center_y()
+        .child(tab_bar)
+        .child(patch_notes_button);
+
     col()
         .key("settings-view")
         .w_full()
@@ -3992,7 +4000,7 @@ fn settings_view(s: &AppState) -> El {
         .child(subview_title(
             SubView::Settings.title(),
             "settings-back",
-            Some(tab_bar),
+            Some(header_extra),
         ))
         .child(scroll_fade_wrap(
             "settings-fade-wrap",
@@ -5976,7 +5984,221 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             "Delete note",
             |s, tx| s.confirm_delete_note(tx),
         )),
+        Modal::PatchNotes => Some(patch_notes_dialog()),
     }
+}
+
+fn patch_notes_dialog() -> El {
+    use crate::patch_notes::PatchNotesBlock;
+
+    let entries = crate::patch_notes::all();
+    let current_version = crate::patch_notes::normalize_version(crate::model::APP_VERSION);
+    let mut list = col().w_full().gap(10.0);
+    if entries.is_empty() {
+        list = list.child(
+            text("No patch notes yet.")
+                .font(theme::style(12.0, 480.0))
+                .color(MUTED),
+        );
+    } else {
+        for (index, entry) in entries.iter().enumerate() {
+            let normalized = crate::patch_notes::normalize_version(&entry.version);
+            let is_current = normalized == current_version;
+            let version_label = if entry.is_unreleased() {
+                "Unreleased".to_owned()
+            } else {
+                format!("v{normalized}")
+            };
+            let mut header = row().w_full().gap(8.0).center_y().child(
+                text(version_label)
+                    .font(theme::style(13.0, 680.0))
+                    .color(INK),
+            );
+            if is_current {
+                header = header.child(alias_badge("CURRENT"));
+            } else if index == 0 {
+                header = header.child(alias_badge("LATEST"));
+            }
+            let mut section = col()
+                .key(format!("patch-notes-version-{}", normalized.to_lowercase()))
+                .w_full()
+                .gap(4.0)
+                .child(header);
+            for block in &entry.blocks {
+                match block {
+                    PatchNotesBlock::Heading(heading) => {
+                        section = section.child(
+                            text(heading.to_uppercase())
+                                .font(theme::style(9.0, 700.0))
+                                .color(FAINT)
+                                .pt(2.0),
+                        );
+                    }
+                    PatchNotesBlock::Bullet(line) => {
+                        section = section.child(
+                            row()
+                                .w_full()
+                                .gap(7.0)
+                                .child(
+                                    text("•")
+                                        .font(theme::style(11.0, 700.0))
+                                        .color(theme::ORANGE_SOFT),
+                                )
+                                .child(
+                                    text(line.clone())
+                                        .font(theme::style(11.5, 470.0))
+                                        .color(INK)
+                                        .wrap()
+                                        .grow(1.0)
+                                        .min_w(0.0),
+                                ),
+                        );
+                    }
+                    PatchNotesBlock::Paragraph(paragraph) => {
+                        section = section.child(
+                            text(paragraph.clone())
+                                .font(theme::style(11.5, 450.0))
+                                .color(MUTED)
+                                .wrap(),
+                        );
+                    }
+                }
+            }
+            if index + 1 < entries.len() {
+                section = section.child(el().w_full().h(1.0).fill(BORDER_FAINT).mt(4.0));
+            }
+            list = list.child(section);
+        }
+    }
+
+    let notes_box = col()
+        .key("patch-notes-box")
+        .w_full()
+        .h(300.0)
+        .padding(12.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(INSET_TINT)
+        .border(1.0, BORDER_FAINT)
+        .child(
+            col()
+                .key("patch-notes-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
+                    s.update_patch_notes_scroll(pos.offset[1], pos.max[1], resync_target);
+                    tx.live_only();
+                })
+                .child(list),
+        );
+
+    let dialog_body = col()
+        .w_full()
+        .gap(12.0)
+        .px(20.0)
+        .pt(20.0)
+        .pb(16.0)
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    el().size(30.0, 30.0)
+                        .radius(9.0)
+                        .fill(theme::alpha(theme::GREEN, 0.16))
+                        .border(1.0, theme::alpha(theme::GREEN, 0.42))
+                        .center()
+                        .child(
+                            text("NEW")
+                                .font(theme::style(8.0, 760.0))
+                                .color(theme::GREEN_SOFT),
+                        ),
+                )
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(
+                            text("Patch notes")
+                                .font(theme::style(17.0, 650.0))
+                                .color(INK),
+                        )
+                        .child(
+                            text(format!("Runecall v{}", crate::model::APP_VERSION))
+                                .font(theme::style(10.5, 450.0))
+                                .color(FAINT),
+                        ),
+                ),
+        )
+        .child(notes_box);
+
+    let footer_bar = row()
+        .key("patch-notes-footer")
+        .w_full()
+        .h(FOOTER_HEIGHT)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.34,
+        })
+        .child(footer_hint_choices(&["Enter", "Esc"], "Close"))
+        .child(footer_hint("↑↓", "Scroll"));
+
+    let dialog = col()
+        .key("patch-notes-dialog")
+        .role("dialog")
+        .label("Patch notes")
+        .focusable(true)
+        .autofocus()
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_patch_notes_key(ev, tx))
+        .w(500.0)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(dialog_body)
+        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+        .child(footer_bar);
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
 }
 
 fn rename_dialog(s: &AppState, old_name: &str) -> El {

@@ -20,6 +20,7 @@ mod hud;
 mod media;
 mod model;
 mod notes;
+mod patch_notes;
 mod path_browse;
 mod platform;
 mod prefs;
@@ -77,6 +78,7 @@ fn main() {
 
     // Headless snapshots and scripts use deterministic fixtures and never touch user files.
     let app_paths = config::AppPaths::discover();
+    let fresh_install = !headless && !config::has_existing_install(&app_paths);
     let mut config_issues: Vec<String> = Vec::new();
     let settings = if headless {
         Settings::default()
@@ -207,7 +209,7 @@ fn main() {
 
         // Load pinned/hidden IDs first so clipboard startup pruning respects pinned entries.
         let mut local_writable = true;
-        let local = if headless {
+        let mut local = if headless {
             model::LocalPrefs::default()
         } else if let Some(state_path) = &paths.state {
             match prefs::load_file(state_path) {
@@ -223,6 +225,14 @@ fn main() {
         } else {
             model::LocalPrefs::default()
         };
+        if let Err(err) = prefs::initialize_patch_notes_seen(
+            &mut local,
+            fresh_install,
+            paths.state.as_deref(),
+            local_writable,
+        ) {
+            eprintln!("runecall: initial local state: {err}");
+        }
 
         // Load clipboard history from local app data; a corrupt/newer file is left untouched
         // (and persistence + orphan-image cleanup stay disabled for this session).
