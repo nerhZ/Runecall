@@ -188,6 +188,13 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Persistence:** active timers, Pomodoro phase, and stopwatch state are stored in DPAPI-encrypted `timers.json` (v1, up to 16 active timers). Running timers catch up across restarts based on the saved timestamp; corrupt or newer-version files are reported at startup and left untouched. State is saved on start/pause/resume/reset/cancel, on completion, every 5 running seconds, and when the overlay hides/closes.
 - **Limits:** timer durations are 1 second to 24 hours; Pomodoro focus/break segments are 1 to 180 minutes.
 
+### Display Brightness (`src/brightness.rs`, `src/platform/windows/brightness.rs`)
+- **Commands:** `brightness` (or `brightness status`) shows the current level and refreshes on Enter; `brightness 42` / `brightness 42%` sets it; `brightness up` / `brightness down` adjust by 10%, and an optional step (for example `brightness down 25`) changes the step. Invalid values show a hint row. Partial queries such as `bright` surface the **Brightness** command above clipboard results; Enter opens the status view.
+- **Rows & controls:** a dedicated **Display** row shows `Brightness 60%`, target previews, or validation hints. Enter applies set/adjust rows and keeps the overlay open with a confirmation notice. The Action Panel offers **Brightness Up 10%**, **Brightness Down 10%**, **Brightness 100%**, and **Brightness 50%**; the status row's primary action refreshes the reading.
+- **Target display & API:** targets the display under the pointer (the same monitor where Rune anchors the overlay) with `GetCursorPos` + `MonitorFromPoint`. `GetNumberOfPhysicalMonitorsFromHMONITOR` / `GetPhysicalMonitorsFromHMONITOR` resolve physical handles (always released with `DestroyPhysicalMonitors`); `GetMonitorBrightness` / `SetMonitorBrightness` from `dxva2.dll` read and write the native value, which is mapped between its reported min/max range and 0 to 100 percent. Values are clamped to 0 to 100.
+- **Unsupported displays:** external and virtual displays usually do not expose software brightness control. The row shows **Brightness unavailable** with a clear unsupported message, hides brightness controls, and Enter opens Windows Display Settings; Runecall never silently falls back to a different monitor. Other adapter failures show an error notice and the same fallback.
+- **Host boundary:** `UiHost::read_brightness` and `UiHost::set_brightness` keep all Win32 calls in the Windows adapter; `FakeHost` defaults to 60% on a 0 to 100 range, records `set_brightness` calls, increments read counts, and can simulate unsupported displays.
+
 ### Named Notes Scratchpad (`src/notes.rs`)
 - **Open:** the **Notes** scope sits after **Files** in the scope rail (`Alt+8`), listing **Open Notes** followed by note rows you can search by title or body; select a note and press Enter to edit it. You can also type `note`, `notes`, or `scratchpad` (also available as **Open Notes** in the System scope). The Notes sub-view opens the active or most recent note and focuses the body; an empty store shows a clear **New Note** action.
 - **Layout:** split pane with a filter field and note list (title, snippet, updated age) on the left, and an editable title, metadata line, and multiline body on the right. Drafts autosave with a short debounce and show a **Saved locally** / **Saving...** badge.
@@ -195,7 +202,7 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Persistence & bounds:** DPAPI-encrypted `notes.json` (v1) stores active selection and notes with `created_at` / `updated_at`. Limits are 100 notes, 160 title characters, 5,000 body characters, and 500,000 total characters. Saves are flushed immediately on `Esc`, view close, window hide/close, and delete. Corrupt or newer-version files are reported at startup and left untouched.
 
 ### Discoverable Commands
-- Partial command queries surface matching built-in commands in All and System scopes: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows **Hibernate**, `sign` shows **Sign Out**, `caffeine` or `keep aw` shows **Keep Awake**, and `gen` opens the full generator catalog.
+- Partial command queries surface matching built-in commands in All and System scopes: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows **Brightness**, `hib` shows **Hibernate**, `sign` shows **Sign Out**, `caffeine` or `keep aw` shows **Keep Awake**, and `gen` opens the full generator catalog.
 - **My IP** fills `my ip` and starts the keyless live lookup; **Timer** fills `timer ` for a duration; **Stopwatch** starts immediately; **Pomodoro** starts the default 25/5 cycle; system actions run directly (destructive actions still confirm first).
 - Command matches are ordered above clipboard results in query searches, including pinned clipboard entries; clipboard stays the final section.
 
@@ -279,6 +286,7 @@ src/
   prefs.rs                       versioned DPAPI-encrypted state.json persistence (pins, hidden IDs, custom aliases)
   notes.rs                       named scratchpad notes, filtering, bounded limits, DPAPI notes.json persistence
   timers.rs                      countdown timers, stopwatch, Pomodoro phases, background timer pulse, DPAPI timers.json
+  brightness.rs                  display brightness query parsing, range conversion, cached state, and actions
   quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
   secure_store.rs                DPAPI-encrypted local file envelope with plaintext migration support
@@ -293,7 +301,7 @@ src/
   watcher.rs                     debounced notify watchers for commands.toml and indexed file roots
   usage.rs                       frecency ledger and capped boost
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
-  fixtures.rs                    deterministic scenes (32) for snapshots, scripted runs, and demo data
+  fixtures.rs                    deterministic scenes (34) for snapshots, scripted runs, and demo data
   eval/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
     generators.rs                UUID, password, lorem, hash, cron, and IPv4 CIDR generators
@@ -324,6 +332,7 @@ src/
       shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers, rename/move/recycle, captured script spawn
       windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
       system.rs                  power/hibernate/sign out/Keep Awake/Recycle Bin/dark mode/mute/DNS/IP/startup/locale/beep
+      brightness.rs              dxva2 monitor brightness read/write, physical monitor cleanup, pointer monitor targeting
       random.rs                  BCryptGenRandom wrapper for OS-backed generator randomness
       clipboard.rs               Win32 text/image/CF_HDROP capture/copy, DIB conversion, exclusions, encrypted image store, worker
       dpapi.rs                   CryptProtectData/CryptUnprotectData wrapper for local encryption at rest
@@ -359,7 +368,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
 
-`scripts\snapshots.ps1` renders all 32 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
+`scripts\snapshots.ps1` renders all 34 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
 
 ---
 
@@ -372,10 +381,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **276 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+`cargo test` runs **281 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
 - Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, generator formats (UUID v4/v7, password policy, lorem, hash vectors, cron schedules, IPv4 CIDR), tokenizer, locale formatting, 90-day history, keyless weather/travel/public-IP parsers, and predictions + related options.
-- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, discoverable command partial matches (`my` -> My IP, `tim` -> Timer, `stopw` -> Stopwatch, `pomo` -> Pomodoro, system commands) ordered above clipboard, Alt+Up/Alt+Down section jumping and wrapping while preserving Alt+Up path-parent behavior, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, brightness query parsing/range conversion/clamping, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator catalog (`gen`) and Regenerate/copy and CIDR/hash cards, discoverable command partial matches (`my` -> My IP, `tim` -> Timer, `stopw` -> Stopwatch, `pomo` -> Pomodoro, system commands) ordered above clipboard, Alt+Up/Alt+Down section jumping and wrapping while preserving Alt+Up path-parent behavior, brightness status/set/adjust/panel controls, partial-query discovery above clipboard, and unsupported-display fallback, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy plus the Notes scope after Files, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -398,6 +407,7 @@ cargo build --release
 - [ ] `Alt+Down` / `Alt+Up` jump to the first row of the next / previous result section and wrap at the ends (for example Runecall Commands -> Search & Run -> Clipboard); the footer shows `Alt+↑↓ Section` whenever multiple sections are present; while browsing a path, `Alt+Up` still goes to the parent folder, and inside Notes it still switches notes.
 - [ ] `gen` lists UUID v4, UUID v7, Password, Lorem ipsum, SHA-256, MD5, Cron preview, and IPv4 CIDR; accepting a row fills the starter query (for example `gen pass` + Enter fills `password `); `uuid`, `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, `192.168.1.10/24`, and `my ip` render useful cards; Regenerate changes random results; CIDR copies the full subnet breakdown.
 - [ ] Keep Awake prevents sleep while toggled on and releases on exit; Hibernate and Sign Out prompt before acting; `my ip` returns a public address on a real network.
+- [ ] `brightness` and `bright` show the current display's level; `brightness 50`, `brightness up` / `brightness down`, and Action Panel controls update the display under the pointer and keep the overlay open. An external or virtual display showing the unsupported message offers Enter -> Display Settings without changing another display.
 ---
 
 ## Known Limitations
@@ -412,6 +422,7 @@ cargo build --release
 - **File moves:** Moves preserve the original name, refuse overwrites, and rely on the shell fallback for cross-volume moves; locked/open files can fail, and there is no undo beyond the Recycle Bin. The internal file-manager clipboard is session-only; copy/paste recursively copies folders but skips symlinks/reparse points, and copies auto-rename on collisions (`- Copy`, `- Copy (2)`) while cut/paste refuses collisions.
 - **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, ipify, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
 - **Timer notifications:** Completion alerts use the non-activating Runecall HUD toast plus the Windows notification beep; they are not stored in the Windows Action Center, and the timer worker runs while the Runecall process is alive.
+- **Brightness:** Uses the high-level monitor configuration API, which typically works on internal laptop panels. External and virtual displays usually need monitor buttons, DDC/CI (not implemented), or Windows Display Settings and show a clear unsupported message; Runecall does not silently redirect the command to another monitor.
 - **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
 
 ---

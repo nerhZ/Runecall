@@ -114,6 +114,7 @@ pub enum RowKind {
     Action,
     File,
     Timer,
+    Brightness,
     Note,
     Generator,
     Fallback,
@@ -135,6 +136,7 @@ impl RowKind {
             RowKind::Action => "Command",
             RowKind::File => "File",
             RowKind::Timer => "Timer",
+            RowKind::Brightness => "Display",
             RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
@@ -156,6 +158,7 @@ impl RowKind {
             RowKind::Action => 8,
             RowKind::File => 9,
             RowKind::Timer => 0,
+            RowKind::Brightness => 0,
             RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
@@ -522,6 +525,7 @@ pub enum BuiltinAction {
     Timer,
     Stopwatch,
     Pomodoro,
+    Brightness,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -541,6 +545,7 @@ impl BuiltinAction {
                 | BuiltinAction::Timer
                 | BuiltinAction::Stopwatch
                 | BuiltinAction::Pomodoro
+                | BuiltinAction::Brightness
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -580,6 +585,7 @@ pub enum Action {
         name: String,
     },
     Timer(crate::timers::TimerAction),
+    Brightness(crate::brightness::BrightnessAction),
     OpenNote {
         id: String,
     },
@@ -623,6 +629,7 @@ impl Action {
             | Action::PasteSnippet { .. }
             | Action::PasteEmoji { .. } => "Paste",
             Action::Timer(action) => action.primary_verb(),
+            Action::Brightness(action) => action.primary_verb(),
             Action::OpenNote { .. } => "Open",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
@@ -635,6 +642,7 @@ impl Action {
             Action::Builtin(BuiltinAction::PublicIp) => "Look up",
             Action::Builtin(BuiltinAction::Timer) => "Fill",
             Action::Builtin(BuiltinAction::Stopwatch | BuiltinAction::Pomodoro) => "Start",
+            Action::Builtin(BuiltinAction::Brightness) => "Show",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1641,6 +1649,10 @@ pub enum PanelAction {
     TimerReset,
     TimerCancel,
     TimerCopyLabel,
+    BrightnessUp,
+    BrightnessDown,
+    BrightnessMax,
+    BrightnessHalf,
     Regenerate,
 }
 
@@ -1683,6 +1695,10 @@ impl PanelAction {
             PanelAction::TimerReset => "Reset Timer".to_owned(),
             PanelAction::TimerCancel => "Cancel Timer".to_owned(),
             PanelAction::TimerCopyLabel => "Copy Label".to_owned(),
+            PanelAction::BrightnessUp => "Brightness Up 10%".to_owned(),
+            PanelAction::BrightnessDown => "Brightness Down 10%".to_owned(),
+            PanelAction::BrightnessMax => "Brightness 100%".to_owned(),
+            PanelAction::BrightnessHalf => "Brightness 50%".to_owned(),
             PanelAction::Regenerate => "Regenerate".to_owned(),
         }
     }
@@ -1736,6 +1752,14 @@ impl PanelAction {
             PanelAction::TimerReset => "reset restart timer stopwatch pomodoro",
             PanelAction::TimerCancel => "cancel delete remove timer countdown",
             PanelAction::TimerCopyLabel => "copy label name timer",
+            PanelAction::BrightnessUp => {
+                "brightness bright screen display increase raise up lighter brighter 10"
+            }
+            PanelAction::BrightnessDown => {
+                "brightness bright screen display decrease lower down dim darker 10"
+            }
+            PanelAction::BrightnessMax => "brightness bright screen display maximum max full 100",
+            PanelAction::BrightnessHalf => "brightness bright screen display half 50",
             PanelAction::Regenerate => "regenerate reroll refresh random new",
         }
     }

@@ -22,7 +22,7 @@ use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{icons, input, shell, system, windows as win_windows};
+use crate::platform::windows::{brightness, icons, input, shell, system, windows as win_windows};
 use crate::platform::{
     ClipboardCommand, FilePreviewRequest, FileScanRequest, IconRequest, OcrRequest,
     ScriptRunRequest, ScriptRunResult, UiHost,
@@ -836,6 +836,14 @@ impl UiHost for RealHost {
             return Ok(format!("Copied {result}"));
         }
         Ok(result)
+    }
+
+    fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String> {
+        brightness::read()
+    }
+
+    fn set_brightness(&self, percent: u8) -> Result<crate::brightness::BrightnessInfo, String> {
+        brightness::set(percent)
     }
 
     fn startup_enabled(&self) -> bool {

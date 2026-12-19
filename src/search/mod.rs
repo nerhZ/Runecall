@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::brightness::{BrightnessAction, BrightnessQuery, BrightnessState};
 use crate::clipboard::MAX_SEARCH_CHARS;
 use crate::file_index;
 use crate::model::{
@@ -72,6 +73,7 @@ pub struct SearchInput<'a> {
     pub files: &'a [FileEntry],
     pub timers: &'a TimerState,
     pub notes: &'a crate::notes::NoteStore,
+    pub brightness: &'a BrightnessState,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -97,6 +99,7 @@ pub struct SearchSnapshot {
     pub files: Vec<FileEntry>,
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
+    pub brightness: BrightnessState,
 }
 
 impl SearchSnapshot {
@@ -124,6 +127,7 @@ impl SearchSnapshot {
             files: &self.files,
             timers: &self.timers,
             notes: &self.notes,
+            brightness: &self.brightness,
         }
     }
 }
@@ -243,6 +247,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         && let Some(rest) = crate::eval::generators::catalog_rest(raw_query)
     {
         return generator_catalog_output(input, rest);
+    }
+
+    // Display brightness: status, set, and relative adjustments for the pointer display.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(output) = brightness_query_output(input, raw_query)
+    {
+        return output;
     }
 
     // Timers, stopwatch, and Pomodoro: start rows and live active timer rows.
@@ -1691,6 +1702,113 @@ fn active_timer_rows(input: &SearchInput<'_>) -> Vec<ResultRow> {
     rows
 }
 
+fn brightness_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
+    let query = crate::brightness::parse_query(raw_query)?;
+    let row = if let BrightnessQuery::Invalid(message) = &query {
+        ResultRow::new(
+            "brightness:invalid",
+            RowKind::Brightness,
+            "Brightness",
+            message.clone(),
+            Action::CompleteQuery {
+                query: "brightness ".to_owned(),
+            },
+        )
+    } else if let BrightnessState::Unsupported(message) = input.brightness {
+        ResultRow::new(
+            "brightness:unsupported",
+            RowKind::Brightness,
+            "Brightness unavailable",
+            brightness_unavailable_subtitle(message),
+            Action::Brightness(BrightnessAction::OpenDisplaySettings),
+        )
+    } else {
+        match (&query, input.brightness) {
+            (BrightnessQuery::Status, BrightnessState::Supported(info)) => ResultRow::new(
+                "brightness:status",
+                RowKind::Brightness,
+                format!("Brightness {}%", info.percent),
+                "Display under pointer - Ctrl+K for controls or type brightness 50",
+                Action::Brightness(BrightnessAction::Refresh),
+            ),
+            (BrightnessQuery::Status, _) => ResultRow::new(
+                "brightness:status",
+                RowKind::Brightness,
+                "Brightness",
+                "Current level unavailable - Enter to refresh",
+                Action::Brightness(BrightnessAction::Refresh),
+            ),
+            (BrightnessQuery::Set { percent }, BrightnessState::Supported(info)) => ResultRow::new(
+                format!("brightness:set:{percent}"),
+                RowKind::Brightness,
+                format!("Set brightness to {percent}%"),
+                if percent == &info.percent {
+                    format!("Already at {percent}%")
+                } else {
+                    format!("Current {}%", info.percent)
+                },
+                Action::Brightness(BrightnessAction::Set { percent: *percent }),
+            ),
+            (BrightnessQuery::Set { percent }, _) => ResultRow::new(
+                format!("brightness:set:{percent}"),
+                RowKind::Brightness,
+                format!("Set brightness to {percent}%"),
+                "Current level unavailable",
+                Action::Brightness(BrightnessAction::Set { percent: *percent }),
+            ),
+            (BrightnessQuery::Adjust { delta }, BrightnessState::Supported(info)) => {
+                let target = crate::brightness::apply_delta(info.percent, *delta);
+                let step = delta.unsigned_abs();
+                let title = if *delta >= 0 {
+                    format!("Brightness up {step}%")
+                } else {
+                    format!("Brightness down {step}%")
+                };
+                ResultRow::new(
+                    format!("brightness:adjust:{delta}"),
+                    RowKind::Brightness,
+                    title,
+                    format!("Current {}% -> {target}%", info.percent),
+                    Action::Brightness(BrightnessAction::Adjust { delta: *delta }),
+                )
+            }
+            (BrightnessQuery::Adjust { delta }, _) => {
+                let step = delta.unsigned_abs();
+                let title = if *delta >= 0 {
+                    format!("Brightness up {step}%")
+                } else {
+                    format!("Brightness down {step}%")
+                };
+                ResultRow::new(
+                    format!("brightness:adjust:{delta}"),
+                    RowKind::Brightness,
+                    title,
+                    "Current level unavailable",
+                    Action::Brightness(BrightnessAction::Adjust { delta: *delta }),
+                )
+            }
+            (BrightnessQuery::Invalid(_), _) => unreachable!("invalid handled above"),
+        }
+    };
+    Some(SearchOutput {
+        rows: vec![row.in_section(Section::Top)],
+        calc_error: None,
+    })
+}
+
+fn brightness_unavailable_subtitle(message: &str) -> String {
+    if message.to_ascii_lowercase().contains("not supported") {
+        "Not supported on this display - Enter opens Display Settings".to_owned()
+    } else {
+        let trimmed = message.trim().trim_end_matches('.');
+        if trimmed.is_empty() {
+            "Unavailable - Enter opens Display Settings".to_owned()
+        } else {
+            format!("{trimmed} - Enter opens Display Settings")
+        }
+    }
+}
+
 fn timer_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
     let query = crate::timers::parse_query(raw_query)?;
     let mut rows = Vec::new();
@@ -2539,6 +2657,27 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         alias: None,
     });
     out.push(BuiltinCandidate {
+        id: "builtin:brightness".into(),
+        row: ResultRow::new(
+            "builtin:brightness",
+            RowKind::Action,
+            "Brightness",
+            "Adjust the current display - type brightness 50, brightness up, or down",
+            Action::Builtin(BuiltinAction::Brightness),
+        ),
+        action: BuiltinAction::Brightness,
+        keywords: &[
+            "brightness",
+            "bright",
+            "screen",
+            "display",
+            "monitor",
+            "dim",
+            "backlight",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
         row: ResultRow::new(
             "builtin:open-commands",
@@ -2974,6 +3113,7 @@ mod tests {
         files: Vec<FileEntry>,
         timers: crate::timers::TimerState,
         notes: crate::notes::NoteStore,
+        brightness: BrightnessState,
     }
 
     impl Default for Fixture {
@@ -2996,6 +3136,11 @@ mod tests {
                 files: vec![],
                 timers: crate::timers::TimerState::default(),
                 notes: crate::notes::NoteStore::default(),
+                brightness: BrightnessState::Supported(crate::brightness::BrightnessInfo {
+                    percent: 60,
+                    min: 0,
+                    max: 100,
+                }),
             }
         }
     }
@@ -3025,6 +3170,7 @@ mod tests {
                 files: &self.files,
                 timers: &self.timers,
                 notes: &self.notes,
+                brightness: &self.brightness,
             })
         }
     }
@@ -3700,6 +3846,7 @@ mod tests {
             files: &f.files,
             timers: &f.timers,
             notes: &f.notes,
+            brightness: &f.brightness,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -3838,6 +3985,7 @@ mod tests {
             files: f.files.clone(),
             timers: f.timers.clone(),
             notes: f.notes.clone(),
+            brightness: f.brightness.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);

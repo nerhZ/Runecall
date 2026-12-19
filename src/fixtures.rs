@@ -315,6 +315,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.timers_writable = true;
     state.timer_last_tick = NOW;
     state.timer_save_ticks = 0;
+    state.brightness = crate::brightness::BrightnessState::Unknown;
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();
@@ -732,6 +733,21 @@ pub fn scene_timers(state: &mut AppState) {
     state.set_query_text("timer");
 }
 
+pub fn scene_brightness(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("brightness");
+}
+
+pub fn scene_brightness_unsupported(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("brightness");
+    state.brightness = crate::brightness::BrightnessState::Unsupported(
+        "Brightness control is not supported on this display.".to_owned(),
+    );
+    state.invalidate_snapshot();
+    state.recompute(true);
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -762,6 +778,8 @@ pub const SCENES: &[Scene] = &[
     ("kill-confirm", scene_kill_confirm),
     ("error-notice", scene_error_notice),
     ("timers", scene_timers),
+    ("brightness", scene_brightness),
+    ("brightness-unsupported", scene_brightness_unsupported),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

@@ -3894,3 +3894,165 @@ fn alt_up_and_alt_down_flip_between_result_sections() {
     );
     assert_eq!(rt.state.selected, actions_end);
 }
+
+// ---- Phase B: display brightness -------------------------------------------------------------
+
+#[test]
+fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "brightness");
+    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.results[0].title, "Brightness 60%");
+    assert_eq!(host.brightness_reads(), 1);
+    assert!(rt.state.panel_actions.contains(&PanelAction::BrightnessUp));
+    assert!(
+        rt.state
+            .panel_actions
+            .contains(&PanelAction::BrightnessDown)
+    );
+    assert!(rt.state.panel_actions.contains(&PanelAction::BrightnessMax));
+    assert!(
+        rt.state
+            .panel_actions
+            .contains(&PanelAction::BrightnessHalf)
+    );
+
+    // Action Panel: increase by 10%.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "up");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::BrightnessUp]);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.brightness_sets(), vec![70]);
+    assert_eq!(rt.state.results[0].title, "Brightness 70%");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Brightness set to 70%")
+    );
+
+    // Explicit set query applies on Enter and updates the row in place.
+    rt.update(|s, _| s.set_query_text("brightness 42"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Set brightness to 42%");
+    assert_eq!(rt.state.results[0].subtitle, "Current 70%");
+    assert_eq!(rt.state.results[0].enter_hint(), "Set");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.brightness_sets(), vec![70, 42]);
+    assert_eq!(rt.state.results[0].subtitle, "Already at 42%");
+    assert_eq!(host.brightness_reads(), 1);
+
+    // Relative query previews the target and applies the step.
+    rt.update(|s, _| s.set_query_text("brightness down 10%"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Brightness down 10%");
+    assert_eq!(rt.state.results[0].subtitle, "Current 42% -> 32%");
+    assert_eq!(rt.state.results[0].enter_hint(), "Apply");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.brightness_sets(), vec![70, 42, 32]);
+    assert_eq!(rt.state.results[0].subtitle, "Current 32% -> 22%");
+
+    // Enter on the status row refreshes the cached level from the host.
+    rt.update(|s, _| s.set_query_text("brightness"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Brightness 32%");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.brightness_reads(), 2);
+    assert_eq!(rt.state.results[0].title, "Brightness 32%");
+
+    // Max panel action sets 100% and clamps relative previews.
+    rt.update(|s, _| s.set_query_text("brightness up"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].subtitle, "Current 32% -> 42%");
+    send(&mut rt, key(Key::Right));
+    paste(&mut rt, "100");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::BrightnessMax]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.brightness_sets().last().copied(), Some(100));
+    assert_eq!(rt.state.results[0].subtitle, "Current 100% -> 100%");
+
+    // Invalid queries show a helpful hint row.
+    rt.update(|s, _| s.set_query_text("brightness high"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.results[0].title, "Brightness");
+    assert_eq!(rt.state.results[0].enter_hint(), "Fill");
+}
+
+#[test]
+fn brightness_partial_query_ranks_above_clipboard_and_completes() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["clip-demo-2".into()];
+        s.clipboard.set_pinned(&s.local.pinned);
+        s.invalidate_snapshot();
+    });
+    paste(&mut rt, "bright");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.title == "Brightness")
+        .expect("typing bright should surface the Brightness command");
+    assert_eq!(
+        rt.state.results[index].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::Brightness)
+    );
+    let clip_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.kind == RowKind::Clipboard)
+        .expect("clipboard matches should still be present");
+    assert!(
+        index < clip_index,
+        "closest command must appear above clipboard results, including pinned clips"
+    );
+
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "brightness");
+    assert_eq!(rt.state.results[0].title, "Brightness 60%");
+}
+
+#[test]
+fn brightness_unsupported_display_shows_message_and_opens_display_settings() {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    host.set_brightness_error(Some("Brightness control is not supported on this display."));
+    let (state, host) = state_with(host, fixtures::demo_windows());
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.frame(0.0);
+    rt.update(|s, _| s.set_query_text("brightness 50"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.results[0].title, "Brightness unavailable");
+    assert!(
+        rt.state.results[0]
+            .subtitle
+            .contains("Not supported on this display")
+    );
+    assert_eq!(rt.state.results[0].enter_hint(), "Open");
+    assert!(
+        !rt.state.panel_actions.contains(&PanelAction::BrightnessUp),
+        "brightness controls should not be offered on unsupported displays"
+    );
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert!(host.brightness_sets().is_empty());
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(
+        host.system_actions(),
+        vec![crate::model::SystemAction::DisplaySettings]
+    );
+}

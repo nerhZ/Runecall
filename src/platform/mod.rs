@@ -210,6 +210,10 @@ pub trait UiHost {
     fn cancel_script(&self, run_id: u64);
     /// Execute a built-in Windows system action. Returns a short HUD confirmation string.
     fn run_system_action(&self, action: SystemAction) -> Result<String, String>;
+    /// Read the brightness (0 to 100 percent) of the display under the pointer.
+    fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String>;
+    /// Set the brightness (0 to 100 percent) of the display under the pointer.
+    fn set_brightness(&self, percent: u8) -> Result<crate::brightness::BrightnessInfo, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
     /// Whether Runecall is configured to start automatically at sign-in.

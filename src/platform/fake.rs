@@ -58,6 +58,10 @@ struct FakeHostInner {
     ocr_requests: RefCell<Vec<OcrRequest>>,
     file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
+    brightness: RefCell<Option<crate::brightness::BrightnessInfo>>,
+    brightness_error: RefCell<Option<String>>,
+    brightness_sets: RefCell<Vec<u8>>,
+    brightness_reads: Cell<u32>,
     script_runs: RefCell<Vec<ScriptRunRequest>>,
     cancelled_scripts: RefCell<Vec<u64>>,
     script_run_error: RefCell<Option<String>>,
@@ -275,6 +279,33 @@ impl FakeHost {
 
     pub fn system_actions(&self) -> Vec<SystemAction> {
         self.inner.system_actions.borrow().clone()
+    }
+
+    /// Set the fake display's reported brightness (defaults to 60% on a 0 to 100 range).
+    pub fn set_brightness_info(&self, percent: u8, min: u32, max: u32) {
+        *self.inner.brightness.borrow_mut() =
+            Some(crate::brightness::BrightnessInfo { percent, min, max });
+    }
+
+    pub fn brightness_info(&self) -> crate::brightness::BrightnessInfo {
+        (*self.inner.brightness.borrow()).unwrap_or(crate::brightness::BrightnessInfo {
+            percent: 60,
+            min: 0,
+            max: 100,
+        })
+    }
+
+    /// Simulate an unsupported display or adapter failure for both read and set.
+    pub fn set_brightness_error(&self, message: Option<&str>) {
+        *self.inner.brightness_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn brightness_sets(&self) -> Vec<u8> {
+        self.inner.brightness_sets.borrow().clone()
+    }
+
+    pub fn brightness_reads(&self) -> u32 {
+        self.inner.brightness_reads.get()
     }
 
     pub fn script_runs(&self) -> Vec<ScriptRunRequest> {
@@ -602,6 +633,28 @@ impl UiHost for FakeHost {
         } else {
             Ok(format!("Ran {}", action.title()))
         }
+    }
+
+    fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String> {
+        self.inner
+            .brightness_reads
+            .set(self.inner.brightness_reads.get() + 1);
+        if let Some(message) = self.inner.brightness_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        Ok(self.brightness_info())
+    }
+
+    fn set_brightness(&self, percent: u8) -> Result<crate::brightness::BrightnessInfo, String> {
+        if let Some(message) = self.inner.brightness_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let percent = percent.min(100);
+        self.inner.brightness_sets.borrow_mut().push(percent);
+        let mut info = self.brightness_info();
+        info.percent = percent;
+        *self.inner.brightness.borrow_mut() = Some(info);
+        Ok(info)
     }
 
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {

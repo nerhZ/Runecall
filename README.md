@@ -29,6 +29,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
+- **Display brightness** - Type `bright` or `brightness` to see the current level, then use `brightness 50`, `brightness up`, `brightness down`, or Action Panel controls (+10%, -10%, 100%, 50%). Unsupported external or virtual displays show a clear message with an **Open Display Settings** action.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
 - **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
@@ -85,6 +86,7 @@ Try typing any of these directly into Runecall:
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
 | `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
+| `brightness` / `brightness 50` | Show or set the display under the pointer; `brightness up` / `brightness down` adjust by 10% |
 | `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |

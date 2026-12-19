@@ -2107,6 +2107,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
         },
         RowKind::File => ("▤".into(), CYAN),
         RowKind::Timer => ("T".into(), AMBER),
+        RowKind::Brightness => ("BR".into(), AMBER),
         RowKind::Note => ("N".into(), CYAN),
         RowKind::Generator => ("G".into(), theme::ORANGE_SOFT),
         RowKind::Action => match row_data.action.builtin() {
@@ -2163,6 +2164,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::Timer) => ("T".into(), AMBER),
             Some(BuiltinAction::Stopwatch) => ("S".into(), theme::GREEN_SOFT),
             Some(BuiltinAction::Pomodoro) => ("P".into(), theme::ORANGE_SOFT),
+            Some(BuiltinAction::Brightness) => ("BR".into(), AMBER),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -4169,6 +4171,7 @@ fn settings_guide_tab() -> El {
         ("14:30 utc to jst", "Time zone"),
         ("now to unix", "Timestamp"),
         ("timer 15m tea", "Timer"),
+        ("brightness", "Brightness"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {

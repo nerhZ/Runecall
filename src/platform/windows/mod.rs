@@ -1,3 +1,4 @@
+pub mod brightness;
 pub mod clipboard;
 pub mod dpapi;
 pub mod icons;

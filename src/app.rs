@@ -272,6 +272,8 @@ pub struct AppState {
     pub timer_last_tick: u64,
     pub timer_save_ticks: u8,
     _timer_service: Option<crate::timers::TimerService>,
+    pub brightness: crate::brightness::BrightnessState,
+    brightness_query_active: bool,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
     pub lib_mode: LibAddMode,
@@ -477,6 +479,8 @@ impl AppState {
             timer_last_tick: now,
             timer_save_ticks: 0,
             _timer_service: timer_service,
+            brightness: crate::brightness::BrightnessState::Unknown,
+            brightness_query_active: false,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
             lib_mode: LibAddMode::None,
@@ -725,6 +729,7 @@ impl AppState {
             files: self.files.clone(),
             timers: self.timers.clone(),
             notes: self.notes.clone(),
+            brightness: self.brightness.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -923,6 +928,7 @@ impl AppState {
             self.pending_reset = reset_selection;
             return;
         }
+        self.refresh_brightness_for_query();
         self.invalidate_snapshot();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
@@ -932,6 +938,7 @@ impl AppState {
     }
 
     fn recompute_sync(&mut self, reset_selection: bool) {
+        self.refresh_brightness_for_query();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         let snapshot = self.build_snapshot();
@@ -1674,6 +1681,17 @@ impl AppState {
                     out.push(PanelAction::TimerCopyLabel);
                 }
             }
+            Action::Brightness(_) => {
+                if !matches!(
+                    self.brightness,
+                    crate::brightness::BrightnessState::Unsupported(_)
+                ) {
+                    out.push(PanelAction::BrightnessUp);
+                    out.push(PanelAction::BrightnessDown);
+                    out.push(PanelAction::BrightnessMax);
+                    out.push(PanelAction::BrightnessHalf);
+                }
+            }
             Action::OpenNote { .. } => {}
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
@@ -2146,6 +2164,34 @@ impl AppState {
                     _ => "Timer".to_owned(),
                 };
                 self.copy_with_hud(&label, "Copied timer label", tx);
+            }
+            PanelAction::BrightnessUp => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Adjust { delta: 10 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessDown => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Adjust { delta: -10 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessMax => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Set { percent: 100 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessHalf => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Set { percent: 50 },
+                    tx,
+                );
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
@@ -2690,6 +2736,9 @@ impl AppState {
             }
             Action::Timer(timer_action) => {
                 self.run_timer_action(timer_action, tx);
+            }
+            Action::Brightness(action) => {
+                self.run_brightness_action(action, tx);
             }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
@@ -3764,6 +3813,7 @@ impl AppState {
                 },
                 tx,
             ),
+            BuiltinAction::Brightness => self.apply_query_prefix("brightness", tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -4670,6 +4720,94 @@ impl AppState {
             self.hide(tx);
             self.host.show_hud("Timer started", &message);
             return;
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+        tx.focus("query", false);
+    }
+
+    // ---- Display brightness ----------------------------------------------------------------
+
+    fn refresh_brightness_for_query(&mut self) {
+        let active = matches!(self.scope, Scope::All | Scope::System)
+            && crate::brightness::parse_query(&self.query.text).is_some();
+        if active && !self.brightness_query_active {
+            self.read_brightness();
+        }
+        self.brightness_query_active = active;
+    }
+
+    fn read_brightness(&mut self) {
+        self.brightness = match self.host.read_brightness() {
+            Ok(info) => crate::brightness::BrightnessState::Supported(info),
+            Err(err) => crate::brightness::BrightnessState::Unsupported(err),
+        };
+    }
+
+    pub fn run_brightness_action(
+        &mut self,
+        action: crate::brightness::BrightnessAction,
+        tx: &mut Tx,
+    ) {
+        use crate::brightness::BrightnessAction;
+        let target = match action {
+            BrightnessAction::OpenDisplaySettings => {
+                self.execute_system_action(SystemAction::DisplaySettings, tx);
+                return;
+            }
+            BrightnessAction::Refresh => {
+                self.read_brightness();
+                self.notice = match &self.brightness {
+                    crate::brightness::BrightnessState::Unsupported(err) => {
+                        Some(Notice::error(err.clone()))
+                    }
+                    _ => None,
+                };
+                self.invalidate_snapshot();
+                self.recompute(false);
+                tx.focus("query", false);
+                return;
+            }
+            BrightnessAction::Set { percent } => percent.min(100),
+            BrightnessAction::Adjust { delta } => {
+                let current = match &self.brightness {
+                    crate::brightness::BrightnessState::Supported(info) => Some(info.percent),
+                    _ => {
+                        self.read_brightness();
+                        match &self.brightness {
+                            crate::brightness::BrightnessState::Supported(info) => {
+                                Some(info.percent)
+                            }
+                            _ => None,
+                        }
+                    }
+                };
+                let Some(current) = current else {
+                    if let crate::brightness::BrightnessState::Unsupported(err) = &self.brightness {
+                        self.notice = Some(Notice::error(err.clone()));
+                    } else {
+                        self.notice = Some(Notice::error("Current brightness is unavailable"));
+                    }
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                    return;
+                };
+                crate::brightness::apply_delta(current, delta)
+            }
+        };
+        match self.host.set_brightness(target) {
+            Ok(info) => {
+                self.brightness = crate::brightness::BrightnessState::Supported(info);
+                self.notice = Some(Notice::success(format!(
+                    "Brightness set to {}%",
+                    info.percent
+                )));
+            }
+            Err(err) => {
+                self.brightness = crate::brightness::BrightnessState::Unsupported(err.clone());
+                self.notice = Some(Notice::error(err));
+            }
         }
         self.invalidate_snapshot();
         self.recompute(false);
