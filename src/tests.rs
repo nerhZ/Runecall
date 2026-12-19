@@ -1918,6 +1918,81 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
 }
 
 #[test]
+fn path_browsing_navigates_forward_slash_windows_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("file.txt"), "x").unwrap();
+    let forward = dir.path().to_string_lossy().replace('\\', "/");
+    let query = format!("{forward}/");
+    let (mut rt, _host) = runtime();
+    // Simulate typing the path character-by-character, including forward slashes, with Shift
+    // held for uppercase letters and the colon exactly as Windows reports them.
+    for ch in query.chars() {
+        let mods = if ch.is_ascii_uppercase() || ch == ':' {
+            Mods::SHIFT
+        } else {
+            Mods::NONE
+        };
+        send(
+            &mut rt,
+            KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods,
+            },
+        );
+    }
+    assert_eq!(rt.state.query.text, query);
+    assert_eq!(
+        rt.state.results.len(),
+        1,
+        "forward-slash path should list its folder: {:?}",
+        rt.state
+            .results
+            .iter()
+            .map(|r| &r.title)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(rt.state.results[0].title, "nested");
+    // Enter and Tab drill into folders while keeping the forward-slash query style, and Alt+Up
+    // walks back up without switching to backslashes.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "file.txt");
+
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(rt.state.query.text, query);
+    assert_eq!(rt.state.results[0].title, "nested");
+
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
+    assert_eq!(rt.state.results[0].title, "file.txt");
+
+    // Explicitly typing a nested forward-slash path (without a trailing slash) also works.
+    let nested_forward = format!("{forward}/nested");
+    rt.update(|s, _| s.set_query_text(&nested_forward));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "file.txt");
+}
+
+#[test]
+fn path_browsing_forward_slash_file_opens_directly() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("note.txt");
+    std::fs::write(&file, "hi").unwrap();
+    let forward_file = file.to_string_lossy().replace('\\', "/");
+    let (mut rt, host) = runtime();
+    paste(&mut rt, &forward_file);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "note.txt");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.opened_paths(), vec![forward_file]);
+    assert!(!rt.state.visible);
+}
+
+#[test]
 fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let nested = dir.path().join("nested");

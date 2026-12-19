@@ -2363,7 +2363,7 @@ impl AppState {
 
     /// Navigate the query to a directory listing (keeps the current scope and focus).
     pub fn browse_folder(&mut self, path: &Path, tx: &mut Tx) {
-        let text = crate::path_browse::dir_query(path);
+        let text = crate::path_browse::dir_query_like(&self.query.text, path);
         self.set_query_text(&text);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);
@@ -2391,15 +2391,16 @@ impl AppState {
                 self.save_file_index_cache();
             }
         }
-        let path_query = crate::path_browse::parse_path_query(&self.query.text);
+        let old_query = self.query.text.clone();
+        let path_query = crate::path_browse::parse_path_query(&old_query);
         if let Some(parsed) = path_query
             && crate::path_browse::same_path(&parsed.path, old_path)
         {
             if let Some(new_path) = new_path {
-                let text = crate::path_browse::file_query(new_path);
+                let text = crate::path_browse::file_query_like(&old_query, new_path);
                 self.set_query_text(&text);
             } else if let Some(parent) = crate::path_browse::parent_dir(old_path) {
-                let text = crate::path_browse::dir_query(&parent);
+                let text = crate::path_browse::dir_query_like(&old_query, &parent);
                 self.set_query_text(&text);
             } else {
                 self.set_query_text("");

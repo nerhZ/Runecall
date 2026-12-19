@@ -79,18 +79,70 @@ pub fn parse_path_query(query: &str) -> Option<ParsedPathQuery> {
     parse_with_home(query, home_dir().as_deref())
 }
 
-/// Query text for opening a directory listing, with a trailing separator for easy extension.
-pub fn dir_query(path: &Path) -> String {
-    let mut text = path.display().to_string();
+/// True when a Windows path query uses forward slashes for its root (`C:/...`, `~/...`, `/...`).
+fn prefers_forward_slashes(query: &str) -> bool {
+    let trimmed = query.trim();
+    let bytes = trimmed.as_bytes();
+    trimmed.starts_with('/')
+        || trimmed.starts_with("~/")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/')
+}
+
+fn format_path_with_style(path: &Path, forward: bool) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        if forward {
+            text.replace('\\', "/")
+        } else {
+            text.replace('/', "\\")
+        }
+    } else {
+        text
+    }
+}
+
+fn dir_query_with_style(path: &Path, forward: bool) -> String {
+    let mut text = format_path_with_style(path, forward);
     if !text.ends_with(['\\', '/']) {
-        text.push(std::path::MAIN_SEPARATOR);
+        text.push(if forward {
+            '/'
+        } else {
+            std::path::MAIN_SEPARATOR
+        });
     }
     text
+}
+
+/// Query text for opening a directory listing, with a trailing separator for easy extension.
+pub fn dir_query(path: &Path) -> String {
+    let forward = !cfg!(windows) || prefers_forward_slashes(&format!("{}/", path.display()));
+    dir_query_with_style(path, forward)
+}
+
+/// Like [`dir_query`], but preserves the separator style of `template` (the existing query) so
+/// drilling into a forward-slash path keeps producing forward-slash queries.
+pub fn dir_query_like(template: &str, path: &Path) -> String {
+    if template.trim().is_empty() {
+        return dir_query(path);
+    }
+    let forward = !cfg!(windows) || prefers_forward_slashes(template);
+    dir_query_with_style(path, forward)
 }
 
 /// Query text for an explicit file path.
 pub fn file_query(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// Like [`file_query`], but preserves the separator style of `template`.
+pub fn file_query_like(template: &str, path: &Path) -> String {
+    if template.trim().is_empty() {
+        return file_query(path);
+    }
+    format_path_with_style(path, cfg!(windows) && prefers_forward_slashes(template))
 }
 
 /// Parent directory of `path`, ignoring empty parents.
@@ -341,6 +393,36 @@ mod tests {
         assert!(parse_path_query("C:/dev").is_some());
         assert!(parse_path_query(r"\\server\share").is_some());
         assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+    }
+
+    #[test]
+    fn dir_and_file_query_preserve_forward_slash_style() {
+        #[cfg(windows)]
+        {
+            let nested = Path::new(r"C:\dev\project\nested");
+            assert_eq!(dir_query_like("C:/dev/", nested), "C:/dev/project/nested/");
+            assert_eq!(
+                dir_query(Path::new("C:/dev/project/nested")),
+                "C:/dev/project/nested/"
+            );
+            assert_eq!(
+                dir_query_like(r"C:\dev", nested),
+                "C:\\dev\\project\\nested\\"
+            );
+            assert_eq!(file_query_like("C:/dev/", nested), "C:/dev/project/nested");
+            assert_eq!(
+                file_query_like(r"C:\dev", nested),
+                "C:\\dev\\project\\nested"
+            );
+        }
+        assert!(
+            dir_query(Path::new("/tmp/demo")).ends_with("demo/"),
+            "non-Windows paths always keep forward slashes"
+        );
+        assert_eq!(
+            file_query(Path::new("/tmp/demo")),
+            Path::new("/tmp/demo").display().to_string()
+        );
     }
 
     #[test]

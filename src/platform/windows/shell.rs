@@ -86,7 +86,8 @@ pub fn open_url(url: &str) -> Result<(), String> {
 
 /// Open a file or document through the shell association.
 pub fn open_path(path: &Path) -> Result<(), String> {
-    shell_open(path.as_os_str()).map_err(|err| format!("{}: {err}", path.display()))
+    let clean = super::shortcut::strip_extended_prefix(path);
+    shell_open(clean.as_os_str()).map_err(|err| format!("{}: {err}", clean.display()))
 }
 
 fn shell_execute_verb(
@@ -728,13 +729,14 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
 
 /// Open a console rooted at `dir` in a new window.
 pub fn open_terminal(dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
+    let clean = super::shortcut::strip_extended_prefix(dir);
+    if !clean.is_dir() {
+        return Err(format!("{} is not a folder", clean.display()));
     }
     let child = Command::new(system_binary(r"System32\cmd.exe"))
         .arg("/K")
         .arg("title Runecall Terminal")
-        .current_dir(dir)
+        .current_dir(&clean)
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .map_err(|err| format!("could not open terminal: {err}"))?;
@@ -748,8 +750,9 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
     match open_path(path) {
         Ok(()) => Ok(()),
         Err(shell_err) => {
+            let clean = super::shortcut::strip_extended_prefix(path);
             let child = Command::new(system_binary(r"System32\notepad.exe"))
-                .arg(path)
+                .arg(&clean)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

@@ -41,16 +41,22 @@ impl Drop for ComGuard {
     }
 }
 
-/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`) so Shell APIs accept the path.
+/// Strip Windows extended-length path prefixes (`\\?\` and `\\?\UNC\`) and normalize forward
+/// slashes into native separators so Shell, clipboard, and icon APIs accept the path.
 pub fn strip_extended_prefix(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
     } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
+        rest.to_owned()
     } else {
-        path.to_path_buf()
-    }
+        raw.into_owned()
+    };
+    PathBuf::from(if stripped.contains('/') {
+        stripped.replace('/', "\\")
+    } else {
+        stripped
+    })
 }
 
 const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
@@ -218,5 +224,21 @@ mod tests {
         let b = canonical_path_key(Path::new(&a.replace('\\', "/")));
         assert_eq!(a, b);
         assert!(a.contains("app.exe"));
+    }
+
+    #[test]
+    fn strip_extended_prefix_normalizes_forward_slashes() {
+        assert_eq!(
+            strip_extended_prefix(Path::new("C:/Temp/File.txt")),
+            PathBuf::from(r"C:\Temp\File.txt")
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\C:/Temp/File.txt")),
+            PathBuf::from(r"C:\Temp\File.txt")
+        );
+        assert_eq!(
+            strip_extended_prefix(Path::new(r"\\?\UNC\server/share/file.txt")),
+            PathBuf::from(r"\\server\share\file.txt")
+        );
     }
 }

@@ -889,12 +889,23 @@ impl FileEntry {
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_owned();
-        let search = path.to_string_lossy().to_lowercase();
+        let search = normalized_file_path_text(&path).to_lowercase();
         Self { path, name, search }
     }
 
     pub fn id(&self) -> String {
-        format!("file:{}", self.path.to_string_lossy())
+        format!("file:{}", normalized_file_path_text(&self.path))
+    }
+}
+
+/// Canonical separator text for file identity and path matching so `C:/a` and `C:\a` share
+/// pin/hidden state and selection across path browsing and the file index.
+fn normalized_file_path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('/', "\\")
+    } else {
+        text.into_owned()
     }
 }
 
@@ -1833,5 +1844,20 @@ mod tests {
             .primary_verb(),
             "Switch"
         );
+    }
+
+    #[test]
+    fn file_entry_ids_ignore_windows_separator_style() {
+        #[cfg(windows)]
+        {
+            let forward = FileEntry::from_path(PathBuf::from(r"C:/Temp/Notes/report.pdf"));
+            let native = FileEntry::from_path(PathBuf::from(r"C:\Temp\Notes\report.pdf"));
+            assert_eq!(forward.id(), native.id());
+            assert_eq!(forward.id(), r"file:C:\Temp\Notes\report.pdf");
+            assert_eq!(forward.search, native.search);
+        }
+        let entry = FileEntry::from_path(PathBuf::from("note.txt"));
+        assert_eq!(entry.id(), "file:note.txt");
+        assert_eq!(entry.name, "note.txt");
     }
 }

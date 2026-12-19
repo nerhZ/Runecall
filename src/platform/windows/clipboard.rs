@@ -808,7 +808,8 @@ fn build_dropfiles(paths: &[PathBuf]) -> Vec<u8> {
     bytes.extend_from_slice(&[0u8; 12]); // pt.x, pt.y, fNC
     bytes.extend_from_slice(&1i32.to_le_bytes()); // fWide = TRUE
     for path in paths {
-        for unit in path.as_os_str().encode_wide() {
+        let clean = super::shortcut::strip_extended_prefix(path);
+        for unit in clean.as_os_str().encode_wide() {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
         bytes.extend_from_slice(&0u16.to_le_bytes());
@@ -1371,7 +1372,11 @@ mod tests {
 
     #[test]
     fn dropfiles_layout_encodes_utf16_double_nul_paths() {
-        let bytes = build_dropfiles(&[PathBuf::from(r"C:\a.txt"), PathBuf::from(r"C:\b c")]);
+        let bytes = build_dropfiles(&[
+            PathBuf::from(r"C:\a.txt"),
+            PathBuf::from("C:/b c"),
+            PathBuf::from(r"\\?\D:\d.txt"),
+        ]);
         assert_eq!(&bytes[0..4], &20u32.to_le_bytes());
         assert_eq!(&bytes[16..20], &1i32.to_le_bytes());
         let units: Vec<u16> = bytes[20..]
@@ -1383,7 +1388,7 @@ mod tests {
             .position(|pair| pair == [0, 0])
             .expect("double NUL terminator");
         let text = String::from_utf16(&units[..end]).unwrap();
-        assert_eq!(text, "C:\\a.txt\0C:\\b c");
+        assert_eq!(text, "C:\\a.txt\0C:\\b c\0D:\\d.txt");
         assert!(copy_files(&[]).is_err());
         let dir = tempfile::tempdir().unwrap();
         let err = copy_files(&[dir.path().join("missing.txt")]).unwrap_err();

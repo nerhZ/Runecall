@@ -170,7 +170,8 @@ pub fn extract_thumbnail(
     {
         return Ok(image);
     }
-    let source = path.to_string_lossy();
+    let clean = super::shortcut::strip_extended_prefix(path);
+    let source = clean.to_string_lossy();
     let _com = init_com_guard();
     extract_via_image_factory(
         &source,
