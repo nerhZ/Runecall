@@ -14,10 +14,10 @@ use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
 use crate::clipboard::ClipboardStore;
 use crate::model::{
     Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
-    LaunchTarget, LocalPrefs, Modal, Notice, PanelAction, ResultRow, RowKind, Scope, Section,
-    Settings, SettingsTab, SubView, SystemAction, WindowEntry,
+    LaunchTarget, LocalPrefs, Modal, Notice, PanelAction, ResultRow, RowKind, Scope,
+    ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
-use crate::platform::{ClipboardCommand, IconRequest, UiHost};
+use crate::platform::{ClipboardCommand, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost};
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
 use crate::usage::Usage;
@@ -100,12 +100,74 @@ pub enum EscLayer {
     None,
 }
 
-/// State derived from the selected quicklink for the inline argument bar and Tab cycling.
+/// State derived from the selected quicklink or parameterized script command for the inline
+/// argument bar and Tab cycling.
 #[derive(Clone, Debug)]
-pub struct QuicklinkContext {
+pub struct InvocationContext {
     pub pattern: crate::quicklink::Pattern,
     pub input: crate::quicklink::ParsedInput,
     pub active: Option<usize>,
+}
+
+fn command_invocation_pattern(command: &crate::model::CommandEntry) -> Option<&str> {
+    if let Some(link) = &command.quicklink {
+        Some(link.pattern.as_str())
+    } else if let LaunchTarget::Script {
+        pattern: Some(pattern),
+        ..
+    } = &command.target
+    {
+        Some(pattern.as_str())
+    } else {
+        None
+    }
+}
+
+/// Lifecycle state of a captured script shown in the output detail view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptRunStatus {
+    Running,
+    Finished {
+        success: bool,
+        exit_code: Option<i32>,
+    },
+    Cancelled,
+    Failed(String),
+}
+
+impl ScriptRunStatus {
+    pub fn is_running(&self) -> bool {
+        matches!(self, ScriptRunStatus::Running)
+    }
+}
+
+/// UI state for the `panel` script output sub-view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptViewState {
+    pub run_id: u64,
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    pub status: ScriptRunStatus,
+    pub cancelling: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub output_truncated: bool,
+}
+
+/// Combined stdout/stderr used by the script detail view and Copy Output.
+pub fn combined_script_output(stdout: &str, stderr: &str) -> String {
+    if stderr.is_empty() {
+        return stdout.to_owned();
+    }
+    if stdout.is_empty() {
+        return stderr.to_owned();
+    }
+    let mut out = stdout.trim_end_matches(['\r', '\n']).to_owned();
+    out.push_str("\n\n[stderr]\n");
+    out.push_str(stderr);
+    out
 }
 
 pub struct AppState {
@@ -139,6 +201,9 @@ pub struct AppState {
     pub panel_actions: Vec<PanelAction>,
     pub panel_filter: TextEdit,
     pub subview: Option<SubView>,
+    pub script_view: Option<ScriptViewState>,
+    pub(crate) script_toasts: HashMap<u64, String>,
+    pub(crate) script_run_seq: u64,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
     pub lib_mode: LibAddMode,
@@ -175,6 +240,9 @@ pub struct AppState {
     pub panel_scroll_offset: f32,
     pub panel_scroll_max: f32,
     pub panel_scroll_measured: bool,
+    pub script_scroll_offset: f32,
+    pub script_scroll_max: f32,
+    pub script_scroll_measured: bool,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -291,6 +359,9 @@ impl AppState {
             panel_actions: Vec::new(),
             panel_filter: TextEdit::new(""),
             subview: None,
+            script_view: None,
+            script_toasts: HashMap::new(),
+            script_run_seq: 0,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
             lib_mode: LibAddMode::None,
@@ -325,6 +396,9 @@ impl AppState {
             panel_scroll_offset: 0.0,
             panel_scroll_max: 0.0,
             panel_scroll_measured: false,
+            script_scroll_offset: 0.0,
+            script_scroll_max: 0.0,
+            script_scroll_measured: false,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -471,6 +545,25 @@ impl AppState {
         self.panel_scroll_measured = false;
     }
 
+    pub fn update_script_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.script_scroll_measured
+            || (self.script_scroll_max - max).abs() > 0.25
+            || (self.script_scroll_offset - offset).abs() > 0.25
+        {
+            self.script_scroll_max = max;
+            self.script_scroll_offset = offset;
+            self.script_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_script_scroll(&mut self) {
+        self.script_scroll_offset = 0.0;
+        self.script_scroll_max = 0.0;
+        self.script_scroll_measured = false;
+    }
+
     pub fn invalidate_snapshot(&mut self) {
         self.snapshot_dirty = true;
     }
@@ -534,6 +627,7 @@ impl AppState {
         self.panel_selected = 0;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
+        self.abort_script_view();
         self.subview = None;
         self.calc_error = None;
         self.live_eval = None;
@@ -596,6 +690,7 @@ impl AppState {
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
+        self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -659,6 +754,7 @@ impl AppState {
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
+        self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -825,6 +921,7 @@ impl AppState {
         self.animate_if_enabled(tx);
         self.notice = None;
         self.panel_open = false;
+        self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -839,32 +936,36 @@ impl AppState {
         self.results.get(self.selected)
     }
 
-    /// Active quicklink argument context when the selected row is a quicklink whose keyword
-    /// begins the current query.
-    pub fn quicklink_context(&self) -> Option<QuicklinkContext> {
+    /// Active invocation-pattern argument context for the selected quicklink or parameterized
+    /// script command whose keyword begins the current query.
+    pub fn invocation_context(&self) -> Option<InvocationContext> {
         let row = self.selected_row()?;
-        if row.kind != RowKind::Quicklink {
+        if !matches!(row.kind, RowKind::Quicklink | RowKind::Command) {
             return None;
         }
         let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
-        let link = command.quicklink.as_ref()?;
-        let pattern = crate::quicklink::parse_pattern(&link.pattern).ok()?;
+        let pattern = crate::quicklink::parse_pattern(command_invocation_pattern(command)?).ok()?;
         if !pattern.has_arguments() {
             return None;
         }
         let input = crate::quicklink::parse_input_with(&pattern, &self.query.text)?;
         let active =
             crate::quicklink::active_arg_index(&input, self.query.anchor, self.query.focus);
-        Some(QuicklinkContext {
+        Some(InvocationContext {
             pattern,
             input,
             active,
         })
     }
 
+    #[cfg(test)]
+    pub fn quicklink_context(&self) -> Option<InvocationContext> {
+        self.invocation_context()
+    }
+
     /// Select an argument range in the query field (or position the caret for a missing value).
-    pub fn focus_quicklink_arg(&mut self, index: usize, tx: &mut Tx) -> bool {
-        let Some(context) = self.quicklink_context() else {
+    pub fn focus_invocation_arg(&mut self, index: usize, tx: &mut Tx) -> bool {
+        let Some(context) = self.invocation_context() else {
             return false;
         };
         let Some(range) = context.input.ranges.get(index).cloned() else {
@@ -892,9 +993,9 @@ impl AppState {
         true
     }
 
-    /// `Tab` / `Shift+Tab` through the active quicklink's argument placeholders.
-    pub fn cycle_quicklink_arg(&mut self, backwards: bool, tx: &mut Tx) -> bool {
-        let Some(context) = self.quicklink_context() else {
+    /// `Tab` / `Shift+Tab` through the active invocation pattern's argument placeholders.
+    pub fn cycle_invocation_arg(&mut self, backwards: bool, tx: &mut Tx) -> bool {
+        let Some(context) = self.invocation_context() else {
             return false;
         };
         let count = context.pattern.placeholders.len();
@@ -920,25 +1021,25 @@ impl AppState {
         } else {
             (active + 1) % count
         };
-        self.focus_quicklink_arg(target, tx)
+        self.focus_invocation_arg(target, tx)
     }
 
-    /// Block launching an incomplete parameterized quicklink: focus its first missing argument,
-    /// or move a fuzzy title match into the keyword's argument flow.
-    fn handle_incomplete_quicklink_submit(&mut self, tx: &mut Tx) -> bool {
+    /// Block launching an incomplete parameterized quicklink/script: focus its first missing
+    /// argument, or move a fuzzy title match into the keyword's argument flow.
+    fn handle_incomplete_invocation_submit(&mut self, tx: &mut Tx) -> bool {
         let Some(row) = self.selected_row() else {
             return false;
         };
-        if row.kind != RowKind::Quicklink {
+        if !matches!(row.kind, RowKind::Quicklink | RowKind::Command) {
             return false;
         }
         let Some(command) = self.catalog.commands.iter().find(|cmd| cmd.id == row.id) else {
             return false;
         };
-        let Some(link) = command.quicklink.as_ref() else {
+        let Some(pattern_str) = command_invocation_pattern(command) else {
             return false;
         };
-        let Ok(pattern) = crate::quicklink::parse_pattern(&link.pattern) else {
+        let Ok(pattern) = crate::quicklink::parse_pattern(pattern_str) else {
             return false;
         };
         if !pattern.has_arguments() {
@@ -949,7 +1050,7 @@ impl AppState {
                 return false;
             }
             let missing = input.missing_index().unwrap_or(0);
-            self.focus_quicklink_arg(missing, tx);
+            self.focus_invocation_arg(missing, tx);
             return true;
         }
         let text = format!("{} ", pattern.keyword);
@@ -958,8 +1059,8 @@ impl AppState {
         self.query.anchor = self.query.text.len();
         self.query.focus = self.query.text.len();
         self.on_query_changed(tx);
-        if self.quicklink_context().is_some() {
-            self.focus_quicklink_arg(0, tx);
+        if self.invocation_context().is_some() {
+            self.focus_invocation_arg(0, tx);
         } else {
             tx.focus("query", false);
         }
@@ -1026,6 +1127,7 @@ impl AppState {
 
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
         self.panel_open = false;
+        self.abort_script_view();
         self.subview = None;
         if self.scope == scope {
             self.rebuild_entries();
@@ -1450,7 +1552,7 @@ impl AppState {
         match action {
             PanelAction::Primary => {
                 self.panel_open = false;
-                if row.kind == RowKind::Quicklink && self.handle_incomplete_quicklink_submit(tx) {
+                if self.handle_incomplete_invocation_submit(tx) {
                     return;
                 }
                 self.run_action(row.id, row.action, tx);
@@ -1820,7 +1922,7 @@ impl AppState {
             self.activate_panel(tx);
             return;
         }
-        if self.handle_incomplete_quicklink_submit(tx) {
+        if self.handle_incomplete_invocation_submit(tx) {
             return;
         }
         let Some(row) = self.results.get(self.selected).cloned() else {
@@ -1898,11 +2000,18 @@ impl AppState {
 
     fn run_action(&mut self, row_id: String, action: Action, tx: &mut Tx) {
         match action {
-            Action::Launch { target, .. } => {
+            Action::Launch { name, target } => {
                 self.record_usage(&row_id);
-                self.hide(tx);
-                if let Err(err) = self.host.launch(&target) {
-                    self.reopen_with_error(format!("Could not launch: {err}"), tx);
+                if matches!(
+                    target,
+                    LaunchTarget::Script { output, .. } if output.captures_output()
+                ) {
+                    self.start_script_command(name, target, tx);
+                } else {
+                    self.hide(tx);
+                    if let Err(err) = self.host.launch(&target) {
+                        self.reopen_with_error(format!("Could not launch: {err}"), tx);
+                    }
                 }
             }
             Action::OpenFile { path } => {
@@ -2008,6 +2117,8 @@ impl AppState {
                     program: "cmd.exe".into(),
                     args: vec!["/C".into(), command],
                     cwd: None,
+                    output: ScriptOutputMode::Silent,
+                    pattern: None,
                 };
                 if let Err(err) = self.host.launch(&target) {
                     self.reopen_with_error(format!("Could not run command: {err}"), tx);
@@ -2015,6 +2126,182 @@ impl AppState {
             }
             Action::Builtin(action) => self.run_builtin(action, tx),
         }
+    }
+
+    // ---- Captured script commands -----------------------------------------------------------
+
+    fn start_script_command(&mut self, name: String, target: LaunchTarget, tx: &mut Tx) {
+        let LaunchTarget::Script {
+            program,
+            args,
+            cwd,
+            output,
+            ..
+        } = target
+        else {
+            return;
+        };
+        self.script_run_seq = self.script_run_seq.wrapping_add(1);
+        let run_id = self.script_run_seq;
+        let request = ScriptRunRequest {
+            run_id,
+            program: program.clone(),
+            args: args.clone(),
+            cwd: cwd.clone(),
+        };
+        match output {
+            ScriptOutputMode::Toast => match self.host.run_script(request) {
+                Ok(()) => {
+                    self.script_toasts.insert(run_id, name);
+                    self.hide(tx);
+                }
+                Err(err) => {
+                    self.notice = Some(Notice::error(format!("Could not start script: {err}")));
+                }
+            },
+            ScriptOutputMode::Panel => {
+                self.abort_script_view();
+                match self.host.run_script(request) {
+                    Ok(()) => {
+                        self.script_view = Some(ScriptViewState {
+                            run_id,
+                            name,
+                            program,
+                            args,
+                            cwd,
+                            status: ScriptRunStatus::Running,
+                            cancelling: false,
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            output_truncated: false,
+                        });
+                        self.reset_script_scroll();
+                        self.open_subview(SubView::ScriptOutput, tx);
+                    }
+                    Err(err) => {
+                        if self.subview == Some(SubView::ScriptOutput) {
+                            self.subview = None;
+                            self.rebuild_entries();
+                            tx.focus("query", false);
+                        }
+                        self.notice = Some(Notice::error(format!("Could not start script: {err}")));
+                    }
+                }
+            }
+            ScriptOutputMode::Silent => {
+                self.hide(tx);
+                let target = LaunchTarget::Script {
+                    program,
+                    args,
+                    cwd,
+                    output,
+                    pattern: None,
+                };
+                if let Err(err) = self.host.launch(&target) {
+                    self.reopen_with_error(format!("Could not launch: {err}"), tx);
+                }
+            }
+        }
+    }
+
+    pub fn finish_script_run(&mut self, run_id: u64, result: ScriptRunResult, tx: &mut Tx) {
+        if let Some(name) = self.script_toasts.remove(&run_id) {
+            let (title, body) = script_toast_summary(&name, &result);
+            self.host.show_hud(&title, &body);
+            return;
+        }
+        let Some(view) = self.script_view.as_mut() else {
+            return;
+        };
+        if view.run_id != run_id {
+            return;
+        }
+        view.cancelling = false;
+        view.stdout = result.stdout;
+        view.stderr = result.stderr;
+        view.output_truncated = result.truncated;
+        view.status = if result.cancelled {
+            ScriptRunStatus::Cancelled
+        } else if let Some(error) = result.error {
+            ScriptRunStatus::Failed(error)
+        } else {
+            ScriptRunStatus::Finished {
+                success: result.exit_code == Some(0),
+                exit_code: result.exit_code,
+            }
+        };
+        self.animate_if_enabled(tx);
+        self.invalidate_snapshot();
+    }
+
+    pub fn cancel_script_view(&mut self) {
+        let cancel_id = if let Some(view) = &mut self.script_view
+            && view.status.is_running()
+            && !view.cancelling
+        {
+            view.cancelling = true;
+            Some(view.run_id)
+        } else {
+            None
+        };
+        if let Some(run_id) = cancel_id {
+            self.host.cancel_script(run_id);
+        }
+    }
+
+    pub fn rerun_script_view(&mut self, tx: &mut Tx) {
+        let Some(view) = self.script_view.as_ref() else {
+            return;
+        };
+        if view.status.is_running() {
+            return;
+        }
+        let name = view.name.clone();
+        let target = LaunchTarget::Script {
+            program: view.program.clone(),
+            args: view.args.clone(),
+            cwd: view.cwd.clone(),
+            output: ScriptOutputMode::Panel,
+            pattern: None,
+        };
+        self.start_script_command(name, target, tx);
+    }
+
+    pub fn copy_script_output(&mut self) {
+        let Some(view) = self.script_view.as_ref() else {
+            return;
+        };
+        let text = combined_script_output(&view.stdout, &view.stderr);
+        if text.is_empty() {
+            self.notice = Some(Notice::info("Script produced no output"));
+            return;
+        }
+        match self.host.copy_text(&text) {
+            Ok(()) => self.notice = Some(Notice::success("Copied script output")),
+            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+        }
+    }
+
+    pub fn copy_script_command(&mut self) {
+        let Some(view) = self.script_view.as_ref() else {
+            return;
+        };
+        let command = crate::model::format_command_line(&view.program, &view.args);
+        match self.host.copy_text(&command) {
+            Ok(()) => self.notice = Some(Notice::success("Copied script command")),
+            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+        }
+    }
+
+    fn abort_script_view(&mut self) {
+        let run_id = self
+            .script_view
+            .take()
+            .and_then(|view| view.status.is_running().then_some(view.run_id));
+        if let Some(run_id) = run_id {
+            self.host.cancel_script(run_id);
+        }
+        self.reset_script_scroll();
     }
 
     pub fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
@@ -2370,6 +2657,7 @@ impl AppState {
     pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
         self.animate_if_enabled(tx);
         self.tab_switch_anim = false;
+        self.abort_script_view();
         self.subview = None;
         self.panel_open = false;
         self.modal = Modal::None;
@@ -2925,6 +3213,9 @@ impl AppState {
     }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
+        if self.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
+            self.abort_script_view();
+        }
         self.panel_open = false;
         self.subview = Some(view);
         self.notice = None;
@@ -2935,11 +3226,15 @@ impl AppState {
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::ScriptOutput) {
+            self.abort_script_view();
+        }
         if self.subview.take().is_some() {
             self.reset_list_scroll();
             self.reset_preview_scroll();
             self.reset_settings_scroll();
             self.reset_eval_hist_scroll();
+            self.reset_script_scroll();
             self.rebuild_entries();
             tx.focus("query", false);
         }
@@ -3455,6 +3750,7 @@ impl AppState {
         self.query.focused = focused;
         self.notice = None;
         self.panel_open = false;
+        self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -3536,9 +3832,9 @@ impl AppState {
             && !ev.mods.ctrl
             && !ev.mods.cmd
             && !ev.mods.alt
-            && self.quicklink_context().is_some()
+            && self.invocation_context().is_some()
         {
-            self.cycle_quicklink_arg(ev.mods.shift, tx);
+            self.cycle_invocation_arg(ev.mods.shift, tx);
             return true;
         }
         match &ev.key {
@@ -3670,6 +3966,39 @@ fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<Panel
         _ => return None,
     };
     available(action).then_some(action)
+}
+
+fn script_toast_summary(name: &str, result: &ScriptRunResult) -> (String, String) {
+    if result.cancelled {
+        return ("Script cancelled".to_owned(), name.to_owned());
+    }
+    if let Some(error) = &result.error {
+        return (format!("{name} failed"), preview_line(error, 70));
+    }
+    let failed = result.exit_code != Some(0);
+    let output = if failed && !result.stderr.is_empty() {
+        result.stderr.clone()
+    } else {
+        combined_script_output(&result.stdout, &result.stderr)
+    };
+    let preview = output
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| preview_line(line, 70))
+        .filter(|line| !line.is_empty())
+        .unwrap_or_else(|| {
+            if failed {
+                "No error output".to_owned()
+            } else {
+                "Completed".to_owned()
+            }
+        });
+    match result.exit_code {
+        Some(0) => (format!("{name} finished"), preview),
+        Some(code) => (format!("{name} failed (exit {code})"), preview),
+        None => (format!("{name} failed"), preview),
+    }
 }
 
 fn preview_line(text: &str, max_chars: usize) -> String {

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
-use crate::platform::{ClipboardCommand, UiHost};
+use crate::platform::{ClipboardCommand, ScriptRunRequest, UiHost};
 
 #[derive(Default)]
 struct FakeHostInner {
@@ -43,6 +43,9 @@ struct FakeHostInner {
     clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
     system_actions: RefCell<Vec<SystemAction>>,
+    script_runs: RefCell<Vec<ScriptRunRequest>>,
+    cancelled_scripts: RefCell<Vec<u64>>,
+    script_run_error: RefCell<Option<String>>,
     hotkeys: RefCell<Vec<(HotkeyTarget, String)>>,
     startup: Cell<bool>,
     defer_entrance: Cell<bool>,
@@ -197,6 +200,18 @@ impl FakeHost {
 
     pub fn system_actions(&self) -> Vec<SystemAction> {
         self.inner.system_actions.borrow().clone()
+    }
+
+    pub fn script_runs(&self) -> Vec<ScriptRunRequest> {
+        self.inner.script_runs.borrow().clone()
+    }
+
+    pub fn cancelled_scripts(&self) -> Vec<u64> {
+        self.inner.cancelled_scripts.borrow().clone()
+    }
+
+    pub fn set_script_run_error(&self, message: Option<&str>) {
+        *self.inner.script_run_error.borrow_mut() = message.map(str::to_owned);
     }
 
     pub fn hotkey_updates(&self) -> Vec<(HotkeyTarget, String)> {
@@ -386,6 +401,18 @@ impl UiHost for FakeHost {
 
     fn refresh_files(&self, roots: Vec<PathBuf>) {
         self.inner.file_scan_roots.borrow_mut().extend(roots);
+    }
+
+    fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {
+        if let Some(message) = self.inner.script_run_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner.script_runs.borrow_mut().push(request);
+        Ok(())
+    }
+
+    fn cancel_script(&self, run_id: u64) {
+        self.inner.cancelled_scripts.borrow_mut().push(run_id);
     }
 
     fn run_system_action(&self, action: SystemAction) -> Result<String, String> {

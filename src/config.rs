@@ -66,6 +66,10 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 #   { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
 #   { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/build.ps1"], cwd = "C:/dev/project" }
 #
+# Script actions can capture output with `output = "toast"` (HUD summary) or `output = "panel"`
+# (scrollable in-app output view), and accept inline arguments with `pattern`:
+#   { type = "script", program = "pwsh", args = ["-File", "deploy.ps1", "{env}"], pattern = "deploy {env}", output = "panel" }
+#
 # Examples (uncomment to use):
 #
 # [[commands]]
@@ -416,21 +420,28 @@ pub fn save_commands_file(
                         list(args)
                     ));
                 }
-                LaunchTarget::Script { program, args, cwd } => {
+                LaunchTarget::Script {
+                    program,
+                    args,
+                    cwd,
+                    output,
+                    pattern,
+                } => {
+                    let mut fields = vec![
+                        "type = \"script\"".to_owned(),
+                        format!("program = {}", ts(program)),
+                        format!("args = [{}]", list(args)),
+                    ];
                     if let Some(cwd) = cwd {
-                        out.push_str(&format!(
-                            "action = {{ type = \"script\", program = {}, args = [{}], cwd = {} }}\n",
-                            ts(program),
-                            list(args),
-                            ts(&cwd.to_string_lossy())
-                        ));
-                    } else {
-                        out.push_str(&format!(
-                            "action = {{ type = \"script\", program = {}, args = [{}] }}\n",
-                            ts(program),
-                            list(args)
-                        ));
+                        fields.push(format!("cwd = {}", ts(&cwd.to_string_lossy())));
                     }
+                    if let Some(pattern) = pattern {
+                        fields.push(format!("pattern = {}", ts(pattern)));
+                    }
+                    if *output != crate::model::ScriptOutputMode::Silent {
+                        fields.push(format!("output = {}", ts(output.config_name())));
+                    }
+                    out.push_str(&format!("action = {{ {} }}\n", fields.join(", ")));
                 }
                 LaunchTarget::Shortcut(path) => {
                     out.push_str(&format!(
@@ -762,6 +773,8 @@ struct RawAction {
     cwd: Option<String>,
     #[serde(default)]
     pattern: Option<String>,
+    #[serde(default)]
+    output: Option<String>,
 }
 
 fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
@@ -779,6 +792,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         args,
         cwd,
         pattern,
+        output,
     } = action;
     let name = raw_name.trim().to_owned();
     if name.is_empty() {
@@ -810,12 +824,15 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         "quicklink" => {
             reject_extra(
                 extra_action_fields(
-                    url.as_deref(),
-                    path.as_deref(),
-                    program.as_deref(),
-                    &args,
-                    cwd.as_deref(),
-                    pattern.as_deref(),
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                    },
                     &["url", "pattern"],
                 ),
                 "quicklink",
@@ -896,12 +913,15 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         "url" => {
             reject_extra(
                 extra_action_fields(
-                    url.as_deref(),
-                    path.as_deref(),
-                    program.as_deref(),
-                    &args,
-                    cwd.as_deref(),
-                    pattern.as_deref(),
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                    },
                     &["url"],
                 ),
                 "url",
@@ -926,12 +946,15 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         "app" => {
             reject_extra(
                 extra_action_fields(
-                    url.as_deref(),
-                    path.as_deref(),
-                    program.as_deref(),
-                    &args,
-                    cwd.as_deref(),
-                    pattern.as_deref(),
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                    },
                     &["path", "args"],
                 ),
                 "app",
@@ -950,13 +973,16 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         "script" => {
             reject_extra(
                 extra_action_fields(
-                    url.as_deref(),
-                    path.as_deref(),
-                    program.as_deref(),
-                    &args,
-                    cwd.as_deref(),
-                    pattern.as_deref(),
-                    &["program", "args", "cwd"],
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                    },
+                    &["program", "args", "cwd", "pattern", "output"],
                 ),
                 "script",
             )?;
@@ -974,7 +1000,67 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                 }
                 Some(dir)
             };
-            LaunchTarget::Script { program, args, cwd }
+            let output_raw = output.unwrap_or_default();
+            let output = crate::model::ScriptOutputMode::parse(&output_raw).ok_or_else(|| {
+                format!(
+                    "script.output must be \"silent\", \"toast\", or \"panel\" (got `{}`)",
+                    output_raw.trim()
+                )
+            })?;
+            let pattern = if let Some(raw) = pattern
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+            {
+                let parsed = crate::quicklink::parse_pattern(&raw)
+                    .map_err(|err| err.replace("quicklink pattern", "script pattern"))?;
+                if !parsed.has_arguments() {
+                    return Err(
+                        "script.pattern must include at least one placeholder like `{query}`"
+                            .to_owned(),
+                    );
+                }
+                let mut used = HashSet::new();
+                for arg in &args {
+                    let placeholders =
+                        crate::quicklink::template_placeholders(arg).map_err(|err| {
+                            format!("invalid script argument template `{arg}`: {err}")
+                        })?;
+                    for name in placeholders {
+                        if !parsed.placeholders.contains(&name) {
+                            return Err(format!(
+                                "script args placeholder {{{name}}} must appear in the pattern"
+                            ));
+                        }
+                        used.insert(name);
+                    }
+                }
+                for name in &parsed.placeholders {
+                    if !used.contains(name) {
+                        return Err(format!(
+                            "script args must use {{{name}}} when it is in the pattern"
+                        ));
+                    }
+                }
+                Some(format!(
+                    "{} {}",
+                    parsed.keyword,
+                    parsed
+                        .placeholders
+                        .iter()
+                        .map(|name| format!("{{{name}}}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ))
+            } else {
+                None
+            };
+            LaunchTarget::Script {
+                program,
+                args,
+                cwd,
+                output,
+                pattern,
+            }
         }
         other => {
             return Err(format!(
@@ -995,33 +1081,38 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
     })
 }
 
-fn extra_action_fields(
-    url: Option<&str>,
-    path: Option<&str>,
-    program: Option<&str>,
-    args: &[String],
-    cwd: Option<&str>,
-    pattern: Option<&str>,
-    allowed: &[&str],
-) -> Vec<&'static str> {
+struct ActionFieldValues<'a> {
+    url: Option<&'a str>,
+    path: Option<&'a str>,
+    program: Option<&'a str>,
+    args: &'a [String],
+    cwd: Option<&'a str>,
+    pattern: Option<&'a str>,
+    output: Option<&'a str>,
+}
+
+fn extra_action_fields(fields: ActionFieldValues<'_>, allowed: &[&str]) -> Vec<&'static str> {
     let mut extra = Vec::new();
-    if url.is_some() && !allowed.contains(&"url") {
+    if fields.url.is_some() && !allowed.contains(&"url") {
         extra.push("url");
     }
-    if path.is_some() && !allowed.contains(&"path") {
+    if fields.path.is_some() && !allowed.contains(&"path") {
         extra.push("path");
     }
-    if program.is_some() && !allowed.contains(&"program") {
+    if fields.program.is_some() && !allowed.contains(&"program") {
         extra.push("program");
     }
-    if !args.is_empty() && !allowed.contains(&"args") {
+    if !fields.args.is_empty() && !allowed.contains(&"args") {
         extra.push("args");
     }
-    if cwd.is_some() && !allowed.contains(&"cwd") {
+    if fields.cwd.is_some() && !allowed.contains(&"cwd") {
         extra.push("cwd");
     }
-    if pattern.is_some() && !allowed.contains(&"pattern") {
+    if fields.pattern.is_some() && !allowed.contains(&"pattern") {
         extra.push("pattern");
+    }
+    if fields.output.is_some() && !allowed.contains(&"output") {
+        extra.push("output");
     }
     extra
 }
@@ -1590,6 +1681,118 @@ action = { type = "quicklink", pattern = "unused {a}", url = "https://example.co
             reloaded_link.url_template,
             "https://github.com/{owner}/{repo}/search?q={query}"
         );
+    }
+
+    #[test]
+    fn script_commands_parse_pattern_and_output_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("work");
+        fs::create_dir_all(&cwd).unwrap();
+        let raw = format!(
+            r#"
+[[commands]]
+name = "Silent script"
+action = {{ type = "script", program = "pwsh", args = ["-File", "build.ps1"] }}
+
+[[commands]]
+name = "Deploy service"
+action = {{ type = "script", program = "pwsh", args = ["-File", "deploy.ps1", "{{env}}", "{{query}}"], cwd = "{}", pattern = "deploy {{env}} {{query}}", output = "toast" }}
+
+[[commands]]
+name = "Panel script"
+action = {{ type = "script", program = "cmd.exe", args = ["/C", "echo {{name}}"], pattern = "hello {{name}}", output = "panel" }}
+
+[[commands]]
+name = "Bad output"
+action = {{ type = "script", program = "cmd.exe", args = [], output = "loud" }}
+
+[[commands]]
+name = "Unused pattern placeholder"
+action = {{ type = "script", program = "cmd.exe", args = ["{{a}}"], pattern = "unused {{a}} {{b}}" }}
+
+[[commands]]
+name = "Unknown arg placeholder"
+action = {{ type = "script", program = "cmd.exe", args = ["{{b}}"], pattern = "unknown {{a}}" }}
+
+[[commands]]
+name = "Empty pattern"
+action = {{ type = "script", program = "cmd.exe", args = [], pattern = "empty" }}
+
+[[commands]]
+name = "Output on url"
+action = {{ type = "url", url = "https://example.com", output = "toast" }}
+"#,
+            cwd.to_string_lossy().replace('\\', "/")
+        );
+        let parsed = parse_commands(&raw);
+        assert_eq!(parsed.commands.len(), 3, "issues: {:?}", parsed.issues);
+        assert!(matches!(
+            &parsed.commands[0].target,
+            LaunchTarget::Script {
+                output: crate::model::ScriptOutputMode::Silent,
+                pattern: None,
+                ..
+            }
+        ));
+        match &parsed.commands[1].target {
+            LaunchTarget::Script {
+                program,
+                args,
+                cwd: Some(parsed_cwd),
+                output,
+                pattern,
+            } => {
+                assert_eq!(program, "pwsh");
+                assert_eq!(args, &["-File", "deploy.ps1", "{env}", "{query}"]);
+                assert_eq!(parsed_cwd, &cwd);
+                assert_eq!(*output, crate::model::ScriptOutputMode::Toast);
+                assert_eq!(pattern.as_deref(), Some("deploy {env} {query}"));
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+        assert!(matches!(
+            &parsed.commands[2].target,
+            LaunchTarget::Script {
+                output: crate::model::ScriptOutputMode::Panel,
+                pattern: Some(pattern),
+                ..
+            } if pattern == "hello {name}"
+        ));
+        let joined = parsed.issues.join("\n");
+        assert!(joined.contains("script.output must be"), "{joined}");
+        assert!(joined.contains("script args must use {b}"), "{joined}");
+        assert!(
+            joined.contains("script args placeholder {b} must appear in the pattern"),
+            "{joined}"
+        );
+        assert!(joined.contains("script.pattern must include"), "{joined}");
+        assert!(joined.contains("do not accept `output`"), "{joined}");
+
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let reloaded = parse_commands(&saved);
+        assert_eq!(reloaded.commands.len(), 3, "issues: {:?}", reloaded.issues);
+        match &reloaded.commands[1].target {
+            LaunchTarget::Script {
+                output,
+                pattern,
+                args,
+                ..
+            } => {
+                assert_eq!(*output, crate::model::ScriptOutputMode::Toast);
+                assert_eq!(pattern.as_deref(), Some("deploy {env} {query}"));
+                assert_eq!(args, &["-File", "deploy.ps1", "{env}", "{query}"]);
+            }
+            other => panic!("unexpected target: {other:?}"),
+        }
+        assert!(matches!(
+            &reloaded.commands[2].target,
+            LaunchTarget::Script {
+                output: crate::model::ScriptOutputMode::Panel,
+                ..
+            }
+        ));
     }
 
     #[test]

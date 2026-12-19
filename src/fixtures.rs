@@ -90,6 +90,8 @@ pub fn demo_catalog() -> Catalog {
                         "C:/scripts/deploy-blog.ps1".into(),
                     ],
                     cwd: Some("C:/dev/blog".into()),
+                    output: crate::model::ScriptOutputMode::Silent,
+                    pattern: None,
                 },
             ),
             command(
@@ -297,6 +299,10 @@ pub fn apply_demo(state: &mut AppState) {
     state.panel_actions.clear();
     state.panel_filter = rune::TextEdit::new("");
     state.reset_panel_scroll();
+    state.script_view = None;
+    state.script_toasts.clear();
+    state.script_run_seq = 0;
+    state.reset_script_scroll();
     state.subview = None;
     state
         .icons

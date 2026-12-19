@@ -371,6 +371,58 @@ impl SystemAction {
     }
 }
 
+/// How output from a configured script command is presented.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScriptOutputMode {
+    /// Detached with null stdio (the v0.3 behaviour).
+    #[default]
+    Silent,
+    /// Run in the background and show a HUD toast when it completes.
+    Toast,
+    /// Show a scrollable output detail view inside the overlay while running/finished.
+    Panel,
+}
+
+impl ScriptOutputMode {
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            ScriptOutputMode::Silent => "silent",
+            ScriptOutputMode::Toast => "toast",
+            ScriptOutputMode::Panel => "panel",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "silent" => Some(ScriptOutputMode::Silent),
+            "toast" => Some(ScriptOutputMode::Toast),
+            "panel" => Some(ScriptOutputMode::Panel),
+            _ => None,
+        }
+    }
+
+    pub const fn captures_output(self) -> bool {
+        !matches!(self, ScriptOutputMode::Silent)
+    }
+}
+
+/// Human-readable command line for display/copying (arguments are not interpreted by a shell).
+pub fn format_command_line(program: &str, args: &[String]) -> String {
+    fn quote(arg: &str) -> String {
+        if !arg.is_empty() && !arg.chars().any(|ch| ch.is_whitespace() || ch == '"') {
+            arg.to_owned()
+        } else {
+            format!("\"{}\"", arg.replace('"', "\\\""))
+        }
+    }
+    let mut out = quote(program);
+    for arg in args {
+        out.push(' ');
+        out.push_str(&quote(arg));
+    }
+    out
+}
+
 /// A concrete thing the host can launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchTarget {
@@ -384,11 +436,14 @@ pub enum LaunchTarget {
     },
     /// An executable or document with optional arguments.
     App { path: PathBuf, args: Vec<String> },
-    /// A detached child process configured by the user.
+    /// A child process configured by the user.
     Script {
         program: String,
         args: Vec<String>,
         cwd: Option<PathBuf>,
+        output: ScriptOutputMode,
+        /// Optional invocation pattern (e.g. `deploy {env} {query}`) used to fill args.
+        pattern: Option<String>,
     },
     /// An `http`/`https` URL passed to the default browser.
     Url(String),
@@ -1301,6 +1356,8 @@ pub enum SubView {
     HiddenPinned,
     /// 90-day searchable evaluation engine history.
     EvalHistory,
+    /// Captured output from a script command running/finished in `panel` output mode.
+    ScriptOutput,
 }
 
 impl SubView {
@@ -1309,6 +1366,7 @@ impl SubView {
             SubView::Settings => "Settings",
             SubView::HiddenPinned => "Hidden & Pinned",
             SubView::EvalHistory => "Evaluation History",
+            SubView::ScriptOutput => "Script Output",
         }
     }
 }

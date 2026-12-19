@@ -4,10 +4,13 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rune::{
     Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Shortcut,
@@ -20,7 +23,7 @@ use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{icons, input, shell, system, windows as win_windows};
-use crate::platform::{ClipboardCommand, IconRequest, UiHost};
+use crate::platform::{ClipboardCommand, IconRequest, ScriptRunRequest, ScriptRunResult, UiHost};
 use crate::theme;
 use crate::tray::{self, TraySlot};
 use crate::watcher::{self, CommandsWatcher};
@@ -33,6 +36,41 @@ impl Drop for ResetFlag {
     }
 }
 
+const SCRIPT_OUTPUT_CAP: usize = 32 * 1024;
+
+#[derive(Clone)]
+struct ScriptChildSlot {
+    child: Arc<Mutex<Option<Child>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// Read a child pipe to EOF while keeping at most `SCRIPT_OUTPUT_CAP` bytes.
+fn read_capped(mut reader: impl Read) -> (String, bool) {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = SCRIPT_OUTPUT_CAP.saturating_sub(kept.len());
+                if room > 0 {
+                    let take = n.min(room);
+                    kept.extend_from_slice(&buf[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (String::from_utf8_lossy(&kept).into_owned(), truncated)
+}
+
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
@@ -41,6 +79,7 @@ pub struct RealHost {
     clip_image_in_flight: Arc<Mutex<HashSet<String>>>,
     clip_image_failed: Arc<Mutex<HashSet<String>>>,
     file_scan_in_flight: Arc<AtomicBool>,
+    script_children: Arc<Mutex<HashMap<u64, ScriptChildSlot>>>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
     tray_slot: TraySlot,
@@ -96,6 +135,7 @@ impl RealHost {
             clip_image_in_flight: Arc::new(Mutex::new(HashSet::new())),
             clip_image_failed: Arc::new(Mutex::new(HashSet::new())),
             file_scan_in_flight: Arc::new(AtomicBool::new(false)),
+            script_children: Arc::new(Mutex::new(HashMap::new())),
             icon_cache_dir,
             clipboard_worker,
             tray_slot,
@@ -482,6 +522,120 @@ impl UiHost for RealHost {
         }
     }
 
+    fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {
+        let mut child =
+            shell::spawn_script_captured(&request.program, &request.args, request.cwd.as_deref())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "could not capture script stdout".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "could not capture script stderr".to_owned())?;
+        let slot = ScriptChildSlot {
+            child: Arc::new(Mutex::new(Some(child))),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        self.script_children
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(request.run_id, slot.clone());
+        let handle = self.handle.clone();
+        let children = Arc::clone(&self.script_children);
+        let worker_slot = slot.clone();
+        let run_id = request.run_id;
+        let spawned = std::thread::Builder::new()
+            .name("runecall-script".to_owned())
+            .spawn(move || {
+                let stdout_reader = std::thread::spawn(move || read_capped(stdout));
+                let stderr_reader = std::thread::spawn(move || read_capped(stderr));
+                let mut wait_error: Option<String> = None;
+                let mut exit_code: Option<i32> = None;
+                loop {
+                    let mut guard = worker_slot
+                        .child
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    let Some(child) = guard.as_mut() else {
+                        break;
+                    };
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            exit_code = status.code();
+                            guard.take();
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            wait_error = Some(format!("could not wait for script: {err}"));
+                            let _ = child.kill();
+                            guard.take();
+                            break;
+                        }
+                    }
+                    drop(guard);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let (stdout_text, stdout_truncated) = stdout_reader
+                    .join()
+                    .unwrap_or_else(|_| (String::new(), false));
+                let (stderr_text, stderr_truncated) = stderr_reader
+                    .join()
+                    .unwrap_or_else(|_| (String::new(), false));
+                let result = ScriptRunResult {
+                    exit_code,
+                    stdout: stdout_text,
+                    stderr: stderr_text,
+                    truncated: stdout_truncated || stderr_truncated,
+                    cancelled: worker_slot.cancelled.load(Ordering::Acquire),
+                    error: wait_error,
+                };
+                children
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .remove(&run_id);
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_script_run(run_id, result, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            if let Some(slot) = self
+                .script_children
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .remove(&request.run_id)
+                && let Some(mut child) = slot
+                    .child
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .take()
+            {
+                let _ = child.kill();
+            }
+            return Err(format!("could not start script worker: {err}"));
+        }
+        Ok(())
+    }
+
+    fn cancel_script(&self, run_id: u64) {
+        let slot = self
+            .script_children
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&run_id)
+            .cloned();
+        let Some(slot) = slot else {
+            return;
+        };
+        let mut guard = slot.child.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(child) = guard.as_mut()
+            && child.kill().is_ok()
+        {
+            slot.cancelled.store(true, Ordering::Release);
+        }
+    }
+
     fn run_system_action(&self, action: SystemAction) -> Result<String, String> {
         if action.is_window_snap() {
             let hwnd = self.previous_foreground.load(Ordering::Acquire);
@@ -578,5 +732,22 @@ impl UiHost for RealHost {
             let _ = self.handle.unregister_shortcut(old_id);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_capped_keeps_prefix_and_flags_truncation() {
+        assert_eq!(
+            read_capped(Cursor::new(b"hello".to_vec())),
+            ("hello".to_owned(), false)
+        );
+        let (text, truncated) = read_capped(Cursor::new(vec![b'a'; SCRIPT_OUTPUT_CAP + 10]));
+        assert_eq!(text.len(), SCRIPT_OUTPUT_CAP);
+        assert!(truncated);
     }
 }

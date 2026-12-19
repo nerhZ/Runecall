@@ -9,11 +9,31 @@ pub mod real;
 #[cfg(windows)]
 pub mod windows;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
+
+/// One captured script invocation handled by the native host worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRunRequest {
+    pub run_id: u64,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// Completion payload for a captured script run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptRunResult {
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
 
 /// One icon to resolve on the native icon worker. `shell_parse` asks the host to parse the
 /// source as a shell parsing name (for `shell:AppsFolder\<AUMID>`) instead of a file path.
@@ -78,6 +98,11 @@ pub trait UiHost {
     fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
     /// Scan opt-in file roots off-thread; completion calls `AppState::finish_file_index`.
     fn refresh_files(&self, roots: Vec<std::path::PathBuf>);
+    /// Start a captured script run on a background worker. Completion is delivered via
+    /// `AppState::finish_script_run`.
+    fn run_script(&self, request: ScriptRunRequest) -> Result<(), String>;
+    /// Cancel a still-running captured script by its run id (best effort).
+    fn cancel_script(&self, run_id: u64);
     /// Execute a built-in Windows system action. Returns a short HUD confirmation string.
     fn run_system_action(&self, action: SystemAction) -> Result<String, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).

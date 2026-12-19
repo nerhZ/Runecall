@@ -30,6 +30,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
+- **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, search folders, and aliases directly inside the app (**Ctrl+,** or the header cog).
 
 ## Quick Start
@@ -50,7 +51,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `↑` / `↓` | Move selection |
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink arguments when one is active |
+| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`); move between quicklink/script arguments when one is active |
 | `Ctrl+K` | Open the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
 | `Ctrl+,` | Open Settings |

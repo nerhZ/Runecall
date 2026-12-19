@@ -449,16 +449,31 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 continue;
             }
             let exact_alias = is_exact_user_alias(&command.id, needle, input.aliases);
+            let script_pattern = script_pattern_for(command);
+            let parsed_input = script_pattern
+                .as_ref()
+                .and_then(|pattern| crate::quicklink::parse_input_with(pattern, raw_query));
             let matched = if needle.is_empty() {
                 Some(0.0)
             } else if exact_alias {
                 Some(2_000.0)
+            } else if let (Some(_), Some(parsed)) = (&script_pattern, &parsed_input) {
+                let weight = if parsed.values.iter().all(|value| value.is_empty()) {
+                    0.92
+                } else {
+                    1.0
+                };
+                Some(1_200.0 * weight * input.usage.boost(&command.id, input.now))
             } else {
                 command_match(command, needle, input, &mut matcher)
             };
             if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &command.id);
-                let mut row = command_row(command, false).with_alias(alias_for(input, &command.id));
+                let mut row = match (&script_pattern, &parsed_input) {
+                    (Some(pattern), Some(parsed)) => script_command_row(command, pattern, parsed),
+                    _ => command_row(command, false),
+                }
+                .with_alias(alias_for(input, &command.id));
                 row.pinned = pinned;
                 row.section = if exact_alias {
                     Section::Top
@@ -1437,6 +1452,69 @@ fn app_row(app: &AppEntry, recent: bool) -> ResultRow {
     .with_app(Some(app.name.clone()))
 }
 
+fn script_pattern_for(command: &CommandEntry) -> Option<crate::quicklink::Pattern> {
+    let LaunchTarget::Script {
+        pattern: Some(raw), ..
+    } = &command.target
+    else {
+        return None;
+    };
+    crate::quicklink::parse_pattern(raw)
+        .ok()
+        .filter(crate::quicklink::Pattern::has_arguments)
+}
+
+fn script_command_row(
+    command: &CommandEntry,
+    pattern: &crate::quicklink::Pattern,
+    input: &crate::quicklink::ParsedInput,
+) -> ResultRow {
+    let values = input.values.as_slice();
+    let target = match &command.target {
+        LaunchTarget::Script {
+            program,
+            args,
+            cwd,
+            output,
+            pattern: configured,
+        } => {
+            let args = args
+                .iter()
+                .map(|arg| {
+                    crate::quicklink::expand_template(arg, |name| {
+                        let index = pattern.placeholders.iter().position(|p| p == name)?;
+                        Some(values.get(index).cloned().unwrap_or_default())
+                    })
+                    .unwrap_or_else(|_| arg.clone())
+                })
+                .collect();
+            LaunchTarget::Script {
+                program: program.clone(),
+                args,
+                cwd: cwd.clone(),
+                output: *output,
+                pattern: configured.clone(),
+            }
+        }
+        other => other.clone(),
+    };
+    let subtitle = if input.is_complete() {
+        input.values.join(" ")
+    } else {
+        command.subtitle.clone()
+    };
+    ResultRow::new(
+        command.id.clone(),
+        RowKind::Command,
+        command.name.clone(),
+        subtitle,
+        Action::Launch {
+            name: command.name.clone(),
+            target,
+        },
+    )
+}
+
 fn command_row(command: &CommandEntry, recent: bool) -> ResultRow {
     let subtitle = if recent {
         "Recently used".to_owned()
@@ -2299,6 +2377,8 @@ mod tests {
                         program: "pwsh".into(),
                         args: vec!["-File".into(), "deploy.ps1".into()],
                         cwd: None,
+                        output: crate::model::ScriptOutputMode::Silent,
+                        pattern: None,
                     },
                 ),
                 command(
@@ -2821,6 +2901,68 @@ mod tests {
                 .unwrap();
         assert!(!parsed.is_complete());
         assert_eq!(parsed.missing_index(), Some(1));
+    }
+
+    #[test]
+    fn script_commands_match_prefix_pattern_and_expand_args() {
+        let mut f = Fixture::default();
+        f.catalog.commands.push(command(
+            "Deploy service",
+            "Publish a service",
+            &["deploy"],
+            LaunchTarget::Script {
+                program: "pwsh".into(),
+                args: vec![
+                    "-File".into(),
+                    "deploy.ps1".into(),
+                    "{env}".into(),
+                    "{query}".into(),
+                ],
+                cwd: None,
+                output: crate::model::ScriptOutputMode::Toast,
+                pattern: Some("deploy {env} {query}".into()),
+            },
+        ));
+        let out = f.run("deploy prod rollback now", Scope::All);
+        let row = out
+            .rows
+            .iter()
+            .find(|row| row.title == "Deploy service")
+            .expect("script row");
+        assert_eq!(row.kind, RowKind::Command);
+        assert_eq!(row.subtitle, "prod rollback now");
+        match &row.action {
+            Action::Launch {
+                target:
+                    LaunchTarget::Script {
+                        args,
+                        output,
+                        pattern,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(args, &["-File", "deploy.ps1", "prod", "rollback now"]);
+                assert_eq!(*output, crate::model::ScriptOutputMode::Toast);
+                assert_eq!(pattern.as_deref(), Some("deploy {env} {query}"));
+            }
+            other => panic!("unexpected action {other:?}"),
+        }
+
+        let partial = f.run("deploy prod", Scope::All);
+        let row = partial
+            .rows
+            .iter()
+            .find(|row| row.title == "Deploy service")
+            .expect("partial script row");
+        assert_eq!(row.subtitle, "Publish a service");
+        let parsed = crate::quicklink::parse_input("deploy {env} {query}", "deploy prod").unwrap();
+        assert!(!parsed.is_complete());
+        assert_eq!(parsed.missing_index(), Some(1));
+
+        // Fuzzy title matches still surface the command when not in keyword form.
+        let title = f.run("publish service", Scope::All);
+        assert!(title.rows.iter().any(|row| row.title == "Deploy service"));
     }
 
     #[test]

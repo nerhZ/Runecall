@@ -6,13 +6,15 @@ use std::sync::atomic::AtomicBool;
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
+use crate::app::ScriptRunStatus;
 use crate::app::{AppState, EscLayer, StateInit, StatePaths};
 use crate::clipboard::ClipboardStore;
 use crate::fixtures;
 use crate::model::{
     Catalog, ClipKind, CommandEntry, LaunchTarget, LocalPrefs, Modal, NoticeTone, PanelAction,
-    Quicklink, RowKind, Scope, Settings, SubView, WindowEntry,
+    Quicklink, RowKind, Scope, ScriptOutputMode, Settings, SubView, WindowEntry,
 };
+use crate::platform::ScriptRunResult;
 use crate::platform::fake::FakeHost;
 use crate::theme;
 use crate::usage::Usage;
@@ -343,6 +345,289 @@ fn incomplete_quicklink_selected_by_title_prompts_for_keyword_arguments() {
     assert!(rt.state.visible);
     assert_eq!(rt.state.quicklink_context().unwrap().active, Some(0));
     assert_eq!(rt.state.quicklink_context().unwrap().input.values[0], "");
+}
+
+fn push_script_command(
+    rt: &mut Runtime<AppState>,
+    name: &str,
+    pattern: Option<&str>,
+    args: &[&str],
+    output: ScriptOutputMode,
+) {
+    let name = name.to_owned();
+    let pattern = pattern.map(str::to_owned);
+    let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    rt.update(move |s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: format!("cmd:{}", name.to_lowercase().replace(' ', "-")),
+            name,
+            subtitle: "Run test script".into(),
+            keywords: vec![],
+            target: LaunchTarget::Script {
+                program: "pwsh".into(),
+                args,
+                cwd: None,
+                output,
+                pattern,
+            },
+            quicklink: None,
+        });
+        s.invalidate_snapshot();
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn toast_script_runs_in_background_and_shows_hud_result() {
+    let (mut rt, host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Deploy service",
+        Some("deploy {env} {query}"),
+        &["-File", "deploy.ps1", "{env}", "{query}"],
+        ScriptOutputMode::Toast,
+    );
+    paste(&mut rt, "deploy prod rollback now");
+    assert_eq!(rt.state.results[0].title, "Deploy service");
+    assert_eq!(rt.state.results[0].subtitle, "prod rollback now");
+    send(&mut rt, key(Key::Enter));
+    assert!(host.launches().is_empty());
+    let runs = host.script_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        runs[0].args,
+        ["-File", "deploy.ps1", "prod", "rollback now"]
+    );
+    assert!(
+        !rt.state.visible,
+        "toast scripts hide the overlay while running"
+    );
+    assert!(rt.state.script_view.is_none());
+
+    let run_id = runs[0].run_id;
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            run_id,
+            ScriptRunResult {
+                exit_code: Some(0),
+                stdout: "deployed!\n".into(),
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        host.huds().last(),
+        Some(&("Deploy service finished".to_owned(), "deployed!".to_owned()))
+    );
+
+    let (mut rt, host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Deploy service",
+        Some("deploy {env}"),
+        &["-File", "deploy.ps1", "{env}"],
+        ScriptOutputMode::Toast,
+    );
+    paste(&mut rt, "deploy prod");
+    send(&mut rt, key(Key::Enter));
+    let run_id = host.script_runs()[0].run_id;
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            run_id,
+            ScriptRunResult {
+                exit_code: Some(2),
+                stderr: "deploy failed\n".into(),
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        host.huds().last(),
+        Some(&(
+            "Deploy service failed (exit 2)".to_owned(),
+            "deploy failed".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn panel_script_shows_output_actions_cancel_and_rerun() {
+    let (mut rt, host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Hello script",
+        Some("hello {name}"),
+        &["-c", "echo {name}"],
+        ScriptOutputMode::Panel,
+    );
+
+    // Incomplete pattern prompts for the missing argument instead of running.
+    paste(&mut rt, "hello");
+    assert!(rt.find("quicklink-args").is_some());
+    send(&mut rt, key(Key::Enter));
+    assert!(host.script_runs().is_empty());
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "hello ");
+
+    paste(&mut rt, "world");
+    assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert!(rt.state.visible);
+    let runs = host.script_runs();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].args, ["-c", "echo world"]);
+    let first_id = runs[0].run_id;
+    assert!(rt.find("script-output-view").is_some());
+    assert!(rt.find("script-cancel").is_some());
+    assert!(rt.find("script-rerun").is_none());
+    assert_eq!(
+        rt.state.script_view.as_ref().unwrap().status,
+        ScriptRunStatus::Running
+    );
+
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            first_id,
+            ScriptRunResult {
+                exit_code: Some(0),
+                stdout: "hello world\n".into(),
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.script_view.as_ref().unwrap().status,
+        ScriptRunStatus::Finished {
+            success: true,
+            exit_code: Some(0),
+        }
+    );
+    assert!(rt.find("script-rerun").is_some());
+    assert!(rt.find("script-copy-output").is_some());
+    assert!(rt.find("script-cancel").is_none());
+
+    tap_key(&mut rt, "script-copy-output");
+    assert_eq!(host.copied().last().unwrap(), "hello world\n");
+    assert!(
+        rt.state.visible,
+        "copying script output keeps the detail view open"
+    );
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Copied script output")
+    );
+    settle(&mut rt);
+    tap_key(&mut rt, "script-copy-command");
+    assert_eq!(host.copied().last().unwrap(), "pwsh -c \"echo world\"");
+
+    settle(&mut rt);
+    tap_key(&mut rt, "script-rerun");
+    settle(&mut rt);
+    let runs = host.script_runs();
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[1].run_id, first_id);
+    assert!(rt.state.script_view.as_ref().unwrap().status.is_running());
+    assert_eq!(rt.state.script_view.as_ref().unwrap().stdout, "");
+    assert!(rt.find("script-cancel").is_some());
+
+    tap_key(&mut rt, "script-cancel");
+    assert_eq!(host.cancelled_scripts(), vec![runs[1].run_id]);
+    assert!(rt.state.script_view.as_ref().unwrap().cancelling);
+    let second_id = runs[1].run_id;
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            second_id,
+            ScriptRunResult {
+                cancelled: true,
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.script_view.as_ref().unwrap().status,
+        ScriptRunStatus::Cancelled
+    );
+    assert!(rt.find("script-rerun").is_some());
+
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.script_view.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn panel_script_escape_cancels_and_host_start_errors_stay_in_overlay() {
+    let (mut rt, host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Long script",
+        Some("long {arg}"),
+        &["-c", "{arg}"],
+        ScriptOutputMode::Panel,
+    );
+    paste(&mut rt, "long task");
+    send(&mut rt, key(Key::Enter));
+    let run_id = host.script_runs()[0].run_id;
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.script_view.is_none());
+    assert_eq!(host.cancelled_scripts(), vec![run_id]);
+
+    // Host run_script startup error keeps the overlay open with an error notice.
+    let (mut rt, host) = runtime();
+    host.set_script_run_error(Some("cannot start worker"));
+    push_script_command(
+        &mut rt,
+        "Broken script",
+        Some("broken {arg}"),
+        &["-c", "{arg}"],
+        ScriptOutputMode::Panel,
+    );
+    paste(&mut rt, "broken thing");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.visible);
+    assert!(rt.state.script_view.is_none());
+    assert!(host.script_runs().is_empty());
+    let notice = rt.state.notice.as_ref().expect("error notice");
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(
+        notice.text.contains("cannot start worker"),
+        "{}",
+        notice.text
+    );
+}
+
+#[test]
+fn silent_script_mode_keeps_detached_launch_path() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "deploy blog");
+    assert_eq!(rt.state.results[0].title, "Deploy blog");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.launches().len(), 1);
+    assert!(
+        host.script_runs().is_empty(),
+        "silent scripts stay detached"
+    );
+    assert!(matches!(
+        host.launches()[0],
+        LaunchTarget::Script {
+            output: ScriptOutputMode::Silent,
+            ..
+        }
+    ));
+    assert!(!rt.state.visible);
 }
 
 #[test]

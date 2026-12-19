@@ -105,6 +105,12 @@ keywords = ["ship", "release"]
 action = { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/deploy.ps1"], cwd = "C:/dev/blog" }
 
 [[commands]]
+name = "Deploy service"
+subtitle = "Deploy a service and show output"
+keywords = ["deploy"]
+action = { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "deploy.ps1", "{env}", "{query}"], cwd = "C:/dev/blog", pattern = "deploy {env} {query}", output = "panel" }
+
+[[commands]]
 name = "Notepad"
 keywords = ["notes"]
 action = { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
@@ -132,9 +138,13 @@ text = "Best,\nAlex{cursor}"
 
 - **`url`** accepts `http://` and `https://` only.
 - **`app`** opens executables, documents, or folders through Windows shell associations (or spawned detached when `args` are non-empty).
-- **`script`** spawns detached with `CREATE_NO_WINDOW` and null stdio.
+- **`script`** runs `program` with `args` passed directly (no shell-string interpolation) and optional `cwd`; child processes use `CREATE_NO_WINDOW` and null stdin. `output` controls presentation:
+  - `silent` (default) spawns detached with null stdio (the v0.3 behaviour).
+  - `toast` captures stdout/stderr off-thread and shows a completion/error HUD summary with exit status and a short output preview after the overlay hides.
+  - `panel` opens a scrollable in-app output view with running/success/failure/cancelled status, Copy Output, Copy Command, Cancel while running, and Rerun after completion. Closing the view or hiding the overlay while running cancels the script.
+  - Captured runs keep up to 32 KiB per stream (stdout/stderr, UTF-8 lossy) and flag truncation. Worker/process startup failures stay in the overlay as error notices. Optional `pattern` gives script commands the same named-placeholder argument flow as quicklinks (`pattern = "deploy {env} {query}"` with args referencing `{env}` / `{query}`); every pattern placeholder must appear in args and every arg placeholder must appear in the pattern. Script output views count as a `SubView` (`ScriptOutput`), so `Esc` returns to the query.
 - **`quicklink`** accepts `http(s)` templates or local paths (rejecting other URL schemes such as `file://`). Patterns are `<keyword>` optionally followed by named placeholders such as `ghrepo {owner} {repo} {query}`. Each placeholder except the last consumes one whitespace-delimited token; the final placeholder consumes the remaining text (preserving the legacy `{query}` behaviour, including spaces). URL template placeholders must match the pattern; each value is URL-encoded for web URLs and kept raw for local paths. `{clipboard}` is also allowed in the template and expands to the latest text clip (URL-encoded for web URLs).
-- While a parameterized quicklink is selected, an inline argument bar appears below the header. `Tab` / `Shift+Tab` selects the next/previous argument range in the query field (creating the separating space for a missing argument when needed), and clicking a pill selects that argument. Pressing `Enter` with missing arguments focuses the first missing value instead of launching an incomplete URL; selecting a quicklink by title jumps to `<keyword> ` to start filling arguments. `Esc` still clears/closes in the usual unwind order.
+- While a parameterized quicklink or script command is selected, an inline argument bar appears below the header. `Tab` / `Shift+Tab` selects the next/previous argument range in the query field (creating the separating space for a missing argument when needed), and clicking a pill selects that argument. Pressing `Enter` with missing arguments focuses the first missing value instead of launching an incomplete URL or template; selecting such a command by title jumps to `<keyword> ` to start filling arguments. `Esc` still clears/closes in the usual unwind order.
 - **`[[snippets]]`** support `{date}` (`YYYY-MM-DD`), `{time}` (`HH:MM`), `{clipboard}`, and `{cursor}` (places the caret after pasting). Escape literal braces with `{{` / `}}`.
 
 ---
@@ -191,9 +201,10 @@ Configure `file_search_roots` in **Settings → Library** (or `config.toml`). A 
 ```text
 src/
   main.rs                        bootstrap: single instance, config/prefs, tray, HUD overlay, Rune App wiring
-  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals
+  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals, script runs
   view.rs                        pure Rune view: Carbon Quiet header + highlight overlay, scope rail, virtualized rows,
-                                 eval card, split clipboard preview, Action Panel, 6-tab Settings, Eval History, modals
+                                 eval card, split clipboard preview, Action Panel, 6-tab Settings, Eval History,
+                                 Script Output detail view, modals
   hud.rs                         non-activating Rune overlay toast surface
   theme.rs                       Carbon Quiet linear-sRGB palette, layout tokens, typography, motion
   model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
@@ -231,11 +242,11 @@ src/
     worker.rs                    single-flight search thread with generation-based cancellation
     url.rs                       typed URL detection and percent-encoding
   platform/
-    mod.rs                       UiHost trait, IconRequest, clipboard commands
+    mod.rs                       UiHost trait, IconRequest, clipboard commands, script run request/result types
     fake.rs                      recorded in-memory host for tests and headless runs
-    real.rs                      Rune window/placement, live hotkeys, background workers, HUD
+    real.rs                      Rune window/placement, live hotkeys, background workers, captured script runner, HUD
     windows/
-      shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers
+      shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers, captured script spawn
       windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
       system.rs                  power/Recycle Bin/dark mode/mute/DNS/IP/startup registry/user locale
       clipboard.rs               Win32 text/image capture/copy, DIB conversion, exclusions, worker
@@ -294,7 +305,7 @@ cargo build --release
 
 - [ ] `Alt+Space` toggles on the pointer monitor at the fixed top anchor across monitors/DPI scales; live hotkey rebinding in Settings works without restart.
 - [ ] Windows 11 Acrylic renders with clean contrast; disabling transparency falls back cleanly.
-- [ ] Start Menu apps, packaged apps, scripts, quicklinks (`{query}`, named placeholders, `{clipboard}`, local paths), and snippets launch/paste properly.
+- [ ] Start Menu apps, packaged apps, scripts (silent/toast/panel output modes, patterns), quicklinks (`{query}`, named placeholders, `{clipboard}`, local paths), and snippets launch/paste properly.
 - [ ] Windows scope lists real windows, restores minimized windows, snaps windows (Left/Right/Top/Bottom/Maximize/Center/Next/Prev Display), and confirms Kill Process.
 - [ ] Clipboard history captures text, URLs, CSS colors, and images; transforms and Save as Snippet work; denylisted/excluded apps are skipped; `Enter` pastes vs `Ctrl+Enter` copies.
 - [ ] `wea` / `weather`, `weather in <city>`, and `drive from <a> to <b>` load keyless live cards; `wea` shows `weather in <city>` right underneath.

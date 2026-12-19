@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Registry::{
@@ -166,6 +166,30 @@ fn spawn_detached(program: &OsStr, args: &[String], cwd: Option<&Path>) -> Resul
     Ok(())
 }
 
+/// Start a configured script with piped stdout/stderr for the HUD/detail output modes.
+pub fn spawn_script_captured(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+) -> Result<Child, String> {
+    if program.contains(['/', '\\']) && !Path::new(program).exists() {
+        return Err(format!("could not start {program}: file not found"));
+    }
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command
+        .spawn()
+        .map_err(|err| format!("could not start {}: {err}", Path::new(program).display()))
+}
+
 /// Execute a configured launch target.
 pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
     match target {
@@ -176,7 +200,9 @@ pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
         LaunchTarget::Url(url) => open_url(url),
         LaunchTarget::App { path, args } if args.is_empty() => open_path(path),
         LaunchTarget::App { path, args } => spawn_detached(path.as_os_str(), args, None),
-        LaunchTarget::Script { program, args, cwd } => {
+        LaunchTarget::Script {
+            program, args, cwd, ..
+        } => {
             if program.contains(['/', '\\']) && !Path::new(program).exists() {
                 return Err(format!("could not start {program}: file not found"));
             }
@@ -205,7 +231,9 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
             None,
             None,
         ),
-        LaunchTarget::Script { program, args, cwd } => {
+        LaunchTarget::Script {
+            program, args, cwd, ..
+        } => {
             let ext = Path::new(program)
                 .extension()
                 .and_then(|e| e.to_str())
@@ -770,6 +798,8 @@ mod tests {
             program: "cmd.exe".into(),
             args: vec!["/C".into(), "echo ok>marker.txt".into()],
             cwd: Some(dir.path().to_path_buf()),
+            output: crate::model::ScriptOutputMode::Silent,
+            pattern: None,
         };
         launch_target(&target).expect("cmd.exe should start");
         let marker = dir.path().join("marker.txt");
@@ -791,6 +821,8 @@ mod tests {
             program: "runecall-no-such-program-xyz".into(),
             args: vec![],
             cwd: None,
+            output: crate::model::ScriptOutputMode::Silent,
+            pattern: None,
         })
         .unwrap_err();
         assert!(err.contains("could not start"), "err: {err}");
@@ -798,9 +830,34 @@ mod tests {
             program: r"C:\runecall-missing\script.ps1".into(),
             args: vec![],
             cwd: None,
+            output: crate::model::ScriptOutputMode::Silent,
+            pattern: None,
         })
         .unwrap_err();
         assert!(err.contains("file not found"), "err: {err}");
+    }
+
+    #[test]
+    fn captured_script_spawn_pipes_output() {
+        use std::io::Read;
+        let mut child =
+            spawn_script_captured("cmd.exe", &["/C".into(), "echo captured".into()], None)
+                .expect("cmd.exe should start");
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .read_to_string(&mut stdout)
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(stdout.trim(), "captured");
+        let err = match spawn_script_captured("runecall-no-such-program-xyz", &[], None) {
+            Ok(_) => panic!("missing program should fail"),
+            Err(err) => err,
+        };
+        assert!(err.contains("could not start"), "err: {err}");
     }
 
     #[test]

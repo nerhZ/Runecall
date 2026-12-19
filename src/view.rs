@@ -631,7 +631,7 @@ fn scope_bar(s: &AppState) -> El {
 }
 
 fn quicklink_arg_bar(s: &AppState) -> Option<El> {
-    let context = s.quicklink_context()?;
+    let context = s.invocation_context()?;
     let mut bar = row()
         .key("quicklink-args")
         .role("group")
@@ -698,7 +698,7 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
             })
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                let _ = s.focus_quicklink_arg(index, tx);
+                let _ = s.focus_invocation_arg(index, tx);
             })
             .child(
                 text(format!("{{{label}}}"))
@@ -2280,6 +2280,7 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::Settings => settings_view(s),
         SubView::HiddenPinned => hidden_pinned_view(s),
         SubView::EvalHistory => eval_history_view(s),
+        SubView::ScriptOutput => script_output_view(s),
     }
 }
 
@@ -2397,6 +2398,189 @@ fn eval_history_view(s: &AppState) -> El {
             0.05,
             0.06,
         ))
+}
+
+fn script_output_view(s: &AppState) -> El {
+    use crate::app::{ScriptRunStatus, combined_script_output};
+
+    let Some(run) = &s.script_view else {
+        return col()
+            .key("script-output-view")
+            .w_full()
+            .h_full()
+            .padding(14.0)
+            .child(
+                text("No script output available")
+                    .font(theme::style(12.0, 480.0))
+                    .color(MUTED),
+            );
+    };
+    let running = run.status.is_running();
+    let (status_label, status_color) = match &run.status {
+        ScriptRunStatus::Running if run.cancelling => ("Cancelling...".to_owned(), AMBER),
+        ScriptRunStatus::Running => ("Running".to_owned(), theme::ORANGE_SOFT),
+        ScriptRunStatus::Finished { success: true, .. } => {
+            ("Success".to_owned(), theme::GREEN_SOFT)
+        }
+        ScriptRunStatus::Finished {
+            success: false,
+            exit_code,
+        } => (
+            exit_code
+                .map(|code| format!("Failed · exit {code}"))
+                .unwrap_or_else(|| "Failed".to_owned()),
+            ROSE,
+        ),
+        ScriptRunStatus::Cancelled => ("Cancelled".to_owned(), AMBER),
+        ScriptRunStatus::Failed(_) => ("Failed".to_owned(), ROSE),
+    };
+    let status_badge = row()
+        .key("script-status")
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center()
+        .fill(theme::alpha(status_color, 0.12))
+        .border(1.0, theme::alpha(status_color, 0.36))
+        .child(
+            text(status_label)
+                .font(theme::style(10.0, 650.0))
+                .color(status_color),
+        );
+
+    let command_line = crate::model::format_command_line(&run.program, &run.args);
+    let command_box = col()
+        .key("script-command")
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(2.0)
+        .radius(8.0)
+        .fill(INSET_TINT)
+        .border(1.0, BORDER_FAINT)
+        .child(
+            text(command_line.clone())
+                .font(theme::style(11.0, 480.0))
+                .span_family(0..command_line.len(), SpanFamily::Mono)
+                .color(MUTED)
+                .truncate(),
+        )
+        .children(run.cwd.as_ref().map(|cwd| {
+            text(format!("cwd: {}", cwd.display()))
+                .font(theme::style(10.0, 450.0))
+                .color(FAINT)
+                .truncate()
+        }));
+
+    let combined = combined_script_output(&run.stdout, &run.stderr);
+    let has_output = !combined.is_empty();
+    let (display_text, empty_output) = if running && combined.is_empty() {
+        ("Running...".to_owned(), true)
+    } else if let ScriptRunStatus::Failed(error) = &run.status {
+        if combined.is_empty() {
+            (format!("Failed to start: {error}"), false)
+        } else {
+            (format!("Failed to start: {error}\n\n{combined}"), false)
+        }
+    } else if combined.is_empty() {
+        ("(no output)".to_owned(), true)
+    } else {
+        (combined, false)
+    };
+    let display_text = if run.output_truncated {
+        format!("{display_text}\n\n[output truncated]")
+    } else {
+        display_text
+    };
+    let output_el = text(display_text.clone())
+        .font(theme::style(11.5, 450.0).lh(17.0))
+        .span_family(0..display_text.len(), SpanFamily::Mono)
+        .color(if empty_output {
+            FAINT
+        } else {
+            theme::alpha(INK, 0.92)
+        })
+        .wrap();
+
+    let output_scroll = col()
+        .key("script-output-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+            s.update_script_scroll(pos.offset[1], pos.max[1]);
+        })
+        .child(col().w_full().padding(12.0).child(output_el));
+    let output_box = col()
+        .key("script-output-box")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(INSET_TINT)
+        .border(1.0, BORDER_FAINT)
+        .child(scroll_fade_wrap(
+            "script-output-fade-wrap",
+            output_scroll,
+            s.script_scroll_offset,
+            s.script_scroll_max,
+            s.script_scroll_measured,
+            0.06,
+            0.08,
+        ));
+
+    let mut actions = row().w_full().gap(6.0).center_y();
+    if running {
+        actions = actions.child(
+            small_button(
+                "script-cancel",
+                if run.cancelling {
+                    "Cancelling..."
+                } else {
+                    "Cancel"
+                },
+                false,
+            )
+            .on_press(|s: &mut AppState, _tx: &mut Tx| s.cancel_script_view())
+            .preserve_focus_on_press(true),
+        );
+    } else {
+        actions = actions.child(
+            small_button("script-rerun", "Rerun", true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.rerun_script_view(tx))
+                .preserve_focus_on_press(true),
+        );
+        if has_output {
+            actions = actions.child(
+                small_button("script-copy-output", "Copy Output", false)
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| s.copy_script_output())
+                    .preserve_focus_on_press(true),
+            );
+        }
+    }
+    actions = actions.child(
+        small_button("script-copy-command", "Copy Command", false)
+            .on_press(|s: &mut AppState, _tx: &mut Tx| s.copy_script_command())
+            .preserve_focus_on_press(true),
+    );
+
+    col()
+        .key("script-output-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .transition(enter_anim(0.0, 8.0))
+        .child(subview_title(
+            &run.name,
+            "script-output-back",
+            Some(status_badge),
+        ))
+        .child(command_box)
+        .child(actions)
+        .child(output_box)
 }
 
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
@@ -4072,9 +4256,22 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Enter", "Run"))
             .child(footer_hint("Esc", "Close"));
     } else if s.subview.is_some() {
-        hints = hints
-            .child(footer_hint("Esc", "Back"))
-            .child(footer_hint("Click", "Activate"));
+        if s.subview == Some(SubView::ScriptOutput) {
+            let running = s
+                .script_view
+                .as_ref()
+                .is_some_and(|view| view.status.is_running());
+            hints = hints
+                .child(footer_hint(
+                    "Esc",
+                    if running { "Cancel & close" } else { "Back" },
+                ))
+                .child(footer_hint("Click", "Copy / Rerun / Cancel"));
+        } else {
+            hints = hints
+                .child(footer_hint("Esc", "Back"))
+                .child(footer_hint("Click", "Activate"));
+        }
     } else {
         let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
         hints = hints.child(footer_hint("↑↓", "Navigate")).child(
@@ -4096,7 +4293,7 @@ fn footer(s: &AppState) -> El {
             hints = hints.child(footer_hint("Ctrl+K", "Actions"));
         }
         let esc = esc_label(s);
-        let tab_label = if s.quicklink_context().is_some() {
+        let tab_label = if s.invocation_context().is_some() {
             "Args"
         } else {
             "Scope"
