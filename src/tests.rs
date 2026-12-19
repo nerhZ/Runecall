@@ -2233,6 +2233,37 @@ fn converter_cards_copy_results_and_render_prominently() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "#7c88ff to rgb");
     assert_eq!(rt.state.results[0].title, "rgb(124, 136, 255)");
+
+    for (query, hex, rgba) in [
+        ("purple", "#800080", [128, 0, 128, 255]),
+        ("yellowgreen", "#9ACD32", [154, 205, 50, 255]),
+        ("yellow green", "#9ACD32", [154, 205, 50, 255]),
+    ] {
+        let (mut rt, _host) = runtime();
+        paste(&mut rt, query);
+        assert_eq!(rt.state.results[0].kind, RowKind::Calculator, "{query}");
+        assert_eq!(rt.state.results[0].title, hex, "{query}");
+        let eval = rt.state.results[0]
+            .eval
+            .as_ref()
+            .expect("named colour should produce an evaluation card");
+        assert_eq!(eval.module, crate::eval::EvalModule::Color, "{query}");
+        assert!(
+            matches!(
+                &eval.visual,
+                Some(crate::eval::VisualMetadata::ColorSwatch { rgba: got, hex: got_hex, .. })
+                    if *got == rgba && got_hex.eq_ignore_ascii_case(hex)
+            ),
+            "{query} should render a matching colour swatch"
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("list-0").is_some(), "{query}");
+    }
+
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "yellow green");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied(), vec!["#9ACD32".to_owned()]);
     let (mut rt, _host) = runtime();
     paste(&mut rt, "1700000000 to utc");
     assert_eq!(rt.state.results[0].title, "2023-11-14 22:13:20 UTC");
@@ -5422,6 +5453,104 @@ fn colour_picker_cancel_error_and_stale_generations() {
             .notice
             .as_ref()
             .is_some_and(|notice| { notice.text.contains("Colour picker worker is unavailable") })
+    );
+}
+
+#[test]
+fn colour_palette_command_opens_grid_and_copies_hex() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "show colours");
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "All Colours");
+    assert_eq!(
+        rt.state.results[0].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPalette)
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::ColorPalette));
+    assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
+    for key in [
+        "color-palette-view",
+        "color-palette-count",
+        "color-palette-aliceblue",
+        "color-palette-purple",
+        "color-palette-yellowgreen",
+        "color-palette-rebeccapurple",
+    ] {
+        assert!(rt.find(key).is_some(), "missing palette element {key}");
+    }
+    assert_eq!(
+        rt.state.results[0].title, "All Colours",
+        "opening the palette keeps the previous query results underneath"
+    );
+
+    // Keyboard navigation: grid steps, paging, clamping, and scroll-to-selection.
+    assert_eq!(rt.state.palette_selected, 0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.palette_selected, 1);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.palette_selected, 4);
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.palette_selected, 3);
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.palette_selected, 0);
+    send(&mut rt, key(Key::PageDown));
+    assert_eq!(rt.state.palette_selected, 18);
+    send(&mut rt, key(Key::End));
+    assert_eq!(rt.state.palette_selected, 147);
+    settle(&mut rt);
+    assert!(
+        rt.state.palette_scroll_offset > 0.0,
+        "End should scroll the last row into view"
+    );
+    send(&mut rt, key(Key::Home));
+    assert_eq!(rt.state.palette_selected, 0);
+    settle(&mut rt);
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.palette_selected, 0);
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.palette_selected, 0);
+
+    // Static list: Escape returns to the command row with the query intact.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "show colours");
+    assert_eq!(rt.state.results[0].title, "All Colours");
+
+    // Reopen and Enter on a selected swatch: copies hex, hides overlay, shows HUD.
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.palette_selected, 2);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied(), vec!["#00FFFF".to_owned()]);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Copied colour" && body.contains("#00FFFF"))
+    );
+
+    // Space copies the selected colour as well.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "all colours");
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Text(" ".into())));
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied(), vec!["#F0F8FF".to_owned()]);
+
+    // Clicking a visible swatch still copies hex, hides overlay, and shows HUD.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "show colours");
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "color-palette-aliceblue");
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied(), vec!["#F0F8FF".to_owned()]);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Copied colour" && body.contains("#F0F8FF"))
     );
 }
 

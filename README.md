@@ -25,7 +25,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
-  - **Colours & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
+  - **Colours & WCAG contrast:** `#ff6363`, `purple`, `yellow green` / `yellowgreen`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`; run `show colours` or `all colours` to browse every CSS named colour with swatches, arrow-key selection, and Enter or click to copy hex
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.

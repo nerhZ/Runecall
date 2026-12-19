@@ -329,6 +329,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.script_run_seq = 0;
     state.reset_script_scroll();
     state.reset_screen_ocr_scroll();
+    state.reset_palette_scroll();
+    state.palette_selected = 0;
     state.subview = None;
     state
         .icons
@@ -805,6 +807,15 @@ pub fn scene_picked_color(state: &mut AppState) {
     state.notice = Some(crate::model::Notice::success("Picked #3a86ff"));
 }
 
+pub fn scene_color_palette(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("all colours");
+    state.subview = Some(SubView::ColorPalette);
+    state.reset_palette_scroll();
+    state.palette_selected = 0;
+    state.refresh_overlays();
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -845,6 +856,7 @@ pub const SCENES: &[Scene] = &[
     ("screen-ocr-empty", scene_screen_ocr_empty),
     ("color-picker", scene_color_picker),
     ("picked-color", scene_picked_color),
+    ("color-palette", scene_color_palette),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

@@ -314,6 +314,10 @@ pub struct AppState {
     pub eval_hist_scroll_offset: f32,
     pub eval_hist_scroll_max: f32,
     pub eval_hist_scroll_measured: bool,
+    pub palette_scroll_offset: f32,
+    pub palette_scroll_max: f32,
+    pub palette_scroll_measured: bool,
+    pub palette_selected: usize,
     pub panel_scroll_offset: f32,
     pub panel_scroll_max: f32,
     pub panel_scroll_measured: bool,
@@ -530,6 +534,10 @@ impl AppState {
             eval_hist_scroll_offset: 0.0,
             eval_hist_scroll_max: 0.0,
             eval_hist_scroll_measured: false,
+            palette_scroll_offset: 0.0,
+            palette_scroll_max: 0.0,
+            palette_scroll_measured: false,
+            palette_selected: 0,
             panel_scroll_offset: 0.0,
             panel_scroll_max: 0.0,
             panel_scroll_measured: false,
@@ -670,6 +678,25 @@ impl AppState {
         self.eval_hist_scroll_offset = 0.0;
         self.eval_hist_scroll_max = 0.0;
         self.eval_hist_scroll_measured = false;
+    }
+
+    pub fn update_palette_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.palette_scroll_measured
+            || (self.palette_scroll_max - max).abs() > 0.25
+            || (self.palette_scroll_offset - offset).abs() > 0.25
+        {
+            self.palette_scroll_max = max;
+            self.palette_scroll_offset = offset;
+            self.palette_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_palette_scroll(&mut self) {
+        self.palette_scroll_offset = 0.0;
+        self.palette_scroll_max = 0.0;
+        self.palette_scroll_measured = false;
     }
 
     pub fn update_panel_scroll(&mut self, offset: f32, max: f32) {
@@ -3813,6 +3840,55 @@ impl AppState {
         self.reset_script_scroll();
     }
 
+    /// Copy the selected palette colour hex and close with the shared HUD toast.
+    pub fn copy_palette_color(&mut self, index: usize, tx: &mut Tx) {
+        let colors = crate::eval::color::named_colors();
+        let Some(&(_, rgba)) = colors.get(index) else {
+            return;
+        };
+        self.palette_selected = index;
+        let hex = crate::color_palette::hex_for(rgba);
+        self.copy_with_hud(&hex, "Copied colour", tx);
+    }
+
+    /// Keyboard navigation inside `SubView::ColorPalette`: arrows, PageUp/PageDown, Home/End,
+    /// and Space to copy the selected swatch. Enter is handled by the query submit path.
+    fn handle_color_palette_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::ColorPalette) || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt
+        {
+            return false;
+        }
+        let colors = crate::eval::color::named_colors();
+        if colors.is_empty() {
+            return false;
+        }
+        let len = colors.len();
+        let current = self.palette_selected.min(len - 1);
+        let columns = crate::color_palette::COLUMNS;
+        let page = columns * crate::color_palette::PAGE_ROWS;
+        let next = match &ev.key {
+            Key::Left => current.saturating_sub(1),
+            Key::Right => (current + 1).min(len - 1),
+            Key::Up => current.saturating_sub(columns),
+            Key::Down => (current + columns).min(len - 1),
+            Key::PageUp => current.saturating_sub(page),
+            Key::PageDown => (current + page).min(len - 1),
+            Key::Home => 0,
+            Key::End => len - 1,
+            Key::Text(text) if text == " " => {
+                self.copy_palette_color(current, tx);
+                return true;
+            }
+            _ => return false,
+        };
+        if self.palette_selected != next {
+            self.palette_selected = next;
+            let (name, _) = colors[next];
+            tx.scroll_into_view(format!("color-palette-{name}"));
+        }
+        true
+    }
+
     pub fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
         match self.host.copy_text(text) {
             Ok(()) => {
@@ -4111,6 +4187,7 @@ impl AppState {
             }
             BuiltinAction::ScreenOcr => self.start_screen_ocr(tx),
             BuiltinAction::ColorPicker => self.start_color_pick(tx),
+            BuiltinAction::ColorPalette => self.open_subview(SubView::ColorPalette, tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -4941,6 +5018,8 @@ impl AppState {
         self.notice = None;
         self.reset_settings_scroll();
         self.reset_eval_hist_scroll();
+        self.reset_palette_scroll();
+        self.palette_selected = 0;
         if view == SubView::ScreenOcr || previous == Some(SubView::ScreenOcr) {
             self.reset_screen_ocr_scroll();
         }
@@ -4976,6 +5055,8 @@ impl AppState {
             self.reset_preview_scroll();
             self.reset_settings_scroll();
             self.reset_eval_hist_scroll();
+            self.reset_palette_scroll();
+            self.palette_selected = 0;
             self.reset_script_scroll();
             self.reset_screen_ocr_scroll();
             if was_notes {
@@ -4989,6 +5070,10 @@ impl AppState {
     }
 
     fn subview_submit(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::ColorPalette) {
+            self.copy_palette_color(self.palette_selected, tx);
+            return;
+        }
         if self.subview == Some(SubView::ScreenOcr)
             && matches!(
                 self.screen_ocr,
@@ -6759,6 +6844,9 @@ impl AppState {
                 && ch == ','
             {
                 self.toggle_settings(tx);
+                return true;
+            }
+            if self.handle_color_palette_key(ev, tx) {
                 return true;
             }
             return false;

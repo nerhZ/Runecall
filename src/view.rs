@@ -2185,6 +2185,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
             Some(BuiltinAction::ScreenOcr) => ("OCR".into(), CYAN),
             Some(BuiltinAction::ColorPicker) => ("●".into(), AMBER),
+            Some(BuiltinAction::ColorPalette) => ("▦".into(), AMBER),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
@@ -2494,7 +2495,7 @@ fn clipboard_preview(s: &AppState) -> El {
 }
 
 fn color_rgb(text: &str) -> Option<[u8; 4]> {
-    crate::model::parse_hex_color(text).or_else(|| crate::model::parse_rgb_literal(text))
+    crate::eval::color::parse_any_color(text)
 }
 
 // ---- Action Panel ----------------------------------------------------------------------------
@@ -2746,7 +2747,137 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::ScriptOutput => script_output_view(s),
         SubView::ScreenOcr => screen_ocr_view(s),
         SubView::Notes => notes_view(s),
+        SubView::ColorPalette => color_palette_view(s),
     }
+}
+
+fn color_palette_view(s: &AppState) -> El {
+    let colors = crate::eval::color::named_colors();
+    let columns = crate::color_palette::COLUMNS;
+    let selected = s.palette_selected.min(colors.len().saturating_sub(1));
+    let mut grid = col().w_full().gap(5.0);
+    let mut index = 0usize;
+    for chunk in colors.chunks(columns) {
+        let mut grid_row = row().w_full().gap(5.0);
+        for &(name, rgba) in chunk {
+            let cell_index = index;
+            index += 1;
+            let is_selected = cell_index == selected;
+            let hex = crate::color_palette::hex_for(rgba);
+            let label = format!("Copy {name} {hex}");
+            grid_row = grid_row.child(
+                row()
+                    .key(format!("color-palette-{name}"))
+                    .role("option")
+                    .label(label)
+                    .a11y_selected(is_selected)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(34.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(if is_selected {
+                        theme::alpha(theme::ORANGE, 0.16)
+                    } else {
+                        Color::WHITE.alpha(0.025)
+                    })
+                    .border(
+                        1.0,
+                        if is_selected {
+                            theme::alpha(theme::ORANGE, 0.58)
+                        } else {
+                            BORDER_FAINT
+                        },
+                    )
+                    .hover_fill(if is_selected {
+                        theme::alpha(theme::ORANGE, 0.18)
+                    } else {
+                        Color::WHITE.alpha(0.06)
+                    })
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.copy_palette_color(cell_index, tx);
+                    })
+                    .child(
+                        el().size(18.0, 18.0)
+                            .radius(5.0)
+                            .fill(srgba_to_color(rgba))
+                            .border(1.0, Color::WHITE.alpha(0.26)),
+                    )
+                    .child(
+                        text(name.to_owned())
+                            .font(theme::style(11.0, 560.0))
+                            .color(if is_selected { Color::WHITE } else { INK })
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate_fade(),
+                    )
+                    .child(
+                        text(hex)
+                            .font(theme::style(10.0, 600.0))
+                            .color(if is_selected { INK } else { MUTED }),
+                    ),
+            );
+        }
+        for _ in chunk.len()..columns {
+            grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
+        }
+        grid = grid.child(grid_row);
+    }
+
+    let count_badge = row()
+        .key("color-palette-count")
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center()
+        .fill(theme::alpha(theme::GREEN_SOFT, 0.12))
+        .border(1.0, theme::alpha(theme::GREEN_SOFT, 0.36))
+        .child(
+            text(format!("{} colours", colors.len()))
+                .font(theme::style(10.0, 650.0))
+                .color(theme::GREEN_SOFT),
+        );
+
+    col()
+        .key("color-palette-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .transition(enter_anim(0.0, 8.0))
+        .child(subview_title(
+            SubView::ColorPalette.title(),
+            "color-palette-back",
+            Some(count_badge),
+        ))
+        .child(
+            text(
+                "Every CSS named colour. Use arrows to select, Enter or click to copy its hex code. Press Esc to go back.",
+            )
+            .font(theme::style(10.5, 460.0))
+            .color(FAINT),
+        )
+        .child(scroll_fade_wrap(
+            "color-palette-fade-wrap",
+            col()
+                .key("color-palette-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+                    s.update_palette_scroll(pos.offset[1], pos.max[1]);
+                })
+                .child(grid),
+            s.palette_scroll_offset,
+            s.palette_scroll_max,
+            s.palette_scroll_measured,
+            0.05,
+            0.06,
+        ))
 }
 
 fn screen_ocr_view(s: &AppState) -> El {
@@ -4065,7 +4196,7 @@ fn settings_evaluation_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "eval-opt-color",
             "Colours & WCAG contrast",
-            "Parse hex, rgb, hsl, hwb, lab, lch, oklch and contrast queries",
+            "Parse hex, rgb, hsl, hwb, lab, lch, oklch, named colours and contrast queries",
             e.enable_color_conversion,
             |s, _| s.toggle_eval_flag("color"),
         ))
@@ -4385,6 +4516,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("now playing", "Media"),
         ("screen ocr", "Screen OCR"),
         ("pick colour", "Eyedropper"),
+        ("all colours", "Colour palette"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
     ] {
@@ -5420,29 +5552,38 @@ fn empty_state(s: &AppState) -> El {
 
 // ---- Footer ----------------------------------------------------------------------------------
 
-fn footer_hint(key: &str, label: &str) -> El {
+fn footer_keycap(key: &str) -> El {
     row()
-        .gap(4.0)
-        .center_y()
+        .h(18.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(theme::SURFACE_RAISED)
+        .border(1.0, theme::SELECTION_BORDER)
         .child(
-            row()
-                .h(18.0)
-                .px(5.0)
-                .radius(4.0)
-                .center()
-                .fill(theme::SURFACE_RAISED)
-                .border(1.0, theme::SELECTION_BORDER)
-                .child(
-                    text(key.to_owned())
-                        .font(theme::style(9.5, 650.0))
-                        .color(theme::KEYCAP_TEXT),
-                ),
+            text(key.to_owned())
+                .font(theme::style(9.5, 650.0))
+                .color(theme::KEYCAP_TEXT),
         )
-        .child(
-            text(label.to_owned())
-                .font(theme::style(10.5, 500.0))
-                .color(MUTED),
-        )
+}
+
+fn footer_hint_choices(keys: &[&str], label: &str) -> El {
+    let mut keys_row = row().gap(3.0).center_y();
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 {
+            keys_row = keys_row.child(text("/").font(theme::style(9.5, 600.0)).color(FAINT));
+        }
+        keys_row = keys_row.child(footer_keycap(key));
+    }
+    row().gap(4.0).center_y().child(keys_row).child(
+        text(label.to_owned())
+            .font(theme::style(10.5, 500.0))
+            .color(MUTED),
+    )
+}
+
+fn footer_hint(key: &str, label: &str) -> El {
+    footer_hint_choices(&[key], label)
 }
 
 fn esc_label(s: &AppState) -> &'static str {
@@ -5497,6 +5638,11 @@ fn footer(s: &AppState) -> El {
                 .child(footer_hint("Ctrl+Del", "Delete"))
                 .child(footer_hint("Alt+Up/Down", "Switch"))
                 .child(footer_hint("Ctrl+Enter", "Copy note"));
+        } else if s.subview == Some(SubView::ColorPalette) {
+            hints = hints
+                .child(footer_hint("Esc", "Back"))
+                .child(footer_hint("↑↓←→", "Select"))
+                .child(footer_hint_choices(&["Enter", "Click"], "Copy hex"));
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))

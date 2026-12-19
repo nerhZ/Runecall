@@ -255,6 +255,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return output;
     }
 
+    // All CSS named colours palette.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && crate::color_palette::is_query(raw_query)
+        && let Some(output) = early_builtin_output(input, BuiltinAction::ColorPalette)
+    {
+        return output;
+    }
+
     // Media controls: Now Playing status and play/pause/next/previous transport commands.
     if matches!(input.scope, Scope::All | Scope::System)
         && let Some(output) = media_query_output(input, raw_query)
@@ -3359,6 +3367,39 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         alias: Some("PICK"),
     });
     out.push(BuiltinCandidate {
+        id: "builtin:color-palette".into(),
+        row: ResultRow::new(
+            "builtin:color-palette",
+            RowKind::Action,
+            "All Colours",
+            "Browse every CSS named colour with swatches and hex codes",
+            Action::Builtin(BuiltinAction::ColorPalette),
+        ),
+        action: BuiltinAction::ColorPalette,
+        keywords: &[
+            "show colours",
+            "show colors",
+            "all colours",
+            "all colors",
+            "colours",
+            "colors",
+            "colour list",
+            "color list",
+            "colour palette",
+            "color palette",
+            "css colours",
+            "css colors",
+            "colour names",
+            "color names",
+            "list colours",
+            "list colors",
+            "colour chart",
+            "color chart",
+            "palette",
+        ],
+        alias: Some("COL"),
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:open-commands".into(),
         row: ResultRow::new(
             "builtin:open-commands",
@@ -3640,7 +3681,8 @@ fn highlight_spans(text: &str, needle: &str, matcher: &mut Matcher) -> Vec<(usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{LocalPrefs, Settings, parse_hex_color};
+    use crate::eval::color::parse_hex_color;
+    use crate::model::{LocalPrefs, Settings};
     use crate::usage::Usage;
 
     const NOW: u64 = 1_800_000_000;
@@ -5013,6 +5055,63 @@ mod tests {
                 .rows
                 .iter()
                 .all(|row| row.id != "builtin:color-picker"),
+            "hidden built-in must not be resurrected by the early keyword path"
+        );
+    }
+
+    #[test]
+    fn colour_palette_keywords_use_the_shared_early_builtin_row() {
+        let mut f = Fixture::default();
+        for (us, uk) in [
+            ("show colors", "show colours"),
+            ("all colors", "all colours"),
+            ("colors", "colours"),
+            ("color list", "colour list"),
+            ("color palette", "colour palette"),
+            ("css colors", "css colours"),
+            ("color names", "colour names"),
+            ("list colors", "list colours"),
+            ("color chart", "colour chart"),
+        ] {
+            let us_out = f.run(us, Scope::All);
+            let uk_out = f.run(uk, Scope::All);
+            assert_eq!(us_out.rows.len(), 1, "{us:?}");
+            assert_eq!(us_out.rows, uk_out.rows, "US {us:?} and UK {uk:?}");
+            assert_eq!(us_out.rows[0].id, "builtin:color-palette");
+            assert_eq!(us_out.rows[0].title, "All Colours");
+            assert_eq!(
+                us_out.rows[0].action,
+                crate::model::Action::Builtin(BuiltinAction::ColorPalette)
+            );
+            assert_eq!(us_out.rows[0].alias.as_deref(), Some("COL"));
+        }
+
+        let system = f.run("SHOW  COLOURS", Scope::System);
+        assert_eq!(system.rows.len(), 1);
+        assert_eq!(system.rows[0].id, "builtin:color-palette");
+        let fuzzy = f.run("palette", Scope::All);
+        assert!(
+            fuzzy
+                .rows
+                .iter()
+                .any(|row| row.id == "builtin:color-palette"),
+            "fuzzy palette queries should still surface the built-in"
+        );
+
+        f.aliases
+            .insert("builtin:color-palette".into(), "cl".into());
+        f.pinned.push("builtin:color-palette".into());
+        let aliased = f.run("show colours", Scope::All);
+        assert_eq!(aliased.rows[0].alias.as_deref(), Some("cl"));
+        assert!(aliased.rows[0].pinned);
+
+        f.hidden.push("builtin:color-palette".into());
+        let hidden = f.run("show colours", Scope::All);
+        assert!(
+            hidden
+                .rows
+                .iter()
+                .all(|row| row.id != "builtin:color-palette"),
             "hidden built-in must not be resurrected by the early keyword path"
         );
     }

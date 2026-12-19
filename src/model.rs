@@ -545,6 +545,7 @@ pub enum BuiltinAction {
     MediaPrevious,
     ScreenOcr,
     ColorPicker,
+    ColorPalette,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -574,6 +575,7 @@ impl BuiltinAction {
                 | BuiltinAction::MediaPrevious
                 | BuiltinAction::ScreenOcr
                 | BuiltinAction::ColorPicker
+                | BuiltinAction::ColorPalette
                 | BuiltinAction::ReloadCatalog
                 | BuiltinAction::SwitchScope(_)
                 | BuiltinAction::System(_)
@@ -683,6 +685,7 @@ impl Action {
             Action::Builtin(BuiltinAction::MediaPrevious) => "Previous",
             Action::Builtin(BuiltinAction::ScreenOcr) => "Capture",
             Action::Builtin(BuiltinAction::ColorPicker) => "Pick",
+            Action::Builtin(BuiltinAction::ColorPalette) => "Browse",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1342,16 +1345,6 @@ pub fn is_http_url(text: &str) -> bool {
         && lower.len() > "https://".len()
 }
 
-/// Parse `#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa` into RGBA.
-pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
-    crate::eval::color::parse_hex_color(text)
-}
-
-/// Parse `rgb(r, g, b)` / `rgba(r, g, b, a)` (legacy comma or modern space/slash).
-pub fn parse_rgb_literal(text: &str) -> Option<[u8; 4]> {
-    crate::eval::color::parse_rgb_literal(text)
-}
-
 /// Compact age label for clipboard split-view rows: `now`, `5m`, `1h`, `2d`, `3w`, `4mo`, `1y`.
 pub fn format_short_age(age_secs: u64) -> String {
     if age_secs < 60 {
@@ -1642,6 +1635,8 @@ pub enum SubView {
     ScreenOcr,
     /// Named scratchpad notes with a filterable list and editor.
     Notes,
+    /// Scrollable swatch grid of all CSS named colours.
+    ColorPalette,
 }
 
 impl SubView {
@@ -1653,6 +1648,7 @@ impl SubView {
             SubView::ScriptOutput => "Script Output",
             SubView::ScreenOcr => "Screen OCR",
             SubView::Notes => "Notes",
+            SubView::ColorPalette => "Colours",
         }
     }
 }
@@ -2029,11 +2025,25 @@ mod tests {
             ClipEntry::from_text("d".into(), "hello world".into(), 1).kind,
             ClipKind::Text
         );
-        assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255, 255]));
-        assert_eq!(parse_hex_color("#102030"), Some([16, 32, 48, 255]));
-        assert_eq!(parse_hex_color("#nope"), None);
         assert_eq!(
-            parse_rgb_literal("rgba(1, 2, 3, 0.5)"),
+            ClipEntry::from_text("e".into(), "yellow green".into(), 1).kind,
+            ClipKind::Color
+        );
+        assert_eq!(
+            ClipEntry::from_text("f".into(), "notacolor".into(), 1).kind,
+            ClipKind::Text
+        );
+        assert_eq!(
+            crate::eval::color::parse_hex_color("#fff"),
+            Some([255, 255, 255, 255])
+        );
+        assert_eq!(
+            crate::eval::color::parse_hex_color("#102030"),
+            Some([16, 32, 48, 255])
+        );
+        assert_eq!(crate::eval::color::parse_hex_color("#nope"), None);
+        assert_eq!(
+            crate::eval::color::parse_rgb_literal("rgba(1, 2, 3, 0.5)"),
             Some([1, 2, 3, 128])
         );
     }

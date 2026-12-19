@@ -53,6 +53,7 @@ $allScenes = @(
     "screen-ocr-empty",
     "color-picker",
     "picked-color",
+    "color-palette",
     "gen",
     "commands",
     "notes-scope",
