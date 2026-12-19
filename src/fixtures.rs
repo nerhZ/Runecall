@@ -295,6 +295,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();
+    state.panel_filter = rune::TextEdit::new("");
+    state.reset_panel_scroll();
     state.subview = None;
     state
         .icons

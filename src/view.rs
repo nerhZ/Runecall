@@ -57,6 +57,11 @@ pub fn on_query_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.handle_query_key(ev, tx)
 }
 
+/// Input handler installed on the Action Panel filter field.
+pub fn on_panel_filter_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    s.handle_panel_filter_key(ev, tx)
+}
+
 /// Root view function passed to `AppSpec`.
 pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
     let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
@@ -1976,10 +1981,145 @@ fn action_panel(s: &AppState) -> El {
         .selected_row()
         .map(|r| r.title.clone())
         .unwrap_or_default();
-    let mut panel = col()
-        .key("action-panel")
+    let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
+        .key("panel-filter")
+        .label("Filter actions")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(INK)
+        .placeholder("Filter actions...", FAINT)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.panel_filter)
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
+        .on_input_key(on_panel_filter_key);
+    if s.panel_selected < s.panel_actions.len() {
+        filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
+    }
+
+    let mut actions = col()
+        .key("panel-actions")
         .role("listbox")
         .label("Actions")
+        .w_full()
+        .gap(4.0);
+    if s.panel_actions.is_empty() {
+        actions = actions.child(
+            col().w_full().py(16.0).center().child(
+                text("No matching actions")
+                    .font(theme::style(11.0, 480.0))
+                    .color(FAINT),
+            ),
+        );
+    }
+    for (index, action) in s.panel_actions.iter().copied().enumerate() {
+        let selected = index == s.panel_selected;
+        let destructive = action.destructive();
+        let accent = if destructive { ROSE } else { theme::ORANGE };
+        let label = s.panel_label(action);
+        let fill = if selected {
+            if destructive {
+                theme::alpha(ROSE, 0.14)
+            } else {
+                theme::SELECTION_TINT
+            }
+        } else {
+            Color::TRANSPARENT
+        };
+        let fg = if selected {
+            Color::WHITE
+        } else {
+            theme::alpha(INK, 0.88)
+        };
+        let mut item = row()
+            .key(format!("panel-{index}"))
+            .role("option")
+            .label(label.clone())
+            .a11y_selected(selected)
+            .w_full()
+            .h(31.0)
+            .px(9.0)
+            .gap(8.0)
+            .radius(7.0)
+            .center_y()
+            .fill(fill)
+            .border(
+                1.0,
+                if selected {
+                    if destructive {
+                        theme::alpha(ROSE, 0.34)
+                    } else {
+                        theme::SELECTION_BORDER
+                    }
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(if selected {
+                fill
+            } else {
+                Color::WHITE.alpha(0.055)
+            })
+            .motion(spring_or_none(theme::ROW_MOTION))
+            .preserve_focus_on_press(true)
+            .on_hover(move |s: &mut AppState| s.hover_panel(index))
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
+            .child(el().w(2.0).h(14.0).radius(1.0).fill(if selected {
+                accent
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(
+                text(label)
+                    .font(theme::style(12.0, 520.0))
+                    .color(fg)
+                    .truncate()
+                    .min_w(0.0)
+                    .grow(1.0),
+            );
+        if let Some(shortcut) = action.shortcut_label() {
+            item = item.child(
+                row()
+                    .h(16.0)
+                    .px(4.0)
+                    .radius(4.0)
+                    .center()
+                    .fill(if selected {
+                        theme::SURFACE_RAISED
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.0,
+                        if selected {
+                            theme::SELECTION_BORDER
+                        } else {
+                            BORDER_FAINT
+                        },
+                    )
+                    .child(
+                        text(shortcut)
+                            .font(theme::style(8.0, 620.0))
+                            .color(if selected { theme::KEYCAP_TEXT } else { FAINT }),
+                    ),
+            );
+        }
+        actions = actions.child(item);
+    }
+
+    let scroll = col()
+        .key("panel-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
+            s.update_panel_scroll(pos.offset[1], pos.max[1]);
+        })
+        .child(actions);
+
+    col()
+        .key("action-panel")
         .w(PANEL_WIDTH)
         .h_full()
         .padding(12.0)
@@ -2009,69 +2149,27 @@ fn action_panel(s: &AppState) -> El {
                 .color(INK)
                 .truncate(),
         )
-        .child(el().h(4.0));
-    for (index, action) in s.panel_actions.iter().copied().enumerate() {
-        let selected = index == s.panel_selected;
-        let destructive = action.destructive();
-        let accent = if destructive { ROSE } else { theme::ORANGE };
-        let label = s.panel_label(action);
-        let fill = if selected {
-            if destructive {
-                theme::alpha(ROSE, 0.14)
-            } else {
-                theme::SELECTION_TINT
-            }
-        } else {
-            Color::TRANSPARENT
-        };
-        let fg = if selected {
-            Color::WHITE
-        } else {
-            theme::alpha(INK, 0.88)
-        };
-        panel = panel.child(
+        .child(
             row()
-                .key(format!("panel-{index}"))
-                .role("option")
-                .label(label.clone())
-                .a11y_selected(selected)
                 .w_full()
-                .h(31.0)
-                .px(9.0)
-                .gap(8.0)
+                .h(28.0)
+                .px(8.0)
                 .radius(7.0)
                 .center_y()
-                .fill(fill)
-                .border(
-                    1.0,
-                    if selected {
-                        if destructive {
-                            theme::alpha(ROSE, 0.34)
-                        } else {
-                            theme::SELECTION_BORDER
-                        }
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover_fill(if selected {
-                    fill
-                } else {
-                    Color::WHITE.alpha(0.055)
-                })
-                .motion(spring_or_none(theme::ROW_MOTION))
-                .preserve_focus_on_press(true)
-                .on_hover(move |s: &mut AppState| s.hover_panel(index))
-                .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_panel_index(index, tx))
-                .child(el().w(2.0).h(14.0).radius(1.0).fill(if selected {
-                    accent
-                } else {
-                    Color::TRANSPARENT
-                }))
-                .child(text(label).font(theme::style(12.0, 520.0)).color(fg)),
-        );
-    }
-    panel
+                .fill(Color::WHITE.alpha(0.035))
+                .border(1.0, BORDER_SOFT)
+                .child(filter),
+        )
+        .child(el().h(2.0))
+        .child(scroll_fade_wrap(
+            "panel-fade-wrap",
+            scroll,
+            s.panel_scroll_offset,
+            s.panel_scroll_max,
+            s.panel_scroll_measured,
+            0.06,
+            0.08,
+        ))
 }
 
 // ---- Sub-views -------------------------------------------------------------------------------
@@ -2910,7 +3008,7 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("↑↓ / Ctrl+N/P", "Move selection"))
         .child(guide_key_row("Enter", "Open / Switch / Paste"))
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
-        .child(guide_key_row("Ctrl+K", "Actions & Set Alias…"));
+        .child(guide_key_row("Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
         .min_w(0.0)
@@ -3868,9 +3966,10 @@ fn footer(s: &AppState) -> El {
     let mut hints = row().gap(8.0).center_y();
     if s.panel_open {
         hints = hints
+            .child(footer_hint("Type", "Filter"))
             .child(footer_hint("↑↓", "Select"))
-            .child(footer_hint("Enter", "Run action"))
-            .child(footer_hint("Ctrl+K", "Close panel"));
+            .child(footer_hint("Enter", "Run"))
+            .child(footer_hint("Esc", "Close"));
     } else if s.subview.is_some() {
         hints = hints
             .child(footer_hint("Esc", "Back"))

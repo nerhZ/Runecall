@@ -129,6 +129,7 @@ pub struct AppState {
     pub panel_open: bool,
     pub panel_selected: usize,
     pub panel_actions: Vec<PanelAction>,
+    pub panel_filter: TextEdit,
     pub subview: Option<SubView>,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
@@ -163,6 +164,9 @@ pub struct AppState {
     pub eval_hist_scroll_offset: f32,
     pub eval_hist_scroll_max: f32,
     pub eval_hist_scroll_measured: bool,
+    pub panel_scroll_offset: f32,
+    pub panel_scroll_max: f32,
+    pub panel_scroll_measured: bool,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -277,6 +281,7 @@ impl AppState {
             panel_open: false,
             panel_selected: 0,
             panel_actions: Vec::new(),
+            panel_filter: TextEdit::new(""),
             subview: None,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
@@ -309,6 +314,9 @@ impl AppState {
             eval_hist_scroll_offset: 0.0,
             eval_hist_scroll_max: 0.0,
             eval_hist_scroll_measured: false,
+            panel_scroll_offset: 0.0,
+            panel_scroll_max: 0.0,
+            panel_scroll_measured: false,
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -436,6 +444,25 @@ impl AppState {
         self.eval_hist_scroll_measured = false;
     }
 
+    pub fn update_panel_scroll(&mut self, offset: f32, max: f32) {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        if !self.panel_scroll_measured
+            || (self.panel_scroll_max - max).abs() > 0.25
+            || (self.panel_scroll_offset - offset).abs() > 0.25
+        {
+            self.panel_scroll_max = max;
+            self.panel_scroll_offset = offset;
+            self.panel_scroll_measured = true;
+        }
+    }
+
+    pub fn reset_panel_scroll(&mut self) {
+        self.panel_scroll_offset = 0.0;
+        self.panel_scroll_max = 0.0;
+        self.panel_scroll_measured = false;
+    }
+
     pub fn invalidate_snapshot(&mut self) {
         self.snapshot_dirty = true;
     }
@@ -497,6 +524,8 @@ impl AppState {
         self.notice = None;
         self.panel_open = false;
         self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
         self.subview = None;
         self.calc_error = None;
         self.live_eval = None;
@@ -557,6 +586,8 @@ impl AppState {
         self.modal = Modal::None;
         self.notice = None;
         self.panel_open = false;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -618,6 +649,8 @@ impl AppState {
         self.modal = Modal::None;
         self.notice = None;
         self.panel_open = false;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
         self.subview = None;
         self.tab_switch_anim = false;
         self.recording_hotkey = None;
@@ -842,7 +875,7 @@ impl AppState {
             return;
         }
         if self.panel_open {
-            self.move_panel(delta);
+            self.move_panel(delta, tx);
             return;
         }
         let len = self.results.len();
@@ -1010,6 +1043,9 @@ impl AppState {
         if self.modal.is_open() || self.subview.is_some() || self.selected_row().is_none() {
             return false;
         }
+        self.panel_filter = TextEdit::new("");
+        self.panel_filter.focused = true;
+        self.reset_panel_scroll();
         self.refresh_panel_actions();
         if self.panel_actions.is_empty() {
             return false;
@@ -1017,23 +1053,72 @@ impl AppState {
         self.panel_open = true;
         self.panel_selected = 0;
         self.notice = None;
-        tx.focus("query", false);
+        self.query.focused = false;
+        tx.focus("panel-filter", false);
         true
     }
 
     pub fn close_panel(&mut self, tx: &mut Tx) {
         self.panel_open = false;
         self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        self.refresh_panel_actions();
+        self.query.focused = true;
         tx.focus("query", false);
     }
 
-    fn refresh_panel_actions(&mut self) {
+    pub fn on_panel_filter_changed(&mut self, tx: &mut Tx) {
+        if !self.panel_open {
+            return;
+        }
+        self.animate_if_enabled(tx);
+        self.refresh_panel_actions();
+        self.reset_panel_scroll();
+        tx.scroll_to_instant("panel-scroll", 0.0, 0.0);
+    }
+
+    fn panel_action_matches(&self, action: PanelAction, filter: &str) -> bool {
+        let haystack = format!(
+            "{} {}",
+            self.panel_label(action).to_lowercase(),
+            action.keywords()
+        );
+        filter
+            .split_whitespace()
+            .all(|token| haystack.contains(token))
+    }
+
+    fn build_panel_actions(&self) -> Vec<PanelAction> {
         let actions = self
             .selected_row()
             .map(|row| self.panel_actions_for(row))
             .unwrap_or_default();
-        self.panel_actions = actions;
-        if self.panel_selected >= self.panel_actions.len() {
+        if !self.panel_open {
+            return actions;
+        }
+        let filter = self.panel_filter.text.trim().to_lowercase();
+        if filter.is_empty() {
+            return actions;
+        }
+        actions
+            .into_iter()
+            .filter(|action| self.panel_action_matches(*action, &filter))
+            .collect()
+    }
+
+    fn refresh_panel_actions(&mut self) {
+        let previous = if self.panel_open {
+            self.panel_actions.get(self.panel_selected).copied()
+        } else {
+            None
+        };
+        self.panel_actions = self.build_panel_actions();
+        if self.panel_open {
+            self.panel_selected = previous
+                .and_then(|action| self.panel_actions.iter().position(|a| *a == action))
+                .unwrap_or(0);
+        } else if self.panel_selected >= self.panel_actions.len() {
             self.panel_selected = 0;
         }
     }
@@ -1197,13 +1282,14 @@ impl AppState {
         }
     }
 
-    pub fn move_panel(&mut self, delta: isize) {
+    pub fn move_panel(&mut self, delta: isize, tx: &mut Tx) {
         let len = self.panel_actions.len();
         if len == 0 {
             return;
         }
         self.panel_selected =
             (self.panel_selected as isize + delta).rem_euclid(len as isize) as usize;
+        tx.scroll_into_view(format!("panel-{}", self.panel_selected));
     }
 
     pub fn activate_panel_index(&mut self, index: usize, tx: &mut Tx) {
@@ -3255,45 +3341,14 @@ impl AppState {
         if self.modal.is_open() {
             return false;
         }
+        if self.panel_open {
+            return self.handle_panel_filter_key(ev, tx);
+        }
         if ev.key == Key::Escape {
             self.handle_escape(tx);
             return true;
         }
-        if self.panel_open {
-            match &ev.key {
-                Key::Up => {
-                    self.move_panel(-1);
-                    return true;
-                }
-                Key::Down => {
-                    self.move_panel(1);
-                    return true;
-                }
-                Key::Enter => {
-                    self.activate_panel(tx);
-                    return true;
-                }
-                _ => {}
-            }
-            if ctrl_char(ev) == Some('k') {
-                self.close_panel(tx);
-                return true;
-            }
-            if let Some(ch) = ctrl_char(ev) {
-                match ch {
-                    'n' => {
-                        self.move_panel(1);
-                        return true;
-                    }
-                    'p' => {
-                        self.move_panel(-1);
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-            // Typing edits the query and closes the panel in on_query_changed.
-        } else if let Some(ch) = ctrl_char(ev) {
+        if let Some(ch) = ctrl_char(ev) {
             match ch {
                 'k' => {
                     self.open_panel(tx);
@@ -3360,6 +3415,111 @@ impl AppState {
             _ => false,
         }
     }
+
+    /// Key handler for the Action Panel filter input. Unhandled keys edit the filter text.
+    pub fn handle_panel_filter_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.panel_open {
+            return false;
+        }
+        if ev.key == Key::Escape {
+            self.handle_escape(tx);
+            return true;
+        }
+        if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
+            match &ev.key {
+                Key::Up => {
+                    self.move_panel(-1, tx);
+                    return true;
+                }
+                Key::Down => {
+                    self.move_panel(1, tx);
+                    return true;
+                }
+                Key::PageUp => {
+                    self.move_panel(-5, tx);
+                    return true;
+                }
+                Key::PageDown => {
+                    self.move_panel(5, tx);
+                    return true;
+                }
+                Key::Tab => return true,
+                Key::Enter if !ev.mods.shift => {
+                    self.activate_panel(tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if (ev.mods.ctrl || ev.mods.cmd)
+            && !ev.mods.alt
+            && !ev.mods.shift
+            && let Some(ch) = ctrl_char(ev)
+        {
+            match ch {
+                'k' => {
+                    self.close_panel(tx);
+                    return true;
+                }
+                'n' => {
+                    self.move_panel(1, tx);
+                    return true;
+                }
+                'p' => {
+                    self.move_panel(-1, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(action) = panel_shortcut_action(ev, &self.panel_actions) {
+            self.run_panel_action(action, tx);
+            return true;
+        }
+        false
+    }
+}
+
+/// Map Action Panel direct shortcuts to the matching action when it is available on the row.
+fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<PanelAction> {
+    let ctrl = ev.mods.ctrl || ev.mods.cmd;
+    if !ctrl || ev.mods.alt {
+        return None;
+    }
+    let available = |action: PanelAction| actions.contains(&action);
+    if ev.key == Key::Enter {
+        if ev.mods.shift {
+            return available(PanelAction::RunAsAdmin).then_some(PanelAction::RunAsAdmin);
+        }
+        if available(PanelAction::CopyOnly) {
+            return Some(PanelAction::CopyOnly);
+        }
+        if available(PanelAction::CopyImage) {
+            return Some(PanelAction::CopyImage);
+        }
+        return None;
+    }
+    if ev.key == Key::Delete && !ev.mods.shift {
+        return available(PanelAction::DeleteClipboard).then_some(PanelAction::DeleteClipboard);
+    }
+    if !ev.mods.shift {
+        return None;
+    }
+    let ch = match &ev.key {
+        Key::Command(c) => *c,
+        Key::Text(t) if t.chars().count() == 1 => t.chars().next()?,
+        _ => return None,
+    };
+    let action = match ch.to_ascii_lowercase() {
+        'c' => PanelAction::CopyPath,
+        'e' => PanelAction::OpenFileLocation,
+        't' => PanelAction::OpenInTerminal,
+        'p' => PanelAction::TogglePin,
+        'h' => PanelAction::ToggleHidden,
+        'v' => PanelAction::PastePlainText,
+        _ => return None,
+    };
+    available(action).then_some(action)
 }
 
 fn preview_line(text: &str, max_chars: usize) -> String {
@@ -3474,21 +3634,7 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.panel_open {
-        match ev.key {
-            Key::Up => {
-                s.move_panel(-1);
-                return true;
-            }
-            Key::Down => {
-                s.move_panel(1);
-                return true;
-            }
-            Key::Enter => {
-                s.activate_panel(tx);
-                return true;
-            }
-            _ => {}
-        }
+        return s.handle_panel_filter_key(ev, tx);
     }
     false
 }

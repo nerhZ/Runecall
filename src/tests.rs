@@ -409,6 +409,122 @@ fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
 }
 
 #[test]
+fn action_panel_filters_actions_by_typing_and_clears_on_close() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    let all_count = rt.state.panel_actions.len();
+
+    // Typing filters while the panel stays open; no-results keeps the panel visible.
+    paste(&mut rt, "path");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyPath]);
+    assert_eq!(rt.state.panel_selected, 0);
+    assert!(rt.find("panel-actions").is_some());
+
+    paste(&mut rt, "zzzz");
+    assert!(rt.state.panel_open);
+    assert!(rt.state.panel_actions.is_empty());
+    assert!(rt.find("panel-filter").is_some());
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.state.panel_filter.text.is_empty());
+
+    // Reopening starts with the full unfiltered list again.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.state.panel_actions.len(), all_count);
+    assert!(!rt.state.panel_actions.is_empty());
+
+    // Filtering to Copy Path and pressing Enter runs it.
+    paste(&mut rt, "path");
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied(), vec!["Windows Terminal".to_owned()]);
+}
+
+#[test]
+fn action_panel_direct_shortcuts_run_available_actions() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let ctrl_shift = Mods {
+        shift: true,
+        ..ctrl()
+    };
+
+    // Ctrl+Shift+C copies the path without hunting through the list.
+    send(&mut rt, with_mods(Key::Command('c'), ctrl_shift));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.copied()[0].ends_with("Visual Studio Code.lnk"));
+
+    // Ctrl+Shift+Enter runs as administrator.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Enter, ctrl_shift));
+    assert_eq!(host.admin_launches().len(), 1);
+    assert!(!rt.state.visible);
+
+    // Ctrl+Enter in the panel copies a clipboard item without pasting.
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert!(!rt.state.visible);
+
+    // Ctrl+Del deletes the selected clipboard item from inside the panel.
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    let before = rt.state.clipboard.len();
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Delete, ctrl()));
+    assert_eq!(rt.state.clipboard.len(), before - 1);
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.visible);
+    assert_eq!(
+        host.clipboard_commands().last(),
+        Some(&crate::platform::ClipboardCommand::Persist)
+    );
+}
+
+#[test]
+fn action_panel_filters_and_runs_clipboard_transform() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.results[1].id, "clip-demo-2");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(
+        rt.state.panel_actions.len() > 10,
+        "clipboard row exposes many transforms"
+    );
+    paste(&mut rt, "snake");
+    assert_eq!(
+        rt.state.panel_actions,
+        vec![PanelAction::Transform(
+            crate::transforms::TextTransform::SnakeCase
+        )]
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied().len(), 1);
+    assert!(
+        host.copied()[0].starts_with("the_quick_brown_fox_jumps_over_the_lazy_dog"),
+        "copied: {}",
+        host.copied()[0]
+    );
+    assert!(!rt.state.visible);
+}
+
+#[test]
 fn action_panel_runs_as_administrator_and_handles_cancellation() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "visual");

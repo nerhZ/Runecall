@@ -160,7 +160,8 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 - **Storage note:** `clipboard.json` (v2) and `clipboard-images\` are stored unencrypted under `%LOCALAPPDATA%\runecall\` for the current Windows user.
 - **Polling:** checks `GetClipboardSequenceNumber()` every 400 ms and opens the clipboard only when the sequence changes.
 - **Paste verification:** captures the previous `HWND` before showing, restores and verifies it after hiding, and only then sends `Ctrl+V` (plus optional caret-left presses for `{cursor}`). Elevated/blocked targets keep the item copied and show a HUD notice instead of pasting blindly.
-- **Text transforms (`src/transforms.rs`):** `Ctrl+K` on text clips offers Uppercase, Lowercase, Title Case, Trim, Pretty/Minify JSON, URL Encode/Decode, and Base64 Encode/Decode, plus **Save as Snippet**.
+- **Action Panel (`Ctrl+K`):** focuses a type-to-filter field that matches action labels and keywords; `↑↓`/`Ctrl+N`/`Ctrl+P` navigate and `Enter` runs the selected action. Direct shortcuts are shown as keycaps when available: `Ctrl+Enter` copy-only, `Ctrl+Shift+C` copy path/URL/title, `Ctrl+Shift+E` reveal in Explorer, `Ctrl+Shift+T` open in terminal, `Ctrl+Shift+Enter` run as administrator, `Ctrl+Shift+P` pin, `Ctrl+Shift+H` hide, `Ctrl+Shift+V` paste as plain text, and `Ctrl+Del` delete the clipboard item. `Esc` or `Ctrl+K` closes the panel and returns focus to the query.
+- **Text transforms (`src/transforms.rs`):** `Ctrl+K` on text clips offers Uppercase, Lowercase, Title Case, camelCase, PascalCase, snake_case, kebab-case, Trim, Pretty/Minify JSON, URL Encode/Decode, Base64 Encode/Decode, Sort Lines A-Z, Dedupe Lines, JWT Header + Payload decode, SHA-256, and MD5, plus **Save as Snippet**. Contextual transforms only appear when relevant to the text.
 
 ---
 
@@ -196,7 +197,7 @@ src/
   clipboard.rs                   typed clipboard store, dedupe, retention caps, atomic JSON persistence
   file_index.rs                  bounded opt-in background file index scanner + prefix helpers
   snippets.rs                    snippet placeholder expansion and cursor offset calculation
-  transforms.rs                  clipboard text transforms (case, JSON, URL, Base64)
+  transforms.rs                  clipboard text transforms (case, JSON, URL, Base64, hashes, JWT, lines)
   emoji.rs                       offline emoji & symbol dataset + keyword search
   watcher.rs                     debounced notify watcher for commands.toml
   usage.rs                       frecency ledger and capped boost

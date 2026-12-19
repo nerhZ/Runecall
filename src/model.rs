@@ -1374,6 +1374,51 @@ impl PanelAction {
             PanelAction::KillProcess | PanelAction::DeleteClipboard
         )
     }
+
+    /// Extra words matched by the Action Panel filter in addition to the visible label.
+    pub const fn keywords(self) -> &'static str {
+        match self {
+            PanelAction::Primary => "open run launch enter",
+            PanelAction::RunAsAdmin => "elevate admin uac administrator",
+            PanelAction::OpenFileLocation => "reveal explorer location containing folder",
+            PanelAction::OpenFolder => "folder directory explorer",
+            PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
+            PanelAction::CopyPath => "copy path url title",
+            PanelAction::PastePlainText => "paste plain unformatted text",
+            PanelAction::SaveAsSnippet => "save snippet library",
+            PanelAction::Transform(_) => "transform convert copy case",
+            PanelAction::CopyOnly => "copy clipboard",
+            PanelAction::PasteResult => "paste answer result",
+            PanelAction::PutInSearchBar => "fill search query answer",
+            PanelAction::SwapUnits => "swap units convert",
+            PanelAction::RefreshCurrencies => "refresh currency rates",
+            PanelAction::OpenExternal => "browser maps open external",
+            PanelAction::ShowEvalHistory => "history evaluation eval",
+            PanelAction::TogglePin => "pin unpin sticky",
+            PanelAction::SetAlias => "alias rename shortcut",
+            PanelAction::ToggleHidden => "hide unhide show results",
+            PanelAction::KillProcess => "kill terminate process close task",
+            PanelAction::DeleteClipboard => "delete remove trash clipboard",
+            PanelAction::CopyImage => "copy image screenshot",
+        }
+    }
+
+    /// Direct shortcut label shown as a keycap and handled while the Action Panel is open.
+    pub const fn shortcut_label(self) -> Option<&'static str> {
+        match self {
+            PanelAction::Primary => Some("Enter"),
+            PanelAction::CopyOnly | PanelAction::CopyImage => Some("Ctrl+Enter"),
+            PanelAction::PastePlainText => Some("Ctrl+Shift+V"),
+            PanelAction::RunAsAdmin => Some("Ctrl+Shift+Enter"),
+            PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
+            PanelAction::OpenInTerminal => Some("Ctrl+Shift+T"),
+            PanelAction::CopyPath => Some("Ctrl+Shift+C"),
+            PanelAction::TogglePin => Some("Ctrl+Shift+P"),
+            PanelAction::ToggleHidden => Some("Ctrl+Shift+H"),
+            PanelAction::DeleteClipboard => Some("Ctrl+Del"),
+            _ => None,
+        }
+    }
 }
 
 /// Persisted local UI preferences (pins and hidden IDs). Stored separately from settings so

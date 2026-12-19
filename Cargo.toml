@@ -21,6 +21,8 @@ chrono-tz = "0.10"
 unicode-segmentation = "1"
 png = "0.17"
 notify = "8"
+sha2 = "0.10"
+md-5 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

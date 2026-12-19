@@ -27,7 +27,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
   - **Live weather & travel time (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`
-- **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case, JSON, URL, Base64), **Save as Snippet**, and privacy exclusions.
+- **Clipboard history** - Captures text, links, colors, and screenshots with a split preview, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximize, Center, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and parameterized quicklinks.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, search folders, and aliases directly inside the app (**Ctrl+,** or the header cog).
@@ -51,7 +51,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Enter` | Open / switch / paste / copy the selected result |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
 | `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Files** (when configured), **Commands**, and **Emoji** (`Alt+1-7`) |
-| `Ctrl+K` | Open the Action Panel (pin, set alias, transform, swap units, view history…) |
+| `Ctrl+K` | Open the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Color, Image) |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |

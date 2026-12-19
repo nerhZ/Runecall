@@ -1,4 +1,9 @@
-//! Pure-Rust clipboard text transformations (case, whitespace, JSON, URL, Base64).
+//! Pure-Rust clipboard text transformations (case, whitespace, JSON, URL, Base64, hashes).
+
+use std::collections::HashSet;
+
+use md5::Md5;
+use sha2::{Digest, Sha256};
 
 /// A single quick transform offered in the Action Panel (`Ctrl+K`) for text clipboard items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6,6 +11,10 @@ pub enum TextTransform {
     Uppercase,
     Lowercase,
     TitleCase,
+    CamelCase,
+    PascalCase,
+    SnakeCase,
+    KebabCase,
     Trim,
     JsonPretty,
     JsonMinify,
@@ -13,6 +22,11 @@ pub enum TextTransform {
     UrlDecode,
     Base64Encode,
     Base64Decode,
+    SortLines,
+    DedupeLines,
+    JwtDecode,
+    Sha256,
+    Md5,
 }
 
 impl TextTransform {
@@ -21,6 +35,10 @@ impl TextTransform {
             TextTransform::Uppercase => "Copy as UPPERCASE",
             TextTransform::Lowercase => "Copy as lowercase",
             TextTransform::TitleCase => "Copy as Title Case",
+            TextTransform::CamelCase => "Copy as camelCase",
+            TextTransform::PascalCase => "Copy as PascalCase",
+            TextTransform::SnakeCase => "Copy as snake_case",
+            TextTransform::KebabCase => "Copy as kebab-case",
             TextTransform::Trim => "Copy Trimmed",
             TextTransform::JsonPretty => "Format JSON (Pretty)",
             TextTransform::JsonMinify => "Minify JSON",
@@ -28,6 +46,11 @@ impl TextTransform {
             TextTransform::UrlDecode => "URL Decode",
             TextTransform::Base64Encode => "Base64 Encode",
             TextTransform::Base64Decode => "Base64 Decode",
+            TextTransform::SortLines => "Sort Lines A-Z",
+            TextTransform::DedupeLines => "Dedupe Lines",
+            TextTransform::JwtDecode => "Decode JWT Header + Payload",
+            TextTransform::Sha256 => "Copy SHA-256 Hash",
+            TextTransform::Md5 => "Copy MD5 Hash",
         }
     }
 
@@ -36,6 +59,10 @@ impl TextTransform {
             TextTransform::Uppercase => "Copied uppercase",
             TextTransform::Lowercase => "Copied lowercase",
             TextTransform::TitleCase => "Copied title case",
+            TextTransform::CamelCase => "Copied camelCase",
+            TextTransform::PascalCase => "Copied PascalCase",
+            TextTransform::SnakeCase => "Copied snake_case",
+            TextTransform::KebabCase => "Copied kebab-case",
             TextTransform::Trim => "Copied trimmed",
             TextTransform::JsonPretty => "Copied formatted JSON",
             TextTransform::JsonMinify => "Copied minified JSON",
@@ -43,6 +70,11 @@ impl TextTransform {
             TextTransform::UrlDecode => "Copied URL-decoded",
             TextTransform::Base64Encode => "Copied Base64",
             TextTransform::Base64Decode => "Copied decoded Base64",
+            TextTransform::SortLines => "Copied sorted lines",
+            TextTransform::DedupeLines => "Copied deduped lines",
+            TextTransform::JwtDecode => "Copied decoded JWT",
+            TextTransform::Sha256 => "Copied SHA-256",
+            TextTransform::Md5 => "Copied MD5",
         }
     }
 
@@ -53,10 +85,19 @@ impl TextTransform {
             TextTransform::Lowercase,
             TextTransform::TitleCase,
         ];
-        if text.trim() != text {
+        let trimmed = text.trim();
+        let words = split_words(trimmed);
+        if words.len() >= 2 {
+            out.extend([
+                TextTransform::CamelCase,
+                TextTransform::PascalCase,
+                TextTransform::SnakeCase,
+                TextTransform::KebabCase,
+            ]);
+        }
+        if trimmed != text {
             out.push(TextTransform::Trim);
         }
-        let trimmed = text.trim();
         if (trimmed.starts_with('{') || trimmed.starts_with('['))
             && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
         {
@@ -77,6 +118,19 @@ impl TextTransform {
         {
             out.push(TextTransform::Base64Decode);
         }
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() >= 2 {
+            out.push(TextTransform::SortLines);
+            let mut seen = HashSet::new();
+            if lines.iter().any(|line| !seen.insert(*line)) {
+                out.push(TextTransform::DedupeLines);
+            }
+        }
+        if decode_jwt(text).is_ok() {
+            out.push(TextTransform::JwtDecode);
+        }
+        out.push(TextTransform::Sha256);
+        out.push(TextTransform::Md5);
         out
     }
 
@@ -85,6 +139,22 @@ impl TextTransform {
             TextTransform::Uppercase => Ok(text.to_uppercase()),
             TextTransform::Lowercase => Ok(text.to_lowercase()),
             TextTransform::TitleCase => Ok(title_case(text)),
+            TextTransform::CamelCase
+            | TextTransform::PascalCase
+            | TextTransform::SnakeCase
+            | TextTransform::KebabCase => {
+                let words = split_words(text);
+                if words.is_empty() {
+                    return Ok(text.to_owned());
+                }
+                Ok(match self {
+                    TextTransform::CamelCase => join_case(&words, false),
+                    TextTransform::PascalCase => join_case(&words, true),
+                    TextTransform::SnakeCase => words.join("_"),
+                    TextTransform::KebabCase => words.join("-"),
+                    _ => unreachable!(),
+                })
+            }
             TextTransform::Trim => Ok(text.trim().to_owned()),
             TextTransform::JsonPretty => {
                 let value: serde_json::Value = serde_json::from_str(text.trim())
@@ -107,8 +177,143 @@ impl TextTransform {
                     base64_decode(text.trim()).ok_or_else(|| "Invalid Base64 input".to_owned())?;
                 String::from_utf8(bytes).map_err(|_| "Decoded Base64 is not valid UTF-8".to_owned())
             }
+            TextTransform::SortLines => {
+                let mut lines: Vec<&str> = text.lines().collect();
+                lines.sort_by(|a, b| {
+                    a.to_lowercase()
+                        .cmp(&b.to_lowercase())
+                        .then_with(|| a.cmp(b))
+                });
+                Ok(lines.join("\n"))
+            }
+            TextTransform::DedupeLines => {
+                let mut seen = HashSet::new();
+                let mut out = Vec::new();
+                for line in text.lines() {
+                    if seen.insert(line) {
+                        out.push(line);
+                    }
+                }
+                Ok(out.join("\n"))
+            }
+            TextTransform::JwtDecode => decode_jwt(text),
+            TextTransform::Sha256 => Ok(hex_lower(&Sha256::digest(text.as_bytes()))),
+            TextTransform::Md5 => Ok(hex_lower(&Md5::digest(text.as_bytes()))),
         }
     }
+}
+
+fn join_case(words: &[String], pascal: bool) -> String {
+    let mut out = String::new();
+    for (index, word) in words.iter().enumerate() {
+        if index == 0 && !pascal {
+            out.push_str(word);
+            continue;
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+/// Split identifiers and prose into lowercase words for camel/snake/kebab conversions.
+fn split_words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for (index, &ch) in chars.iter().enumerate() {
+        if !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if !current.is_empty() && ch.is_uppercase() {
+            let prev = index.checked_sub(1).and_then(|i| chars.get(i)).copied();
+            let next = chars.get(index + 1).copied();
+            let prev_breaks = prev.is_some_and(|p| p.is_lowercase() || p.is_numeric());
+            let acronym_breaks =
+                prev.is_some_and(|p| p.is_uppercase()) && next.is_some_and(|n| n.is_lowercase());
+            if prev_breaks || acronym_breaks {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.extend(ch.to_lowercase());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn decode_jwt(text: &str) -> Result<String, String> {
+    let trimmed = text.trim();
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() {
+        return Err("Invalid JWT: expected three dot-separated segments".to_owned());
+    }
+    let header =
+        decode_jwt_segment(parts[0]).map_err(|err| format!("Invalid JWT header: {err}"))?;
+    let payload =
+        decode_jwt_segment(parts[1]).map_err(|err| format!("Invalid JWT payload: {err}"))?;
+    Ok(format!("Header\n{header}\n\nPayload\n{payload}"))
+}
+
+fn decode_jwt_segment(segment: &str) -> Result<String, String> {
+    let bytes =
+        base64_url_decode(segment).ok_or_else(|| "segment is not valid base64url".to_owned())?;
+    let raw = String::from_utf8(bytes).map_err(|_| "segment is not valid UTF-8".to_owned())?;
+    let value: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|err| format!("segment is not JSON: {err}"))?;
+    serde_json::to_string_pretty(&value)
+        .map_err(|err| format!("could not format segment JSON: {err}"))
+}
+
+fn base64_url_decode(input: &str) -> Option<Vec<u8>> {
+    let trimmed = input.trim_end_matches('=');
+    if trimmed.len() % 4 == 1 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(trimmed.len());
+    for byte in trimmed.bytes() {
+        let value = match byte {
+            b'-' => 62,
+            b'_' => 63,
+            other => b64_val(other)?,
+        };
+        values.push(value);
+    }
+    let mut out = Vec::with_capacity(values.len() * 3 / 4);
+    for chunk in values.chunks(4) {
+        if chunk.len() < 2 {
+            return None;
+        }
+        let triple = (chunk[0] << 18)
+            | (chunk[1] << 12)
+            | (chunk.get(2).copied().unwrap_or(0) << 6)
+            | chunk.get(3).copied().unwrap_or(0);
+        out.push(((triple >> 16) & 0xFF) as u8);
+        if chunk.len() >= 3 {
+            out.push(((triple >> 8) & 0xFF) as u8);
+        }
+        if chunk.len() == 4 {
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Some(out)
 }
 
 fn title_case(text: &str) -> String {
@@ -272,5 +477,80 @@ mod tests {
             "hello runecall"
         );
         assert!(TextTransform::available_for(&b64).contains(&TextTransform::Base64Decode));
+    }
+
+    #[test]
+    fn word_case_transforms_handle_separators_and_acronyms() {
+        let input = "hello world_example-Test";
+        assert_eq!(
+            TextTransform::CamelCase.apply(input).unwrap(),
+            "helloWorldExampleTest"
+        );
+        assert_eq!(
+            TextTransform::PascalCase.apply(input).unwrap(),
+            "HelloWorldExampleTest"
+        );
+        assert_eq!(
+            TextTransform::SnakeCase.apply(input).unwrap(),
+            "hello_world_example_test"
+        );
+        assert_eq!(
+            TextTransform::KebabCase.apply(input).unwrap(),
+            "hello-world-example-test"
+        );
+        assert_eq!(
+            TextTransform::CamelCase.apply("XMLHttpRequest").unwrap(),
+            "xmlHttpRequest"
+        );
+        assert_eq!(
+            TextTransform::SnakeCase
+                .apply("downloadURLForItem")
+                .unwrap(),
+            "download_url_for_item"
+        );
+        assert_eq!(TextTransform::SnakeCase.apply("!!!").unwrap(), "!!!");
+        let available = TextTransform::available_for("hello world");
+        assert!(available.contains(&TextTransform::CamelCase));
+        assert!(available.contains(&TextTransform::KebabCase));
+        assert!(!TextTransform::available_for("hello").contains(&TextTransform::CamelCase));
+    }
+
+    #[test]
+    fn line_transforms_sort_and_dedupe() {
+        let text = "b\na\nB\na\n";
+        assert_eq!(TextTransform::SortLines.apply(text).unwrap(), "a\na\nB\nb");
+        assert_eq!(
+            TextTransform::DedupeLines.apply("b\na\nb\nc\na").unwrap(),
+            "b\na\nc"
+        );
+        let available = TextTransform::available_for("b\na\nb");
+        assert!(available.contains(&TextTransform::SortLines));
+        assert!(available.contains(&TextTransform::DedupeLines));
+        assert!(!TextTransform::available_for("b\na").contains(&TextTransform::DedupeLines));
+    }
+
+    #[test]
+    fn jwt_decode_formats_header_and_payload() {
+        let token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiYWRtaW4iOnRydWV9.signature";
+        let decoded = TextTransform::JwtDecode.apply(token).unwrap();
+        assert!(decoded.contains("Header"));
+        assert!(decoded.contains("\"alg\": \"HS256\""));
+        assert!(decoded.contains("Payload"));
+        assert!(decoded.contains("\"admin\": true"));
+        assert!(TextTransform::available_for(token).contains(&TextTransform::JwtDecode));
+        assert!(TextTransform::JwtDecode.apply("not.a.jwt").is_err());
+        assert!(TextTransform::JwtDecode.apply("only-one-part").is_err());
+    }
+
+    #[test]
+    fn hash_transforms_match_known_digests() {
+        assert_eq!(
+            TextTransform::Sha256.apply("hello").unwrap(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(
+            TextTransform::Md5.apply("hello").unwrap(),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
     }
 }
