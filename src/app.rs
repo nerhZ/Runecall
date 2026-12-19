@@ -1259,6 +1259,43 @@ impl AppState {
         }
     }
 
+    /// Jump to the first row of the previous or next visible result section, wrapping at the
+    /// ends. Returns `false` when there are fewer than two section groups (for example inside a
+    /// dedicated scope or a single-section result list).
+    pub fn move_section_selection(&mut self, delta: isize, tx: &mut Tx) -> bool {
+        if self.subview.is_some() || self.modal.is_open() || self.panel_open {
+            return false;
+        }
+        let mut starts = Vec::new();
+        let mut after_header = false;
+        for entry in &self.entries {
+            match entry {
+                ListEntry::Header { .. } => after_header = true,
+                ListEntry::Row(index) if after_header => {
+                    starts.push(*index);
+                    after_header = false;
+                }
+                _ => {}
+            }
+        }
+        if starts.len() < 2 {
+            return false;
+        }
+        let current = starts
+            .iter()
+            .rposition(|&start| start <= self.selected)
+            .unwrap_or(0);
+        let next = (current as isize + delta).rem_euclid(starts.len() as isize) as usize;
+        let target = starts[next];
+        if target != self.selected {
+            self.selected = target;
+            self.reset_preview_scroll();
+            self.refresh_panel_actions();
+            tx.scroll_into_view(self.anchor_key(target));
+        }
+        true
+    }
+
     pub fn move_selection(&mut self, delta: isize, tx: &mut Tx) {
         if self.subview.is_some() || self.modal.is_open() {
             return;
@@ -5688,6 +5725,16 @@ impl AppState {
             && self.modal == Modal::None
             && self.browse_parent_folder(tx)
         {
+            return true;
+        }
+        if ev.mods.alt
+            && !ev.mods.ctrl
+            && !ev.mods.cmd
+            && !ev.mods.shift
+            && self.subview.is_none()
+            && (ev.key == Key::Up || ev.key == Key::Down)
+        {
+            self.move_section_selection(if ev.key == Key::Up { -1 } else { 1 }, tx);
             return true;
         }
         if let Some(kind) = new_entry_shortcut(ev) {

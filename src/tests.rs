@@ -3832,3 +3832,61 @@ fn commands_are_discoverable_and_rank_above_clipboard() {
     assert!(rt.state.timers.stopwatch.running);
     assert!(!rt.state.visible);
 }
+
+#[test]
+fn alt_up_and_alt_down_flip_between_result_sections() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "my");
+    assert_eq!(rt.state.results[rt.state.selected].title, "My IP");
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Actions
+    );
+
+    // Alt+Down moves Runecall Commands -> Search & Run -> Clipboard and wraps.
+    send(&mut rt, with_mods(Key::Down, Mods::ALT));
+    let row = &rt.state.results[rt.state.selected];
+    assert_eq!(row.section, crate::model::Section::Fallbacks);
+    assert!(matches!(row.action, crate::model::Action::SearchWeb { .. }));
+    send(&mut rt, with_mods(Key::Down, Mods::ALT));
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Clipboard
+    );
+    send(&mut rt, with_mods(Key::Down, Mods::ALT));
+    assert_eq!(rt.state.results[rt.state.selected].title, "My IP");
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Actions
+    );
+
+    // Alt+Up walks back and wraps from the first section to the last.
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Clipboard
+    );
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Fallbacks
+    );
+
+    // From inside a section, the jump still targets the next section's first row.
+    rt.state.set_query_text("my");
+    let actions_end = rt
+        .state
+        .results
+        .iter()
+        .take_while(|r| r.section == crate::model::Section::Actions)
+        .count();
+    assert!(actions_end >= 2);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.selected, 1);
+    send(&mut rt, with_mods(Key::Down, Mods::ALT));
+    assert_eq!(
+        rt.state.results[rt.state.selected].section,
+        crate::model::Section::Fallbacks
+    );
+    assert_eq!(rt.state.selected, actions_end);
+}

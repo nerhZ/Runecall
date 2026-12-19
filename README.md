@@ -30,7 +30,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
-- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows Hibernate, and more.
+- **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections.
 - **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
@@ -61,6 +61,7 @@ Press **Alt+Space** to open Runecall, or click its icon in the system tray.
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
 | `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
+| `Alt+Up` / `Alt+Down` | Jump to the previous / next result section (for example Runecall Commands -> Search & Run -> Clipboard), wrapping at the ends; outside path browsing |
 | `Alt+Left` / `Alt+Right` | Go back / forward through path history |
 | `Ctrl+Space` | Toggle multi-select while browsing a path |
 | `Ctrl+Shift+N` / `Ctrl+Alt+N` | Create a new folder / new file in the current path |

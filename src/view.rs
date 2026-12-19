@@ -4147,6 +4147,10 @@ fn settings_guide_tab() -> El {
             "Alt+Up / Alt+Left / Alt+Right",
             "Parent / Back / Forward path",
         ))
+        .child(guide_key_row(
+            "Alt+Up / Alt+Down",
+            "Previous / next section",
+        ))
         .child(guide_key_row("Ctrl+T", "Filter clipboard type"))
         .child(guide_key_row("Ctrl+Del", "Delete clipboard item"))
         .child(guide_key_row(
