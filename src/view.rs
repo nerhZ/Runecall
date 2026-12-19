@@ -2792,7 +2792,7 @@ fn screen_ocr_view(s: &AppState) -> El {
     }
     if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
         actions = actions.child(
-            text("Enter / Ctrl+Enter: copy text")
+            text("Enter: copy & close   Ctrl+Enter: copy & keep open")
                 .font(theme::style(10.0, 500.0))
                 .color(FAINT),
         );
@@ -5432,8 +5432,8 @@ fn footer(s: &AppState) -> El {
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             ) {
                 hints = hints
-                    .child(footer_hint("Enter", "Copy text"))
-                    .child(footer_hint("Ctrl+Enter", "Copy"));
+                    .child(footer_hint("Enter", "Copy & close"))
+                    .child(footer_hint("Ctrl+Enter", "Copy & keep open"));
             }
             hints = hints.child(footer_hint("Click", "Copy / Retry"));
         } else if s.subview == Some(SubView::Notes) {

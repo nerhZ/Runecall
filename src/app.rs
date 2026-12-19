@@ -4761,7 +4761,7 @@ impl AppState {
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             )
         {
-            self.copy_screen_ocr_text(tx);
+            self.copy_screen_ocr_text_and_close(tx);
             return;
         }
         // Settings rows are pointer-activated; Enter on the empty query simply keeps the view.
@@ -5269,6 +5269,20 @@ impl AppState {
             Ok(()) => self.notice = Some(Notice::success("Copied screen text")),
             Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
         }
+    }
+
+    /// Copy screen OCR text, hide the overlay, and show the HUD confirmation.
+    pub fn copy_screen_ocr_text_and_close(&mut self, tx: &mut Tx) {
+        let Some(text) = self
+            .screen_ocr
+            .as_ref()
+            .and_then(|outcome| outcome.text())
+            .map(str::to_owned)
+        else {
+            self.notice = Some(Notice::info("No screen text to copy"));
+            return;
+        };
+        self.copy_with_hud(&text, "Copied screen text", tx);
     }
 
     // ---- Named notes -----------------------------------------------------------------------

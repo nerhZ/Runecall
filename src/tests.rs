@@ -4717,8 +4717,8 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     assert!(rt.find("screen-ocr-retry").is_some());
     assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
 
-    // Enter and Ctrl+Enter copy the extracted text and keep the view open.
-    send(&mut rt, key(Key::Enter));
+    // Ctrl+Enter and the Copy Text button copy while keeping the view open.
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied().last().map(String::as_str), Some(text));
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
@@ -4726,16 +4726,39 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Copied screen text")
     );
-    send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert_eq!(host.copied().len(), 2);
     tap_key(&mut rt, "screen-ocr-copy");
-    assert_eq!(host.copied().len(), 3);
+    assert_eq!(host.copied().len(), 2);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
 
     // Esc returns to the original query.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.visible);
     assert_eq!(rt.state.query.text, "ocr");
+
+    // Enter copies, closes Runecall, and shows the HUD confirmation.
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    let second_generation = *host
+        .screen_ocr_requests()
+        .last()
+        .expect("second capture request should be recorded");
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(second_generation, Ok(text.to_owned()), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(host.copied().len(), 3);
+    assert_eq!(host.copied().last().map(String::as_str), Some(text));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Copied screen text" && body.contains("Quarterly"))
+    );
 }
 
 #[test]
