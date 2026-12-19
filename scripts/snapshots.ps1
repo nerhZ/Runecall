@@ -41,7 +41,10 @@ $allScenes = @(
     "issues",
     "confirm",
     "kill-confirm",
-    "error-notice"
+    "error-notice",
+    "timers",
+    "notes",
+    "notes-empty"
 )
 
 if ($Readme) {

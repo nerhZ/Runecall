@@ -11,6 +11,7 @@ Looking for the quick overview? Head back to [README.md](README.md).
 - [Configuration (`config.toml`)](#configuration-configtoml)
 - [Custom Commands, Quicklinks & Snippets (`commands.toml`)](#custom-commands-quicklinks--snippets-commandstoml)
 - [Unified Evaluation Engine](#unified-evaluation-engine)
+- [Daily Utilities & Notes](#daily-utilities--notes)
 - [Clipboard History & Privacy](#clipboard-history--privacy)
 - [Start Menu Filtering & File Search](#start-menu-filtering--file-search)
 - [Architecture](#architecture)
@@ -33,12 +34,14 @@ On first launch, Runecall creates its configuration and local data directories a
 | `%LOCALAPPDATA%\runecall\clipboard-images\` | DPAPI-encrypted content-addressed PNGs (`img-<hash>.png`) for captured images |
 | `%LOCALAPPDATA%\runecall\eval_history.json` | DPAPI-encrypted 90-day evaluation engine history |
 | `%LOCALAPPDATA%\runecall\file-index.json` | DPAPI-encrypted cached background file index (root list + indexed paths) |
+| `%LOCALAPPDATA%\runecall\notes.json` | Versioned (v1) DPAPI-encrypted named scratchpad notes (active selection, titles, bodies, timestamps) |
+| `%LOCALAPPDATA%\runecall\timers.json` | Versioned (v1) DPAPI-encrypted active countdown timers, Pomodoro state, and stopwatch |
 | `%LOCALAPPDATA%\runecall\currency.json` | Cached public fiat + crypto exchange rates (24h TTL) |
 | `%LOCALAPPDATA%\runecall\state.json` | DPAPI-encrypted pinned IDs, hidden IDs, and custom user aliases |
 | `%LOCALAPPDATA%\runecall\usage.json` | DPAPI-encrypted frecency counters |
 | `%LOCALAPPDATA%\runecall\icon-cache\` | Extracted Windows icon PNGs |
 
-**Encryption at rest:** Local data files are wrapped with a versioned magic prefix and Windows DPAPI ciphertext bound to the current Windows user plus an application-specific entropy value. Existing plaintext files remain readable for migration and are re-encrypted on the next save; the clipboard worker also migrates `clipboard.json` and referenced clipboard images at startup. `config.toml` and `commands.toml` remain plaintext TOML because they are user-owned and editable.
+**Encryption at rest:** Local data files are wrapped with a versioned magic prefix and Windows DPAPI ciphertext bound to the current Windows user plus an application-specific entropy value. Existing plaintext files remain readable for migration and are re-encrypted on the next save; the clipboard worker also migrates `clipboard.json` and referenced clipboard images at startup. Notes and timer state are encrypted the same way. `config.toml` and `commands.toml` remain plaintext TOML because they are user-owned and editable.
 
 **Legacy migration:** On first launch, if `%APPDATA%\runecall` or `%LOCALAPPDATA%\runecall` does not exist yet, Runecall automatically renames the first matching legacy folder from `["runekeeper", "runekey", "rune-command"]`, preserving existing config, commands, clipboard history, pins, usage, and icon cache.
 
@@ -163,14 +166,38 @@ Root-search queries pass through a single synchronous entry point (`crate::eval:
 1. **Colors & WCAG Contrast** (`src/eval/color.rs`) - Parses and converts `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, legacy & modern CSS4 `rgb()`/`rgba()`, `hsl()`/`hsla()`, `hwb()`, `lab()`, `lch()`, `oklab()`, and `oklch()` in pure Rust. `contrast <fg> on <bg>` computes WCAG 2.1 luminance ratio (with alpha compositing) and returns `AAA`, `AA`, `AA Large`, or `Fail`.
 2. **Dates, Times & Time Zones** (`src/eval/datetime.rs`) - Handles `now`/`today`/`tomorrow`/`yesterday`/`time`, accent-folded cities & IATA airport codes (`time in São Paulo`, `time in JFK`, `5pm ldn in sf`), time diffs (`time diff Paris`), DST-aware offsets (`time in 4 hours in San Francisco`, `time in brisbane + 4 hours`), countdowns & arithmetic (`days until 31 Mar`, `August 5 + 5`, `3:45pm + 5`, `monday in 3 weeks`), ISO 8601 timestamps, Unix epoch conversions, timespans (`145 mins to timespan`), and work schedules (`55h in workdays`, `workhours in 2026`).
 3. **Currency & Crypto** (`src/eval/currency.rs`) - Fiat (`open.er-api.com`) + crypto (`CoinGecko`, keyless) cached in `currency.json` with offline baseline fallbacks. Supports shorthand (`USD1K`, `10K`), minor units (`cents`, `pence`, `sats`), compound rates (`8 dollars/hour in gbp`), and implicit conversion to the Windows locale currency (`40 usd`).
-4. **Units, CSS & Print Sizing** (`src/eval/units.rs`) - Physical units, affine temperature, print/PPI sizing (`2 inches in px at 72 ppi`), and bidirectional CSS `rem`/`em` ↔ `px` (using `rem_base_px`, default `16`).
-5. **Math & Expressions** (`src/eval/math.rs`) - Standard & typographic arithmetic, natural-language roots/powers (`square root of 625`, `2 power 10`, `5 squared`), percentages & discounts (`52% of 900`, `20% off 80`, `percentage difference between 40 and 50`), rounding (`3.14159 to nearest hundredth`), standard/reciprocal/inverse/hyperbolic trig (`sin`, `cos`, `tan`, `cot`, `csc`, `sec`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`), and number bases (`0x`/`0b`/`0o`, `255 to base 7`). Explicit mode starts with `=`.
-6. **Keyless Live Resolvers** (`src/eval/live/`) - Run on a dedicated worker thread (`runecall-live-eval`) with **250 ms debounce**, `AtomicU64` generation cancellation, Windows `curl.exe` (`CREATE_NO_WINDOW`, `--max-time 5`), and a 10-minute in-memory TTL cache (6h for IP geolocation):
+4. **Developer Generators** (`src/eval/generators.rs`) - `uuid` / `uuid v4` / `uuid v7`, `password [length]` with `--no-symbols`, `--no-digits`, `--no-uppercase`, `--no-lowercase`, and `--no-ambiguous` flags, `lorem [paragraphs]`, `hash sha256 <text>` / `hash md5 <text>` (plus `sha256 <text>` / `md5 <text>`), `cron "<expr>"` / presets like `@hourly`, and IPv4 CIDR/subnet math (`192.168.1.10/24`, optional `cidr`/`subnet`/`ipv4` prefix). Random results expose **Regenerate** in the Action Panel. Passwords and UUIDs use OS randomness (`BCryptGenRandom`), and CIDR results copy the full network/broadcast/netmask/wildcard/host-range breakdown.
+5. **Units, CSS & Print Sizing** (`src/eval/units.rs`) - Physical units, affine temperature, print/PPI sizing (`2 inches in px at 72 ppi`), and bidirectional CSS `rem`/`em` ↔ `px` (using `rem_base_px`, default `16`).
+6. **Math & Expressions** (`src/eval/math.rs`) - Standard & typographic arithmetic, natural-language roots/powers (`square root of 625`, `2 power 10`, `5 squared`), percentages & discounts (`52% of 900`, `20% off 80`, `percentage difference between 40 and 50`), rounding (`3.14159 to nearest hundredth`), standard/reciprocal/inverse/hyperbolic trig (`sin`, `cos`, `tan`, `cot`, `csc`, `sec`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`), and number bases (`0x`/`0b`/`0o`, `255 to base 7`). Explicit mode starts with `=`.
+7. **Keyless Live Resolvers** (`src/eval/live/`) - Run on a dedicated worker thread (`runecall-live-eval`) with **250 ms debounce**, `AtomicU64` generation cancellation, Windows `curl.exe` (`CREATE_NO_WINDOW`, `--max-time 5`), and a 10-minute in-memory TTL cache (6h for IP geolocation):
    - **Weather** (`weather.rs`) - Open-Meteo geocoding + forecast; bare `weather` and shortened `wea`..`weather` / `fore`..`forecast` auto-locate via GeoJS (or `default_location`). `"for"` is excluded so words like `Fortnite` never trigger network requests.
    - **Travel Time** (`travel.rs`) - Nominatim geocoding + OSRM driving ETA/distance + Google Maps `OpenExternal` action.
-7. **Pre-emptive Predictions** (`src/eval/predict.rs`) - Surfaces default live cards on unambiguous short prefixes (`wea`, `tod`, `tom`, `yes`) and places related follow-up options directly below the active card (e.g. `weather in <city>`, `time in <city / airport>`, `tomorrow`, `days until <date>`, `contrast`, `oklch`).
-8. **Locale & History** (`locale.rs`, `history.rs`) - Windows locale lookup via `GetUserDefaultLocaleName` / `GetLocaleInfoEx` (`LOCALE_SDECIMAL`, `LOCALE_STHOUSAND`, `LOCALE_SINTLSYMBOL`, `LOCALE_SISO3166CTRYNAME`). Evaluation history persists for **90 days** in `eval_history.json`.
-9. **Syntax Highlighting** (`token.rs`) - Emits UTF-8-boundary-safe `EvalToken` byte ranges rendered via Rune's `Span` styling on both the result card and a `rich_shared` mirror behind the transparent-text header input (active only on eval/math expressions, toggleable in **Settings → Eval**).
+   - **Public IP** (`public_ip.rs`) - `public ip`, `my ip`, `what is my ip`, `my public ip`, or `public ip address` queries ipify (keyless) and caches the result in memory for 10 minutes.
+8. **Pre-emptive Predictions** (`src/eval/predict.rs`) - Surfaces default live cards on unambiguous short prefixes (`wea`, `tod`, `tom`, `yes`) and places related follow-up options directly below the active card (e.g. `weather in <city>`, `time in <city / airport>`, `tomorrow`, `days until <date>`, `contrast`, `oklch`).
+9. **Locale & History** (`locale.rs`, `history.rs`) - Windows locale lookup via `GetUserDefaultLocaleName` / `GetLocaleInfoEx` (`LOCALE_SDECIMAL`, `LOCALE_STHOUSAND`, `LOCALE_SINTLSYMBOL`, `LOCALE_SISO3166CTRYNAME`). Evaluation history persists for **90 days** in `eval_history.json`.
+10. **Syntax Highlighting** (`token.rs`) - Emits UTF-8-boundary-safe `EvalToken` byte ranges rendered via Rune's `Span` styling on both the result card and a `rich_shared` mirror behind the transparent-text header input (active only on eval/math expressions, toggleable in **Settings → Eval**).
+
+---
+
+## Daily Utilities & Notes
+
+### Timers, Stopwatch & Pomodoro (`src/timers.rs`)
+- **Commands:** `timer 15m tea`, `timer 90s`, `timer 1h30m` (optional label), `stopwatch`, `pomodoro` (default 25/5), and `pomodoro 50/10`. Typing bare `timer` lists active timers, and active timers/stopwatch also appear at the top of idle All results.
+- **Live rows:** active rows show the remaining/elapsed time and status (running/paused; Pomodoro shows Focus or Break). `Enter` pauses or resumes the selected row; the Action Panel offers **Reset Timer**, **Cancel Timer** (countdown/Pomodoro only), and **Copy Label**.
+- **Background worker:** `runecall-timers` wakes once per second and calls `AppState::on_background_tick`, so timers complete while the overlay is hidden. Completions call `UiHost::notify` (real host: Windows notification beep + non-activating HUD toast; fake host: recorded), and Pomodoro automatically switches between focus and break phases.
+- **Persistence:** active timers, Pomodoro phase, and stopwatch state are stored in DPAPI-encrypted `timers.json` (v1, up to 16 active timers). Running timers catch up across restarts based on the saved timestamp; corrupt or newer-version files are reported at startup and left untouched. State is saved on start/pause/resume/reset/cancel, on completion, every 5 running seconds, and when the overlay hides/closes.
+- **Limits:** timer durations are 1 second to 24 hours; Pomodoro focus/break segments are 1 to 180 minutes.
+
+### Named Notes Scratchpad (`src/notes.rs`)
+- **Open:** type `note`, `notes`, or `scratchpad` (also available as **Open Notes** in the System scope). The Notes sub-view opens the most recent note and focuses the body; an empty store shows a clear **New Note** action.
+- **Layout:** split pane with a filter field and note list (title, snippet, updated age) on the left, and an editable title, metadata line, and multiline body on the right. Drafts autosave with a short debounce and show a **Saved locally** / **Saving...** badge.
+- **Keyboard:** `Ctrl+N` creates a note and focuses the title; `Tab` / `Shift+Tab` cycles filter, title, and body; `Up` / `Down` in the filter selects notes; `Alt+Up` / `Alt+Down` switches notes while editing; `Ctrl+Del` opens the keyboard-first delete confirmation; `Ctrl+Enter` copies the current title and body; `Esc` leaves Notes and immediately flushes pending saves.
+- **Persistence & bounds:** DPAPI-encrypted `notes.json` (v1) stores active selection and notes with `created_at` / `updated_at`. Limits are 100 notes, 160 title characters, 5,000 body characters, and 500,000 total characters. Saves are flushed immediately on `Esc`, view close, window hide/close, and delete. Corrupt or newer-version files are reported at startup and left untouched.
+
+### System Extras
+- **Keep Awake (Caffeine):** search `keep awake` or `caffeine` and toggle it from Runecall. A dedicated worker thread holds `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)` so the PC does not sleep and the display stays on, releasing it when toggled off or when Runecall exits.
+- **Hibernate / Sign Out:** available in the System scope with confirmation dialogs (`SetSuspendState(true, false, false)` and `ExitWindowsEx(EWX_LOGOFF, 0)`). Restart and Shut Down keep their existing confirmations.
+- **Public IP:** `my ip` / `public ip` uses the keyless live-eval pipeline and caches the lookup; `Enter` copies the address.
 
 ---
 
@@ -236,14 +263,17 @@ Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedup
 ```text
 src/
   main.rs                        bootstrap: single instance, config/prefs, tray, HUD overlay, Rune App wiring
-  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals, script runs
+  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals, script runs,
+                                 timer ticks/notifications, notes drafts and debounced saves
   view.rs                        pure Rune view: Carbon Quiet header + highlight overlay, scope rail, virtualized rows,
                                  eval card, split clipboard/file previews, Action Panel, 6-tab Settings, Eval History,
-                                 Script Output detail view, modals
+                                 Script Output detail view, split-pane Notes editor, modals
   hud.rs                         non-activating Rune overlay toast surface
   theme.rs                       Carbon Quiet linear-sRGB palette, layout tokens, typography, motion
   model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
   prefs.rs                       versioned DPAPI-encrypted state.json persistence (pins, hidden IDs, custom aliases)
+  notes.rs                       named scratchpad notes, filtering, bounded limits, DPAPI notes.json persistence
+  timers.rs                      countdown timers, stopwatch, Pomodoro phases, background timer pulse, DPAPI timers.json
   quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
   config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
   secure_store.rs                DPAPI-encrypted local file envelope with plaintext migration support
@@ -258,9 +288,10 @@ src/
   watcher.rs                     debounced notify watchers for commands.toml and indexed file roots
   usage.rs                       frecency ledger and capped boost
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
-  fixtures.rs                    deterministic scenes (26) for snapshots, scripted runs, and demo data
+  fixtures.rs                    deterministic scenes (29) for snapshots, scripted runs, and demo data
   eval/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
+    generators.rs                UUID, password, lorem, hash, cron, and IPv4 CIDR generators
     token.rs                     UTF-8-safe tokenizer for live syntax highlighting
     locale.rs                    Windows locale formatting & regional currency/unit defaults
     history.rs                   90-day DPAPI-encrypted eval_history.json persistence
@@ -275,6 +306,7 @@ src/
       http.rs                    Windows curl.exe JSON GET helper
       weather.rs                 Open-Meteo + GeoJS auto-location
       travel.rs                  Nominatim + OSRM routing + Maps URL
+      public_ip.rs               keyless ipify public IP lookup
   search/
     mod.rs                       ranked sections, aliases, emoji/calc/file routing, dynamic eval rows, highlights
     worker.rs                    single-flight search thread with generation-based cancellation
@@ -286,7 +318,8 @@ src/
     windows/
       shell.rs                   ShellExecuteW launch/runas/reveal/terminal/editor helpers, rename/move/recycle, captured script spawn
       windows.rs                 EnumWindows filtering, top anchor, window snapping, focus, kill
-      system.rs                  power/Recycle Bin/dark mode/mute/DNS/IP/startup registry/user locale
+      system.rs                  power/hibernate/sign out/Keep Awake/Recycle Bin/dark mode/mute/DNS/IP/startup/locale/beep
+      random.rs                  BCryptGenRandom wrapper for OS-backed generator randomness
       clipboard.rs               Win32 text/image/CF_HDROP capture/copy, DIB conversion, exclusions, encrypted image store, worker
       dpapi.rs                   CryptProtectData/CryptUnprotectData wrapper for local encryption at rest
       ocr.rs                     Windows.Media.Ocr offline clipboard-image text extraction
@@ -321,7 +354,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build
 ```
 
-`scripts\snapshots.ps1` renders all 26 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
+`scripts\snapshots.ps1` renders all 29 scenes to `target\snapshots` by default. Add `-Readme` to refresh the six README screenshots under `docs\images`, and `-Build` to run `cargo build` first.
 
 ---
 
@@ -334,10 +367,10 @@ cargo test --quiet
 cargo build --release
 ```
 
-`cargo test` runs **253 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
-- Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, tokenizer, locale formatting, 90-day history, keyless weather & travel parsers, and predictions + related options.
-- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, config roundtrips, and legacy migration.
-- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), geometry, overflow scrollbars, springs, and accessibility roles.
+`cargo test` runs **272 passing tests** (plus 3 ignored diagnostics for live windows, icon alpha probing, and the real Start Menu index), covering:
+- Evaluation modules: math (NL powers/roots, percentages, rounding, trig, bases), units/CSS/PPI, currency/crypto/shorthand/minor/compound/implicit local FX, dates/time zones/airports/DST/countdowns/work schedules, CSS Color 4 & WCAG contrast, generator formats (UUID v4/v7, password policy, lorem, hash vectors, cron schedules, IPv4 CIDR), tokenizer, locale formatting, 90-day history, keyless weather/travel/public-IP parsers, and predictions + related options.
+- Core logic: fuzzy ranking, grapheme highlighting, aliases, 3-tier Start Menu filtering, clipboard caps/dedupe/pins/schema migration/DIB conversion/`CF_HDROP` parsing and file-list dedupe, DPAPI encrypted-store roundtrips/tamper rejection, text transforms, emoji search, snippet expansion, quicklinks, file-index encrypted cache/incremental path updates/relevance ranking, file preview builders, OCR image pipeline, timer parsing/ticking/pause-reset/Pomodoro/stopwatch persistence and corruption handling, notes create/rename/filter/delete/limits/corrupt-newer handling, config roundtrips, and legacy migration.
+- Rune `Runtime` UI tests: typing/launch, header skipping, scopes, `Esc` unwind, Action Panel, live hotkey recording, clipboard split preview, files clipboard paste/copy/filter/panel, OCR request/search/preview/toggle, file preview requests, move-file/folder validation, Settings/Hidden views, file search defaults/toggle/hints/cache/relevance ordering, path browsing with forward slashes, path history back/forward, new folder/file modals and validation, copy/cut/paste collision naming, multi-select batch copy/move/recycle, modal keyboard controls (Enter confirm, Escape cancel, Tab/arrow button navigation, Space activation in text and confirm dialogs), generator Regenerate/copy and CIDR/hash cards, live timer rows/panel controls/notifications, named notes keyboard editing/filtering/debounced saving/flush-on-Esc-hide/delete/copy, system confirmations for Hibernate/Sign Out and Keep Awake toggling, geometry, overflow scrollbars, springs, and accessibility roles.
 
 ---
 
@@ -354,19 +387,24 @@ cargo build --release
 - [ ] `f ` file search indexes Desktop, Documents, Downloads, and extra folders; cached results appear immediately on restart; live create/rename/delete updates the index; opening files/folders/terminal works; toggling **File search** off hides the Files scope and stops watching.
 - [ ] Direct path browsing (`C:\`, `C:/...`, `~\`) lists folders, Enter/Tab drills in, Alt+Up goes up, Alt+Left/Right walks path history; Ctrl+Space multi-selects rows; New Folder/File (Ctrl+Shift+N / Ctrl+Alt+N) validates and creates entries; Copy/Cut/Paste between folders (Ctrl+Shift+V or Paste Files Here) copies/moves files and folders with collision handling; selected files/folders preview text, images, and folder counts; Copy File pastes a real file in Explorer; Rename Folder/File validates/renames; Move File/Folder and Recycle Bin support single and batch actions, validate destinations, and never overwrite.
 - [ ] Every modal is keyboard-first: Enter confirms/saves (or activates the focused button), Escape cancels, Tab/Shift+Tab and arrow keys move between dialog buttons, and Space activates the focused button.
+- [ ] `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` start background timers; active rows show live values and Pause/Resume, Reset, Cancel, and Copy Label work; hiding the overlay still fires completion notifications; timers and stopwatch resume after restart from DPAPI-encrypted `timers.json`.
+- [ ] `notes` opens the named scratchpad; Ctrl+N creates, Tab cycles panes, typing autosaves, Esc/hide flush immediately, Alt+Up/Down switches, filter + arrows select, Ctrl+Del confirms delete, Ctrl+Enter copies, and `notes.json` reloads encrypted across restarts (corrupt/newer files stay untouched).
+- [ ] `uuid`, `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, `192.168.1.10/24`, and `my ip` render useful cards; Regenerate changes random results; CIDR copies the full subnet breakdown.
+- [ ] Keep Awake prevents sleep while toggled on and releases on exit; Hibernate and Sign Out prompt before acting; `my ip` returns a public address on a real network.
 ---
 
 ## Known Limitations
 
 - **Windows-first:** OS integration targets Windows 10/11 (Acrylic requires Windows 11 + hardware DX12/DirectComposition).
 - **UIPI / Elevated windows:** A non-elevated Runecall cannot focus, paste into, or kill elevated processes; failed pastes keep the item copied and show a HUD notice.
-- **Local encryption:** Clipboard history/images, eval history, file index cache, prefs, and usage are DPAPI-encrypted for the current Windows user; `config.toml`, `commands.toml`, currency cache, and icon cache remain plaintext. DPAPI-protected files do not roam between Windows accounts/machines and cannot be recovered if the user's Windows credentials are reset or lost.
+- **Local encryption:** Clipboard history/images, eval history, file index cache, notes, timers, prefs, and usage are DPAPI-encrypted for the current Windows user; `config.toml`, `commands.toml`, currency cache, and icon cache remain plaintext. DPAPI-protected files do not roam between Windows accounts/machines and cannot be recovered if the user's Windows credentials are reset or lost. Corrupt or newer-version notes/timer files are reported at startup and left untouched until resolved.
 - **OCR:** Runs locally with installed Windows OCR language packs; unavailable or unsupported languages leave images without OCR text. Accuracy/latency vary with resolution, contrast, and fonts, and OCR currently applies to clipboard images only.
 - **Packaged-app discovery:** Relies on PowerShell `Get-StartApps`; if unavailable, classic `.lnk`/`.url` indexing still works.
 - **File search:** Indexes bounded default/custom folders (max 20,000 files, depth 8; skips hidden/system entries, links/reparse points, and well-known system folders) and is restricted to `f ` / `file ` plus direct path browsing. It is not a whole-drive or Everything-style index; add folders in Settings or browse other locations by explicit path.
 - **File previews:** Bounded text/image-thumbnail/folder-metadata previews only; Office documents, PDFs, and video are shown as metadata-only/binary fallbacks. Image thumbnails rely on the shell thumbnail handler (PNG decodes directly).
 - **File moves:** Moves preserve the original name, refuse overwrites, and rely on the shell fallback for cross-volume moves; locked/open files can fail, and there is no undo beyond the Recycle Bin. The internal file-manager clipboard is session-only; copy/paste recursively copies folders but skips symlinks/reparse points, and copies auto-rename on collisions (`- Copy`, `- Copy (2)`) while cut/paste refuses collisions.
-- **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
+- **Live data:** Intentionally limited to keyless public endpoints (Open-Meteo, GeoJS, Nominatim, OSRM, ipify, open.er-api.com, CoinGecko). Live stocks and API-key flight tracking are not included.
+- **Timer notifications:** Completion alerts use the non-activating Runecall HUD toast plus the Windows notification beep; they are not stored in the Windows Action Center, and the timer worker runs while the Runecall process is alive.
 - **Deferred by design:** Cloud sync, AI chat panels, marketplaces, and JS/WASM plugin runtimes.
 
 ---

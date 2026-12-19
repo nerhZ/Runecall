@@ -26,7 +26,11 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
   - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colors & WCAG contrast:** `#ff6363`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`
-  - **Live weather & travel time (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`
+  - **Developer generators:** `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR math (`192.168.1.10/24`)
+  - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
+- **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
+- **Named notes scratchpad** - `note`, `notes`, or `scratchpad` opens a split-pane editor with multiple notes, filtering, `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and DPAPI-encrypted local storage.
+- **Power extras** - Keep Awake (Caffeine), Hibernate, and Sign Out join the System scope, with confirmations for destructive actions.
 - **Persistent Action Panel** - Contextual actions stay visible beside results and the clipboard preview. Press `→` or `Ctrl+K` to focus it, type to filter, and `←` / `Esc` to return to the list.
 - **Clipboard history** - Captures text, links, colors, screenshots, and copied files (`CF_HDROP`) in a DPAPI-encrypted store with a split preview, local OCR text extraction for images, type filters (`Ctrl+T`), quick transforms (case styles, JSON, URL, Base64, hashes, JWT, sort/dedupe lines), **Save as Snippet**, and privacy exclusions.
 - **Automatic file search** - Desktop, Documents, and Downloads are indexed automatically in the background, with an on-disk cache for instant startup and live incremental updates as files are created, renamed, or removed. Search with `f ` or `file ` (type bare `f` for a hint); images, documents, and code rank ahead of generated blobs, and every indexed file stays searchable. Add extra folders or toggle indexing in Settings.
@@ -78,6 +82,11 @@ Try typing any of these directly into Runecall:
 | `10ft in m` | `3.048 m` (with `Swap Units` in the Action Panel) |
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
+| `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
+| `notes` | Open named scratchpad notes (also `note` or `scratchpad`) |
+| `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |
+| `hash sha256 hello` / `192.168.1.10/24` | Hash text or inspect an IPv4 CIDR block |
+| `my ip` | Live public IP lookup (keyless) |
 | `em rocket` | Emoji & symbol picker |
 | `f report` | Search indexed files across Desktop, Documents, Downloads, and extra folders |
 | `cb ` / `win ` / `sys ` | Jump straight to Clipboard, Open Windows, or System commands |

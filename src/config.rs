@@ -127,6 +127,8 @@ pub struct AppPaths {
     pub eval_history: PathBuf,
     pub clipboard_images: PathBuf,
     pub file_index: PathBuf,
+    pub timers: PathBuf,
+    pub notes: PathBuf,
 }
 
 impl AppPaths {
@@ -165,6 +167,8 @@ impl AppPaths {
             eval_history: data_dir.join("eval_history.json"),
             clipboard_images: data_dir.join("clipboard-images"),
             file_index: data_dir.join("file-index.json"),
+            timers: data_dir.join("timers.json"),
+            notes: data_dir.join("notes.json"),
             config_dir,
             data_dir,
         }
@@ -181,6 +185,8 @@ impl AppPaths {
             eval_history: Some(self.eval_history.clone()),
             clipboard_images: Some(self.clipboard_images.clone()),
             file_index: Some(self.file_index.clone()),
+            timers: Some(self.timers.clone()),
+            notes: Some(self.notes.clone()),
         }
     }
 }
@@ -1552,6 +1558,9 @@ action = { type = "url", url = "https://example.org" }
             search_service: None,
             live_eval_service: None,
             icons: std::collections::HashMap::new(),
+            notes: crate::notes::NoteStore::default(),
+            timers: crate::timers::TimerState::default(),
+            timer_service: None,
         });
         reload_commands_if_changed(&mut state);
         assert!(state.catalog.commands.is_empty());

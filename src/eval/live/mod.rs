@@ -2,6 +2,7 @@
 //! (Weather via Open-Meteo & Travel Time via Nominatim + OSRM).
 
 pub mod http;
+pub mod public_ip;
 pub mod travel;
 pub mod weather;
 
@@ -24,6 +25,7 @@ const GEO_TTL: Duration = Duration::from_secs(6 * 3600);
 pub enum LiveIntent {
     Weather { city: String },
     Travel { origin: String, destination: String },
+    PublicIp,
 }
 
 /// Detect whether a root-search query should trigger a debounced keyless live lookup.
@@ -31,6 +33,9 @@ pub fn detect_intent(query: &str, config: &EngineConfig) -> Option<LiveIntent> {
     let trimmed = query.trim();
     if trimmed.is_empty() || trimmed.starts_with('=') {
         return None;
+    }
+    if public_ip::parse_query(trimmed) {
+        return Some(LiveIntent::PublicIp);
     }
     if config.enable_weather
         && let Some(city) = weather::parse_query(trimmed)
@@ -64,6 +69,7 @@ pub fn loading_placeholder(query: &str, intent: &LiveIntent) -> EvaluationResult
             EvalModule::Travel,
             format!("Calculating route {origin} → {destination}…"),
         ),
+        LiveIntent::PublicIp => (EvalModule::PublicIp, "Checking your public IP.".to_owned()),
     };
     EvaluationResult::new(
         module,
@@ -145,6 +151,7 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                 destination.trim().to_ascii_lowercase(),
                 pending.locale.tag
             ),
+            LiveIntent::PublicIp => "public-ip".to_owned(),
         };
         if let Some((at, hit)) = cache.get(&cache_key)
             && at.elapsed() < CACHE_TTL
@@ -186,6 +193,7 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                 origin,
                 destination,
             } => travel::fetch_travel_time(&pending.query, origin, destination, &pending.locale),
+            LiveIntent::PublicIp => public_ip::fetch_public_ip(&pending.query),
         };
 
         // Drop stale results if user typed while curl was in flight.

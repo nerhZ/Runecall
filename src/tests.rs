@@ -40,6 +40,9 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         search_service: None,
         live_eval_service: None,
         icons: HashMap::new(),
+        notes: crate::notes::NoteStore::default(),
+        timers: crate::timers::TimerState::default(),
+        timer_service: None,
     });
     fixtures::apply_demo(&mut state);
     state.windows = windows;
@@ -3326,4 +3329,317 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "Live Window - Editor");
     assert_eq!(rt.state.clipboard_count, 7);
+}
+
+// ---- Phase A: generators, timers, notes, system extras ---------------------------------------
+
+#[test]
+fn generator_results_regenerate_from_action_panel() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "uuid");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    let first = rt.state.results[0].title.clone();
+    assert_eq!(first.len(), 36);
+    assert!(rt.state.results[0].eval.as_ref().unwrap().can_regenerate());
+
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert!(rt.state.panel_actions.contains(&PanelAction::Regenerate));
+    paste(&mut rt, "regen");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Regenerate]);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    let second = rt.state.results[0].title.clone();
+    assert_ne!(first, second);
+    assert_eq!(second.len(), 36);
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some(second.as_str())
+    );
+}
+
+#[test]
+fn timer_query_runs_live_rows_controls_and_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let timers_path = dir.path().join("timers.json");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.paths.timers = Some(timers_path.clone()));
+
+    paste(&mut rt, "timer 15m tea");
+    assert_eq!(rt.state.results[0].kind, RowKind::Timer);
+    assert_eq!(rt.state.results[0].title, "Start timer - 15:00");
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.timers.timers.len(), 1);
+    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
+    assert_eq!(rt.state.timers.timers[0].label, "tea");
+    let huds = host.huds();
+    assert!(
+        huds.iter()
+            .any(|(title, body)| title == "Timer started" && body.contains("tea"))
+    );
+    let raw = std::fs::read(&timers_path).unwrap();
+    assert!(crate::secure_store::is_encrypted(&raw));
+
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Timer);
+    assert_eq!(rt.state.results[0].title, "15:00");
+    assert!(rt.state.results[0].subtitle.contains("tea"));
+    assert!(rt.state.results[0].subtitle.contains("running"));
+
+    // Enter pauses, Enter again resumes.
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.timers.timers[0].running);
+    assert_eq!(rt.state.results[0].enter_hint(), "Resume");
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.timers.timers[0].running);
+
+    rt.update(|s, tx| s.advance_timers(10, tx));
+    assert_eq!(rt.state.timers.timers[0].remaining_secs, 890);
+    assert_eq!(rt.state.results[0].title, "14:50");
+
+    // Panel controls reset and cancel.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_actions.contains(&PanelAction::TimerReset));
+    assert!(rt.state.panel_actions.contains(&PanelAction::TimerCancel));
+    assert!(
+        rt.state
+            .panel_actions
+            .contains(&PanelAction::TimerCopyLabel)
+    );
+    paste(&mut rt, "reset");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::TimerReset]);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
+    assert!(!rt.state.timers.timers[0].running);
+
+    // Resume and complete: notification fires and the timer leaves the list.
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.timers.timers[0].running);
+    rt.update(|s, tx| s.advance_timers(900, tx));
+    assert!(rt.state.timers.timers.is_empty());
+    let notes = host.notifications();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].0, "Timer complete");
+    assert!(notes[0].1.contains("tea"));
+
+    // Pomodoro and stopwatch queries build start rows.
+    rt.state.set_query_text("pomodoro 50/10");
+    assert_eq!(rt.state.results[0].kind, RowKind::Timer);
+    assert!(rt.state.results[0].title.contains("50:00 / 10:00"));
+    rt.state.set_query_text("stopwatch");
+    assert_eq!(rt.state.results[0].title, "Start stopwatch");
+}
+
+#[test]
+fn named_notes_flow_keyboard_editing_saving_filtering_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_path = dir.path().join("notes.json");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.paths.notes = Some(notes_path.clone()));
+
+    paste(&mut rt, "notes");
+    assert_eq!(rt.state.results[0].id, "builtin:notes");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    assert!(rt.find("notes-view").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
+
+    // Empty state + Ctrl+N creates a note and focuses its title.
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    assert_eq!(rt.state.notes.notes.len(), 1);
+    assert_eq!(rt.presented_focus_key(), Some("notes-title"));
+    paste(&mut rt, "Groceries");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+    paste(&mut rt, "oat milk\nlemons");
+    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
+    assert_eq!(rt.state.notes.active().unwrap().body, "oat milk\nlemons");
+    assert!(rt.state.notes_dirty);
+    // Debounced save: the first tick arms the delay, the second flushes to disk.
+    rt.update(|s, tx| s.on_background_tick(tx));
+    assert!(rt.state.notes_dirty);
+    rt.update(|s, tx| s.on_background_tick(tx));
+    assert!(!rt.state.notes_dirty);
+    let raw = std::fs::read(&notes_path).unwrap();
+    assert!(crate::secure_store::is_encrypted(&raw));
+    assert_eq!(
+        crate::notes::NoteStore::load_file(&notes_path)
+            .unwrap()
+            .notes
+            .len(),
+        1
+    );
+
+    // Create a second note, edit it, and switch with Alt+Up / Alt+Down.
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    assert_eq!(rt.state.notes.notes.len(), 2);
+    assert_eq!(rt.presented_focus_key(), Some("notes-title"));
+    paste(&mut rt, "Ideas");
+    send(&mut rt, key(Key::Tab));
+    paste(&mut rt, "build launcher");
+    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+    send(&mut rt, with_mods(Key::Up, Mods::ALT));
+    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
+    assert_eq!(rt.state.notes_title.text, "Groceries");
+    assert_eq!(rt.state.notes_body.text, "oat milk\nlemons");
+    send(&mut rt, with_mods(Key::Down, Mods::ALT));
+    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+
+    // Tab cycles back to the filter pane; typing filters and arrows select a note.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
+    paste(&mut rt, "Groceries");
+    assert_eq!(rt.state.notes_visible_indices(), vec![1]);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
+
+    // Ctrl+Del opens the keyboard-first delete dialog.
+    send(&mut rt, with_mods(Key::Delete, ctrl()));
+    assert!(matches!(rt.state.modal, Modal::DeleteNote { .. }));
+    assert_eq!(rt.presented_focus_key(), Some("modal-note-delete"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.notes.notes.len(), 1);
+    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+
+    // Esc leaves the notes view and returns focus to the search field.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.visible);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Reopen and copy the current note with Ctrl+Enter.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    assert_eq!(rt.state.notes_title.text, "Ideas");
+    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("Ideas\nbuild launcher")
+    );
+}
+
+#[test]
+fn system_extras_confirm_and_execute_through_fake_host() {
+    // Hibernate asks for confirmation before calling the host.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "hibernate");
+    assert_eq!(rt.state.results[0].title, "Hibernate");
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::ConfirmSystem(crate::model::SystemAction::Hibernate)
+    ));
+    assert_eq!(rt.presented_focus_key(), Some("modal-system-confirm"));
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        host.system_actions()
+            .contains(&crate::model::SystemAction::Hibernate)
+    );
+
+    // Sign Out also requires confirmation; Escape cancels.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "sign out");
+    assert_eq!(rt.state.results[0].title, "Sign Out");
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::ConfirmSystem(crate::model::SystemAction::SignOut)
+    ));
+    send(&mut rt, key(Key::Escape));
+    assert!(host.system_actions().is_empty());
+
+    // Keep Awake toggles immediately without a confirmation dialog.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "caffeine");
+    assert!(rt.state.results[0].title.contains("Keep Awake"));
+    send(&mut rt, key(Key::Enter));
+    assert!(host.keep_awake());
+    assert_eq!(
+        host.system_actions(),
+        vec![crate::model::SystemAction::ToggleKeepAwake]
+    );
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, _)| title.contains("Keep Awake on"))
+    );
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn notes_flush_immediately_on_escape_hide_and_respect_read_only_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_path = dir.path().join("notes.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.paths.notes = Some(notes_path.clone()));
+
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    paste(&mut rt, "Esc flush");
+    assert!(rt.state.notes_dirty);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(!rt.state.notes_dirty);
+    let loaded = crate::notes::NoteStore::load_file(&notes_path).unwrap();
+    assert_eq!(loaded.notes[0].title, "Esc flush");
+
+    // Editing then hiding also flushes immediately before the debounce tick.
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
+    paste(&mut rt, "Hide flush");
+    assert!(rt.state.notes_dirty);
+    rt.update(|s, tx| s.hide(tx));
+    assert!(!rt.state.notes_dirty);
+    let loaded = crate::notes::NoteStore::load_file(&notes_path).unwrap();
+    assert_eq!(loaded.notes[0].title, "Hide flush");
+
+    // A file marked read-only due to a corrupt/newer load is never overwritten.
+    let sentinel = b"not overwritten";
+    std::fs::write(&notes_path, sentinel).unwrap();
+    rt.update(|s, _| {
+        s.notes_writable = false;
+        s.notes_dirty = true;
+    });
+    rt.update(|s, _| s.flush_notes());
+    assert_eq!(std::fs::read(&notes_path).unwrap(), sentinel);
+}
+
+#[test]
+fn generator_search_handles_cidr_and_hash_cards() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "192.168.1.10/24");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(rt.state.results[0].title.contains("192.168.1.0/24"));
+    assert!(rt.state.results[0].title.contains("254"));
+
+    rt.state.set_query_text("hash sha256 hello");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(
+        rt.state.results[0].title,
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
+
+    rt.update(|s, tx| s.apply_query_prefix("public ip", tx));
+    // Live loading placeholder appears until the worker resolves.
+    assert!(rt.state.results[0].eval.as_ref().unwrap().is_loading());
+    rt.update(|s, _| {
+        let result =
+            crate::eval::live::public_ip::parse_response("public ip", r#"{"ip":"203.0.113.7"}"#)
+                .unwrap();
+        s.live_eval = Some(result);
+        s.live_eval_intent = Some(crate::eval::live::LiveIntent::PublicIp);
+        s.invalidate_snapshot();
+        s.set_query_text("public ip");
+    });
+    assert_eq!(rt.state.results[0].title, "203.0.113.7");
 }

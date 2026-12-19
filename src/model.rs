@@ -107,6 +107,7 @@ pub enum RowKind {
     Emoji,
     Action,
     File,
+    Timer,
     Fallback,
 }
 
@@ -125,6 +126,7 @@ impl RowKind {
             RowKind::Clipboard => "Clipboard",
             RowKind::Action => "Command",
             RowKind::File => "File",
+            RowKind::Timer => "Timer",
             RowKind::Fallback => "Fallback",
         }
     }
@@ -143,6 +145,7 @@ impl RowKind {
             RowKind::Emoji => 7,
             RowKind::Action => 8,
             RowKind::File => 9,
+            RowKind::Timer => 0,
             RowKind::Fallback => 10,
         }
     }
@@ -153,6 +156,7 @@ impl RowKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     Top,
+    Timers,
     Pinned,
     Recent,
     OpenWindows,
@@ -168,6 +172,7 @@ impl Section {
     pub const fn label(self) -> &'static str {
         match self {
             Section::Top => "Top Result",
+            Section::Timers => "Timers",
             Section::Pinned => "Pinned",
             Section::Recent => "Recent",
             Section::OpenWindows => "Open Windows",
@@ -190,7 +195,7 @@ impl Section {
             Section::Files => Some("f"),
             Section::Actions => Some("sys"),
             Section::Fallbacks => Some("web"),
-            Section::Top | Section::Pinned | Section::Recent => None,
+            Section::Top | Section::Timers | Section::Pinned | Section::Recent => None,
         }
     }
 }
@@ -261,6 +266,9 @@ pub enum SystemAction {
     EmptyRecycleBin,
     ToggleDarkMode,
     ToggleMute,
+    ToggleKeepAwake,
+    Hibernate,
+    SignOut,
     FlushDns,
     CopyLocalIp,
     DisplaySettings,
@@ -288,6 +296,9 @@ impl SystemAction {
             SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
             SystemAction::ToggleDarkMode => "Toggle Dark / Light Mode",
             SystemAction::ToggleMute => "Mute / Unmute Audio",
+            SystemAction::ToggleKeepAwake => "Keep Awake (Caffeine)",
+            SystemAction::Hibernate => "Hibernate",
+            SystemAction::SignOut => "Sign Out",
             SystemAction::FlushDns => "Flush DNS Cache",
             SystemAction::CopyLocalIp => "Copy Local IP Address",
             SystemAction::DisplaySettings => "Display Settings",
@@ -324,6 +335,8 @@ impl SystemAction {
         match self {
             SystemAction::Restart => "Restart",
             SystemAction::ShutDown => "Shut Down",
+            SystemAction::Hibernate => "Hibernate",
+            SystemAction::SignOut => "Sign Out",
             SystemAction::EmptyRecycleBin => "Empty Bin",
             _ => "Confirm",
         }
@@ -335,6 +348,12 @@ impl SystemAction {
             SystemAction::ShutDown => {
                 "Shut down Windows now? Unsaved work in open apps may be lost."
             }
+            SystemAction::Hibernate => {
+                "Hibernate Windows now? Unsaved work in open apps may be lost."
+            }
+            SystemAction::SignOut => {
+                "Sign out of Windows now? Unsaved work in open apps may be lost."
+            }
             SystemAction::EmptyRecycleBin => {
                 "Permanently delete all items in the Recycle Bin? This cannot be undone."
             }
@@ -345,7 +364,11 @@ impl SystemAction {
     pub const fn destructive(self) -> bool {
         matches!(
             self,
-            SystemAction::Restart | SystemAction::ShutDown | SystemAction::EmptyRecycleBin
+            SystemAction::Restart
+                | SystemAction::ShutDown
+                | SystemAction::Hibernate
+                | SystemAction::SignOut
+                | SystemAction::EmptyRecycleBin
         )
     }
 
@@ -355,8 +378,12 @@ impl SystemAction {
             SystemAction::Sleep => "Sleep",
             SystemAction::Restart => "Restart",
             SystemAction::ShutDown => "Shut Down",
+            SystemAction::Hibernate => "Hibernate",
+            SystemAction::SignOut => "Sign Out",
             SystemAction::EmptyRecycleBin => "Empty",
-            SystemAction::ToggleDarkMode | SystemAction::ToggleMute => "Toggle",
+            SystemAction::ToggleDarkMode
+            | SystemAction::ToggleMute
+            | SystemAction::ToggleKeepAwake => "Toggle",
             SystemAction::FlushDns => "Flush",
             SystemAction::CopyLocalIp => "Copy",
             SystemAction::DisplaySettings
@@ -475,6 +502,7 @@ pub enum BuiltinAction {
     OpenCommands,
     OpenConfigFolder,
     OpenSettings,
+    OpenNotes,
     ReloadCatalog,
     SwitchScope(Scope),
     System(SystemAction),
@@ -528,6 +556,7 @@ pub enum Action {
         ch: String,
         name: String,
     },
+    Timer(crate::timers::TimerAction),
     OpenFile {
         path: PathBuf,
     },
@@ -567,6 +596,7 @@ impl Action {
             Action::PasteClipboard { .. }
             | Action::PasteSnippet { .. }
             | Action::PasteEmoji { .. } => "Paste",
+            Action::Timer(action) => action.primary_verb(),
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
@@ -574,6 +604,7 @@ impl Action {
             Action::CompleteQuery { .. } => "Fill",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
+            Action::Builtin(BuiltinAction::OpenNotes) => "Open",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
             Action::Builtin(BuiltinAction::ToggleClipboard) => "Toggle",
             Action::Builtin(BuiltinAction::System(sys)) => sys.verb(),
@@ -1432,6 +1463,10 @@ pub enum Modal {
         paths: Vec<PathBuf>,
         name: String,
     },
+    DeleteNote {
+        id: String,
+        title: String,
+    },
 }
 
 /// Kind of file-system entry created from the path browser.
@@ -1515,6 +1550,8 @@ pub enum SubView {
     EvalHistory,
     /// Captured output from a script command running/finished in `panel` output mode.
     ScriptOutput,
+    /// Named scratchpad notes with a filterable list and editor.
+    Notes,
 }
 
 impl SubView {
@@ -1524,6 +1561,7 @@ impl SubView {
             SubView::HiddenPinned => "Hidden & Pinned",
             SubView::EvalHistory => "Evaluation History",
             SubView::ScriptOutput => "Script Output",
+            SubView::Notes => "Notes",
         }
     }
 }
@@ -1564,6 +1602,10 @@ pub enum PanelAction {
     KillProcess,
     DeleteClipboard,
     CopyImage,
+    TimerReset,
+    TimerCancel,
+    TimerCopyLabel,
+    Regenerate,
 }
 
 impl PanelAction {
@@ -1602,13 +1644,20 @@ impl PanelAction {
             PanelAction::KillProcess => "Kill Process…".to_owned(),
             PanelAction::DeleteClipboard => "Delete Clipboard Item".to_owned(),
             PanelAction::CopyImage => "Copy Image".to_owned(),
+            PanelAction::TimerReset => "Reset Timer".to_owned(),
+            PanelAction::TimerCancel => "Cancel Timer".to_owned(),
+            PanelAction::TimerCopyLabel => "Copy Label".to_owned(),
+            PanelAction::Regenerate => "Regenerate".to_owned(),
         }
     }
 
     pub const fn destructive(self) -> bool {
         matches!(
             self,
-            PanelAction::KillProcess | PanelAction::DeleteClipboard | PanelAction::RecycleFile
+            PanelAction::KillProcess
+                | PanelAction::DeleteClipboard
+                | PanelAction::RecycleFile
+                | PanelAction::TimerCancel
         )
     }
 
@@ -1648,6 +1697,10 @@ impl PanelAction {
             PanelAction::KillProcess => "kill terminate process close task",
             PanelAction::DeleteClipboard => "delete remove trash clipboard",
             PanelAction::CopyImage => "copy image screenshot",
+            PanelAction::TimerReset => "reset restart timer stopwatch pomodoro",
+            PanelAction::TimerCancel => "cancel delete remove timer countdown",
+            PanelAction::TimerCopyLabel => "copy label name timer",
+            PanelAction::Regenerate => "regenerate reroll refresh random new",
         }
     }
 

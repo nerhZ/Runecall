@@ -16,6 +16,7 @@ use crate::model::{
     CommandEntry, FileEntry, LaunchTarget, ResultRow, RowKind, Scope, Section, SystemAction,
     WindowEntry,
 };
+use crate::timers::{TimerAction, TimerQuery, TimerState};
 use crate::usage::Usage;
 
 /// Hard cap on rows returned for one query.
@@ -69,6 +70,7 @@ pub struct SearchInput<'a> {
     pub live_eval: Option<&'a crate::eval::EvaluationResult>,
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
+    pub timers: &'a TimerState,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -92,6 +94,7 @@ pub struct SearchSnapshot {
     pub live_eval: Option<crate::eval::EvaluationResult>,
     pub options: SearchOptions,
     pub files: Vec<FileEntry>,
+    pub timers: TimerState,
 }
 
 impl SearchSnapshot {
@@ -117,6 +120,7 @@ impl SearchSnapshot {
             live_eval: self.live_eval.as_ref(),
             options: &self.options,
             files: &self.files,
+            timers: &self.timers,
         }
     }
 }
@@ -205,6 +209,38 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     }
 
     let needle_storage = compact_query(raw_query);
+
+    if input.scope == Scope::All {
+        let lower = raw_query.to_ascii_lowercase();
+        if matches!(lower.as_str(), "note" | "notes" | "scratchpad") {
+            let mut rows = vec![notes_row()];
+            if input.options.web_fallback {
+                rows.push(
+                    ResultRow::new(
+                        format!("fallback:web:{raw_query}"),
+                        RowKind::Fallback,
+                        format!("Search the web for \"{raw_query}\""),
+                        "Search with browser default",
+                        Action::SearchWeb {
+                            query: raw_query.to_owned(),
+                        },
+                    )
+                    .in_section(Section::Fallbacks),
+                );
+            }
+            return SearchOutput {
+                rows,
+                calc_error: None,
+            };
+        }
+    }
+
+    // Timers, stopwatch, and Pomodoro: start rows and live active timer rows.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(output) = timer_query_output(input, raw_query)
+    {
+        return output;
+    }
 
     // Background file search: `f ` / `file ` prefix searches only the indexed file list.
     // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
@@ -324,8 +360,15 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             };
         }
         Scope::All if needle.is_empty() && alias_kind.is_none() => {
+            let mut rows = active_timer_rows(input);
+            if !rows.is_empty() {
+                rows.extend(suggestions(input, has_clips));
+                rows.truncate(input.max_rows);
+            } else {
+                rows = suggestions(input, has_clips);
+            }
             return SearchOutput {
-                rows: suggestions(input, has_clips),
+                rows,
                 calc_error: None,
             };
         }
@@ -917,15 +960,16 @@ fn noexcept_pinned(input: &SearchInput<'_>, id: &str) -> bool {
 fn section_order(section: Section) -> u8 {
     match section {
         Section::Top => 0,
-        Section::Pinned => 1,
-        Section::Applications => 2,
-        Section::Commands => 3,
-        Section::Actions => 4,
-        Section::OpenWindows => 5,
-        Section::Files => 6,
-        Section::Fallbacks => 7,
-        Section::Recent => 8,
-        Section::Clipboard => 9,
+        Section::Timers => 1,
+        Section::Pinned => 2,
+        Section::Applications => 3,
+        Section::Commands => 4,
+        Section::Actions => 5,
+        Section::OpenWindows => 6,
+        Section::Files => 7,
+        Section::Fallbacks => 8,
+        Section::Recent => 9,
+        Section::Clipboard => 10,
     }
 }
 
@@ -1462,6 +1506,179 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     }
 }
 
+fn notes_row() -> ResultRow {
+    ResultRow::new(
+        "builtin:notes",
+        RowKind::Action,
+        "Open Notes",
+        "Scratchpad - named notes saved locally",
+        Action::Builtin(BuiltinAction::OpenNotes),
+    )
+    .in_section(Section::Top)
+}
+
+fn timer_entry_row(entry: &crate::timers::TimerEntry) -> ResultRow {
+    let action = if entry.running {
+        TimerAction::Pause {
+            id: entry.id.clone(),
+        }
+    } else {
+        TimerAction::Resume {
+            id: entry.id.clone(),
+        }
+    };
+    ResultRow::new(
+        format!("timer:{}", entry.id),
+        RowKind::Timer,
+        entry.display_title(),
+        entry.status_text(),
+        Action::Timer(action),
+    )
+    .in_section(Section::Timers)
+}
+
+fn stopwatch_row(state: &crate::timers::StopwatchState) -> ResultRow {
+    let action = if state.running {
+        TimerAction::Pause {
+            id: "stopwatch".to_owned(),
+        }
+    } else {
+        TimerAction::Resume {
+            id: "stopwatch".to_owned(),
+        }
+    };
+    ResultRow::new(
+        "timer:stopwatch",
+        RowKind::Timer,
+        state.display_title(),
+        state.status_text(),
+        Action::Timer(action),
+    )
+    .in_section(Section::Timers)
+}
+
+fn active_timer_rows(input: &SearchInput<'_>) -> Vec<ResultRow> {
+    let mut rows: Vec<ResultRow> = input
+        .timers
+        .timers
+        .iter()
+        .take(input.max_rows)
+        .map(timer_entry_row)
+        .collect();
+    if input.timers.stopwatch.is_active() && rows.len() < input.max_rows {
+        rows.push(stopwatch_row(&input.timers.stopwatch));
+    }
+    rows
+}
+
+fn timer_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
+    let query = crate::timers::parse_query(raw_query)?;
+    let mut rows = Vec::new();
+    match query {
+        TimerQuery::Timer {
+            duration_secs,
+            label,
+        } => {
+            let subtitle = if label.is_empty() {
+                "Countdown".to_owned()
+            } else {
+                format!("Countdown - {label}")
+            };
+            rows.push(
+                ResultRow::new(
+                    format!("timer:new:{duration_secs}:{label}"),
+                    RowKind::Timer,
+                    format!(
+                        "Start timer - {}",
+                        crate::timers::format_countdown(duration_secs)
+                    ),
+                    subtitle,
+                    Action::Timer(TimerAction::Start {
+                        duration_secs,
+                        label,
+                    }),
+                )
+                .in_section(Section::Top),
+            );
+            rows.extend(active_timer_rows(input));
+        }
+        TimerQuery::Pomodoro {
+            focus_secs,
+            break_secs,
+        } => {
+            rows.push(
+                ResultRow::new(
+                    format!("timer:new:pomodoro:{focus_secs}:{break_secs}"),
+                    RowKind::Timer,
+                    format!(
+                        "Start Pomodoro - {} / {}",
+                        crate::timers::format_countdown(focus_secs),
+                        crate::timers::format_countdown(break_secs)
+                    ),
+                    format!("Focus {}m, break {}m", focus_secs / 60, break_secs / 60),
+                    Action::Timer(TimerAction::StartPomodoro {
+                        focus_secs,
+                        break_secs,
+                    }),
+                )
+                .in_section(Section::Top),
+            );
+            rows.extend(active_timer_rows(input));
+        }
+        TimerQuery::Stopwatch => {
+            if input.timers.stopwatch.is_active() {
+                rows.push(stopwatch_row(&input.timers.stopwatch).in_section(Section::Top));
+            } else {
+                rows.push(
+                    ResultRow::new(
+                        "timer:new:stopwatch",
+                        RowKind::Timer,
+                        "Start stopwatch",
+                        "Stopwatch - count elapsed time",
+                        Action::Timer(TimerAction::StartStopwatch),
+                    )
+                    .in_section(Section::Top),
+                );
+            }
+        }
+        TimerQuery::List => {
+            rows = active_timer_rows(input);
+            if rows.is_empty() {
+                rows.push(
+                    ResultRow::new(
+                        "timer:help",
+                        RowKind::Timer,
+                        "Set a timer",
+                        "Type timer 15m tea, stopwatch, or pomodoro",
+                        Action::CompleteQuery {
+                            query: "timer ".to_owned(),
+                        },
+                    )
+                    .in_section(Section::Top),
+                );
+            }
+        }
+        TimerQuery::Invalid(message) => {
+            rows.push(
+                ResultRow::new(
+                    "timer:invalid",
+                    RowKind::Timer,
+                    "Timer",
+                    message,
+                    Action::CompleteQuery {
+                        query: "timer ".to_owned(),
+                    },
+                )
+                .in_section(Section::Top),
+            );
+        }
+    }
+    Some(SearchOutput {
+        rows,
+        calc_error: None,
+    })
+}
+
 fn eval_row(eval: crate::eval::EvaluationResult) -> ResultRow {
     let id = eval.id.clone();
     let title = eval.formatted_output.clone();
@@ -1922,6 +2139,32 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             ],
         ),
         system_builtin(
+            SystemAction::ToggleKeepAwake,
+            "Prevent sleep and display timeout until toggled off",
+            &[
+                "keep",
+                "awake",
+                "caffeine",
+                "sleep",
+                "prevent",
+                "presentation",
+                "system",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::Hibernate,
+            "Hibernate Windows (confirmation required)",
+            &["hibernate", "power", "sleep", "system", "sys"],
+        ),
+        system_builtin(
+            SystemAction::SignOut,
+            "Sign out of Windows (confirmation required)",
+            &[
+                "sign", "out", "logoff", "logout", "account", "system", "sys",
+            ],
+        ),
+        system_builtin(
             SystemAction::FlushDns,
             "Run ipconfig /flushdns in the background",
             &[
@@ -2090,6 +2333,27 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "preferences",
             "hidden",
             "pinned",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:notes".into(),
+        row: ResultRow::new(
+            "builtin:notes",
+            RowKind::Action,
+            "Open Notes",
+            "Scratchpad - named notes saved locally",
+            Action::Builtin(BuiltinAction::OpenNotes),
+        ),
+        action: BuiltinAction::OpenNotes,
+        keywords: &[
+            "note",
+            "notes",
+            "scratchpad",
+            "notepad",
+            "memo",
+            "text",
+            "write",
         ],
         alias: None,
     });
@@ -2527,6 +2791,7 @@ mod tests {
         locale: crate::eval::LocaleFormat,
         options: SearchOptions,
         files: Vec<FileEntry>,
+        timers: crate::timers::TimerState,
     }
 
     impl Default for Fixture {
@@ -2547,6 +2812,7 @@ mod tests {
                 locale: crate::eval::LocaleFormat::for_tag("en-US"),
                 options: SearchOptions::default(),
                 files: vec![],
+                timers: crate::timers::TimerState::default(),
             }
         }
     }
@@ -2574,6 +2840,7 @@ mod tests {
                 live_eval: None,
                 options: &self.options,
                 files: &self.files,
+                timers: &self.timers,
             })
         }
     }
@@ -3247,6 +3514,7 @@ mod tests {
             live_eval: None,
             options: &f.options,
             files: &f.files,
+            timers: &f.timers,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -3383,6 +3651,7 @@ mod tests {
             live_eval: None,
             options: f.options.clone(),
             files: f.files.clone(),
+            timers: f.timers.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);

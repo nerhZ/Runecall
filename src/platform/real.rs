@@ -152,6 +152,7 @@ pub struct RealHost {
     previous_foreground: AtomicIsize,
     main_shortcut_id: Mutex<Option<ShortcutId>>,
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
+    keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
 }
 
 impl RealHost {
@@ -212,6 +213,7 @@ impl RealHost {
             previous_foreground: AtomicIsize::new(0),
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
+            keep_awake: Mutex::new(None),
         }
     }
 
@@ -470,6 +472,11 @@ impl UiHost for RealHost {
         if spawned.is_err() {
             hud.hide();
         }
+    }
+
+    fn notify(&self, title: &str, body: &str) {
+        system::notification_beep();
+        self.show_hud(title, body);
     }
 
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {
@@ -807,6 +814,18 @@ impl UiHost for RealHost {
     }
 
     fn run_system_action(&self, action: SystemAction) -> Result<String, String> {
+        if action == SystemAction::ToggleKeepAwake {
+            let mut guard = self
+                .keep_awake
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if guard.is_some() {
+                *guard = None;
+                return Ok("Keep Awake off".to_owned());
+            }
+            *guard = Some(system::start_keep_awake()?);
+            return Ok("Keep Awake on".to_owned());
+        }
         if action.is_window_snap() {
             let hwnd = self.previous_foreground.load(Ordering::Acquire);
             return win_windows::snap_window(hwnd, action);

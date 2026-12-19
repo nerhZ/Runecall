@@ -14,6 +14,7 @@ mod file_preview;
 mod fixtures;
 mod hud;
 mod model;
+mod notes;
 mod path_browse;
 mod platform;
 mod prefs;
@@ -22,6 +23,7 @@ mod search;
 mod secure_store;
 mod snippets;
 mod theme;
+mod timers;
 mod transforms;
 mod tray;
 mod updater;
@@ -258,6 +260,48 @@ fn main() {
             eval::live::LiveEvalService::spawn(me.clone()).ok()
         };
 
+        let mut notes_writable = true;
+        let notes = if headless {
+            notes::NoteStore::default()
+        } else if let Some(notes_path) = &paths.notes {
+            match notes::NoteStore::load_file(notes_path) {
+                Ok(store) => store,
+                Err(err) => {
+                    notes_writable = false;
+                    issues.push(format!("{err} (notes left untouched on disk)"));
+                    notes::NoteStore::default()
+                }
+            }
+        } else {
+            notes::NoteStore::default()
+        };
+        let mut timers_writable = true;
+        let timers = if headless {
+            timers::TimerState::default()
+        } else if let Some(timers_path) = &paths.timers {
+            match timers::TimerState::load_file(timers_path, now) {
+                Ok(state) => state,
+                Err(err) => {
+                    timers_writable = false;
+                    issues.push(format!("{err} (timers left untouched on disk)"));
+                    timers::TimerState::default()
+                }
+            }
+        } else {
+            timers::TimerState::default()
+        };
+        let timer_service = if headless {
+            None
+        } else {
+            match timers::TimerService::spawn(me.clone()) {
+                Ok(service) => Some(service),
+                Err(err) => {
+                    issues.push(format!("{err} (timers will still work while visible)"));
+                    None
+                }
+            }
+        };
+
         let host: Box<dyn UiHost> = if headless {
             Box::new(FakeHost::new())
         } else {
@@ -293,10 +337,15 @@ fn main() {
             search_service,
             live_eval_service,
             icons: std::collections::HashMap::new(),
+            notes,
+            timers,
+            timer_service,
         });
         state.hotkey = init_hotkey;
         state.local_writable = local_writable;
         state.usage_writable = usage_writable;
+        state.notes_writable = notes_writable;
+        state.timers_writable = timers_writable;
         if headless {
             // Headless runs start hidden with demo data primed, just like the real background
             // app. Scenes make the deck visible; scripts can summon it with the virtual shortcut.

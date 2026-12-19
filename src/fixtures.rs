@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use rune::Pixels;
 
-use crate::app::AppState;
+use crate::app::{AppState, NotesFocus};
 use crate::file_preview::{FilePreview, FilePreviewContent};
 use crate::model::{
     AppEntry, Catalog, ClipEntry, CommandEntry, FileEntry, LaunchTarget, LocalPrefs, Modal,
@@ -303,6 +303,18 @@ pub fn apply_demo(state: &mut AppState) {
     state.reset_file_preview();
     state.ocr_pending.clear();
     state.ocr_failed.clear();
+    state.notes = crate::notes::NoteStore::default();
+    state.notes_writable = true;
+    state.notes_filter = rune::TextEdit::new("");
+    state.notes_title = rune::TextEdit::new("");
+    state.notes_body = rune::TextEdit::new("");
+    state.notes_focus = NotesFocus::Filter;
+    state.notes_dirty = false;
+    state.notes_save_delay = 0;
+    state.timers = crate::timers::TimerState::default();
+    state.timers_writable = true;
+    state.timer_last_tick = NOW;
+    state.timer_save_ticks = 0;
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();
@@ -624,6 +636,83 @@ pub fn scene_error_notice(state: &mut AppState) {
     ));
 }
 
+pub fn demo_notes() -> crate::notes::NoteStore {
+    use crate::notes::{NoteEntry, NoteStore};
+    NoteStore {
+        version: 1,
+        active_id: Some("note-release".into()),
+        next_id: 4,
+        notes: vec![
+            NoteEntry {
+                id: "note-release".into(),
+                title: "Release checklist".into(),
+                body: "Ship Phase A\n\n- Timers and Pomodoro\n- Named notes\n- Developer generators\n- Keep Awake, Hibernate, Sign Out\n- Public IP lookup\n\nRun cargo test before tagging.".into(),
+                created_at: NOW - 7_200,
+                updated_at: NOW - 120,
+            },
+            NoteEntry {
+                id: "note-ideas".into(),
+                title: "Ideas".into(),
+                body: "Try a notes hotkey in Settings next.\nAdd quick capture later.".into(),
+                created_at: NOW - 30_000,
+                updated_at: NOW - 43_200,
+            },
+            NoteEntry {
+                id: "note-groceries".into(),
+                title: "Groceries".into(),
+                body: "oat milk\nlemons\ncoffee beans".into(),
+                created_at: NOW - 86_400,
+                updated_at: NOW - 90_000,
+            },
+        ],
+    }
+}
+
+pub fn scene_notes(state: &mut AppState) {
+    apply_demo(state);
+    state.notes = demo_notes();
+    state.subview = Some(SubView::Notes);
+    state.notes_filter = rune::TextEdit::new("");
+    state.notes_focus = NotesFocus::Body;
+    if let Some(note) = state.notes.active().cloned() {
+        state.notes_title = rune::TextEdit::new(note.title);
+        state.notes_body = rune::TextEdit::new(note.body);
+    }
+    state.refresh_overlays();
+}
+
+pub fn scene_notes_empty(state: &mut AppState) {
+    apply_demo(state);
+    state.subview = Some(SubView::Notes);
+    state.notes_filter = rune::TextEdit::new("");
+    state.notes_focus = NotesFocus::Filter;
+    state.refresh_overlays();
+}
+
+pub fn scene_timers(state: &mut AppState) {
+    use crate::timers::{StopwatchState, TimerKind, TimerState};
+    apply_demo(state);
+    let mut timers = TimerState::default();
+    let _ = timers.start_countdown("Tea", 15 * 60, NOW);
+    if let Some(entry) = timers.timers.first_mut() {
+        entry.remaining_secs = 14 * 60 + 35;
+    }
+    let _ = timers.start_pomodoro(25 * 60, 5 * 60, NOW);
+    if let Some(entry) = timers.timers.first_mut() {
+        entry.total_secs = 5 * 60;
+        entry.remaining_secs = 4 * 60 + 12;
+        if let TimerKind::Pomodoro { on_break, .. } = &mut entry.kind {
+            *on_break = true;
+        }
+    }
+    timers.stopwatch = StopwatchState {
+        running: true,
+        elapsed_secs: 12 * 60 + 34,
+    };
+    state.timers = timers;
+    state.set_query_text("timer");
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -653,4 +742,7 @@ pub const SCENES: &[Scene] = &[
     ("confirm", scene_confirm),
     ("kill-confirm", scene_kill_confirm),
     ("error-notice", scene_error_notice),
+    ("timers", scene_timers),
+    ("notes", scene_notes),
+    ("notes-empty", scene_notes_empty),
 ];

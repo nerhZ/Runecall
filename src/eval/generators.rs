@@ -1,0 +1,844 @@
+//! Developer generators: UUID, passwords, lorem ipsum, hashes, cron previews, and IPv4 CIDR math.
+
+use std::net::Ipv4Addr;
+
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDateTime, TimeZone, Timelike};
+use md5::Md5;
+use sha2::{Digest, Sha256};
+
+use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction};
+
+fn generator_result(
+    raw_input: &str,
+    normalized: impl Into<String>,
+    formatted: impl Into<String>,
+    copy: impl Into<String>,
+    regenerate: bool,
+) -> EvaluationResult {
+    let mut actions = Vec::new();
+    if regenerate {
+        actions.push(ResultAction::Regenerate);
+    }
+    EvaluationResult::new(
+        EvalModule::Generator,
+        raw_input,
+        normalized,
+        formatted,
+        copy,
+        None,
+        actions,
+    )
+}
+
+fn error_result(raw_input: &str, message: impl Into<String>) -> EvaluationResult {
+    let message = message.into();
+    EvaluationResult::new(
+        EvalModule::Generator,
+        raw_input,
+        "Generator",
+        message.clone(),
+        String::new(),
+        None,
+        Vec::new(),
+    )
+}
+
+fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; len];
+    crate::platform::secure_random(&mut buf)?;
+    Ok(buf)
+}
+
+fn random_below(bound: usize) -> Result<usize, String> {
+    if bound <= 1 {
+        return Ok(0);
+    }
+    if bound <= 256 {
+        let limit = 256 - (256 % bound);
+        loop {
+            let mut b = [0u8; 1];
+            crate::platform::secure_random(&mut b)?;
+            let value = usize::from(b[0]);
+            if value < limit {
+                return Ok(value % bound);
+            }
+        }
+    }
+    let zone = u32::MAX - (u32::MAX % bound as u32);
+    loop {
+        let mut bytes = [0u8; 4];
+        crate::platform::secure_random(&mut bytes)?;
+        let value = u32::from_le_bytes(bytes);
+        if value < zone {
+            return Ok((value as usize) % bound);
+        }
+    }
+}
+
+fn format_uuid(bytes: [u8; 16]) -> String {
+    let hex =
+        |slice: &[u8]| -> String { slice.iter().map(|b| format!("{b:02x}")).collect::<String>() };
+    let mut out = String::with_capacity(36);
+    out.push_str(&hex(&bytes[0..4]));
+    out.push('-');
+    out.push_str(&hex(&bytes[4..6]));
+    out.push('-');
+    out.push_str(&hex(&bytes[6..8]));
+    out.push('-');
+    out.push_str(&hex(&bytes[8..10]));
+    out.push('-');
+    out.push_str(&hex(&bytes[10..16]));
+    out
+}
+
+fn uuid_v4() -> Result<String, String> {
+    let mut bytes = random_bytes(16)?;
+    let arr: &mut [u8; 16] = bytes.as_mut_slice().try_into().unwrap();
+    arr[6] = (arr[6] & 0x0f) | 0x40;
+    arr[8] = (arr[8] & 0x3f) | 0x80;
+    Ok(format_uuid(*arr))
+}
+
+fn uuid_v7(now_unix: u64) -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    let millis = now_unix.saturating_mul(1000) & 0x0000_FFFF_FFFF_FFFF;
+    let ts = millis.to_be_bytes();
+    bytes[0..6].copy_from_slice(&ts[2..8]);
+    let mut rand = random_bytes(10)?;
+    bytes[6] = 0x70 | (rand[0] & 0x0f);
+    bytes[7] = rand[1];
+    bytes[8] = 0x80 | (rand[2] & 0x3f);
+    bytes[9..16].copy_from_slice(&rand[3..10]);
+    rand.clear();
+    Ok(format_uuid(bytes))
+}
+
+fn parse_uuid(query: &str) -> Option<Result<&'static str, String>> {
+    let trimmed = query.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "uuid" {
+        return Some(Ok("v4"));
+    }
+    let rest = lower.strip_prefix("uuid ")?;
+    let version = rest.trim();
+    match version {
+        "v4" | "4" | "v4 random" | "random" => Some(Ok("v4")),
+        "v7" | "7" | "v7 time" | "time" => Some(Ok("v7")),
+        other => Some(Err(format!(
+            "Unknown UUID version \"{other}\". Try uuid, uuid v4, or uuid v7."
+        ))),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordOptions {
+    pub length: usize,
+    pub lowercase: bool,
+    pub uppercase: bool,
+    pub digits: bool,
+    pub symbols: bool,
+    pub exclude_ambiguous: bool,
+}
+
+impl Default for PasswordOptions {
+    fn default() -> Self {
+        Self {
+            length: 20,
+            lowercase: true,
+            uppercase: true,
+            digits: true,
+            symbols: true,
+            exclude_ambiguous: false,
+        }
+    }
+}
+
+pub fn parse_password(query: &str) -> Option<Result<PasswordOptions, String>> {
+    let trimmed = query.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower != "password" && !lower.starts_with("password ") {
+        return None;
+    }
+    let mut options = PasswordOptions::default();
+    let rest = lower.strip_prefix("password").unwrap_or("").trim();
+    for token in rest.split_whitespace() {
+        let flag = token.trim_start_matches("--");
+        if let Ok(length) = flag.parse::<usize>() {
+            options.length = length;
+            continue;
+        }
+        match flag {
+            "no-symbols" | "nosymbols" | "letters" => options.symbols = false,
+            "no-digits" | "nodigits" => options.digits = false,
+            "no-uppercase" | "nouppercase" | "lowercase" => options.uppercase = false,
+            "no-lowercase" | "nolowercase" | "uppercase" => options.lowercase = false,
+            "no-ambiguous" | "noambiguous" | "ambiguous" => options.exclude_ambiguous = true,
+            other => {
+                return Some(Err(format!(
+                    "Unknown password option \"{other}\". Try a length and flags like --no-symbols or --no-ambiguous."
+                )));
+            }
+        }
+    }
+    if !(4..=128).contains(&options.length) {
+        return Some(Err("Password length must be between 4 and 128.".to_owned()));
+    }
+    if !(options.lowercase || options.uppercase || options.digits || options.symbols) {
+        return Some(Err("Enable at least one character set.".to_owned()));
+    }
+    Some(Ok(options))
+}
+
+fn password_sets(options: &PasswordOptions) -> Vec<Vec<char>> {
+    let ambiguous = "Il1O0o";
+    let keep = |chars: &str| -> Vec<char> {
+        chars
+            .chars()
+            .filter(|c| !options.exclude_ambiguous || !ambiguous.contains(*c))
+            .collect()
+    };
+    let mut sets = Vec::new();
+    if options.lowercase {
+        sets.push(keep("abcdefghijklmnopqrstuvwxyz"));
+    }
+    if options.uppercase {
+        sets.push(keep("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    }
+    if options.digits {
+        sets.push(keep("0123456789"));
+    }
+    if options.symbols {
+        sets.push(keep("!@#$%^&*()-_=+[]{};:,.?"));
+    }
+    sets.retain(|set| !set.is_empty());
+    sets
+}
+
+pub fn generate_password(options: &PasswordOptions) -> Result<String, String> {
+    let sets = password_sets(options);
+    if sets.is_empty() {
+        return Err("Enable at least one character set.".to_owned());
+    }
+    let everything: Vec<char> = sets.iter().flatten().copied().collect();
+    let mut chars = Vec::with_capacity(options.length);
+    for set in &sets {
+        if chars.len() >= options.length {
+            break;
+        }
+        let idx = random_below(set.len())?;
+        chars.push(set[idx]);
+    }
+    while chars.len() < options.length {
+        let idx = random_below(everything.len())?;
+        chars.push(everything[idx]);
+    }
+    // Fisher-Yates shuffle with an unbiased index.
+    for i in (1..chars.len()).rev() {
+        let j = random_below(i + 1)?;
+        chars.swap(i, j);
+    }
+    Ok(chars.into_iter().collect())
+}
+
+fn parse_lorem(query: &str) -> Option<Result<usize, String>> {
+    let lower = query.trim().to_ascii_lowercase();
+    if lower == "lorem" || lower == "lorem ipsum" {
+        return Some(Ok(1));
+    }
+    let rest = lower.strip_prefix("lorem ")?;
+    let count = rest.trim().parse::<usize>().ok()?;
+    if !(1..=10).contains(&count) {
+        return Some(Err(
+            "Lorem count must be between 1 and 10 paragraphs.".to_owned()
+        ));
+    }
+    Some(Ok(count))
+}
+
+const LOREM_WORDS: &[&str] = &[
+    "lorem",
+    "ipsum",
+    "dolor",
+    "sit",
+    "amet",
+    "consectetur",
+    "adipiscing",
+    "elit",
+    "sed",
+    "do",
+    "eiusmod",
+    "tempor",
+    "incididunt",
+    "ut",
+    "labore",
+    "et",
+    "dolore",
+    "magna",
+    "aliqua",
+    "enim",
+    "ad",
+    "minim",
+    "veniam",
+    "quis",
+    "nostrud",
+    "exercitation",
+    "ullamco",
+    "laboris",
+    "nisi",
+    "aliquip",
+    "ex",
+    "ea",
+    "commodo",
+    "consequat",
+    "duis",
+    "aute",
+    "irure",
+    "in",
+    "reprehenderit",
+    "voluptate",
+    "velit",
+    "esse",
+    "cillum",
+    "eu",
+    "fugiat",
+    "nulla",
+    "pariatur",
+    "excepteur",
+    "sint",
+    "occaecat",
+    "cupidatat",
+    "non",
+    "proident",
+    "sunt",
+    "culpa",
+    "qui",
+    "officia",
+    "deserunt",
+    "mollit",
+    "anim",
+    "id",
+    "est",
+    "laborum",
+];
+
+pub fn generate_lorem(paragraphs: usize) -> Result<String, String> {
+    let mut out = Vec::with_capacity(paragraphs);
+    for p in 0..paragraphs {
+        let sentences = 3 + random_below(3)?;
+        let mut parts = Vec::with_capacity(sentences);
+        for s in 0..sentences {
+            if p == 0 && s == 0 {
+                parts.push("Lorem ipsum dolor sit amet, consectetur adipiscing elit.".to_owned());
+                continue;
+            }
+            let words = 8 + random_below(8)?;
+            let mut sentence = String::new();
+            for w in 0..words {
+                let word = LOREM_WORDS[random_below(LOREM_WORDS.len())?];
+                if w > 0 {
+                    sentence.push(' ');
+                }
+                if w == 0 {
+                    let mut chars = word.chars();
+                    if let Some(first) = chars.next() {
+                        sentence.extend(first.to_uppercase());
+                        sentence.push_str(chars.as_str());
+                    }
+                } else {
+                    sentence.push_str(word);
+                }
+            }
+            sentence.push('.');
+            parts.push(sentence);
+        }
+        out.push(parts.join(" "));
+    }
+    Ok(out.join("\n\n"))
+}
+
+fn parse_hash(query: &str) -> Option<Result<(&'static str, &str), String>> {
+    let trimmed = query.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(rest) = lower.strip_prefix("hash ") {
+        let offset = trimmed.len() - rest.len();
+        trimmed[offset..].trim()
+    } else if lower.starts_with("sha256 ") {
+        return Some(Ok(("sha256", trimmed[7..].trim())));
+    } else if lower.starts_with("md5 ") {
+        return Some(Ok(("md5", trimmed[4..].trim())));
+    } else if lower == "hash" || lower == "sha256" || lower == "md5" {
+        return Some(Ok(("", "")));
+    } else {
+        return None;
+    };
+    let split = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let (algo, payload) = rest.split_at(split);
+    let payload = payload.trim_start();
+    let algo_lower = algo.to_ascii_lowercase();
+    let normalized = match algo_lower.as_str() {
+        "sha256" | "sha-256" => "sha256",
+        "md5" => "md5",
+        "" => return Some(Ok(("", ""))),
+        other => {
+            return Some(Err(format!(
+                "Unknown hash algorithm \"{other}\". Try hash sha256 or hash md5."
+            )));
+        }
+    };
+    Some(Ok((normalized, payload)))
+}
+
+fn hash_result(raw: &str, algo: &str, payload: &str) -> EvaluationResult {
+    if algo.is_empty() {
+        return error_result(raw, "Type hash sha256 <text> or hash md5 <text>.");
+    }
+    if payload.is_empty() {
+        return error_result(raw, "Type text to hash after the algorithm name.");
+    }
+    let label = if algo == "sha256" { "SHA-256" } else { "MD5" };
+    let digest = if algo == "sha256" {
+        format!("{:x}", Sha256::digest(payload.as_bytes()))
+    } else {
+        format!("{:x}", Md5::digest(payload.as_bytes()))
+    };
+    generator_result(
+        raw,
+        format!("{label}(\"{payload}\")"),
+        digest.clone(),
+        digest,
+        false,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CronSpec {
+    minute: [bool; 60],
+    hour: [bool; 24],
+    dom: [bool; 32],
+    month: [bool; 13],
+    dow: [bool; 8],
+    dom_any: bool,
+    dow_any: bool,
+}
+
+pub fn parse_cron(expr: &str) -> Result<CronSpec, String> {
+    let trimmed = expr.trim().trim_matches('"').trim_matches('\'').trim();
+    let expanded = match trimmed.to_ascii_lowercase().as_str() {
+        "@hourly" => "* * * * *".to_owned(),
+        "@daily" | "@midnight" => "0 0 * * *".to_owned(),
+        "@weekly" => "0 0 * * 0".to_owned(),
+        "@monthly" => "0 0 1 * *".to_owned(),
+        "@yearly" | "@annually" => "0 0 1 1 *".to_owned(),
+        _ => trimmed.to_owned(),
+    };
+    let fields: Vec<&str> = expanded.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err("Cron expressions need 5 fields: minute hour day month weekday.".to_owned());
+    }
+    let mut spec = CronSpec {
+        minute: [false; 60],
+        hour: [false; 24],
+        dom: [false; 32],
+        month: [false; 13],
+        dow: [false; 8],
+        dom_any: fields[2].trim() == "*",
+        dow_any: fields[4].trim() == "*",
+    };
+    parse_cron_field(fields[0], 0, 59, None, &mut spec.minute)?;
+    parse_cron_field(fields[1], 0, 23, None, &mut spec.hour)?;
+    parse_cron_field(fields[2], 1, 31, None, &mut spec.dom)?;
+    parse_cron_field(fields[3], 1, 12, Some(MONTH_NAMES), &mut spec.month)?;
+    parse_cron_field(fields[4], 0, 7, Some(DOW_NAMES), &mut spec.dow)?;
+    // Sunday can be written as 7 or 0.
+    if spec.dow[7] {
+        spec.dow[0] = true;
+        spec.dow[7] = false;
+    }
+    Ok(spec)
+}
+
+const MONTH_NAMES: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+const DOW_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+fn parse_cron_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    names: Option<&[&str]>,
+    out: &mut [bool],
+) -> Result<(), String> {
+    // Month/day names map to their 1-based/0-based numeric value.
+    let value_of = |raw: &str| -> Result<u32, String> {
+        if let Some(names) = names {
+            let lower = raw.to_ascii_lowercase();
+            if let Some(idx) = names.iter().position(|n| *n == lower) {
+                return Ok(if names.len() == 12 {
+                    idx as u32 + 1
+                } else {
+                    idx as u32
+                });
+            }
+        }
+        let value: u32 = raw
+            .parse()
+            .map_err(|_| format!("Invalid cron value \"{raw}\""))?;
+        if value < min || value > max {
+            return Err(format!("Cron value {value} is outside {min}-{max}"));
+        }
+        Ok(value)
+    };
+    for part in field.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err("Empty cron list item.".to_owned());
+        }
+        let (range_part, step) = if let Some((left, right)) = part.split_once('/') {
+            let step: u32 = right
+                .parse()
+                .map_err(|_| format!("Invalid cron step \"{right}\""))?;
+            if step == 0 {
+                return Err("Cron step cannot be zero.".to_owned());
+            }
+            (left, step)
+        } else {
+            (part, 1)
+        };
+        let (start, end) = if range_part == "*" {
+            (min, max)
+        } else if let Some((a, b)) = range_part.split_once('-') {
+            (value_of(a.trim())?, value_of(b.trim())?)
+        } else {
+            let val = value_of(range_part)?;
+            if part.contains('/') {
+                (val, max)
+            } else {
+                (val, val)
+            }
+        };
+        if start > end {
+            return Err(format!("Cron range start {start} is after end {end}"));
+        }
+        let mut value = start;
+        while value <= end {
+            let index = value as usize;
+            if index < out.len() {
+                out[index] = true;
+            }
+            value += step;
+        }
+    }
+    Ok(())
+}
+
+impl CronSpec {
+    pub fn matches(&self, dt: &NaiveDateTime) -> bool {
+        let minute = dt.minute() as usize;
+        let hour = dt.hour() as usize;
+        let dom = dt.day() as usize;
+        let month = dt.month() as usize;
+        let dow = dt.weekday().num_days_from_sunday() as usize;
+        if !self.minute[minute] || !self.hour[hour] || !self.month[month] {
+            return false;
+        }
+        match (self.dom_any, self.dow_any) {
+            (true, true) => true,
+            (false, true) => self.dom[dom],
+            (true, false) => self.dow[dow],
+            (false, false) => self.dom[dom] || self.dow[dow],
+        }
+    }
+}
+
+pub fn next_runs(spec: &CronSpec, from_unix: u64, count: usize) -> Vec<DateTime<Local>> {
+    let Some(mut current) = Local.timestamp_opt(from_unix as i64, 0).single() else {
+        return Vec::new();
+    };
+    // Start at the next whole minute.
+    let secs = current.second() as i64;
+    current += Duration::seconds(60 - secs);
+    current = current
+        .with_second(0)
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(current);
+    let mut out = Vec::new();
+    let max_minutes = 366 * 24 * 60 * 5;
+    for _ in 0..max_minutes {
+        if spec.matches(&current.naive_local()) {
+            out.push(current);
+            if out.len() >= count {
+                break;
+            }
+        }
+        current += Duration::minutes(1);
+    }
+    out
+}
+
+fn parse_cidr(query: &str) -> Option<Result<(Ipv4Addr, u8), String>> {
+    let trimmed = query.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate =
+        if lower.starts_with("cidr ") || lower.starts_with("subnet ") || lower.starts_with("ipv4 ")
+        {
+            trimmed.split_once(char::is_whitespace)?.1.trim()
+        } else if trimmed.contains('/') && trimmed.matches('.').count() == 3 {
+            trimmed
+        } else {
+            return None;
+        };
+    let (ip_part, prefix_part) = match candidate.split_once('/') {
+        Some(pair) => pair,
+        None => return Some(Err("Write a CIDR like 192.168.1.10/24.".to_owned())),
+    };
+    let Ok(ip) = ip_part.trim().parse::<Ipv4Addr>() else {
+        return Some(Err(format!("Invalid IPv4 address \"{}\".", ip_part.trim())));
+    };
+    let Ok(prefix) = prefix_part.trim().parse::<u8>() else {
+        return Some(Err("CIDR prefix must be between 0 and 32.".to_owned()));
+    };
+    if prefix > 32 {
+        return Some(Err("CIDR prefix must be between 0 and 32.".to_owned()));
+    }
+    Some(Ok((ip, prefix)))
+}
+
+fn cidr_result(raw: &str, ip: Ipv4Addr, prefix: u8) -> EvaluationResult {
+    let addr = u32::from(ip);
+    let mask = if prefix == 0 {
+        0u32
+    } else {
+        u32::MAX << (32 - u32::from(prefix))
+    };
+    let wildcard = !mask;
+    let network = addr & mask;
+    let broadcast = network | wildcard;
+    let total = 1u64 << (32 - u32::from(prefix));
+    let usable = if prefix >= 31 { 0 } else { total - 2 };
+    let network_ip = Ipv4Addr::from(network);
+    let broadcast_ip = Ipv4Addr::from(broadcast);
+    let mask_ip = Ipv4Addr::from(mask);
+    let wildcard_ip = Ipv4Addr::from(wildcard);
+    let host_range = if usable > 0 {
+        format!(
+            "{} - {}",
+            Ipv4Addr::from(network + 1),
+            Ipv4Addr::from(broadcast - 1)
+        )
+    } else {
+        "None".to_owned()
+    };
+    let summary = format!(
+        "{network_ip}/{prefix} - {} usable {}",
+        crate::model::format_count(usable as usize),
+        if usable == 1 { "host" } else { "hosts" }
+    );
+    let details = format!(
+        "CIDR: {ip}/{prefix}\nNetwork: {network_ip}\nBroadcast: {broadcast_ip}\nNetmask: {mask_ip}\nWildcard: {wildcard_ip}\nHost range: {host_range}\nUsable hosts: {}",
+        crate::model::format_count(usable as usize)
+    );
+    generator_result(raw, format!("{ip}/{prefix}"), summary, details, false)
+}
+
+pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    if let Some(parsed) = parse_uuid(input) {
+        return Some(match parsed {
+            Ok("v7") => match uuid_v7(ctx.now_unix) {
+                Ok(id) => generator_result(input, "UUID v7 (time ordered)", id.clone(), id, true),
+                Err(err) => error_result(input, err),
+            },
+            Ok(_) => match uuid_v4() {
+                Ok(id) => generator_result(input, "UUID v4 (random)", id.clone(), id, true),
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_password(input) {
+        return Some(match parsed {
+            Ok(options) => match generate_password(&options) {
+                Ok(password) => generator_result(
+                    input,
+                    format!("Password ({})", options.length),
+                    password.clone(),
+                    password,
+                    true,
+                ),
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_lorem(input) {
+        return Some(match parsed {
+            Ok(paragraphs) => match generate_lorem(paragraphs) {
+                Ok(text) => generator_result(
+                    input,
+                    format!(
+                        "Lorem ipsum ({paragraphs} {})",
+                        if paragraphs == 1 {
+                            "paragraph"
+                        } else {
+                            "paragraphs"
+                        }
+                    ),
+                    "Lorem ipsum".to_owned(),
+                    text,
+                    true,
+                ),
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_hash(input) {
+        return Some(match parsed {
+            Ok((algo, payload)) => hash_result(input, algo, payload),
+            Err(err) => error_result(input, err),
+        });
+    }
+    if input.trim().to_ascii_lowercase().starts_with("cron") {
+        let trimmed = input.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "cron" {
+            return Some(error_result(
+                input,
+                "Type cron \"*/15 * * * *\" to preview the next runs.",
+            ));
+        }
+        if let Some(rest) = lower.strip_prefix("cron ") {
+            let expr = trimmed[trimmed.len() - rest.len()..].trim();
+            return Some(match parse_cron(expr) {
+                Ok(spec) => {
+                    let runs = next_runs(&spec, ctx.now_unix, 5);
+                    if runs.is_empty() {
+                        error_result(input, "No upcoming runs found for this schedule.")
+                    } else {
+                        let lines: Vec<String> = runs
+                            .iter()
+                            .map(|dt| dt.format("%a, %b %d %Y %H:%M").to_string())
+                            .collect();
+                        let first = lines[0].clone();
+                        let copy = format!(
+                            "Next runs (local):\n{}",
+                            lines
+                                .iter()
+                                .enumerate()
+                                .map(|(i, l)| format!("{}. {l}", i + 1))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        );
+                        generator_result(input, expr.to_owned(), first, copy, false)
+                    }
+                }
+                Err(err) => error_result(input, format!("Invalid cron expression: {err}")),
+            });
+        }
+    }
+    if let Some(parsed) = parse_cidr(input) {
+        return Some(match parsed {
+            Ok((ip, prefix)) => cidr_result(input, ip, prefix),
+            Err(err) => error_result(input, err),
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
+
+    fn ctx(_now: u64) -> (EngineConfig, CurrencyRates, LocaleFormat) {
+        (
+            EngineConfig::default(),
+            CurrencyRates::default(),
+            LocaleFormat::default(),
+        )
+    }
+
+    fn run<'a>(
+        query: &str,
+        cfg: &'a EngineConfig,
+        cur: &'a CurrencyRates,
+        loc: &'a LocaleFormat,
+        now: u64,
+    ) -> EvaluationResult {
+        let context = EngineContext {
+            config: cfg,
+            now_unix: now,
+            currency: cur,
+            locale: loc,
+        };
+        evaluate(query, &context).expect("generator result")
+    }
+
+    #[test]
+    fn uuid_v4_and_v7_have_rfc_shape_and_distinct_version_bits() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        let v4 = run("uuid", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(v4.copy_value.len(), 36);
+        assert_eq!(&v4.copy_value[14..15], "4");
+        assert!(matches!(&v4.copy_value[19..20], "8" | "9" | "a" | "b"));
+        assert!(v4.actions.contains(&ResultAction::Regenerate));
+        let v7 = run("uuid v7", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(&v7.copy_value[14..15], "7");
+        assert!(matches!(&v7.copy_value[19..20], "8" | "9" | "a" | "b"));
+        // Two v4 values differ.
+        let again = run("uuid", &cfg, &cur, &loc, 1_800_000_000);
+        assert_ne!(v4.copy_value, again.copy_value);
+    }
+
+    #[test]
+    fn password_respects_lengths_classes_and_rejects_bad_options() {
+        let opts = parse_password("password 32 --no-symbols").unwrap().unwrap();
+        assert_eq!(opts.length, 32);
+        assert!(!opts.symbols);
+        let pass = generate_password(&opts).unwrap();
+        assert_eq!(pass.chars().count(), 32);
+        assert!(pass.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(pass.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(pass.chars().any(|c| c.is_ascii_digit()));
+        assert!(!pass.chars().any(|c| "!@#$%^&*()-_=+[]{};:,.?".contains(c)));
+        assert!(parse_password("password 3").unwrap().is_err());
+        assert!(parse_password("password 24 --bogus").unwrap().is_err());
+    }
+
+    #[test]
+    fn hashes_match_known_vectors_and_cidr_math_is_correct() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        let sha = run("hash sha256 hello", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(
+            sha.copy_value,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let md5 = run("hash md5 hello", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(md5.copy_value, "5d41402abc4b2a76b9719d911017c592");
+        let cidr = run("192.168.1.10/24", &cfg, &cur, &loc, 1_800_000_000);
+        assert!(cidr.formatted_output.contains("192.168.1.0/24"));
+        assert!(cidr.copy_value.contains("Network: 192.168.1.0"));
+        assert!(cidr.copy_value.contains("Broadcast: 192.168.1.255"));
+        assert!(cidr.copy_value.contains("Netmask: 255.255.255.0"));
+        assert!(
+            cidr.copy_value
+                .contains("Host range: 192.168.1.1 - 192.168.1.254")
+        );
+        assert!(cidr.copy_value.contains("Usable hosts: 254"));
+    }
+
+    #[test]
+    fn lorem_and_cron_produce_useful_output() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        let lorem = run("lorem 3", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(lorem.copy_value.matches("\n\n").count(), 2);
+        assert!(lorem.copy_value.starts_with("Lorem ipsum dolor sit amet"));
+        let spec = parse_cron("*/15 * * * *").unwrap();
+        let runs = next_runs(&spec, 1_800_000_000, 5);
+        assert_eq!(runs.len(), 5);
+        assert_eq!((runs[1] - runs[0]).num_minutes(), 15);
+        let cron = run("cron \"*/15 * * * *\"", &cfg, &cur, &loc, 1_800_000_000);
+        assert!(cron.copy_value.contains("Next runs (local):"));
+        assert!(parse_cron("bad cron").is_err());
+    }
+}

@@ -7,6 +7,7 @@
 pub mod color;
 pub mod currency;
 pub mod datetime;
+pub mod generators;
 pub mod history;
 pub mod live;
 pub mod locale;
@@ -32,8 +33,10 @@ pub enum EvalModule {
     Currency,
     DateTime,
     Color,
+    Generator,
     Weather,
     Travel,
+    PublicIp,
 }
 
 impl EvalModule {
@@ -44,8 +47,10 @@ impl EvalModule {
             EvalModule::Currency => "Currency",
             EvalModule::DateTime => "Date & Time",
             EvalModule::Color => "Color",
+            EvalModule::Generator => "Generator",
             EvalModule::Weather => "Weather",
             EvalModule::Travel => "Travel Time",
+            EvalModule::PublicIp => "Public IP",
         }
     }
 
@@ -56,8 +61,10 @@ impl EvalModule {
             EvalModule::Currency => "$",
             EvalModule::DateTime => "◷",
             EvalModule::Color => "●",
+            EvalModule::Generator => "*",
             EvalModule::Weather => "☁",
             EvalModule::Travel => "⇢",
+            EvalModule::PublicIp => "IP",
         }
     }
 }
@@ -202,6 +209,7 @@ pub enum ResultAction {
     SwapUnits { swapped_query: String },
     RefreshCurrencies,
     OpenExternal { url: String, label: String },
+    Regenerate,
     ShowHistory,
 }
 
@@ -284,6 +292,12 @@ impl EvaluationResult {
     pub fn is_loading(&self) -> bool {
         matches!(self.visual, Some(VisualMetadata::Loading { .. }))
     }
+
+    pub fn can_regenerate(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, ResultAction::Regenerate))
+    }
 }
 
 /// Borrowed context passed to synchronous evaluation.
@@ -343,12 +357,17 @@ pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         return Some(result);
     }
 
-    // 4. Units, CSS relative sizing, and print/PPI conversions.
+    // 4. Generator utilities (UUID, passwords, hashes, lorem, cron, IPv4 CIDR).
+    if let Some(result) = generators::evaluate(trimmed, ctx) {
+        return Some(result);
+    }
+
+    // 5. Units, CSS relative sizing, and print/PPI conversions.
     if let Some(result) = units::evaluate(trimmed, ctx) {
         return Some(result);
     }
 
-    // 5. Math & natural-language expressions.
+    // 6. Math & natural-language expressions.
     if let Some(result) = math::evaluate_auto(trimmed, ctx) {
         return Some(result);
     }

@@ -440,7 +440,12 @@ pub fn related_for(
                 });
             }
         }
-        EvalModule::Math | EvalModule::Unit | EvalModule::Currency | EvalModule::Travel => {}
+        EvalModule::Math
+        | EvalModule::Unit
+        | EvalModule::Currency
+        | EvalModule::Travel
+        | EvalModule::Generator
+        | EvalModule::PublicIp => {}
     }
     out.truncate(2);
     out

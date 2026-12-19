@@ -7,10 +7,10 @@ use std::num::NonZeroU8;
 
 use rune::{
     Color, Cx, El, GrowthSpec, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
-    SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
+    SurfaceFit, SystemMaterial, Transition, Tx, auto_grow, col, el, row, text, text_input,
 };
 
-use crate::app::{AppState, ListEntry};
+use crate::app::{AppState, ListEntry, NotesFocus};
 use crate::file_index;
 use crate::file_preview::FilePreviewContent;
 use crate::model::{
@@ -2103,6 +2103,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             _ => ("☺".into(), theme::INK),
         },
         RowKind::File => ("▤".into(), CYAN),
+        RowKind::Timer => ("T".into(), AMBER),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
                 if row_data.title.starts_with("Resume") {
@@ -2115,6 +2116,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenCommands) => ("{ }".into(), IRIS_SOFT),
             Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
             Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
+            Some(BuiltinAction::OpenNotes) => ("N".into(), CYAN),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), VIOLET),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::GREEN_SOFT),
             Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::GREEN_SOFT),
@@ -2128,6 +2130,9 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                     crate::model::SystemAction::EmptyRecycleBin => "-",
                     crate::model::SystemAction::ToggleDarkMode => "◐",
                     crate::model::SystemAction::ToggleMute => "M",
+                    crate::model::SystemAction::ToggleKeepAwake => "K",
+                    crate::model::SystemAction::Hibernate => "H",
+                    crate::model::SystemAction::SignOut => "O",
                     crate::model::SystemAction::FlushDns => "D",
                     crate::model::SystemAction::CopyLocalIp => "IP",
                     crate::model::SystemAction::SnapLeft => "◧",
@@ -2708,7 +2713,392 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::HiddenPinned => hidden_pinned_view(s),
         SubView::EvalHistory => eval_history_view(s),
         SubView::ScriptOutput => script_output_view(s),
+        SubView::Notes => notes_view(s),
     }
+}
+
+fn notes_view(s: &AppState) -> El {
+    let visible = s.notes_visible_indices();
+    let focus = s.notes_focus;
+    let has_notes = !s.notes.notes.is_empty();
+    let status_text = if s.notes_dirty {
+        "Saving..."
+    } else if s.notes_writable {
+        "Saved locally"
+    } else {
+        "Read-only (file issue)"
+    };
+    let status_color = if s.notes_dirty {
+        AMBER
+    } else if s.notes_writable {
+        theme::GREEN_SOFT
+    } else {
+        ROSE
+    };
+    let status_badge = row()
+        .key("notes-status")
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center()
+        .fill(theme::alpha(status_color, 0.12))
+        .border(1.0, theme::alpha(status_color, 0.34))
+        .child(
+            text(status_text)
+                .font(theme::style(10.0, 620.0))
+                .color(status_color),
+        );
+
+    let filter_input = text_input(&s.notes_filter, theme::style(12.0, 500.0))
+        .key("notes-filter")
+        .label("Filter notes")
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder("Filter notes...", MUTED)
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.notes_filter)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
+            s.notice = None;
+        })
+        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx));
+    let filter_box = row()
+        .key("notes-filter-box")
+        .grow(1.0)
+        .min_w(0.0)
+        .h(34.0)
+        .px(9.0)
+        .radius(8.0)
+        .center_y()
+        .fill(if focus == NotesFocus::Filter {
+            theme::alpha(theme::ORANGE, 0.08)
+        } else {
+            Color::WHITE.alpha(0.03)
+        })
+        .border(
+            1.0,
+            if focus == NotesFocus::Filter {
+                theme::alpha(theme::ORANGE, 0.55)
+            } else {
+                BORDER_FAINT
+            },
+        )
+        .child(filter_input);
+
+    let new_button = small_button("notes-new", "New Note", true)
+        .shrink_by(0.0)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            let _ = s.new_note(tx);
+        })
+        .preserve_focus_on_press(true);
+
+    let mut note_list = col().key("notes-list").w_full().gap(4.0);
+    if !has_notes {
+        note_list = note_list.child(
+            col()
+                .w_full()
+                .py(20.0)
+                .px(8.0)
+                .gap(4.0)
+                .center()
+                .child(
+                    text("No notes yet")
+                        .font(theme::style(12.0, 560.0))
+                        .color(MUTED),
+                )
+                .child(
+                    text("Press Ctrl+N to create your first note.")
+                        .font(theme::style(10.5, 450.0))
+                        .color(FAINT)
+                        .align(rune::Align::Center),
+                ),
+        );
+    } else if visible.is_empty() {
+        note_list = note_list.child(
+            col().w_full().py(20.0).center().child(
+                text("No matching notes")
+                    .font(theme::style(11.5, 500.0))
+                    .color(FAINT),
+            ),
+        );
+    } else {
+        for index in visible {
+            let Some(note) = s.notes.notes.get(index) else {
+                continue;
+            };
+            let active = s.notes.active_id.as_deref() == Some(note.id.as_str());
+            let note_id = note.id.clone();
+            let title = note.display_title();
+            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
+            let snippet = note
+                .body
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .map(|line| line.trim().chars().take(44).collect::<String>())
+                .unwrap_or_else(|| "No content".to_owned());
+            note_list = note_list.child(
+                col()
+                    .key(format!("note-item-{}", note.id))
+                    .role("option")
+                    .label(format!("{title}, updated {age}"))
+                    .a11y_selected(active)
+                    .w_full()
+                    .min_h(48.0)
+                    .px(9.0)
+                    .py(5.0)
+                    .gap(2.0)
+                    .radius(8.0)
+                    .justify_center()
+                    .fill(if active {
+                        theme::SELECTION_TINT
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.0,
+                        if active {
+                            theme::SELECTION_BORDER
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover_fill(if active {
+                        theme::SELECTION_TINT
+                    } else {
+                        Color::WHITE.alpha(0.045)
+                    })
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        let _ = s.select_note(&note_id, tx);
+                    })
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(6.0)
+                            .center_y()
+                            .child(
+                                text(title)
+                                    .font(theme::style(12.0, 560.0))
+                                    .color(if active { Color::WHITE } else { INK })
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .truncate(),
+                            )
+                            .child(text(age).font(theme::style(9.0, 560.0)).color(FAINT)),
+                    )
+                    .child(
+                        text(snippet)
+                            .font(theme::style(10.0, 450.0))
+                            .color(if active { MUTED } else { FAINT })
+                            .truncate()
+                            .min_w(0.0),
+                    ),
+            );
+        }
+    }
+
+    let left_scroll = col()
+        .key("notes-list-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default())
+        .padding(2.0)
+        .child(note_list);
+    let left_pane = col()
+        .key("notes-left")
+        .w(286.0)
+        .min_w(0.0)
+        .h_full()
+        .padding(10.0)
+        .gap(8.0)
+        .fill(INSET_TINT)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(filter_box)
+                .child(new_button),
+        )
+        .child(left_scroll);
+
+    let right_pane = if let Some(note) = s.notes.active() {
+        let title_input = text_input(&s.notes_title, theme::style(17.0, 640.0))
+            .key("notes-title")
+            .label("Note title")
+            .single_line()
+            .max_len(crate::notes::MAX_TITLE_CHARS)
+            .w_full()
+            .color(INK)
+            .placeholder("Untitled note", MUTED)
+            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .on_edit(|s: &mut AppState| &mut s.notes_title)
+            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
+            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                s.handle_notes_key(ev, tx)
+            });
+        let title_box = row()
+            .key("notes-title-box")
+            .w_full()
+            .h(40.0)
+            .px(10.0)
+            .radius(8.0)
+            .center_y()
+            .fill(if focus == NotesFocus::Title {
+                theme::alpha(theme::ORANGE, 0.07)
+            } else {
+                Color::WHITE.alpha(0.025)
+            })
+            .border(
+                1.0,
+                if focus == NotesFocus::Title {
+                    theme::alpha(theme::ORANGE, 0.52)
+                } else {
+                    BORDER_FAINT
+                },
+            )
+            .child(title_input)
+            .child(
+                small_button("notes-delete", "Delete", false)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        let _ = s.open_delete_note_modal(tx);
+                    })
+                    .preserve_focus_on_press(true),
+            );
+        let body_input = text_input(&s.notes_body, theme::style(12.5, 470.0).lh(18.5))
+            .key("notes-body")
+            .label("Note body")
+            .max_len(crate::notes::MAX_BODY_CHARS)
+            .w_full()
+            .color(INK)
+            .placeholder("Write anything...", MUTED)
+            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .return_inserts_newline(true)
+            .on_edit(|s: &mut AppState| &mut s.notes_body)
+            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
+            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                s.handle_notes_key(ev, tx)
+            });
+        let body_box = col()
+            .key("notes-body-box")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(10.0)
+            .radius(10.0)
+            .fill(if focus == NotesFocus::Body {
+                Color::BLACK.alpha(0.22)
+            } else {
+                Color::BLACK.alpha(0.15)
+            })
+            .border(
+                1.0,
+                if focus == NotesFocus::Body {
+                    theme::alpha(theme::ORANGE, 0.42)
+                } else {
+                    BORDER_FAINT
+                },
+            )
+            .child(
+                auto_grow(body_input, 10, 20)
+                    .key("notes-body-scroll")
+                    .w_full(),
+            );
+        let updated = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
+        col()
+            .key("notes-right")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .padding(12.0)
+            .gap(9.0)
+            .child(title_box)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(format!(
+                            "Edited {updated} - {} chars{}",
+                            crate::model::format_count(
+                                note.title.chars().count() + note.body.chars().count()
+                            ),
+                            if s.notes_dirty { " - pending" } else { "" }
+                        ))
+                        .font(theme::style(9.5, 520.0))
+                        .color(FAINT),
+                    )
+                    .child(el().grow(1.0))
+                    .child(
+                        text("Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
+                            .font(theme::style(9.0, 500.0))
+                            .color(FAINT),
+                    ),
+            )
+            .child(body_box)
+    } else {
+        col()
+            .key("notes-empty")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .center()
+            .gap(8.0)
+            .child(
+                el().size(40.0, 40.0)
+                    .radius(12.0)
+                    .fill(INSET_TINT)
+                    .border(1.0, BORDER_SOFT)
+                    .center()
+                    .child(text("N").font(theme::style(16.0, 700.0)).color(CYAN)),
+            )
+            .child(
+                text("No note selected")
+                    .font(theme::style(15.0, 620.0))
+                    .color(INK),
+            )
+            .child(
+                text("Create a note to start writing. Notes are encrypted at rest and saved automatically.")
+                    .font(theme::style(11.5, 450.0))
+                    .color(MUTED)
+                    .wrap()
+                    .max_w(360.0)
+                    .align(rune::Align::Center),
+            )
+            .child(
+                small_button("notes-empty-new", "New Note", true)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        let _ = s.new_note(tx);
+                    })
+                    .preserve_focus_on_press(true),
+            )
+    };
+
+    col()
+        .key("notes-view")
+        .w_full()
+        .h_full()
+        .padding(14.0)
+        .gap(8.0)
+        .transition(enter_anim(0.0, 8.0))
+        .child(subview_title(
+            SubView::Notes.title(),
+            "notes-back",
+            Some(status_badge),
+        ))
+        .child(
+            row()
+                .key("notes-body-row")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(left_pane)
+                .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+                .child(right_pane),
+        )
 }
 
 fn eval_history_view(s: &AppState) -> El {
@@ -3736,6 +4126,7 @@ fn settings_guide_tab() -> El {
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
         .child(guide_key_row("Ctrl+Space", "Select multiple files"))
         .child(guide_key_row("Enter / Esc", "Confirm / cancel dialog"))
+        .child(guide_key_row("Ctrl+N / Ctrl+Del", "New / delete note"))
         .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
@@ -3764,6 +4155,9 @@ fn settings_guide_tab() -> El {
         ("#7c88ff to rgb", "Color convert"),
         ("14:30 utc to jst", "Time zone"),
         ("now to unix", "Timestamp"),
+        ("timer 15m tea", "Timer"),
+        ("uuid", "Generator"),
+        ("notes", "Scratchpad"),
     ] {
         examples = examples.child(
             row()
@@ -4704,7 +5098,8 @@ fn empty_state(s: &AppState) -> El {
             Scope::System => (
                 "S",
                 "No matching system command".to_owned(),
-                "Try lock, sleep, dark mode, mute, snap, or flush dns.".to_owned(),
+                "Try lock, sleep, hibernate, sign out, keep awake, dark mode, mute, snap, or flush dns."
+                    .to_owned(),
             ),
             Scope::Files => {
                 if s.files_loading {
@@ -4843,6 +5238,14 @@ fn footer(s: &AppState) -> El {
                     if running { "Cancel & close" } else { "Back" },
                 ))
                 .child(footer_hint("Click", "Copy / Rerun / Cancel"));
+        } else if s.subview == Some(SubView::Notes) {
+            hints = hints
+                .child(footer_hint("Esc", "Back"))
+                .child(footer_hint("Tab", "Focus"))
+                .child(footer_hint("Ctrl+N", "New"))
+                .child(footer_hint("Ctrl+Del", "Delete"))
+                .child(footer_hint("Alt+Up/Down", "Switch"))
+                .child(footer_hint("Ctrl+Enter", "Copy note"));
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -5129,6 +5532,14 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
+        Modal::DeleteNote { title, .. } => Some(confirm_dialog(
+            "note-delete-dialog",
+            "Delete note?",
+            &format!("Delete \"{title}\"? This cannot be undone."),
+            "modal-note-delete",
+            "Delete note",
+            |s, tx| s.confirm_delete_note(tx),
+        )),
     }
 }
 

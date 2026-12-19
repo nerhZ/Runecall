@@ -35,6 +35,8 @@ struct FakeHostInner {
     opened_paths: RefCell<Vec<String>>,
     copied_images: RefCell<Vec<String>>,
     huds: RefCell<Vec<(String, String)>>,
+    notifications: RefCell<Vec<(String, String)>>,
+    keep_awake: Cell<bool>,
     clipboard_commands: RefCell<Vec<ClipboardCommand>>,
     tray_syncs: RefCell<Vec<bool>>,
     opened_editors: RefCell<Vec<String>>,
@@ -209,6 +211,14 @@ impl FakeHost {
 
     pub fn huds(&self) -> Vec<(String, String)> {
         self.inner.huds.borrow().clone()
+    }
+
+    pub fn notifications(&self) -> Vec<(String, String)> {
+        self.inner.notifications.borrow().clone()
+    }
+
+    pub fn keep_awake(&self) -> bool {
+        self.inner.keep_awake.get()
     }
 
     pub fn clipboard_commands(&self) -> Vec<ClipboardCommand> {
@@ -487,6 +497,17 @@ impl UiHost for FakeHost {
             .push((title.to_owned(), body.to_owned()));
     }
 
+    fn notify(&self, title: &str, body: &str) {
+        self.inner
+            .notifications
+            .borrow_mut()
+            .push((title.to_owned(), body.to_owned()));
+        self.inner
+            .huds
+            .borrow_mut()
+            .push((title.to_owned(), body.to_owned()));
+    }
+
     fn open_in_editor(&self, path: &Path) -> Result<(), String> {
         if let Some(message) = self.inner.editor_error.borrow().as_ref() {
             return Err(message.clone());
@@ -570,6 +591,14 @@ impl UiHost for FakeHost {
         self.inner.system_actions.borrow_mut().push(action);
         if action == SystemAction::CopyLocalIp {
             Ok("192.168.1.42".to_owned())
+        } else if action == SystemAction::ToggleKeepAwake {
+            let next = !self.inner.keep_awake.get();
+            self.inner.keep_awake.set(next);
+            Ok(if next {
+                "Keep Awake on".to_owned()
+            } else {
+                "Keep Awake off".to_owned()
+            })
         } else {
             Ok(format!("Ran {}", action.title()))
         }

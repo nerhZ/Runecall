@@ -7,13 +7,19 @@ use std::net::UdpSocket;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use windows_sys::Win32::System::Power::SetSuspendState;
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetSuspendState,
+    SetThreadExecutionState,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, RegCloseKey, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW,
 };
-use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_VOLUME_MUTE,
 };
@@ -56,6 +62,27 @@ pub fn run(action: SystemAction) -> Result<String, String> {
             } else {
                 Err("Could not enter sleep".to_owned())
             }
+        }
+        SystemAction::Hibernate => {
+            // SAFETY: `SetSuspendState(true, false, false)` requests hibernate.
+            let ok = unsafe { SetSuspendState(true, false, false) };
+            if ok {
+                Ok("Hibernating.".to_owned())
+            } else {
+                Err("Could not hibernate".to_owned())
+            }
+        }
+        SystemAction::SignOut => {
+            // SAFETY: takes no pointers; EWX_LOGOFF signs the current user out.
+            let ok = unsafe { ExitWindowsEx(EWX_LOGOFF, 0) };
+            if ok != 0 {
+                Ok("Signing out.".to_owned())
+            } else {
+                Err("Could not sign out".to_owned())
+            }
+        }
+        SystemAction::ToggleKeepAwake => {
+            Err("Keep Awake must run through RealHost::run_system_action".to_owned())
         }
         SystemAction::Restart => {
             spawn_hidden(&system_binary(r"System32\shutdown.exe"), &["/r", "/t", "0"])?;
@@ -133,6 +160,65 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         | SystemAction::PreviousDisplay => {
             Err("Window snap actions must run through RealHost::snap_window".to_owned())
         }
+    }
+}
+
+/// Plays the standard Windows notification beep (non-blocking).
+pub fn notification_beep() {
+    // SAFETY: takes an integer sound constant and no pointers.
+    unsafe {
+        MessageBeep(0x0000_0040);
+    }
+}
+
+/// Keeps the system awake from a dedicated worker thread. Dropping the guard releases the
+/// execution-state request and lets the thread exit.
+pub struct KeepAwakeGuard {
+    stop: mpsc::Sender<()>,
+}
+
+impl Drop for KeepAwakeGuard {
+    fn drop(&mut self) {
+        let _ = self.stop.send(());
+    }
+}
+
+pub fn start_keep_awake() -> Result<KeepAwakeGuard, String> {
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+    std::thread::Builder::new()
+        .name("runecall-keep-awake".to_owned())
+        .spawn(move || {
+            // SAFETY: takes an execution-state flag and no pointers. The state is scoped to
+            // this worker thread, which stays alive until the guard is dropped.
+            let flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+            let previous = unsafe { SetThreadExecutionState(flags) };
+            if previous == 0 {
+                let _ = ready_tx.send(Err("Could not enable Keep Awake".to_owned()));
+                return;
+            }
+            let _ = ready_tx.send(Ok(()));
+            loop {
+                match stop_rx.recv_timeout(Duration::from_secs(30)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        // SAFETY: re-asserts the same request on the owning thread.
+                        unsafe {
+                            SetThreadExecutionState(flags);
+                        }
+                    }
+                }
+            }
+            // SAFETY: clears the continuous execution-state request for this thread.
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        })
+        .map_err(|err| format!("Could not start Keep Awake worker: {err}"))?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(KeepAwakeGuard { stop: stop_tx }),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err("Keep Awake worker stopped unexpectedly".to_owned()),
     }
 }
 

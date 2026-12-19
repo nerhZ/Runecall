@@ -37,6 +37,30 @@ pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 
+/// Fill `buf` with cryptographically secure random bytes from the OS.
+#[cfg(windows)]
+pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
+    windows::random::fill(buf)
+}
+
+/// Non-Windows fallback used only for cross-platform compilation; production targets Windows.
+#[cfg(not(windows))]
+pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
+    use std::hash::{Hash, Hasher};
+    let mut state = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ (std::process::id() as u64).rotate_left(17);
+    for byte in buf {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        state.hash(&mut h);
+        *byte = (h.finish() & 0xff) as u8;
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+    }
+    Ok(())
+}
+
 /// Load a bounded thumbnail (decoded RGBA pixels) for a previewed image file.
 #[cfg(windows)]
 pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -156,6 +180,8 @@ pub trait UiHost {
     fn copy_image(&self, path: &Path) -> Result<(), String>;
     /// Small non-activating feedback toast after the overlay hides.
     fn show_hud(&self, title: &str, body: &str);
+    /// Background completion notification (timer done, Pomodoro phase change, etc.).
+    fn notify(&self, title: &str, body: &str);
     fn open_in_editor(&self, path: &Path) -> Result<(), String>;
     fn open_folder(&self, path: &Path) -> Result<(), String>;
     fn clipboard_command(&self, command: ClipboardCommand);

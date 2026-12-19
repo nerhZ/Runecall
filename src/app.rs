@@ -53,6 +53,8 @@ pub struct StatePaths {
     pub eval_history: Option<PathBuf>,
     pub clipboard_images: Option<PathBuf>,
     pub file_index: Option<PathBuf>,
+    pub timers: Option<PathBuf>,
+    pub notes: Option<PathBuf>,
 }
 
 pub struct StateInit {
@@ -71,6 +73,18 @@ pub struct StateInit {
     pub search_service: Option<SearchService>,
     pub live_eval_service: Option<crate::eval::live::LiveEvalService>,
     pub icons: HashMap<String, Pixels>,
+    pub notes: crate::notes::NoteStore,
+    pub timers: crate::timers::TimerState,
+    pub timer_service: Option<crate::timers::TimerService>,
+}
+
+/// Focused pane inside the Notes sub-view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotesFocus {
+    #[default]
+    Filter,
+    Title,
+    Body,
 }
 
 /// One row of the rendered list: a muted section header or a selectable result row index.
@@ -181,6 +195,23 @@ pub fn combined_script_output(stdout: &str, stderr: &str) -> String {
     out
 }
 
+impl Drop for AppState {
+    fn drop(&mut self) {
+        if self.notes_dirty
+            && self.notes_writable
+            && let Some(path) = &self.paths.notes
+        {
+            let _ = self.notes.save_file(path);
+        }
+        if self.timers_writable
+            && self.timers.active_count() > 0
+            && let Some(path) = &self.paths.timers
+        {
+            let _ = self.timers.save_file(path, self.now);
+        }
+    }
+}
+
 pub struct AppState {
     pub host: Box<dyn UiHost>,
     pub clipboard: Arc<ClipboardStore>,
@@ -228,6 +259,19 @@ pub struct AppState {
     pub script_view: Option<ScriptViewState>,
     pub(crate) script_toasts: HashMap<u64, String>,
     pub(crate) script_run_seq: u64,
+    pub notes: crate::notes::NoteStore,
+    pub notes_writable: bool,
+    pub notes_filter: TextEdit,
+    pub notes_title: TextEdit,
+    pub notes_body: TextEdit,
+    pub notes_focus: NotesFocus,
+    pub notes_dirty: bool,
+    pub notes_save_delay: u8,
+    pub timers: crate::timers::TimerState,
+    pub timers_writable: bool,
+    pub timer_last_tick: u64,
+    pub timer_save_ticks: u8,
+    _timer_service: Option<crate::timers::TimerService>,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
     pub lib_mode: LibAddMode,
@@ -337,6 +381,9 @@ impl AppState {
             search_service,
             live_eval_service,
             icons,
+            notes,
+            timers,
+            timer_service,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
@@ -367,6 +414,18 @@ impl AppState {
         let eval_locale_draft = TextEdit::new(settings.evaluation.locale.clone());
         let eval_tz_draft = TextEdit::new(settings.evaluation.default_time_zone.clone());
         let eval_location_draft = TextEdit::new(settings.evaluation.default_location.clone());
+        let notes_title = TextEdit::new(
+            notes
+                .active()
+                .map(|note| note.title.clone())
+                .unwrap_or_default(),
+        );
+        let notes_body = TextEdit::new(
+            notes
+                .active()
+                .map(|note| note.body.clone())
+                .unwrap_or_default(),
+        );
         Self {
             host,
             clipboard,
@@ -405,6 +464,19 @@ impl AppState {
             script_view: None,
             script_toasts: HashMap::new(),
             script_run_seq: 0,
+            notes,
+            notes_writable: true,
+            notes_filter: TextEdit::new(""),
+            notes_title,
+            notes_body,
+            notes_focus: NotesFocus::Filter,
+            notes_dirty: false,
+            notes_save_delay: 0,
+            timers,
+            timers_writable: true,
+            timer_last_tick: now,
+            timer_save_ticks: 0,
+            _timer_service: timer_service,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
             lib_mode: LibAddMode::None,
@@ -651,6 +723,7 @@ impl AppState {
             live_eval: self.live_eval.clone(),
             options: self.search_options(),
             files: self.files.clone(),
+            timers: self.timers.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -733,6 +806,10 @@ impl AppState {
     }
 
     pub fn hide(&mut self, tx: &mut Tx) {
+        self.flush_notes();
+        if self.timers.active_count() > 0 {
+            self.persist_timers();
+        }
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
@@ -804,6 +881,10 @@ impl AppState {
     /// The OS closed our window (for example Alt+F4). The app keeps running in the tray, so
     /// clear in-window state and let the next summon recreate the retained window.
     pub fn handle_window_closed(&mut self) {
+        self.flush_notes();
+        if self.timers.active_count() > 0 {
+            self.persist_timers();
+        }
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
@@ -980,6 +1061,9 @@ impl AppState {
     }
 
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::Notes) {
+            self.flush_notes();
+        }
         self.animate_if_enabled(tx);
         self.notice = None;
         self.panel_open = false;
@@ -1194,6 +1278,9 @@ impl AppState {
     }
 
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
+        if self.subview == Some(SubView::Notes) {
+            self.flush_notes();
+        }
         self.panel_open = false;
         self.abort_script_view();
         self.subview = None;
@@ -1540,10 +1627,22 @@ impl AppState {
             Action::PasteEmoji { .. } => {
                 out.push(PanelAction::CopyOnly);
             }
+            Action::Timer(timer_action) => {
+                if timer_action.timer_id().is_some() {
+                    out.push(PanelAction::TimerReset);
+                    if timer_action.timer_id() != Some("stopwatch") {
+                        out.push(PanelAction::TimerCancel);
+                    }
+                    out.push(PanelAction::TimerCopyLabel);
+                }
+            }
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
                 out.push(PanelAction::PutInSearchBar);
                 if let Some(eval) = &row.eval {
+                    if eval.can_regenerate() {
+                        out.push(PanelAction::Regenerate);
+                    }
                     if eval.swapped_query().is_some() {
                         out.push(PanelAction::SwapUnits);
                     }
@@ -1968,6 +2067,46 @@ impl AppState {
             PanelAction::ShowEvalHistory => {
                 self.panel_open = false;
                 self.open_subview(SubView::EvalHistory, tx);
+            }
+            PanelAction::Regenerate => {
+                self.panel_open = false;
+                self.invalidate_snapshot();
+                self.recompute(true);
+                tx.focus("query", false);
+            }
+            PanelAction::TimerReset => {
+                self.panel_open = false;
+                if let Action::Timer(action) = &row.action
+                    && let Some(id) = action.timer_id()
+                {
+                    let id = id.to_owned();
+                    self.run_timer_action(crate::timers::TimerAction::Reset { id }, tx);
+                }
+            }
+            PanelAction::TimerCancel => {
+                self.panel_open = false;
+                if let Action::Timer(action) = &row.action
+                    && let Some(id) = action.timer_id()
+                {
+                    let id = id.to_owned();
+                    self.run_timer_action(crate::timers::TimerAction::Cancel { id }, tx);
+                }
+            }
+            PanelAction::TimerCopyLabel => {
+                self.panel_open = false;
+                let label = match &row.action {
+                    Action::Timer(action) if action.timer_id() == Some("stopwatch") => {
+                        "Stopwatch".to_owned()
+                    }
+                    Action::Timer(action) => action
+                        .timer_id()
+                        .and_then(|id| self.timers.find(id))
+                        .map(|timer| timer.label.clone())
+                        .or_else(|| Some("Timer".to_owned()))
+                        .unwrap_or_else(|| "Timer".to_owned()),
+                    _ => "Timer".to_owned(),
+                };
+                self.copy_with_hud(&label, "Copied timer label", tx);
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
@@ -2505,6 +2644,9 @@ impl AppState {
             }
             Action::CompleteQuery { query } => {
                 self.apply_query_prefix(&query, tx);
+            }
+            Action::Timer(timer_action) => {
+                self.run_timer_action(timer_action, tx);
             }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
@@ -3566,6 +3708,7 @@ impl AppState {
                 }
             }
             BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
+            BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
@@ -3582,7 +3725,13 @@ impl AppState {
                     self.execute_system_action(sys, tx);
                 }
             }
-            BuiltinAction::Quit => self.host.quit(),
+            BuiltinAction::Quit => {
+                self.flush_notes();
+                if self.timers.active_count() > 0 {
+                    self.persist_timers();
+                }
+                self.host.quit();
+            }
         }
     }
 
@@ -4309,6 +4458,9 @@ impl AppState {
     }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
+        if self.subview == Some(SubView::Notes) && view != SubView::Notes {
+            self.flush_notes();
+        }
         if self.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
             self.abort_script_view();
         }
@@ -4317,11 +4469,20 @@ impl AppState {
         self.notice = None;
         self.reset_settings_scroll();
         self.reset_eval_hist_scroll();
+        if view == SubView::Notes {
+            self.enter_notes_view();
+            self.rebuild_entries();
+            self.focus_notes(self.notes_focus, tx);
+            return;
+        }
         self.rebuild_entries();
         tx.focus("query", false);
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::Notes) {
+            self.flush_notes();
+        }
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
@@ -4339,6 +4500,473 @@ impl AppState {
     fn subview_submit(&mut self, tx: &mut Tx) {
         // Settings rows are pointer-activated; Enter on the empty query simply keeps the view.
         tx.focus("query", false);
+    }
+
+    // ---- Timers, stopwatch, Pomodoro --------------------------------------------------------
+
+    pub fn persist_timers(&mut self) {
+        if !self.timers_writable {
+            return;
+        }
+        let Some(path) = self.paths.timers.clone() else {
+            return;
+        };
+        if let Err(err) = self.timers.save_file(&path, self.now) {
+            eprintln!("runecall: timers: {err}");
+        }
+    }
+
+    pub fn advance_timers(&mut self, seconds: u64, tx: &mut Tx) {
+        if seconds == 0 {
+            return;
+        }
+        let active_before = self.timers.has_running() || self.timers.active_count() > 0;
+        let notifications = self.timers.advance(seconds);
+        if !notifications.is_empty() {
+            self.persist_timers();
+            self.timer_save_ticks = 0;
+            for note in &notifications {
+                self.host.notify(&note.title, &note.body);
+            }
+            if self.visible {
+                self.notice = notifications
+                    .first()
+                    .map(|n| Notice::success(format!("{}: {}", n.title, n.body)));
+            }
+        } else if self.timers.has_running() {
+            self.timer_save_ticks = self.timer_save_ticks.saturating_add(1);
+            if self.timer_save_ticks >= 5 {
+                self.timer_save_ticks = 0;
+                self.persist_timers();
+            }
+        }
+        if self.visible && active_before {
+            self.invalidate_snapshot();
+            self.recompute(false);
+            let _ = tx;
+        }
+    }
+
+    pub fn run_timer_action(&mut self, action: crate::timers::TimerAction, tx: &mut Tx) {
+        use crate::timers::TimerAction;
+        self.refresh_clock();
+        let now = self.now;
+        let mut started: Option<String> = None;
+        let mut changed = true;
+        match action {
+            TimerAction::Start {
+                duration_secs,
+                label,
+            } => {
+                if let Some(entry) = self
+                    .timers
+                    .start_countdown(label.clone(), duration_secs, now)
+                {
+                    started = Some(if entry.label == "Timer" {
+                        entry.display_title()
+                    } else {
+                        format!("{} - {}", entry.label, entry.display_title())
+                    });
+                } else {
+                    self.notice = Some(Notice::error(format!(
+                        "Timers are limited to {} active timers",
+                        crate::timers::MAX_TIMERS
+                    )));
+                    changed = false;
+                }
+            }
+            TimerAction::StartPomodoro {
+                focus_secs,
+                break_secs,
+            } => {
+                if let Some(entry) = self.timers.start_pomodoro(focus_secs, break_secs, now) {
+                    started = Some(format!("Pomodoro - {} focus", entry.display_title()));
+                } else {
+                    self.notice = Some(Notice::error(format!(
+                        "Timers are limited to {} active timers",
+                        crate::timers::MAX_TIMERS
+                    )));
+                    changed = false;
+                }
+            }
+            TimerAction::StartStopwatch => {
+                self.timers.start_stopwatch();
+                started = Some("Stopwatch started".to_owned());
+            }
+            TimerAction::Pause { id } => {
+                changed = self.timers.pause(&id);
+            }
+            TimerAction::Resume { id } => {
+                changed = self.timers.resume(&id);
+            }
+            TimerAction::Reset { id } => {
+                changed = self.timers.reset(&id);
+            }
+            TimerAction::Cancel { id } => {
+                changed = self.timers.cancel(&id);
+            }
+        }
+        if !changed {
+            return;
+        }
+        self.persist_timers();
+        self.timer_last_tick = now_unix();
+        if let Some(message) = started {
+            self.hide(tx);
+            self.host.show_hud("Timer started", &message);
+            return;
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+        tx.focus("query", false);
+    }
+
+    // ---- Named notes -----------------------------------------------------------------------
+
+    /// Prepare drafts and focus for opening the Notes sub-view. Selects the most recent note
+    /// when no active note is stored and focuses the body so typing starts immediately.
+    fn enter_notes_view(&mut self) {
+        if self.notes.active().is_none()
+            && let Some(id) = self
+                .notes
+                .notes
+                .iter()
+                .max_by_key(|note| note.updated_at)
+                .map(|note| note.id.clone())
+        {
+            self.notes.set_active(&id);
+        }
+        self.notes_filter = TextEdit::new("");
+        self.notes_dirty = false;
+        self.notes_save_delay = 0;
+        self.load_note_drafts();
+        self.notes_focus = if self.notes.active().is_some() {
+            NotesFocus::Body
+        } else {
+            NotesFocus::Filter
+        };
+    }
+
+    fn load_note_drafts(&mut self) {
+        let (title, body) = self
+            .notes
+            .active()
+            .map(|note| (note.title.clone(), note.body.clone()))
+            .unwrap_or_default();
+        self.notes_title = TextEdit::new(title);
+        self.notes_body = TextEdit::new(body);
+        self.notes_filter.focused = false;
+        self.notes_title.focused = false;
+        self.notes_body.focused = false;
+    }
+
+    pub fn focus_notes(&mut self, focus: NotesFocus, tx: &mut Tx) {
+        self.notes_focus = focus;
+        self.notes_filter.focused = focus == NotesFocus::Filter;
+        self.notes_title.focused = focus == NotesFocus::Title;
+        self.notes_body.focused = focus == NotesFocus::Body;
+        let key = match focus {
+            NotesFocus::Filter => "notes-filter",
+            NotesFocus::Title => "notes-title",
+            NotesFocus::Body => "notes-body",
+        };
+        tx.focus(key, false);
+    }
+
+    pub fn cycle_notes_focus(&mut self, backwards: bool, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Notes) {
+            return false;
+        }
+        let order = if self.notes.active().is_some() {
+            &[NotesFocus::Filter, NotesFocus::Title, NotesFocus::Body][..]
+        } else {
+            &[NotesFocus::Filter][..]
+        };
+        let pos = order
+            .iter()
+            .position(|f| *f == self.notes_focus)
+            .unwrap_or(0);
+        let next = if backwards {
+            (pos + order.len() - 1) % order.len()
+        } else {
+            (pos + 1) % order.len()
+        };
+        self.focus_notes(order[next], tx);
+        true
+    }
+
+    pub fn notes_visible_indices(&self) -> Vec<usize> {
+        self.notes.filter_indices(&self.notes_filter.text)
+    }
+
+    pub fn select_note(&mut self, id: &str, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Notes) || !self.notes.set_active(id) {
+            return false;
+        }
+        self.load_note_drafts();
+        let focus = self.notes_focus;
+        self.focus_notes(focus, tx);
+        true
+    }
+
+    pub fn move_note_selection(&mut self, delta: isize, tx: &mut Tx) -> bool {
+        let visible = self.notes_visible_indices();
+        if visible.is_empty() {
+            return false;
+        }
+        let active_pos = self
+            .notes
+            .active_index()
+            .and_then(|idx| visible.iter().position(|v| *v == idx));
+        let next_pos = match active_pos {
+            Some(pos) => (pos as isize + delta).rem_euclid(visible.len() as isize) as usize,
+            None => 0,
+        };
+        let note_id = self.notes.notes[visible[next_pos]].id.clone();
+        self.select_note(&note_id, tx)
+    }
+
+    fn switch_note(&mut self, delta: isize, tx: &mut Tx) -> bool {
+        if self.notes.notes.is_empty() {
+            return false;
+        }
+        let current = self.notes.active_index().unwrap_or(0) as isize;
+        let len = self.notes.notes.len() as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        let id = self.notes.notes[next].id.clone();
+        self.select_note(&id, tx)
+    }
+
+    pub fn on_notes_changed(&mut self, _tx: &mut Tx) {
+        if self.notes.active().is_none() {
+            return;
+        }
+        self.refresh_clock();
+        let title = self.notes_title.text.clone();
+        let body = self.notes_body.text.clone();
+        if self.notes.update_active(&title, &body, self.now) {
+            // Keep drafts within the same bounded total budget as storage.
+            if let Some(note) = self.notes.active() {
+                let stored_title = note.title.clone();
+                let stored_body = note.body.clone();
+                if self.notes_title.text != stored_title {
+                    let focused = self.notes_title.focused;
+                    self.notes_title = TextEdit::new(stored_title);
+                    self.notes_title.focused = focused;
+                }
+                if self.notes_body.text != stored_body {
+                    let focused = self.notes_body.focused;
+                    self.notes_body = TextEdit::new(stored_body);
+                    self.notes_body.focused = focused;
+                }
+            }
+            self.notes_dirty = true;
+            self.notes_save_delay = 1;
+        }
+    }
+
+    pub fn flush_notes(&mut self) {
+        if !self.notes_dirty {
+            return;
+        }
+        if !self.notes_writable {
+            self.notes_dirty = false;
+            return;
+        }
+        let Some(path) = self.paths.notes.clone() else {
+            self.notes_dirty = false;
+            return;
+        };
+        match self.notes.save_file(&path) {
+            Ok(()) => {
+                self.notes_dirty = false;
+                self.notes_save_delay = 0;
+            }
+            Err(err) => {
+                self.notes_dirty = false;
+                self.notice = Some(Notice::error(format!("Could not save notes: {err}")));
+            }
+        }
+    }
+
+    pub fn new_note(&mut self, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Notes) {
+            return false;
+        }
+        self.refresh_clock();
+        let now = self.now;
+        let Some(_) = self.notes.create_note(now) else {
+            self.notice = Some(Notice::error(format!(
+                "Notes is limited to {} notes",
+                crate::notes::MAX_NOTES
+            )));
+            return false;
+        };
+        self.notes_filter = TextEdit::new("");
+        self.load_note_drafts();
+        self.notes_title.anchor = 0;
+        self.notes_title.focus = self.notes_title.text.len();
+        self.notes_dirty = true;
+        self.notes_save_delay = 1;
+        self.notice = None;
+        self.focus_notes(NotesFocus::Title, tx);
+        true
+    }
+
+    pub fn open_delete_note_modal(&mut self, tx: &mut Tx) -> bool {
+        let Some(note) = self.notes.active().cloned() else {
+            return false;
+        };
+        self.modal = Modal::DeleteNote {
+            title: note.display_title(),
+            id: note.id,
+        };
+        self.notice = None;
+        tx.focus_when_shown("modal-note-delete", true);
+        true
+    }
+
+    pub fn confirm_delete_note(&mut self, tx: &mut Tx) {
+        let Modal::DeleteNote { id, .. } = self.modal.clone() else {
+            return;
+        };
+        self.modal = Modal::None;
+        if self.notes.delete_note(&id).is_some() {
+            self.load_note_drafts();
+            self.notes_dirty = true;
+            self.flush_notes();
+            self.notes_save_delay = 0;
+            self.notice = Some(Notice::success("Deleted note"));
+        }
+        let focus = if self.notes.active().is_some() {
+            NotesFocus::Body
+        } else {
+            NotesFocus::Filter
+        };
+        self.focus_notes(focus, tx);
+    }
+
+    pub fn copy_current_note(&mut self, tx: &mut Tx) {
+        let Some(note) = self.notes.active() else {
+            return;
+        };
+        let title = note.title.trim();
+        let body = note.body.trim();
+        let text = match (title.is_empty(), body.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => title.to_owned(),
+            (true, false) => body.to_owned(),
+            (false, false) => format!("{title}\n{body}"),
+        };
+        if text.is_empty() {
+            self.notice = Some(Notice::info("This note is empty"));
+            return;
+        }
+        self.copy_with_hud(&text, "Copied note", tx);
+    }
+
+    pub fn handle_notes_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Notes) {
+            return false;
+        }
+        let ctrl = ev.mods.ctrl || ev.mods.cmd;
+        if ev.key == Key::Escape {
+            self.close_subview(tx);
+            return true;
+        }
+        if ev.key == Key::Tab && !ctrl && !ev.mods.alt {
+            self.cycle_notes_focus(ev.mods.shift, tx);
+            return true;
+        }
+        if ctrl && !ev.mods.alt {
+            let ch = match &ev.key {
+                Key::Command(c) => Some(c.to_ascii_lowercase()),
+                Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
+                _ => None,
+            };
+            if ch == Some('n') && !ev.mods.shift {
+                self.new_note(tx);
+                return true;
+            }
+            if ev.key == Key::Delete && !ev.mods.shift {
+                self.open_delete_note_modal(tx);
+                return true;
+            }
+            if ev.key == Key::Enter && !ev.mods.shift {
+                self.copy_current_note(tx);
+                return true;
+            }
+        }
+        if ev.mods.alt && !ctrl && !ev.mods.shift {
+            match ev.key {
+                Key::Up => {
+                    self.switch_note(-1, tx);
+                    return true;
+                }
+                Key::Down => {
+                    self.switch_note(1, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if ev.mods.alt || ctrl {
+            return false;
+        }
+        match self.notes_focus {
+            NotesFocus::Filter => match ev.key {
+                Key::Up => {
+                    self.move_note_selection(-1, tx);
+                    true
+                }
+                Key::Down => {
+                    self.move_note_selection(1, tx);
+                    true
+                }
+                Key::Enter => {
+                    if self.notes.active().is_some() {
+                        self.focus_notes(NotesFocus::Body, tx);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            NotesFocus::Title => {
+                if ev.key == Key::Enter {
+                    if self.notes.active().is_some() {
+                        self.focus_notes(NotesFocus::Body, tx);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            NotesFocus::Body => false,
+        }
+    }
+
+    /// Called once per second by the real host (or manually in tests). Advances running
+    /// timers/stopwatch, emits completion notifications, and flushes debounced notes saves.
+    pub fn on_background_tick(&mut self, tx: &mut Tx) {
+        if !self.freeze_clock {
+            let now = now_unix();
+            if now != self.now {
+                self.now = now;
+                self.invalidate_snapshot();
+            }
+            let elapsed = now.saturating_sub(self.timer_last_tick);
+            self.timer_last_tick = now;
+            if elapsed > 0 {
+                self.advance_timers(elapsed, tx);
+            }
+        }
+        if self.notes_dirty {
+            if self.notes_save_delay > 0 {
+                self.notes_save_delay -= 1;
+            } else {
+                self.flush_notes();
+            }
+        }
     }
 
     /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).
@@ -4527,11 +5155,17 @@ impl AppState {
     }
 
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
+        let was_delete_note = matches!(self.modal, Modal::DeleteNote { .. });
         self.modal = Modal::None;
         self.rename_error = None;
         self.create_error = None;
         self.move_error = None;
-        tx.focus("query", false);
+        if was_delete_note && self.subview == Some(SubView::Notes) {
+            let focus = self.notes_focus;
+            self.focus_notes(focus, tx);
+        } else {
+            tx.focus("query", false);
+        }
     }
 
     pub fn confirm_clear_clipboard(&mut self, tx: &mut Tx) {
@@ -4980,6 +5614,9 @@ impl AppState {
 
     /// Replace the query from tests, fixtures, or shortcut commands.
     pub fn set_query_text(&mut self, text: &str) {
+        if self.subview == Some(SubView::Notes) {
+            self.flush_notes();
+        }
         let focused = self.query.focused;
         self.query = TextEdit::new(text);
         self.query.focused = focused;
