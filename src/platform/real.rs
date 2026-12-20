@@ -21,11 +21,11 @@ use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
-use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{
-    audio, brightness, icons, input, media as win_media, memory, shell, shortcut, system,
-    uninstall, windows as win_windows,
-};
+#[cfg(target_os = "linux")]
+use crate::platform::linux as native;
+#[cfg(windows)]
+use crate::platform::windows as native;
+
 use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
     FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
@@ -34,6 +34,11 @@ use crate::platform::{
 use crate::theme;
 use crate::tray::{self, TraySlot};
 use crate::watcher::{self, CommandsWatcher, FileWatcher};
+use native::clipboard::{self as win_clipboard, ClipboardWorker};
+use native::{
+    audio, brightness, icons, input, media as win_media, memory, shell, shortcut, system,
+    uninstall, windows as win_windows,
+};
 
 struct ResetFlag(Arc<AtomicBool>);
 
@@ -121,7 +126,7 @@ fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
                 while let Ok(next) = rx.try_recv() {
                     generation = next;
                 }
-                let result = crate::platform::windows::colors::pick_color();
+                let result = native::colors::pick_color();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_color_pick(generation, result, tx);
                 });
@@ -145,14 +150,14 @@ fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
                 while let Ok(next) = rx.try_recv() {
                     generation = next;
                 }
-                let result = crate::platform::windows::region_select::select_screen_region()
-                    .and_then(|selection| match selection {
+                let result = native::region_select::select_screen_region().and_then(|selection| {
+                    match selection {
                         Some((width, height, rgba)) => {
-                            crate::platform::windows::ocr::recognize_rgba(width, height, &rgba)
-                                .map(Some)
+                            native::ocr::recognize_rgba(width, height, &rgba).map(Some)
                         }
                         None => Ok(None),
-                    });
+                    }
+                });
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_screen_ocr(generation, result, tx);
                 });
@@ -170,7 +175,7 @@ fn spawn_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<OcrRequest> {
         .name("runecall-ocr".to_owned())
         .spawn(move || {
             while let Ok(request) = rx.recv() {
-                let result = crate::platform::windows::ocr::recognize_file(&request.path);
+                let result = native::ocr::recognize_file(&request.path);
                 let id = request.id;
                 match result {
                     Ok(text) => handle.update(move |s: &mut AppState, _tx: &mut Tx| {
@@ -919,6 +924,7 @@ impl UiHost for RealHost {
             .name("runecall-icons".to_owned())
             .spawn(move || {
                 let _reset = ResetFlag(in_flight);
+                #[allow(clippy::let_unit_value)]
                 let _com = icons::init_com_guard();
                 let mut current = requests;
                 let own_pid = std::process::id();

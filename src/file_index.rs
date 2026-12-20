@@ -124,7 +124,7 @@ fn is_reparse_or_symlink(path: &Path, metadata: &fs::Metadata, file_type: fs::Fi
         }
     }
     #[cfg(not(windows))]
-    let _ = path;
+    let _ = (path, metadata);
     false
 }
 

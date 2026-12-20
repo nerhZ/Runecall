@@ -4,8 +4,11 @@
 //! can drive the exact same state transitions without touching the desktop.
 
 pub mod fake;
+pub mod png_util;
 pub mod real;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
@@ -27,12 +30,24 @@ pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     windows::dpapi::unprotect(data)
 }
 
-#[cfg(not(windows))]
+/// Encrypt local data for the current Linux user (Secret Service key or 0600 keyfile).
+#[cfg(target_os = "linux")]
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    linux::secret::protect(data)
+}
+
+/// Decrypt local data previously protected for the current Linux user.
+#[cfg(target_os = "linux")]
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    linux::secret::unprotect(data)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
@@ -61,7 +76,12 @@ pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32
     windows::icons::extract_thumbnail(path, width, height).ok()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    linux::icons::extract_thumbnail(path, width, height).ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn load_image_thumbnail(
     _path: &Path,
     _width: u32,
@@ -71,22 +91,22 @@ pub fn load_image_thumbnail(
 }
 
 /// Pure classification of OneDrive cloud reparse tags (`IO_REPARSE_TAG_CLOUD` through `_F`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_cloud_reparse_tag(tag: u32) -> bool {
     (tag & 0xFFFF_0FFF) == 0x9000_001A
 }
 
 /// True when `path` is a OneDrive Files-On-Demand cloud reparse point rather than a symlink,
 /// junction, or device reparse. Indexing and browsing may list these without hydrating them.
+#[cfg(windows)]
 pub fn is_cloud_reparse_point(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        windows::reparse::reparse_tag(path).is_some_and(is_cloud_reparse_tag)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
+    windows::reparse::reparse_tag(path).is_some_and(is_cloud_reparse_tag)
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn is_cloud_reparse_point(_path: &Path) -> bool {
+    false
 }
 
 /// Background file-index scan request. `generation` lets the app discard stale results.

@@ -4,12 +4,14 @@
 //! downloaded NSIS setup installer's SHA-256 digest against the manifest, and
 //! runs it silently (`/S`) so it replaces and relaunches Runecall cleanly.
 
+#[cfg(target_os = "windows")]
 use std::collections::HashMap;
 use std::path::Path;
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(target_os = "windows")]
 use serde::Deserialize;
 
 #[cfg(target_os = "windows")]
@@ -50,6 +52,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckResult {
     UpToDate(String),
@@ -58,6 +61,7 @@ pub enum UpdateCheckResult {
     Failed(String),
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckEvent {
     Checking,
@@ -98,12 +102,14 @@ pub fn clear_pending_update(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Debug, Deserialize)]
 struct LatestManifest {
     version: String,
     platforms: HashMap<String, PlatformAsset>,
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Debug, Deserialize)]
 struct PlatformAsset {
     url: String,
@@ -117,7 +123,10 @@ pub fn is_local_cargo_build() -> bool {
         return false;
     };
     let lower = exe.to_string_lossy().to_ascii_lowercase();
-    lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\")
+    lower.contains("\\target\\debug\\")
+        || lower.contains("\\target\\release\\")
+        || lower.contains("/target/debug/")
+        || lower.contains("/target/release/")
 }
 
 /// Remove any leftover `Runecall-*-setup.exe` installers from `%TEMP%`.
@@ -139,12 +148,14 @@ pub fn cleanup_temp_installers() {
 }
 
 /// Enforce HTTPS URLs pointing strictly to Runecall's GitHub Releases downloads.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn allowed_download_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("https://github.com/nerhz/runecall/releases/download/")
         || lower.starts_with("https://objects.githubusercontent.com/")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct ParsedVersion {
     major: u64,
@@ -153,6 +164,7 @@ struct ParsedVersion {
     pre: Option<String>,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     let trimmed = raw.trim().trim_start_matches('v');
     let without_build = trimmed.split('+').next().unwrap_or(trimmed);
@@ -187,6 +199,7 @@ fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     })
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
@@ -219,6 +232,7 @@ fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering 
 }
 
 /// Return true if `remote_version` is strictly newer than `current_version`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_newer_version(current_version: &str, remote_version: &str) -> Result<bool, String> {
     let cur = parse_version(current_version)?;
     let rem = parse_version(remote_version)?;
@@ -230,6 +244,7 @@ pub fn is_newer_version(current_version: &str, remote_version: &str) -> Result<b
 }
 
 /// Compute lowercase hex SHA-256 digest using the workspace `sha2` dependency.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(input))

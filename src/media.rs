@@ -232,6 +232,7 @@ pub fn parse_query(raw: &str) -> Option<MediaQuery> {
 }
 
 /// Convert a host snapshot result into cached media state.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn state_from_snapshot(result: Result<Option<MediaInfo>, String>) -> MediaState {
     match result {
         Ok(Some(info)) => MediaState::Ready(info),

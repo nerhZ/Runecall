@@ -51,13 +51,25 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 ## Quick Start
 
-**Requirements:** Windows 10 or 11 (x64), stable Rust with the MSVC toolchain.
+**Requirements:**
+- **Windows:** Windows 10 or 11 (x64/ARM64), stable Rust with the MSVC toolchain.
+- **Linux:** Stable Rust (edition 2024), Wayland (Hyprland/Sway) or X11. Optional runtime helpers for full desktop parity: `wl-clipboard` (or `xclip`/`xsel`), `grim` + `slurp` + `hyprpicker` (or `maim`), `tesseract`, `pactl`/`wpctl`, `playerctl`, `brightnessctl`/`ddcutil`, `wtype`/`ydotool` (or `xdotool`), `systemd-inhibit`, `gio`/`trash-put`, `curl`, and `secret-tool`.
 
-```powershell
+```sh
 cargo run --release
 ```
 
-Press **Alt+Space** to open Runecall, or click its icon in the system tray.
+On Windows, press **Alt+Space** to open Runecall, or click its icon in the system tray. On Wayland compositors such as Hyprland where apps cannot grab global shortcuts directly, bind compositor keys to Runecall's Vicinae-style CLI commands:
+
+```sh
+runecall toggle     # Open or hide the launcher
+runecall open       # Show the launcher (or focus the query)
+runecall close      # Hide the launcher
+runecall clipboard  # Toggle directly into Clipboard History
+runecall emoji      # Toggle directly into the Emoji picker
+runecall state      # Print "open" or "closed"
+runecall quit       # Stop the running daemon
+```
 
 ## Everyday Shortcuts
 

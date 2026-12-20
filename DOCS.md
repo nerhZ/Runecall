@@ -26,23 +26,23 @@ Looking for the quick overview? Head back to [README.md](README.md).
 
 On first launch, Runecall creates its configuration and local data directories automatically:
 
-| Path | Purpose |
-|---|---|
-| `%APPDATA%\runecall\config.toml` | Hotkeys, toggles, clipboard denylist, file-search and image-text toggles, extra roots, and `[evaluation]` settings (plaintext TOML) |
-| `%APPDATA%\runecall\commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets (plaintext TOML) |
-| `%LOCALAPPDATA%\runecall\clipboard.json` | Versioned (v3) DPAPI-encrypted clipboard history metadata (text, OCR text and pipeline version, file lists, image references) |
-| `%LOCALAPPDATA%\runecall\clipboard-images\` | DPAPI-encrypted content-addressed PNGs (`img-<hash>.png`) for captured images |
-| `%LOCALAPPDATA%\runecall\eval_history.json` | DPAPI-encrypted 90-day evaluation engine history |
-| `%LOCALAPPDATA%\runecall\file-index.json` | DPAPI-encrypted cached background file index (root list + indexed paths) |
-| `%LOCALAPPDATA%\runecall\notes.json` | Versioned (v1) DPAPI-encrypted named scratchpad notes (active selection, titles, bodies, timestamps) |
-| `%LOCALAPPDATA%\runecall\timers.json` | Versioned (v1) DPAPI-encrypted active countdown timers, Pomodoro state, and stopwatch |
-| `%LOCALAPPDATA%\runecall\pending-update.txt` | DPAPI-encrypted pending update version marker consumed on the next launch for the Updated HUD toast |
-| `%LOCALAPPDATA%\runecall\currency.json` | Cached public fiat + crypto exchange rates (24h TTL) |
-| `%LOCALAPPDATA%\runecall\state.json` | DPAPI-encrypted pinned IDs, hidden IDs, custom user aliases, and the last dismissed patch-notes version |
-| `%LOCALAPPDATA%\runecall\usage.json` | DPAPI-encrypted frecency counters |
-| `%LOCALAPPDATA%\runecall\icon-cache\` | Extracted Windows icon PNGs |
+| Path (Windows) | Path (Linux) | Purpose |
+|---|---|---|
+| `%APPDATA%\runecall\config.toml` | `$XDG_CONFIG_HOME/runecall/config.toml` | Hotkeys, toggles, clipboard denylist, file-search and image-text toggles, extra roots, and `[evaluation]` settings (plaintext TOML) |
+| `%APPDATA%\runecall\commands.toml` | `$XDG_CONFIG_HOME/runecall/commands.toml` | Custom apps, scripts, URLs, quicklinks, and snippets (plaintext TOML) |
+| `%LOCALAPPDATA%\runecall\clipboard.json` | `$XDG_DATA_HOME/runecall/clipboard.json` | Versioned (v3) encrypted clipboard history metadata (text, OCR text and pipeline version, file lists, image references) |
+| `%LOCALAPPDATA%\runecall\clipboard-images\` | `$XDG_DATA_HOME/runecall/clipboard-images/` | Encrypted content-addressed PNGs (`img-<hash>.png`) for captured images |
+| `%LOCALAPPDATA%\runecall\eval_history.json` | `$XDG_DATA_HOME/runecall/eval_history.json` | Encrypted 90-day evaluation engine history |
+| `%LOCALAPPDATA%\runecall\file-index.json` | `$XDG_DATA_HOME/runecall/file-index.json` | Encrypted cached background file index (root list + indexed paths) |
+| `%LOCALAPPDATA%\runecall\notes.json` | `$XDG_DATA_HOME/runecall/notes.json` | Versioned (v1) encrypted named scratchpad notes (active selection, titles, bodies, timestamps) |
+| `%LOCALAPPDATA%\runecall\timers.json` | `$XDG_DATA_HOME/runecall/timers.json` | Versioned (v1) encrypted active countdown timers, Pomodoro state, and stopwatch |
+| `%LOCALAPPDATA%\runecall\pending-update.txt` | `$XDG_DATA_HOME/runecall/pending-update.txt` | Encrypted pending update version marker consumed on the next launch for the Updated HUD toast |
+| `%LOCALAPPDATA%\runecall\currency.json` | `$XDG_DATA_HOME/runecall/currency.json` | Cached public fiat + crypto exchange rates (24h TTL) |
+| `%LOCALAPPDATA%\runecall\state.json` | `$XDG_DATA_HOME/runecall/state.json` | Encrypted pinned IDs, hidden IDs, custom user aliases, and the last dismissed patch-notes version |
+| `%LOCALAPPDATA%\runecall\usage.json` | `$XDG_DATA_HOME/runecall/usage.json` | Encrypted frecency counters |
+| `%LOCALAPPDATA%\runecall\icon-cache\` | `$XDG_DATA_HOME/runecall/icon-cache/` | Extracted icon PNGs |
 
-**Encryption at rest:** Local data files are wrapped with a versioned magic prefix and Windows DPAPI ciphertext bound to the current Windows user plus an application-specific entropy value. Existing plaintext files remain readable; on startup Runecall proactively migrates `clipboard.json`, referenced clipboard images, `state.json`, `usage.json`, `eval_history.json`, `file-index.json`, `notes.json`, and `timers.json` to ciphertext, and each loader still tolerates legacy plaintext until migration succeeds. `config.toml` and `commands.toml` remain plaintext TOML because they are user-owned and editable.
+**Encryption at rest:** On Windows, local data files are wrapped with a versioned magic prefix and DPAPI ciphertext bound to the current Windows user plus an application-specific entropy value. On Linux, Runecall encrypts with a per-user 32-byte key stored in the Freedesktop Secret Service via `secret-tool` (falling back to a `0600` keyfile at `$XDG_DATA_HOME/runecall/.master-key`) using pure-Rust SHA-256-CTR + HMAC-SHA256 encrypt-then-MAC. Existing plaintext files remain readable; on startup Runecall proactively migrates `clipboard.json`, referenced clipboard images, `state.json`, `usage.json`, `eval_history.json`, `file-index.json`, `notes.json`, and `timers.json` to ciphertext, and each loader still tolerates legacy plaintext until migration succeeds. `config.toml` and `commands.toml` remain plaintext TOML because they are user-owned and editable.
 
 **Legacy migration:** On first launch, if `%APPDATA%\runecall` or `%LOCALAPPDATA%\runecall` does not exist yet, Runecall automatically renames the first matching legacy folder from `["runekeeper", "runekey", "rune-command"]`, preserving existing config, commands, clipboard history, pins, usage, and icon cache.
 

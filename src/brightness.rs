@@ -108,6 +108,7 @@ pub fn apply_delta(percent: u8, delta: i16) -> u8 {
 }
 
 /// Convert a native hardware brightness value into a rounded 0 to 100 percentage.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn percent_from_raw(raw: u32, min: u32, max: u32) -> u8 {
     if max <= min {
         return 0;
@@ -118,6 +119,7 @@ pub fn percent_from_raw(raw: u32, min: u32, max: u32) -> u8 {
 }
 
 /// Convert a 0 to 100 percentage into the nearest native hardware brightness value.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn raw_for_percent(percent: u8, min: u32, max: u32) -> u32 {
     if max <= min {
         return min;

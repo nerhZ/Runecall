@@ -56,19 +56,48 @@ use tray::TraySlot;
 use usage::Usage;
 
 fn window_options() -> WindowOptions {
-    WindowOptions::default()
+    let opts = WindowOptions::default()
         .visible(false)
         .borderless(true)
         .transparent(true)
         .always_on_top(true)
         .resizable(false)
-        .min_size((0.0, 0.0))
-        // A tool window stays off the taskbar and out of Alt-Tab while remaining activatable.
-        .windows(|w| w.tool_window(true))
+        .min_size((0.0, 0.0));
+    // A tool window stays off the taskbar and out of Alt-Tab while remaining activatable.
+    #[cfg(windows)]
+    let opts = opts.windows(|w| w.tool_window(true));
+    opts
 }
 
 fn main() {
     let headless = rune::is_headless();
+
+    // Vicinae-style CLI control commands on Linux (`runecall toggle|open|close|clipboard|emoji|state|quit`).
+    #[cfg(target_os = "linux")]
+    let mut initial_ipc_command: Option<platform::linux::ipc::IpcCommand> = None;
+    #[cfg(target_os = "linux")]
+    if !headless
+        && let Some(arg) = std::env::args().nth(1)
+        && let Some(cmd) = platform::linux::ipc::IpcCommand::parse(&arg)
+    {
+        if let Ok(reply) = platform::linux::ipc::send_command(cmd) {
+            if cmd == platform::linux::ipc::IpcCommand::State {
+                println!("{reply}");
+            }
+            return;
+        }
+        // No running daemon: exit cleanly for close/quit/state, otherwise boot with that action.
+        if matches!(
+            cmd,
+            platform::linux::ipc::IpcCommand::Close
+                | platform::linux::ipc::IpcCommand::Quit
+                | platform::linux::ipc::IpcCommand::State
+        ) {
+            return;
+        }
+        initial_ipc_command = Some(cmd);
+    }
+
     if !headless && !rune::single_instance("dev.rune.runecall") {
         return;
     }
@@ -152,6 +181,14 @@ fn main() {
     };
 
     let me = app.handle();
+    let visible_signal = Arc::new(AtomicBool::new(false));
+    #[cfg(target_os = "linux")]
+    if !headless
+        && let Err(err) =
+            platform::linux::ipc::spawn_server(me.clone(), Arc::clone(&visible_signal))
+    {
+        eprintln!("runecall: IPC server unavailable: {err}");
+    }
     let init_hotkey = hotkey.clone();
     let init_paths = app_paths.clone();
     let init_settings = settings.clone();
@@ -231,7 +268,6 @@ fn main() {
         clipboard.set_pinned(&local.pinned);
         clipboard.set_persist_enabled(clipboard_writable);
         let paused_signal = Arc::new(AtomicBool::new(!clipboard_enabled));
-        let visible_signal = Arc::new(AtomicBool::new(false));
 
         // Local usage data; a corrupt cache falls back to empty and stays untouched on disk.
         let mut usage_writable = true;
@@ -364,6 +400,25 @@ fn main() {
             state.start_initial_index();
             state.start_file_index();
             state.start_auto_update_check();
+            #[cfg(target_os = "linux")]
+            if let Some(cmd) = initial_ipc_command {
+                let handle = me.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    handle.update(move |s: &mut AppState, tx: &mut Tx| match cmd {
+                        platform::linux::ipc::IpcCommand::Clipboard => {
+                            s.toggle_clipboard_scope(tx);
+                        }
+                        platform::linux::ipc::IpcCommand::Emoji => {
+                            s.set_scope(model::Scope::Emoji, tx);
+                            if !s.visible {
+                                s.show(tx);
+                            }
+                        }
+                        _ => s.show(tx),
+                    });
+                });
+            }
         }
         state
     });

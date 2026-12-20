@@ -566,9 +566,13 @@ mod tests {
         assert!(!is_unc_query(r"\\?/C:\Windows"));
         assert!(!is_unc_query(r"\\./PhysicalDrive0"));
         assert!(!is_unc_query(r"C:\dev"));
+        #[cfg(windows)]
         assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+        #[cfg(not(windows))]
+        assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from("C:/"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn verbatim_prefixes_compare_and_contain_like_plain_paths() {
         assert!(same_path(Path::new(r"\\?\C:\foo"), Path::new(r"C:\foo")));

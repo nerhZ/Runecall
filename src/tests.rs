@@ -1904,6 +1904,7 @@ fn clipboard_image_scene_keeps_the_demo_preview_pixels() {
     assert!(rt.find("clip-image").is_some());
 }
 
+#[cfg(windows)]
 #[test]
 fn clipboard_files_entries_paste_copy_filter_and_panel() {
     let (mut rt, host) = runtime();
@@ -1969,6 +1970,7 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
     assert_eq!(host.huds().last().unwrap().0, "Copied files");
 }
 
+#[cfg(windows)]
 #[test]
 fn clipboard_ocr_requests_search_preview_and_toggle() {
     let (mut rt, host) = runtime();
