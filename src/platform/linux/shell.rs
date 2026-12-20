@@ -575,9 +575,9 @@ fn trash_pure_rust(path: &Path) -> Result<(), String> {
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
     fs::create_dir_all(&files_dir)
-        .map_err(|err| format!("Could not create Trash files directory: {err}"))?;
+        .map_err(|err| format!("Could not create bin files directory: {err}"))?;
     fs::create_dir_all(&info_dir)
-        .map_err(|err| format!("Could not create Trash info directory: {err}"))?;
+        .map_err(|err| format!("Could not create bin info directory: {err}"))?;
     let base = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -600,7 +600,7 @@ fn trash_pure_rust(path: &Path) -> Result<(), String> {
         abs.display()
     );
     fs::write(info_dir.join(format!("{name}.trashinfo")), info_content)
-        .map_err(|err| format!("Could not write trash metadata: {err}"))?;
+        .map_err(|err| format!("Could not write bin metadata: {err}"))?;
     move_path(path, &files_dir.join(&name))
 }
 

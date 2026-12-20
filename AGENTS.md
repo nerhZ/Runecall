@@ -23,7 +23,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - `#![deny(unsafe_code)]` outside `src/platform/windows/*` (all `src/platform/linux/*` modules are pure safe Rust). Every `unsafe` block needs a clear `// SAFETY:` comment.
 - Keep all OS side effects behind `UiHost` (`src/platform/mod.rs`) so headless tests and snapshots remain deterministic through `FakeHost`.
 - Preserve `build.rs`'s `/STACK:8388608` stack size for Rune on Windows.
-- All instant evaluation (math, units/CSS/PPI, FX/crypto, dates/TZ, colours/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
+- All instant evaluation (maths, units/CSS/PPI, FX/crypto, dates/TZ, colours/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
 - Keep `config.toml` backwards-compatible using `#[serde(default)]` and keep legacy migration from prior names working in `src/config.rs`.
 
 ## Rune UI Gotchas

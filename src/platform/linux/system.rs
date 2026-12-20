@@ -76,7 +76,7 @@ fn empty_trash() -> Result<String, String> {
     if super::command_exists("gio") {
         let out = super::run_output("gio", &["trash", "--empty"])?;
         if out.status.success() {
-            return Ok("Trash emptied".to_owned());
+            return Ok("Bin emptied".to_owned());
         }
     }
     let trash = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
@@ -91,7 +91,7 @@ fn empty_trash() -> Result<String, String> {
             let _ = fs::create_dir_all(&dir);
         }
     }
-    Ok("Trash emptied".to_owned())
+    Ok("Bin emptied".to_owned())
 }
 
 fn toggle_dark_mode() -> Result<String, String> {

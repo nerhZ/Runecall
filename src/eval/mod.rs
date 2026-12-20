@@ -42,7 +42,7 @@ pub enum EvalModule {
 impl EvalModule {
     pub const fn label(self) -> &'static str {
         match self {
-            EvalModule::Math => "Math",
+            EvalModule::Math => "Maths",
             EvalModule::Unit => "Unit",
             EvalModule::Currency => "Currency",
             EvalModule::DateTime => "Date & Time",

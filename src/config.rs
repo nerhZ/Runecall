@@ -93,7 +93,7 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 #
 # [[commands]]
 # name = "Calculator"
-# keywords = ["math"]
+# keywords = ["maths"]
 # action = { type = "app", path = "C:/Windows/System32/calc.exe" }
 #
 # [[commands]]
