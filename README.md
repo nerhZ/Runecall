@@ -56,7 +56,69 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Linux:** Stable Rust (edition 2024).
   - **Full parity:** Hyprland, Sway, and X11 (with `wmctrl`/`xdotool`).
   - **Partial Wayland (GNOME/KDE Plasma):** app launching, evaluation, clipboard history, OCR, and system actions work, but window switching/snapping, foreground focus restore, and clipboard source-app filtering are unavailable without a compositor-specific window protocol.
-  - Optional runtime helpers for full desktop parity: `wl-clipboard` (or `xclip`/`xsel`), `grim` + `slurp` + `hyprpicker` (or `maim`/`xcolor`/`grabc`), `tesseract`, `pactl`/`wpctl`, `playerctl`, `brightnessctl`/`ddcutil`, `wtype`/`ydotool` (or `xdotool`), `systemd-inhibit`, `gio`/`trash-put`, `curl`, and `secret-tool`.
+
+#### Linux dependencies
+
+Cargo downloads and compiles all Rust crates automatically, but system build libraries and optional runtime helpers must be installed with your package manager. Missing optional helpers do not stop Runecall from running; the affected feature reports which tool to install.
+
+**Arch / CachyOS:**
+
+```sh
+# Build libraries
+sudo pacman -S wayland libxkbcommon fontconfig dbus pkgconf
+
+# Recommended runtime helpers (Wayland)
+sudo pacman -S wl-clipboard grim slurp hyprpicker tesseract tesseract-data-eng \
+  libpulse wireplumber playerctl brightnessctl ddcutil wtype \
+  librsvg imagemagick glib2 curl libsecret
+
+# Extra helpers if running on X11
+sudo pacman -S xclip maim xcolor wmctrl xdotool
+```
+
+**Debian / Ubuntu:**
+
+```sh
+# Build libraries
+sudo apt install libwayland-dev libxkbcommon-dev libfontconfig1-dev libdbus-1-dev pkg-config
+
+# Recommended runtime helpers (Wayland)
+sudo apt install wl-clipboard grim slurp tesseract-ocr tesseract-ocr-eng \
+  pulseaudio-utils wireplumber playerctl brightnessctl ddcutil wtype \
+  librsvg2-bin imagemagick libglib2.0-bin curl libsecret-tools
+
+# Extra helpers if running on X11 (or Hyprland: install hyprpicker if packaged)
+sudo apt install xclip maim wmctrl xdotool
+```
+
+**Fedora:**
+
+```sh
+# Build libraries
+sudo dnf install wayland-devel libxkbcommon-devel fontconfig-devel dbus-devel pkgconf-pkg-config
+
+# Recommended runtime helpers (Wayland)
+sudo dnf install wl-clipboard grim slurp tesseract tesseract-langpack-eng \
+  pulseaudio-utils wireplumber playerctl brightnessctl ddcutil wtype \
+  librsvg2-tools ImageMagick glib2 curl libsecret
+
+# Extra helpers if running on X11 (or Hyprland: install hyprpicker if packaged)
+sudo dnf install xclip maim wmctrl xdotool
+```
+
+| Feature | Wayland | X11 |
+|---|---|---|
+| Clipboard history & copy | `wl-clipboard` (`wl-copy`/`wl-paste`) | `xclip` (or `xsel`) |
+| Text from Screen (OCR) | `grim` + `slurp` + `tesseract` (+ language data) | `maim` + `tesseract` |
+| Colour picker / eyedropper | `hyprpicker` (Hyprland) or `grim` + `slurp` | `xcolor` (or `grabc`) |
+| Auto-paste | `wtype` (or `ydotool` / `hyprctl`) | `xdotool` |
+| Window switching & snapping | `hyprctl` (Hyprland) / `swaymsg` (Sway) | `wmctrl` / `xdotool` |
+| Audio devices & volume | `pactl` (full) or `wpctl` fallback | `pactl` (full) or `wpctl` fallback |
+| Media (Now Playing) | `playerctl` | `playerctl` |
+| Display brightness | `brightnessctl` / `ddcutil` | `brightnessctl` / `ddcutil` |
+| SVG icons & non-PNG previews | `rsvg-convert`, `magick` (ImageMagick) | `rsvg-convert`, `magick` (ImageMagick) |
+| Encryption at rest | `secret-tool` (`0600` keyfile fallback) | `secret-tool` (`0600` keyfile fallback) |
+| Live eval, trash & keep awake | `curl`, `gio` (or `trash-put`), `systemd-inhibit` | `curl`, `gio` (or `trash-put`), `systemd-inhibit` |
 
 ```sh
 cargo run --release
