@@ -3455,6 +3455,30 @@ fn modal_outside_click_and_os_close_reset_state() {
 }
 
 #[test]
+fn close_on_focus_loss_respects_setting() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.settings.close_on_focus_loss = false;
+        s.on_window_focus(true, tx);
+        s.on_window_focus(false, tx);
+    });
+    assert!(
+        rt.state.visible,
+        "must stay open on blur when close_on_focus_loss is false"
+    );
+
+    rt.update(|s, tx| {
+        s.settings.close_on_focus_loss = true;
+        s.on_window_focus(true, tx);
+        s.on_window_focus(false, tx);
+    });
+    assert!(
+        !rt.state.visible,
+        "must hide on blur when close_on_focus_loss is true"
+    );
+}
+
+#[test]
 fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = dir.path().join("config.toml");

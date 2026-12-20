@@ -65,6 +65,7 @@ file_search_roots = ["C:/dev", "D:/Projects"]
 ocr_images = true
 web_fallback = true
 run_command_fallback = false
+close_on_focus_loss = false # defaults to false on Linux, true on Windows
 reduced_motion = false
 auto_update = true
 

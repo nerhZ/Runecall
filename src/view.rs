@@ -4444,6 +4444,13 @@ fn settings_general_tab(s: &AppState) -> El {
             |s, _tx| s.toggle_run_command_fallback(),
         ))
         .child(settings_toggle_row(
+            "toggle-close-on-focus-loss",
+            "Close on focus loss",
+            "Hide Runecall automatically when another window takes focus.",
+            s.settings.close_on_focus_loss,
+            |s, _tx| s.toggle_close_on_focus_loss(),
+        ))
+        .child(settings_toggle_row(
             "toggle-reduced-motion",
             "Reduced motion",
             "Remove typing, list, and panel animations.",

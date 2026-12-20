@@ -1052,7 +1052,7 @@ impl AppState {
             if self.visible {
                 self.focused_once = true;
             }
-        } else if self.visible && self.focused_once {
+        } else if self.visible && self.focused_once && self.settings.close_on_focus_loss {
             self.hide(tx);
         }
     }
@@ -5053,6 +5053,19 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
+    }
+
+    pub fn toggle_close_on_focus_loss(&mut self) {
+        self.settings.close_on_focus_loss = !self.settings.close_on_focus_loss;
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(err));
+        } else {
+            self.notice = Some(Notice::info(if self.settings.close_on_focus_loss {
+                "Close on focus loss enabled"
+            } else {
+                "Close on focus loss disabled"
+            }));
+        }
     }
 
     pub fn toggle_reduced_motion(&mut self) {

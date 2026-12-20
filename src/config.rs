@@ -59,6 +59,10 @@ web_fallback = true
 # Offer a "run command" fallback row. Off by default so typing never executes implicitly.
 run_command_fallback = false
 
+# Hide Runecall automatically when another window takes focus.
+# Defaults to false on Linux (focus-follows-mouse compositors) and true on Windows.
+# close_on_focus_loss = false
+
 # Set to true to turn off typing, list, and panel animations (animations are enabled by default).
 reduced_motion = false
 
@@ -409,7 +413,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -420,6 +424,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.ocr_images,
         settings.web_fallback,
         settings.run_command_fallback,
+        settings.close_on_focus_loss,
         settings.reduced_motion,
         settings.auto_update,
         eval.syntax_highlighting,
@@ -1447,6 +1452,7 @@ mod tests {
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
+            close_on_focus_loss: true,
             reduced_motion: true,
             auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),
@@ -1982,6 +1988,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
+            close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),

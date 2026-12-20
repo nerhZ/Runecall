@@ -840,6 +840,9 @@ pub struct Settings {
     pub web_fallback: bool,
     /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
     pub run_command_fallback: bool,
+    /// Hide the overlay automatically when another window takes focus.
+    /// Defaults to `false` on Linux (focus-follows-mouse compositors) and `true` on Windows.
+    pub close_on_focus_loss: bool,
     /// Disable typing, list, and panel animations when true (animations are enabled by default).
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
@@ -861,6 +864,7 @@ impl Default for Settings {
             ocr_images: true,
             web_fallback: true,
             run_command_fallback: false,
+            close_on_focus_loss: !cfg!(target_os = "linux"),
             reduced_motion: false,
             auto_update: true,
             evaluation: crate::eval::EngineConfig::default(),
