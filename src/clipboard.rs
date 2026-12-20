@@ -351,10 +351,12 @@ impl ClipboardStore {
         else {
             return false;
         };
-        if entry.ocr_text.as_deref() == Some(text.as_str()) {
+        let version_changed = entry.ocr_version != crate::model::OCR_PIPELINE_VERSION;
+        if entry.ocr_text.as_deref() == Some(text.as_str()) && !version_changed {
             return false;
         }
         entry.ocr_text = Some(text);
+        entry.ocr_version = crate::model::OCR_PIPELINE_VERSION;
         true
     }
 
@@ -363,7 +365,8 @@ impl ClipboardStore {
         let mut data = self.write();
         let mut changed = false;
         for entry in &mut data.entries {
-            if entry.is_image() && entry.ocr_text.take().is_some() {
+            if entry.is_image() && (entry.ocr_text.take().is_some() || entry.ocr_version != 0) {
+                entry.ocr_version = 0;
                 changed = true;
             }
         }
@@ -501,6 +504,7 @@ pub fn load_file_with_pins(
                 entry.chars = entry.text.chars().count();
                 entry.files.clear();
                 entry.ocr_text = None;
+                entry.ocr_version = 0;
             }
         } else if entry.is_files() {
             // Trim/cap persisted paths and keep the derived text and counters consistent.
@@ -509,6 +513,7 @@ pub fn load_file_with_pins(
             entry.image_width = None;
             entry.image_height = None;
             entry.ocr_text = None;
+            entry.ocr_version = 0;
             if !files.is_empty() {
                 entry.kind = crate::model::ClipKind::Files;
                 entry.text = files.join("\n");
@@ -527,6 +532,7 @@ pub fn load_file_with_pins(
             entry.image_height = None;
             entry.files.clear();
             entry.ocr_text = None;
+            entry.ocr_version = 0;
             // Older files have no `kind`; recompute from content so URLs/colours become typed.
             entry.kind = classify_text(&entry.text);
             entry.lines = entry.text.lines().count().max(1) as u32;
@@ -931,9 +937,24 @@ mod tests {
             store.read().entries[0].ocr_text.as_deref(),
             Some("Hello OCR")
         );
+        assert_eq!(
+            store.read().entries[0].ocr_version,
+            crate::model::OCR_PIPELINE_VERSION
+        );
         assert!(store.clear_ocr_text());
         assert!(store.read().entries[0].ocr_text.is_none());
+        assert_eq!(store.read().entries[0].ocr_version, 0);
         assert!(!store.clear_ocr_text());
+    }
+
+    #[test]
+    fn legacy_ocr_entries_default_to_version_zero() {
+        let entry: ClipEntry = serde_json::from_str(
+            r#"{"id":"img","kind":"image","text":"Image","copied_at":1,"ocr_text":"Old OCR"}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.ocr_text.as_deref(), Some("Old OCR"));
+        assert_eq!(entry.ocr_version, 0);
     }
 
     #[test]
@@ -973,6 +994,7 @@ mod tests {
             loaded[1].ocr_text.as_deref(),
             Some("Extracted invoice text")
         );
+        assert_eq!(loaded[1].ocr_version, crate::model::OCR_PIPELINE_VERSION);
         let raw = fs::read(&path).unwrap();
         assert!(crate::secure_store::is_encrypted(&raw));
         assert!(

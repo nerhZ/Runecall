@@ -1788,6 +1788,12 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
             .iter()
             .any(|request| request.id == "clip-ocr" && request.path == image_path)
     );
+    assert!(
+        !rt.state
+            .panel_actions
+            .contains(&crate::model::PanelAction::CopyOcrText),
+        "Copy Text should wait for extracted OCR text"
+    );
     // Pending requests are not duplicated when the clipboard updates again.
     rt.update(|s, _| s.on_clipboard_changed());
     assert_eq!(host.ocr_requests().len(), requests.len());
@@ -1796,9 +1802,13 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
         s.finish_clipboard_ocr("clip-ocr", Some("Quarterly roadmap".into()));
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.state.clipboard.read().entries[0].ocr_text.as_deref(),
-        Some("Quarterly roadmap")
+    let entry = rt.state.clipboard.read().entries[0].clone();
+    assert_eq!(entry.ocr_text.as_deref(), Some("Quarterly roadmap"));
+    assert_eq!(entry.ocr_version, crate::model::OCR_PIPELINE_VERSION);
+    assert!(
+        rt.state
+            .panel_actions
+            .contains(&crate::model::PanelAction::CopyOcrText)
     );
     assert!(
         host.clipboard_commands()
@@ -1821,6 +1831,169 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.settings.ocr_images);
     assert_eq!(host.ocr_requests().len(), before + 1);
+}
+
+#[test]
+fn clipboard_reocrs_images_from_older_pipeline_versions() {
+    let (mut rt, host) = runtime();
+    let mut old =
+        crate::model::ClipEntry::from_image("clip-old".into(), "img-old.png".into(), 535, 149, 100)
+            .with_ocr_text(Some("Navman 2026/10/26 0 km/h".into()));
+    old.ocr_version = 0;
+    let current = crate::model::ClipEntry::from_image(
+        "clip-current".into(),
+        "img-current.png".into(),
+        320,
+        200,
+        101,
+    )
+    .with_ocr_text(Some("Already current".into()));
+    rt.update(|s, tx| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+        s.clipboard.replace_all(vec![old, current]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+        s.on_clipboard_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    let requests = host.ocr_requests();
+    assert_eq!(requests.len(), 1, "only the old OCR entry should re-run");
+    assert_eq!(requests[0].id, "clip-old");
+
+    rt.update(|s, _| {
+        s.finish_clipboard_ocr(
+            "clip-old",
+            Some("Navman\n2026/10/26 09:49:46 0 km/h\nS 42°52'40.9\" E 147°19'38.9\"".into()),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    let entries = rt.state.clipboard.read().entries.clone();
+    let refreshed = entries.iter().find(|entry| entry.id == "clip-old").unwrap();
+    assert!(refreshed.ocr_text.as_deref().unwrap().contains("09:49:46"));
+    assert_eq!(refreshed.ocr_version, crate::model::OCR_PIPELINE_VERSION);
+
+    let before = host.ocr_requests().len();
+    rt.update(|s, _| s.on_clipboard_changed());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        host.ocr_requests().len(),
+        before,
+        "refreshed entries stay current"
+    );
+}
+
+#[test]
+fn clipboard_image_copy_text_action_and_shortcut() {
+    let ctrl_shift = Mods {
+        shift: true,
+        ..ctrl()
+    };
+    let ocr_text = "Navman\n2026/10/26 09:49:46 0 km/h";
+
+    // Copy Text from the Action Panel copies the OCR text only.
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+        s.clipboard.replace_all(vec![
+            crate::model::ClipEntry::from_image(
+                "clip-ocr".into(),
+                "img-ocr.png".into(),
+                535,
+                149,
+                s.now,
+            )
+            .with_ocr_text(Some(ocr_text.into())),
+        ]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let copy_image = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == crate::model::PanelAction::CopyImage)
+        .expect("Copy Image action");
+    let copy_text = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == crate::model::PanelAction::CopyOcrText)
+        .expect("Copy Text action");
+    assert!(copy_text > copy_image, "Copy Text follows Copy Image");
+    assert_eq!(
+        crate::model::PanelAction::CopyOcrText.shortcut_label(),
+        Some("Ctrl+Shift+Enter")
+    );
+    assert!(rt.find("panel-actions").is_some());
+    rt.update(|s, tx| s.activate_panel_index(copy_text, tx));
+    assert_eq!(host.copied(), vec![ocr_text.to_owned()]);
+    assert!(host.copied_images().is_empty());
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds().last().unwrap().0, "Copied extracted text");
+    assert!(!rt.state.visible);
+    assert!(!rt.state.panel_open);
+
+    // The shortcut works from query focus and from Action Panel focus.
+    for panel_focused in [false, true] {
+        let (mut rt, host) = runtime();
+        rt.update(|s, tx| {
+            s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+            s.clipboard.replace_all(vec![
+                crate::model::ClipEntry::from_image(
+                    "clip-ocr".into(),
+                    "img-ocr.png".into(),
+                    535,
+                    149,
+                    s.now,
+                )
+                .with_ocr_text(Some(ocr_text.into())),
+            ]);
+            s.set_scope(Scope::Clipboard, tx);
+            s.set_query_text("");
+        });
+        rt.frame(1.0 / 60.0);
+        if panel_focused {
+            send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+        }
+        send(&mut rt, with_mods(Key::Enter, ctrl_shift));
+        assert_eq!(host.copied(), vec![ocr_text.to_owned()]);
+        assert!(host.copied_images().is_empty());
+        assert!(host.pasted().is_empty());
+        assert_eq!(host.huds().last().unwrap().0, "Copied extracted text");
+        assert!(!rt.state.visible);
+    }
+
+    // Images without usable OCR text do not expose Copy Text.
+    for ocr in [None, Some("  \n ".to_owned())] {
+        let (mut rt, host) = runtime();
+        rt.update(|s, tx| {
+            s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+            s.clipboard.replace_all(vec![
+                crate::model::ClipEntry::from_image(
+                    "clip-ocr".into(),
+                    "img-ocr.png".into(),
+                    535,
+                    149,
+                    s.now,
+                )
+                .with_ocr_text(ocr),
+            ]);
+            s.set_scope(Scope::Clipboard, tx);
+            s.set_query_text("");
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state
+                .panel_actions
+                .contains(&crate::model::PanelAction::CopyOcrText)
+        );
+        send(&mut rt, with_mods(Key::Enter, ctrl_shift));
+        assert!(host.copied().is_empty());
+        assert!(host.copied_images().is_empty());
+        assert!(rt.state.visible);
+    }
 }
 
 #[test]

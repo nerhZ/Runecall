@@ -1051,6 +1051,14 @@ impl ClipKind {
     }
 }
 
+/// Version of the OCR preprocessing pipeline. Entries extracted by an older pipeline are
+/// re-processed once in the background.
+pub const OCR_PIPELINE_VERSION: u32 = 3;
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
 /// One captured clipboard entry. This is what gets persisted to JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipEntry {
@@ -1079,6 +1087,9 @@ pub struct ClipEntry {
     /// Locally extracted OCR text for image entries (`Some("")` means no text was found).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ocr_text: Option<String>,
+    /// OCR pipeline version that produced `ocr_text` (0 for entries from older builds).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ocr_version: u32,
     /// Owning application name at capture time (e.g. "Zen Browser"), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
@@ -1101,6 +1112,7 @@ impl ClipEntry {
             image_height: None,
             files: Vec::new(),
             ocr_text: None,
+            ocr_version: 0,
             source_app: None,
         }
     }
@@ -1124,6 +1136,7 @@ impl ClipEntry {
             image_height: Some(height),
             files: Vec::new(),
             ocr_text: None,
+            ocr_version: 0,
             source_app: None,
         }
     }
@@ -1142,6 +1155,7 @@ impl ClipEntry {
             image_height: None,
             files,
             ocr_text: None,
+            ocr_version: 0,
             source_app: None,
         }
     }
@@ -1153,6 +1167,11 @@ impl ClipEntry {
 
     pub fn with_ocr_text(mut self, ocr_text: Option<String>) -> Self {
         self.ocr_text = ocr_text;
+        self.ocr_version = if self.ocr_text.is_some() {
+            OCR_PIPELINE_VERSION
+        } else {
+            0
+        };
         self
     }
 
@@ -1692,6 +1711,7 @@ pub enum PanelAction {
     KillProcess,
     DeleteClipboard,
     CopyImage,
+    CopyOcrText,
     TimerReset,
     TimerCancel,
     TimerCopyLabel,
@@ -1751,6 +1771,7 @@ impl PanelAction {
             PanelAction::KillProcess => "Kill Process…".to_owned(),
             PanelAction::DeleteClipboard => "Delete Clipboard Item".to_owned(),
             PanelAction::CopyImage => "Copy Image".to_owned(),
+            PanelAction::CopyOcrText => "Copy Text".to_owned(),
             PanelAction::TimerReset => "Reset Timer".to_owned(),
             PanelAction::TimerCancel => "Cancel Timer".to_owned(),
             PanelAction::TimerCopyLabel => "Copy Label".to_owned(),
@@ -1822,6 +1843,7 @@ impl PanelAction {
             PanelAction::KillProcess => "kill terminate process close task",
             PanelAction::DeleteClipboard => "delete remove trash clipboard",
             PanelAction::CopyImage => "copy image screenshot",
+            PanelAction::CopyOcrText => "copy text ocr extracted image screenshot clipboard",
             PanelAction::TimerReset => "reset restart timer stopwatch pomodoro",
             PanelAction::TimerCancel => "cancel delete remove timer countdown",
             PanelAction::TimerCopyLabel => "copy label name timer",
@@ -1856,7 +1878,7 @@ impl PanelAction {
             PanelAction::Primary => Some("Enter"),
             PanelAction::CopyOnly | PanelAction::CopyImage => Some("Ctrl+Enter"),
             PanelAction::PastePlainText => Some("Ctrl+Shift+V"),
-            PanelAction::RunAsAdmin => Some("Ctrl+Shift+Enter"),
+            PanelAction::RunAsAdmin | PanelAction::CopyOcrText => Some("Ctrl+Shift+Enter"),
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
             PanelAction::OpenInTerminal => Some("Ctrl+Shift+T"),
             PanelAction::CopyPath => Some("Ctrl+Shift+C"),

@@ -1843,7 +1843,16 @@ impl AppState {
             Action::PasteClipboard { .. } => {
                 let clip = self.find_clip_by_text_or_id(&row.id);
                 match clip.as_ref().map(|clip| clip.kind) {
-                    Some(crate::model::ClipKind::Image) => out.push(PanelAction::CopyImage),
+                    Some(crate::model::ClipKind::Image) => {
+                        out.push(PanelAction::CopyImage);
+                        if clip
+                            .as_ref()
+                            .and_then(|clip| clip.ocr_text.as_deref())
+                            .is_some_and(|text| !text.trim().is_empty())
+                        {
+                            out.push(PanelAction::CopyOcrText);
+                        }
+                    }
                     Some(crate::model::ClipKind::Files) => out.push(PanelAction::CopyOnly),
                     _ => {
                         out.push(PanelAction::CopyOnly);
@@ -2801,6 +2810,18 @@ impl AppState {
                         self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
                     }
                 }
+            }
+            PanelAction::CopyOcrText => {
+                self.panel_open = false;
+                let text = self
+                    .find_clip_by_text_or_id(&id)
+                    .and_then(|clip| clip.ocr_text)
+                    .filter(|text| !text.trim().is_empty());
+                let Some(text) = text else {
+                    self.notice = Some(Notice::info("No image text to copy"));
+                    return;
+                };
+                self.copy_with_hud(&text, "Copied extracted text", tx);
             }
         }
     }
@@ -6780,8 +6801,10 @@ impl AppState {
             data.entries
                 .iter()
                 .filter_map(|clip| {
+                    let current_ocr = clip.ocr_text.is_some()
+                        && clip.ocr_version >= crate::model::OCR_PIPELINE_VERSION;
                     if !clip.is_image()
-                        || clip.ocr_text.is_some()
+                        || current_ocr
                         || self.ocr_pending.contains(&clip.id)
                         || self.ocr_failed.contains(&clip.id)
                     {
@@ -7169,12 +7192,17 @@ impl AppState {
             }
         }
         // Shifted Ctrl combos map to Action Panel shortcuts (for example Ctrl+Shift+P to pin,
-        // Ctrl+Shift+Enter to run as admin) instead of triggering plain Ctrl actions.
+        // Ctrl+Shift+Enter to run as admin or copy extracted image text) instead of triggering
+        // plain Ctrl actions.
         if (ev.mods.ctrl || ev.mods.cmd)
             && ev.mods.shift
             && let Some(action) = panel_shortcut_action(ev, &self.panel_actions)
         {
             self.run_panel_action(action, tx);
+            return true;
+        }
+        // Never let an unmatched shifted Ctrl+Enter fall through to plain submit.
+        if (ev.mods.ctrl || ev.mods.cmd) && ev.mods.shift && ev.key == Key::Enter {
             return true;
         }
         if settings_shortcut(ev) {
@@ -7388,7 +7416,11 @@ fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<Panel
             return None;
         }
         if ev.mods.shift {
-            return available(PanelAction::RunAsAdmin).then_some(PanelAction::RunAsAdmin);
+            return available(PanelAction::RunAsAdmin)
+                .then_some(PanelAction::RunAsAdmin)
+                .or_else(|| {
+                    available(PanelAction::CopyOcrText).then_some(PanelAction::CopyOcrText)
+                });
         }
         if available(PanelAction::CopyOnly) {
             return Some(PanelAction::CopyOnly);

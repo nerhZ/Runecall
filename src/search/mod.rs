@@ -864,9 +864,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
             let exact_notes = builtin.action == BuiltinAction::OpenNotes
                 && matches!(needle, "note" | "notes" | "scratchpad");
+            let exact_settings = builtin.action == BuiltinAction::OpenSettings
+                && needle.eq_ignore_ascii_case("settings");
+            let exact = exact_alias || exact_notes || exact_settings;
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias || exact_notes {
+            } else if exact {
                 Some(2_000.0)
             } else {
                 builtin_match(&builtin, needle, &mut matcher)
@@ -877,7 +880,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 let mut row = builtin.row.with_alias(badge);
                 row.pinned = pinned;
-                row.section = if exact_alias || exact_notes {
+                row.section = if exact {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -898,6 +901,29 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 order += 1;
             }
         }
+    }
+
+    // When an application whose name contains Settings would be the top application match
+    // (for example while typing `sett` or `setting`), put Runecall's own Settings result first.
+    let top_application_is_settings = candidates
+        .iter()
+        .filter(|c| c.row.section == Section::Applications)
+        .max_by(|a, b| {
+            a.score
+                .total_cmp(&b.score)
+                .then_with(|| b.rank.cmp(&a.rank))
+                .then_with(|| b.order.cmp(&a.order))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .and_then(|c| input.catalog.apps.iter().find(|app| app.id == c.id))
+        .is_some_and(is_settings_app);
+    if top_application_is_settings
+        && let Some(settings) = candidates
+            .iter_mut()
+            .find(|c| c.id == "builtin:settings" && c.row.section == Section::Actions)
+    {
+        settings.row.section = Section::Top;
+        settings.score = 2_000.0;
     }
 
     let weak =
@@ -1180,6 +1206,13 @@ fn is_exact_user_alias(id: &str, needle: &str, aliases: &BTreeMap<String, String
 
 fn alias_for(input: &SearchInput<'_>, id: &str) -> Option<String> {
     input.aliases.get(id).cloned()
+}
+
+/// Identify an application whose name contains the word Settings.
+fn is_settings_app(app: &AppEntry) -> bool {
+    app.name
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("Settings"))
 }
 
 fn compact_query(query: &str) -> Cow<'_, str> {
@@ -4393,6 +4426,64 @@ mod tests {
         // Fuzzy title matches still surface the command when not in keyword form.
         let title = f.run("publish service", Scope::All);
         assert!(title.rows.iter().any(|row| row.title == "Deploy service"));
+    }
+
+    #[test]
+    fn settings_query_puts_runecall_settings_above_settings_app() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Settings"));
+        f.catalog.apps.push(app("Settings Plus"));
+        for query in ["settings", "Settings", "setting", "sett", "stgs"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:settings",
+                "query {query:?} should put Runecall settings first"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert!(matches!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenSettings)
+            ));
+            assert!(
+                out.rows.iter().any(|row| row.id == "app:settings"),
+                "the Windows Settings app should remain available below"
+            );
+        }
+        // Once a different application legitimately outranks Settings, do not force the
+        // Runecall built-in into Top.
+        let out = f.run("settings plus", Scope::All);
+        assert_ne!(out.rows[0].id, "builtin:settings");
+        assert_eq!(out.rows[0].id, "app:settings-plus");
+
+        // Any app whose name contains the word Settings triggers the same promotion.
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Settings Companion"));
+        for query in ["setting", "sett"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:settings",
+                "query {query:?} should promote Runecall settings for Settings Companion"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert!(
+                out.rows
+                    .iter()
+                    .any(|row| row.id == "app:settings-companion")
+            );
+        }
+
+        // Settings can appear anywhere in the app name, such as WSL Settings or My Settings.
+        for name in ["WSL Settings", "My Settings"] {
+            let mut f = Fixture::default();
+            f.catalog.apps.push(app(name));
+            let out = f.run("setting", Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:settings",
+                "{name} should trigger the promotion"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert!(out.rows.iter().any(|row| row.title == name));
+        }
     }
 
     #[test]
