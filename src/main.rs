@@ -55,6 +55,16 @@ use platform::real::RealHost;
 use tray::TraySlot;
 use usage::Usage;
 
+/// Per-build single-instance / tray identity so `cargo run` never reopens or fights an installed
+/// release instance.
+pub fn instance_id() -> &'static str {
+    if cfg!(debug_assertions) {
+        "dev.rune.runecall.debug"
+    } else {
+        "dev.rune.runecall"
+    }
+}
+
 fn window_options() -> WindowOptions {
     let opts = WindowOptions::default()
         .visible(false)
@@ -98,7 +108,7 @@ fn main() {
         initial_ipc_command = Some(cmd);
     }
 
-    if !headless && !rune::single_instance("dev.rune.runecall") {
+    if !headless && !rune::single_instance(instance_id()) {
         return;
     }
     if !headless {
@@ -140,6 +150,11 @@ fn main() {
         .release_gpu_when_closed()
         .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx))
         .on_reopen(|s: &mut AppState, _has_visible: bool, tx: &mut Tx| {
+            // Dev builds start hidden and stay hidden until invoked via hotkey, tray, or CLI, so
+            // running `cargo run` again does not pop the launcher open.
+            if cfg!(debug_assertions) {
+                return true;
+            }
             s.show(tx);
             true
         })
