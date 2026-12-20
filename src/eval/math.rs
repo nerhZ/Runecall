@@ -1,4 +1,4 @@
-//! Module A: Math & Expressions (local, deterministic).
+//! Module A: Maths & Expressions (local, deterministic).
 //!
 //! Supports standard arithmetic, typographic operators, natural-language powers/roots,
 //! percentages & discounts, natural-language rounding, full/reciprocal/inverse/hyperbolic trig,
