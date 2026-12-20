@@ -4398,7 +4398,7 @@ fn settings_general_tab(s: &AppState) -> El {
         ));
     }
 
-    col()
+    let mut general = col()
         .w_full()
         .gap(3.0)
         .child(section_label("Hotkeys (click to rebind)"))
@@ -4487,14 +4487,18 @@ fn settings_general_tab(s: &AppState) -> El {
             "Remove typing, list, and panel animations.",
             s.settings.reduced_motion,
             |s, _tx| s.toggle_reduced_motion(),
-        ))
-        .child(settings_toggle_row(
+        ));
+    // Auto-install is Windows-only, so do not expose a no-op toggle on Linux.
+    if !cfg!(target_os = "linux") {
+        general = general.child(settings_toggle_row(
             "toggle-auto-update",
             "Auto-update on startup",
             "Check GitHub Releases on boot and install newer versions automatically.",
             s.settings.auto_update,
             |s, _tx| s.toggle_auto_update(),
-        ))
+        ));
+    }
+    general
         .child(section_label("Actions"))
         .child(actions)
         .child(

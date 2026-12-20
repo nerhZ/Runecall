@@ -7,6 +7,7 @@
 //! Ciphertext format:
 //! `b"LC1" || nonce(12) || chacha20poly1305_ciphertext_and_tag`
 
+use std::ffi::OsStr;
 #[cfg(not(test))]
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -14,8 +15,7 @@ use std::io;
 use std::io::Write;
 #[cfg(not(test))]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-#[cfg(not(test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(not(test))]
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -34,19 +34,40 @@ const SECRET_SERVICE_ATTR_VAL: &str = "dev.rune.runecall.master-key";
 
 static CACHED_KEY: OnceLock<[u8; KEY_LEN]> = OnceLock::new();
 
-#[cfg(not(test))]
-fn keyfile_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+/// Resolve the fallback keyfile path without ever pointing directly at the shared temp root.
+fn state_keyfile_path(
+    xdg_state_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+    temp_dir: &Path,
+    user: Option<&str>,
+) -> PathBuf {
+    if let Some(dir) = xdg_state_home.filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join("runecall").join(".master-key");
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
         return PathBuf::from(home)
             .join(".local")
             .join("state")
             .join("runecall")
             .join(".master-key");
     }
-    std::env::temp_dir().join("runecall-master-key")
+    let user = user.filter(|u| !u.is_empty()).unwrap_or("user");
+    temp_dir
+        .join(format!("runecall-{user}-state"))
+        .join(".master-key")
+}
+
+#[cfg(not(test))]
+fn keyfile_path() -> PathBuf {
+    let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
+    let home = std::env::var_os("HOME");
+    let user = std::env::var("USER").ok();
+    state_keyfile_path(
+        xdg_state_home.as_deref(),
+        home.as_deref(),
+        &std::env::temp_dir(),
+        user.as_deref(),
+    )
 }
 
 #[cfg(not(test))]
@@ -246,6 +267,31 @@ fn _ignore_io(_: io::Error) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyfile_paths_never_target_the_temp_root() {
+        let temp = Path::new("/tmp");
+        assert_eq!(
+            state_keyfile_path(
+                Some(OsStr::new("/state")),
+                Some(OsStr::new("/home/alex")),
+                temp,
+                Some("alex"),
+            ),
+            PathBuf::from("/state/runecall/.master-key")
+        );
+        assert_eq!(
+            state_keyfile_path(None, Some(OsStr::new("/home/alex")), temp, Some("alex")),
+            PathBuf::from("/home/alex/.local/state/runecall/.master-key")
+        );
+        let fallback = state_keyfile_path(None, None, temp, Some("alex"));
+        assert_eq!(
+            fallback,
+            PathBuf::from("/tmp/runecall-alex-state/.master-key")
+        );
+        assert_eq!(fallback.parent().and_then(|p| p.parent()), Some(temp));
+        assert_ne!(fallback.parent(), Some(temp));
+    }
 
     #[test]
     fn protect_and_unprotect_roundtrip_and_detect_tampering() {

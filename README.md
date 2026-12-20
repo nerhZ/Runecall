@@ -1,6 +1,6 @@
 # Runecall
 
-A fast, keyboard-first command palette for Windows - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
+A fast, keyboard-first command palette for Windows and Linux - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
 
 Press **Alt+Space** anywhere to call it up, get your answer, and get straight back to what you were doing.
 
@@ -47,22 +47,22 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximise, Centre, Next/Previous Display).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run PowerShell/command scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
-- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), Start with Windows, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
+- **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
 
 ## Quick Start
 
 **Requirements:**
 - **Windows:** Windows 10 or 11 (x64/ARM64), stable Rust with the MSVC toolchain.
 - **Linux:** Stable Rust (edition 2024).
-  - **Full parity:** Hyprland, Sway, and X11 (with `wmctrl`/`xdotool`).
-  - **Partial Wayland (GNOME/KDE Plasma):** app launching, evaluation, clipboard history, OCR, and system actions work, but window switching/snapping, foreground focus restore, and clipboard source-app filtering are unavailable without a compositor-specific window protocol.
-  - Optional runtime helpers for full desktop parity: `wl-clipboard` (or `xclip`/`xsel`), `grim` + `slurp` + `hyprpicker` (or `maim`/`xcolor`/`grabc`), `tesseract`, `pactl`/`wpctl`, `playerctl`, `brightnessctl`/`ddcutil`, `wtype`/`ydotool` (or `xdotool`), `systemd-inhibit`, `gio`/`trash-put`, `curl`, and `secret-tool`.
+  - **Full parity:** Hyprland, Sway, and X11 (with `wmctrl`/`xdotool`). Snapped windows are placed as floating windows.
+  - **Partial Wayland (GNOME/KDE Plasma):** app launching, evaluation, clipboard history, clipboard-image OCR, audio, media, and system actions work. **Text from Screen**, colour picking, window switching/snapping, foreground focus restore, and clipboard source-app filtering need a compositor-specific backend and are unavailable without one.
+  - Optional runtime helpers for full desktop parity: `wl-clipboard` (or `xclip`/`xsel`), `grim` + `slurp` + `hyprpicker` (or `maim`/`xcolor`/`grabc`), `tesseract`, `pactl`/`wpctl`, `playerctl`, `brightnessctl`/`ddcutil`, `wtype`/`ydotool` (or `xdotool`), `systemd-inhibit`, `gio`/`trash-put`, `curl`, and `secret-tool`. Desktop launcher files live in `packaging/linux/`.
 
 ```sh
 cargo run --release
 ```
 
-On Windows, press **Alt+Space** to open Runecall, or click its icon in the system tray. On Wayland compositors such as Hyprland where apps cannot grab global shortcuts directly, bind compositor keys to Runecall's Vicinae-style CLI commands:
+On Windows, press **Alt+Space** to open Runecall, or click its icon in the system tray. On Linux, press **Alt+Space** on Hyprland/Sway/X11, or bind a compositor key to Runecall's Vicinae-style CLI commands:
 
 ```sh
 runecall toggle     # Open or hide the launcher

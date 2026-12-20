@@ -4,6 +4,8 @@
 //! can drive the exact same state transitions without touching the desktop.
 
 pub mod fake;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod hotkey_tracker;
 pub mod png_util;
 pub mod real;
 

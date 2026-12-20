@@ -7337,6 +7337,14 @@ impl AppState {
         }
     }
 
+    /// Append an issue to the persistent startup warning banner.
+    pub fn add_startup_warning(&mut self, message: String) {
+        self.startup_warning = Some(match self.startup_warning.take() {
+            Some(existing) => format!("{existing} - {message}"),
+            None => message,
+        });
+    }
+
     /// Issues shown in the persistent warning banner(s).
     pub fn persistent_issues(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -8049,10 +8057,7 @@ pub fn poll_app(s: &mut AppState, _dt: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let mut add_warning = |s: &mut AppState, message: String| {
         eprintln!("runecall: {message}");
-        s.startup_warning = Some(match s.startup_warning.take() {
-            Some(existing) => format!("{existing} - {message}"),
-            None => message,
-        });
+        s.add_startup_warning(message);
         changed = true;
     };
     if let Err(err) = main_result {

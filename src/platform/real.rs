@@ -22,6 +22,8 @@ use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 #[cfg(target_os = "linux")]
+use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
+#[cfg(target_os = "linux")]
 use crate::platform::linux as native;
 #[cfg(windows)]
 use crate::platform::windows as native;
@@ -356,6 +358,8 @@ pub struct RealHost {
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
     #[cfg(target_os = "linux")]
     linux_hotkeys: native::hotkeys::HotkeyManager,
+    #[cfg(target_os = "linux")]
+    async_hotkeys: Arc<AsyncHotkeyTracker>,
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
     media_worker: Option<win_media::MediaWorker>,
     reduced_motion: Arc<AtomicBool>,
@@ -449,6 +453,8 @@ impl RealHost {
             clipboard_shortcut_id: Mutex::new(None),
             #[cfg(target_os = "linux")]
             linux_hotkeys: native::hotkeys::HotkeyManager::default(),
+            #[cfg(target_os = "linux")]
+            async_hotkeys: Arc::new(AsyncHotkeyTracker::default()),
             keep_awake: Mutex::new(None),
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
@@ -1357,7 +1363,12 @@ impl UiHost for RealHost {
                 let _ = self.handle.unregister_shortcut(old_id);
             }
             #[cfg(target_os = "linux")]
-            self.linux_hotkeys.clear(target);
+            {
+                if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                self.linux_hotkeys.clear(target);
+            }
             return Ok(());
         }
         let shortcut = trimmed
@@ -1374,12 +1385,18 @@ impl UiHost for RealHost {
             if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = self.handle.unregister_shortcut(old_id);
             }
+            if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                let _ = self.handle.unregister_shortcut(old_id);
+            }
             return Ok(());
         }
         // On other Wayland desktops (GNOME/KDE), register via portal on a background thread so
-        // consent dialogues never freeze the UI event loop.
+        // consent dialogues never freeze the UI event loop. Track the returned id so rebinds and
+        // clears unregister the real registration instead of leaking it.
         #[cfg(target_os = "linux")]
         if native::is_wayland() {
+            let generation = self.async_hotkeys.begin(target);
+            let tracker = Arc::clone(&self.async_hotkeys);
             let handle = self.handle.clone();
             let chord_owned = trimmed.to_owned();
             let spawned = std::thread::Builder::new()
@@ -1395,15 +1412,33 @@ impl UiHost for RealHost {
                                 s.toggle_clipboard_scope(tx)
                             }),
                     };
-                    if let Err(err) = registered {
-                        let label = crate::config::hotkey_label(&chord_owned);
-                        let subcmd = match target {
-                            HotkeyTarget::Main => "toggle",
-                            HotkeyTarget::Clipboard => "clipboard",
-                        };
-                        eprintln!(
-                            "runecall: global shortcut `{label}` unavailable ({err:?}); bind `runecall {subcmd}` in your desktop settings"
-                        );
+                    match registered {
+                        Ok(new_id) => match tracker.finish_success(target, generation, new_id) {
+                            RegistrationOutcome::Applied { old_id } => {
+                                if let Some(old_id) = old_id {
+                                    let _ = handle.unregister_shortcut(old_id);
+                                }
+                            }
+                            RegistrationOutcome::Stale { discard_id } => {
+                                let _ = handle.unregister_shortcut(discard_id);
+                            }
+                        },
+                        Err(err) => {
+                            if tracker.finish_failure(target, generation) {
+                                let label = crate::config::hotkey_label(&chord_owned);
+                                let subcmd = match target {
+                                    HotkeyTarget::Main => "toggle",
+                                    HotkeyTarget::Clipboard => "clipboard",
+                                };
+                                let message = format!(
+                                    "Global shortcut `{label}` unavailable ({err:?}) - bind `runecall {subcmd}` in your desktop settings"
+                                );
+                                eprintln!("runecall: {message}");
+                                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.add_startup_warning(message);
+                                });
+                            }
+                        }
                     }
                 });
             if let Err(err) = spawned {
@@ -1424,13 +1459,21 @@ impl UiHost for RealHost {
         let new_id = match registered {
             Ok(id) => {
                 #[cfg(target_os = "linux")]
-                self.linux_hotkeys.clear(target);
+                {
+                    self.linux_hotkeys.clear(target);
+                    if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                        let _ = self.handle.unregister_shortcut(old_id);
+                    }
+                }
                 id
             }
             #[cfg(target_os = "linux")]
             Err(rune::ShortcutError::PermissionDenied | rune::ShortcutError::Unsupported) => {
                 self.linux_hotkeys.bind(target, trimmed)?;
                 if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                if let Some(old_id) = self.async_hotkeys.cancel(target) {
                     let _ = self.handle.unregister_shortcut(old_id);
                 }
                 return Ok(());

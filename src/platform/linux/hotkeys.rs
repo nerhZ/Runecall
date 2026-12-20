@@ -1,9 +1,9 @@
-//! Dynamic Wayland compositor hotkey registration fallback for Linux.
+//! Dynamic compositor hotkey registration for Hyprland and Sway.
 //!
-//! When `xdg-desktop-portal` `GlobalShortcuts` returns `PermissionDenied` or `Unsupported`
-//! (common on Hyprland without pre-configured `global` binds and on Sway), Runecall falls back
-//! to registering a compositor binding pointing at its CLI IPC socket (`runecall toggle` /
-//! `runecall clipboard`). Runecall unbinds any bindings it created when rebinding or exiting.
+//! Registers compositor bindings pointing at Runecall's CLI IPC socket (`runecall toggle` /
+//! `runecall clipboard`) instead of blocking on the Wayland GlobalShortcuts portal. Runecall
+//! unbinds any bindings it created when rebinding or exiting. Other Wayland desktops use the
+//! portal through the tracked background worker in `platform::real`.
 
 use std::sync::Mutex;
 
