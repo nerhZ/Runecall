@@ -59,6 +59,21 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 #### Linux dependencies
 
+**Automatic installer (Linux):**
+
+Run the installer script to install system build libraries and optional runtime helpers (auto-detecting Arch/CachyOS, Debian/Ubuntu, or Fedora), build the release binary, and install the `.desktop` entry and icon per-user:
+
+```sh
+./packaging/linux/install.sh              # Install dependencies, build release binary, install .desktop entry
+./packaging/linux/install.sh --deps-only  # Install system dependencies only
+./packaging/linux/install.sh --skip-deps  # Build and install without touching system packages
+./packaging/linux/install.sh --uninstall  # Remove binary, .desktop entry, icon, and autostart entry
+```
+
+Pass `--x11` or `--wayland` to choose runtime helpers explicitly (auto-detected from your session by default), and `-y` / `--yes` to skip package-manager prompts.
+
+**Manual installation:**
+
 Cargo downloads and compiles all Rust crates automatically, but system build libraries and optional runtime helpers must be installed with your package manager. Missing optional helpers do not stop Runecall from running; the affected feature reports which tool to install.
 
 **Arch / CachyOS:**
