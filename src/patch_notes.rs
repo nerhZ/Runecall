@@ -21,7 +21,9 @@ impl PatchNotesEntry {
     }
 }
 
-pub const CHANGELOG_TEXT: &str = include_str!("../CHANGELOG.md");
+/// `CHANGELOG.md` with the first `## Unreleased` heading stamped as the current package version
+/// by `build.rs`.
+pub const CHANGELOG_TEXT: &str = include_str!(concat!(env!("OUT_DIR"), "/patch_notes.md"));
 
 /// Normalise a version label for lookups (`v0.4.0` and `0.4.0` match).
 pub fn normalize_version(raw: &str) -> String {
@@ -159,12 +161,15 @@ mod tests {
     fn embedded_changelog_has_user_facing_entries_and_lookup() {
         let entries = all();
         assert!(!entries.is_empty());
-        assert!(entries.iter().any(|entry| entry.is_unreleased()));
         assert!(entries.iter().any(|entry| !entry.blocks.is_empty()));
+        assert!(
+            entries.iter().all(|entry| !entry.is_unreleased()),
+            "build.rs should stamp Unreleased in the embedded changelog"
+        );
         let current = for_version(crate::model::APP_VERSION);
         assert!(
             current.is_some(),
-            "CHANGELOG.md should have notes for APP_VERSION {}",
+            "build.rs should stamp Unreleased as APP_VERSION {}",
             crate::model::APP_VERSION
         );
         assert!(for_version("v0.4.0").is_some());

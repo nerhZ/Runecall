@@ -59,8 +59,39 @@ fn embed_windows_icon() {
     println!("cargo:rustc-link-arg-bins={}", res_file.display());
 }
 
+fn stamp_changelog_version(source: &str, version: &str) -> String {
+    let mut replaced = false;
+    let mut out = String::with_capacity(source.len() + version.len());
+    for line in source.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        let ending = &line[bare.len()..];
+        if !replaced && bare == "## Unreleased" {
+            out.push_str("## ");
+            out.push_str(version);
+            out.push_str(ending);
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn embed_patch_notes() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let changelog_path = manifest_dir.join("CHANGELOG.md");
+    println!("cargo:rerun-if-changed=CHANGELOG.md");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    let source = std::fs::read_to_string(&changelog_path).expect("read CHANGELOG.md");
+    let stamped = stamp_changelog_version(&source, &version);
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out_dir.join("patch_notes.md"), stamped).expect("write patch_notes.md");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    embed_patch_notes();
     // Rune's debug DirectComposition window setup needs more than the linker's default
     // 1 MiB main-thread stack on Windows. Reserve a comfortable 8 MiB stack.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
