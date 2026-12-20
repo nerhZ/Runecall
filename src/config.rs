@@ -1,11 +1,22 @@
 //! Configuration files, `commands.toml` loading, and user-facing default templates.
 //!
-//! - Settings and launcher definitions live under `%APPDATA%\runecall\`.
+//! - Settings and launcher definitions live under `%APPDATA%\runecall\` (or `runecall-dev` for
+//!   debug builds).
 //! - The files are user-owned: missing files are created from templates, invalid files are never
 //!   overwritten, and problems are surfaced as non-fatal banner issues.
 
 pub const APP_DIR_NAME: &str = "runecall";
 const LEGACY_APP_DIR_NAMES: &[&str] = &["runekeeper", "runekey", "rune-command"];
+
+/// Default config/data directory name. Debug builds use a separate directory so `cargo run` can
+/// coexist with an installed release instance without sharing or clobbering its state.
+pub fn app_dir_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        "runecall-dev"
+    } else {
+        APP_DIR_NAME
+    }
+}
 
 use std::collections::HashSet;
 use std::fs;
@@ -22,6 +33,7 @@ use crate::app::{AppState, StatePaths};
 use crate::catalog::slugify;
 use crate::model::{CommandEntry, LaunchTarget, Settings};
 
+#[cfg(not(target_os = "linux"))]
 pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runecall settings.
 # hotkey uses Rune shortcut syntax, for example:
 #   "alt+space", "ctrl+alt+space", "ctrl+shift+k", "win+alt+k"
@@ -59,6 +71,10 @@ web_fallback = true
 # Offer a "run command" fallback row. Off by default so typing never executes implicitly.
 run_command_fallback = false
 
+# Hide Runecall automatically when another window takes focus.
+# Defaults to false on Linux (focus-follows-mouse compositors) and true on Windows.
+# close_on_focus_loss = true
+
 # Set to true to turn off typing, list, and panel animations (animations are enabled by default).
 reduced_motion = false
 
@@ -66,6 +82,56 @@ reduced_motion = false
 auto_update = true
 "#;
 
+#[cfg(target_os = "linux")]
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Runecall settings.
+# hotkey uses Rune shortcut syntax, for example:
+#   "super+space", "alt+space", "ctrl+alt+space", "ctrl+shift+k"
+# On Hyprland and Sway, Runecall binds via compositor IPC; on other Wayland desktops
+# you can also bind `runecall toggle` and `runecall clipboard` in your desktop settings.
+hotkey = "alt+space"
+
+# Optional global hotkey that opens directly into Clipboard History (e.g. "ctrl+shift+v").
+# Leave empty to disable.
+clipboard_hotkey = ""
+
+# Set to false to pause clipboard history recording. The built-in
+# "Pause clipboard history" command and the tray toggle update this value.
+clipboard_history = true
+
+# Window classes whose clipboard copies are never recorded (case-insensitive).
+# clipboard_denylist = ["keepassxc", "1password", "bitwarden"]
+
+# Hide noisy app entries (Help, Uninstall, docs) from default results unless searched.
+include_start_menu_noise = false
+
+# Background file search indexes Desktop, Documents, and Downloads automatically.
+# Set to false to turn file search off (use `f ` or `file ` to search when enabled).
+# file_search = true
+
+# Optional extra folders indexed in addition to the defaults above.
+# file_search_roots = ["/home/you/Projects"]
+
+# Read searchable text from copied images locally (requires tesseract).
+# ocr_images = true
+
+# Offer a web search row when local matches are weak.
+web_fallback = true
+
+# Offer a "run command" fallback row. Off by default so typing never executes implicitly.
+run_command_fallback = false
+
+# Hide Runecall automatically when another window takes focus.
+# Defaults to false on Linux (focus-follows-mouse compositors) and true on Windows.
+# close_on_focus_loss = false
+
+# Set to true to turn off typing, list, and panel animations (animations are enabled by default).
+reduced_motion = false
+
+# Check GitHub Releases on startup and install newer versions automatically.
+auto_update = true
+"#;
+
+#[cfg(not(target_os = "linux"))]
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 # Save this file, then choose "Reload commands & apps" (or reopen the overlay).
 # Each command needs a unique-feeling `name` and one `action`:
@@ -93,8 +159,58 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 #
 # [[commands]]
 # name = "Calculator"
-# keywords = ["math"]
+# keywords = ["maths"]
 # action = { type = "app", path = "C:/Windows/System32/calc.exe" }
+#
+# [[commands]]
+# name = "GitHub Search"
+# keywords = ["gh"]
+# action = { type = "quicklink", pattern = "gh {query}", url = "https://github.com/search?q={query}" }
+#
+# Multi-argument quicklinks use named placeholders; Tab/Shift+Tab cycles arguments:
+# action = { type = "quicklink", pattern = "ghrepo {owner} {repo} {query}", url = "https://github.com/{owner}/{repo}/search?q={query}" }
+#
+# [[snippets]]
+# name = "Today's date"
+# keyword = ";date"
+# text = "{date}"
+#
+# [[snippets]]
+# name = "Email sign-off"
+# keyword = ";sig"
+# text = "Best,\nAlex{cursor}"
+"#;
+
+#[cfg(target_os = "linux")]
+pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
+# Save this file, then choose "Reload commands & apps" (or reopen the overlay).
+# Each command needs a unique-feeling `name` and one `action`:
+#   { type = "url", url = "https://example.com" }
+#   { type = "app", path = "/usr/bin/kitty", args = [] }
+#   { type = "script", program = "sh", args = ["/home/you/scripts/build.sh"], cwd = "/home/you/Projects/app" }
+#
+# Script actions can capture output with `output = "toast"` (HUD summary) or `output = "panel"`
+# (scrollable in-app output view), and accept inline arguments with `pattern`:
+#   { type = "script", program = "sh", args = ["deploy.sh", "{env}"], pattern = "deploy {env}", output = "panel" }
+#
+# Examples (uncomment to use):
+#
+# [[commands]]
+# name = "Open GitHub"
+# subtitle = "Repositories and pull requests"
+# keywords = ["git", "web"]
+# action = { type = "url", url = "https://github.com" }
+#
+# [[commands]]
+# name = "Deploy blog"
+# subtitle = "Publish and purge cache"
+# keywords = ["ship", "release"]
+# action = { type = "script", program = "sh", args = ["/home/you/scripts/deploy.sh"], cwd = "/home/you/blog" }
+#
+# [[commands]]
+# name = "Calculator"
+# keywords = ["maths"]
+# action = { type = "app", path = "/usr/bin/gnome-calculator" }
 #
 # [[commands]]
 # name = "GitHub Search"
@@ -153,7 +269,10 @@ impl AppPaths {
                 .map(|b| b.data_local_dir().to_path_buf())
                 .unwrap_or_else(|| config_root.clone())
         });
-        Self::from_roots(config_root.join(APP_DIR_NAME), data_root.join(APP_DIR_NAME))
+        Self::from_roots(
+            config_root.join(app_dir_name()),
+            data_root.join(app_dir_name()),
+        )
     }
 
     pub fn from_roots(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
@@ -199,7 +318,13 @@ impl AppPaths {
 /// Returns `false` if a legacy folder exists and renaming it failed, so callers leave the target
 /// absent and retry on the next launch instead of stranding legacy data.
 fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
-    if dir.file_name().and_then(|name| name.to_str()) != Some(APP_DIR_NAME) || dir.exists() {
+    let name = dir.file_name().and_then(|n| n.to_str());
+    if !matches!(name, Some(n) if n == app_dir_name() || n == APP_DIR_NAME) || dir.exists() {
+        return true;
+    }
+    // Debug builds' own default directory starts clean; explicit APP_DIR_NAME paths (tests or
+    // custom roots) still exercise legacy migration.
+    if cfg!(debug_assertions) && name == Some(app_dir_name()) {
         return true;
     }
     let Some(parent) = dir.parent() else {
@@ -409,7 +534,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -420,6 +545,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.ocr_images,
         settings.web_fallback,
         settings.run_command_fallback,
+        settings.close_on_focus_loss,
         settings.reduced_motion,
         settings.auto_update,
         eval.syntax_highlighting,
@@ -1288,7 +1414,13 @@ pub fn hotkey_label(hotkey: &str) -> String {
             "ctrl" | "control" => "Ctrl".to_owned(),
             "alt" | "option" => "Alt".to_owned(),
             "shift" => "Shift".to_owned(),
-            "cmd" | "command" | "super" | "win" | "windows" | "logo" | "meta" => "Win".to_owned(),
+            "cmd" | "command" | "super" | "win" | "windows" | "logo" | "meta" => {
+                if cfg!(target_os = "linux") {
+                    "Super".to_owned()
+                } else {
+                    "Win".to_owned()
+                }
+            }
             _ => {
                 let lower = part.to_ascii_lowercase();
                 let mut chars = lower.chars();
@@ -1421,6 +1553,31 @@ mod tests {
     }
 
     #[test]
+    fn fresh_installs_default_auto_update_on() {
+        assert!(Settings::default().auto_update);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        ensure_default_files(&paths);
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            settings.auto_update,
+            "fresh installs should check for updates by default"
+        );
+
+        // Older config files that predate the setting also inherit the on-by-default value.
+        fs::write(&paths.settings, "hotkey = \"alt+space\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            settings.auto_update,
+            "missing auto_update should default to on"
+        );
+    }
+
+    #[test]
     fn config_load_and_save_preserve_values() {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
@@ -1441,6 +1598,7 @@ mod tests {
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
+            close_on_focus_loss: true,
             reduced_motion: true,
             auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),
@@ -1976,6 +2134,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
+            close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
             evaluation: crate::eval::EngineConfig::default(),
@@ -1991,7 +2150,14 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
     fn hotkey_labels_are_friendly() {
         assert_eq!(hotkey_label("alt+space"), "Alt+Space");
         assert_eq!(hotkey_label("ctrl+alt+space"), "Ctrl+Alt+Space");
-        assert_eq!(hotkey_label("win+shift+k"), "Win+Shift+K");
+        assert_eq!(
+            hotkey_label("win+shift+k"),
+            if cfg!(target_os = "linux") {
+                "Super+Shift+K"
+            } else {
+                "Win+Shift+K"
+            }
+        );
         assert_eq!(hotkey_label("f13"), "F13");
         assert_eq!(hotkey_label(""), "");
     }

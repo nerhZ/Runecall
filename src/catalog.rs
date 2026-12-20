@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(windows)]
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,7 @@ use crate::model::{AppEntry, AppTier};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_APPS: usize = 4_000;
+#[cfg(windows)]
 const MAX_SCAN_ISSUES: usize = 8;
 
 #[derive(Clone, Debug, Default)]
@@ -21,6 +23,7 @@ pub struct AppScan {
 }
 
 /// User and machine Start Menu program folders, user first so user shortcuts win duplicates.
+#[cfg(windows)]
 pub fn start_menu_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -45,48 +48,259 @@ pub fn start_menu_roots() -> Vec<PathBuf> {
     roots
 }
 
+#[cfg(windows)]
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy()
         .eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-/// Scan the current machine's Start Menu folders plus packaged/UWP apps from `shell:AppsFolder`.
+/// Scan the current machine's Start Menu folders (Windows) or XDG `.desktop` entries (Linux).
 pub fn scan_start_menu() -> AppScan {
-    let mut scan = scan_roots(&start_menu_roots());
-    let packaged = scan_packaged_apps();
-    for issue in packaged.issues {
-        push_issue(&mut scan.issues, issue);
+    #[cfg(target_os = "linux")]
+    {
+        scan_desktop_entries(&desktop_app_roots())
     }
-    let mut seen_ids: HashSet<String> = scan.apps.iter().map(|a| a.id.clone()).collect();
-    let mut seen_names: HashSet<String> = scan
-        .apps
-        .iter()
-        .map(|a| a.name.to_ascii_lowercase())
-        .collect();
-    for (name, app_id) in packaged.entries {
-        let lower = name.to_ascii_lowercase();
-        if lower.is_empty() || is_non_app_shortcut(&name, None) || !seen_names.insert(lower) {
+    #[cfg(windows)]
+    {
+        let mut scan = scan_roots(&start_menu_roots());
+        let packaged = scan_packaged_apps();
+        for issue in packaged.issues {
+            push_issue(&mut scan.issues, issue);
+        }
+        let mut seen_ids: HashSet<String> = scan.apps.iter().map(|a| a.id.clone()).collect();
+        let mut seen_names: HashSet<String> = scan
+            .apps
+            .iter()
+            .map(|a| a.name.to_ascii_lowercase())
+            .collect();
+        for (name, app_id) in packaged.entries {
+            let lower = name.to_ascii_lowercase();
+            if lower.is_empty() || is_non_app_shortcut(&name, None) || !seen_names.insert(lower) {
+                continue;
+            }
+            let id = unique_app_id(&format!("uwp-{name}"), &mut seen_ids);
+            let mut keywords: Vec<String> = Vec::new();
+            push_keywords(&mut keywords, &name);
+            keywords.push("uwp".to_owned());
+            keywords.push("packaged".to_owned());
+            keywords.sort();
+            keywords.dedup();
+            let source = format!("shell:AppsFolder\\{app_id}");
+            let entry = AppEntry {
+                id,
+                name: name.clone(),
+                path: PathBuf::from(&source),
+                keywords,
+                tier: classify_shortcut(&name, "lnk", &[], None, ""),
+                packaged_id: Some(app_id),
+                icon_key: Some(source),
+            };
+            scan.apps.push(entry);
+        }
+        scan.apps.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        scan
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        AppScan::default()
+    }
+}
+
+/// XDG application directories ordered from highest priority (user) to lowest (system).
+#[cfg(target_os = "linux")]
+pub fn desktop_app_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(xdg).join("applications"));
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let h = PathBuf::from(home);
+        let user_apps = h.join(".local/share/applications");
+        if !roots.contains(&user_apps) {
+            roots.push(user_apps);
+        }
+        let user_flatpak = h.join(".local/share/flatpak/exports/share/applications");
+        if !roots.contains(&user_flatpak) {
+            roots.push(user_flatpak);
+        }
+    }
+    roots.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    roots.push(PathBuf::from("/var/lib/snapd/desktop/applications"));
+    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS").filter(|v| !v.is_empty()) {
+        for dir in std::env::split_paths(&dirs) {
+            let apps = dir.join("applications");
+            if !roots.contains(&apps) {
+                roots.push(apps);
+            }
+        }
+    }
+    for sys in ["/usr/local/share/applications", "/usr/share/applications"] {
+        let p = PathBuf::from(sys);
+        if !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
+/// Parse a single FreeDesktop `.desktop` file into an `AppEntry`.
+#[cfg(target_os = "linux")]
+pub fn parse_desktop_entry(path: &Path, content: &str, desktop_id: &str) -> Option<AppEntry> {
+    let mut in_entry = false;
+    let mut entry_type: Option<String> = None;
+    let mut name: Option<String> = None;
+    let mut generic_name: Option<String> = None;
+    let mut comment: Option<String> = None;
+    let mut icon: Option<String> = None;
+    let mut exec_raw: Option<String> = None;
+    let mut keywords_raw: Option<String> = None;
+    let mut categories_raw: Option<String> = None;
+    let mut flatpak_id: Option<String> = None;
+    let mut no_display = false;
+    let mut hidden = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let id = unique_app_id(&format!("uwp-{name}"), &mut seen_ids);
-        let mut keywords: Vec<String> = Vec::new();
-        push_keywords(&mut keywords, &name);
-        keywords.push("uwp".to_owned());
-        keywords.push("packaged".to_owned());
-        keywords.sort();
-        keywords.dedup();
-        let source = format!("shell:AppsFolder\\{app_id}");
-        let entry = AppEntry {
-            id,
-            name: name.clone(),
-            path: PathBuf::from(&source),
-            keywords,
-            tier: classify_shortcut(&name, "lnk", &[], None, ""),
-            packaged_id: Some(app_id),
-            icon_key: Some(source),
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_entry = trimmed == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once('=') else {
+            continue;
         };
-        scan.apps.push(entry);
+        let val = val.trim();
+        match key.trim() {
+            "Type" => entry_type = Some(val.to_owned()),
+            "Name" => name = Some(val.to_owned()),
+            "GenericName" => generic_name = Some(val.to_owned()),
+            "Comment" => comment = Some(val.to_owned()),
+            "Icon" if !val.is_empty() => icon = Some(val.to_owned()),
+            "Exec" if !val.is_empty() => exec_raw = Some(val.to_owned()),
+            "Keywords" if !val.is_empty() => keywords_raw = Some(val.to_owned()),
+            "Categories" if !val.is_empty() => categories_raw = Some(val.to_owned()),
+            "X-Flatpak" if !val.is_empty() => flatpak_id = Some(val.to_owned()),
+            "NoDisplay" => no_display = val.eq_ignore_ascii_case("true"),
+            "Hidden" => hidden = val.eq_ignore_ascii_case("true"),
+            _ => {}
+        }
     }
+
+    if entry_type.as_deref() != Some("Application") || no_display || hidden {
+        return None;
+    }
+    let name = name?.trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let _exec = exec_raw?;
+    let mut keywords: Vec<String> = Vec::new();
+    push_keywords(&mut keywords, &name);
+    if let Some(gn) = generic_name.as_deref() {
+        push_keywords(&mut keywords, gn);
+    }
+    if let Some(cm) = comment.as_deref() {
+        push_keywords(&mut keywords, cm);
+    }
+    if let Some(kw) = keywords_raw.as_deref() {
+        for part in kw.split(';') {
+            let p = part.trim();
+            if !p.is_empty() {
+                keywords.push(p.to_ascii_lowercase());
+            }
+        }
+    }
+    if let Some(cats) = categories_raw.as_deref() {
+        for part in cats.split(';') {
+            let p = part.trim();
+            if !p.is_empty() {
+                keywords.push(p.to_ascii_lowercase());
+            }
+        }
+    }
+    keywords.sort();
+    keywords.dedup();
+    let tier = if is_non_app_shortcut(&name, None) {
+        AppTier::Noise
+    } else {
+        AppTier::App
+    };
+    let id = slugify(&format!("desktop-{desktop_id}"));
+    Some(AppEntry {
+        id,
+        name,
+        path: path.to_path_buf(),
+        keywords,
+        tier,
+        packaged_id: flatpak_id.map(|fid| format!("flatpak:{fid}")),
+        icon_key: icon,
+    })
+}
+
+/// Scan XDG `.desktop` roots, deduplicating by relative desktop ID so user entries win.
+#[cfg(target_os = "linux")]
+pub fn scan_desktop_entries(roots: &[PathBuf]) -> AppScan {
+    let mut scan = AppScan::default();
+    let mut seen_desktop_ids = HashSet::new();
+    let mut seen_app_ids = HashSet::new();
+
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![(root.clone(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > MAX_SCAN_DEPTH || scan.apps.len() >= MAX_SCAN_APPS {
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::metadata(&path) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    stack.push((path, depth + 1));
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('/', "-");
+                if !seen_desktop_ids.insert(rel.clone()) {
+                    continue;
+                }
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                if let Some(mut app) = parse_desktop_entry(&path, &content, &rel) {
+                    app.id = unique_app_id(&app.id, &mut seen_app_ids);
+                    scan.apps.push(app);
+                    if scan.apps.len() >= MAX_SCAN_APPS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     scan.apps.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
@@ -97,6 +311,7 @@ pub fn scan_start_menu() -> AppScan {
     scan
 }
 
+#[cfg(windows)]
 struct PackagedScan {
     entries: Vec<(String, String)>,
     issues: Vec<String>,
@@ -104,70 +319,61 @@ struct PackagedScan {
 
 /// Enumerate packaged apps visible in the Start Menu. Non-fatal: a failed query yields an issue
 /// and the classic `.lnk`/`.url` index still works.
+#[cfg(windows)]
 fn scan_packaged_apps() -> PackagedScan {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
-        let ps = crate::platform::windows::shell::system_binary(
-            r"System32\WindowsPowerShell\v1.0\powershell.exe",
-        );
-        let output = Command::new(ps)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match output {
-            Ok(out) if out.status.success() => {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                match parse_start_apps_json(&raw) {
-                    Ok(entries) => PackagedScan {
-                        entries,
-                        issues: Vec::new(),
-                    },
-                    Err(err) => PackagedScan {
-                        entries: Vec::new(),
-                        issues: vec![format!("Start Menu (packaged apps): {err}")],
-                    },
-                }
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
+    let ps = crate::platform::windows::shell::system_binary(
+        r"System32\WindowsPowerShell\v1.0\powershell.exe",
+    );
+    let output = Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            match parse_start_apps_json(&raw) {
+                Ok(entries) => PackagedScan {
+                    entries,
+                    issues: Vec::new(),
+                },
+                Err(err) => PackagedScan {
+                    entries: Vec::new(),
+                    issues: vec![format!("Start Menu (packaged apps): {err}")],
+                },
             }
-            Ok(out) => PackagedScan {
-                entries: Vec::new(),
-                issues: vec![format!(
-                    "Start Menu (packaged apps): Get-StartApps exited with {}",
-                    out.status
-                )],
-            },
-            Err(err) => PackagedScan {
-                entries: Vec::new(),
-                issues: vec![format!(
-                    "Start Menu (packaged apps): could not run PowerShell: {err}"
-                )],
-            },
         }
-    }
-    #[cfg(not(windows))]
-    {
-        PackagedScan {
+        Ok(out) => PackagedScan {
             entries: Vec::new(),
-            issues: Vec::new(),
-        }
+            issues: vec![format!(
+                "Start Menu (packaged apps): Get-StartApps exited with {}",
+                out.status
+            )],
+        },
+        Err(err) => PackagedScan {
+            entries: Vec::new(),
+            issues: vec![format!(
+                "Start Menu (packaged apps): could not run PowerShell: {err}"
+            )],
+        },
     }
 }
 
 /// Parse `Get-StartApps | ConvertTo-Json` output and keep only packaged app IDs (which contain
 /// `!`). Classic Win32 entries are already indexed from Start Menu shortcuts.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
@@ -201,6 +407,7 @@ fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+#[cfg(windows)]
 const NOISE_NAME_TERMS: &[&str] = &[
     "help",
     "uninstall",
@@ -226,12 +433,15 @@ const NOISE_NAME_TERMS: &[&str] = &[
     "debuggable package manager",
 ];
 
+#[cfg(windows)]
 const NOISE_TARGET_EXTENSIONS: &[&str] = &[
     "chm", "htm", "html", "pdf", "txt", "md", "rtf", "doc", "docx", "hlp",
 ];
 
+#[cfg(windows)]
 const NOISE_TARGET_FILES: &[&str] = &["hh.exe", "winhlp32.exe", "msiexec.exe"];
 
+#[cfg(windows)]
 const TOOL_FOLDERS: &[&str] = &[
     "administrative tools",
     "visual studio tools",
@@ -241,6 +451,7 @@ const TOOL_FOLDERS: &[&str] = &[
     "microsoft office tools",
 ];
 
+#[cfg(windows)]
 const TOOL_NAME_TERMS: &[&str] = &[
     "private browsing",
     "command prompt for vs",
@@ -254,8 +465,10 @@ const TOOL_NAME_TERMS: &[&str] = &[
     "odbc data sources",
 ];
 
+#[cfg(windows)]
 const SHELL_WRAPPERS: &[&str] = &["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
 
+#[cfg(windows)]
 fn is_shell_wrapper(target: &Path, args: &str) -> bool {
     let trimmed = args.trim();
     if trimmed.is_empty() {
@@ -287,6 +500,7 @@ fn is_shell_wrapper(target: &Path, args: &str) -> bool {
         || SCRIPT_EXTS.iter().any(|ext| lower.contains(ext))
 }
 
+#[cfg(windows)]
 pub(crate) fn is_noise_target(target: &Path) -> bool {
     if let Some(ext) = target.extension().and_then(|e| e.to_str())
         && NOISE_TARGET_EXTENSIONS
@@ -307,6 +521,7 @@ pub(crate) fn is_noise_target(target: &Path) -> bool {
 
 /// Check if a resolved absolute target path is missing on disk.
 /// Skips targets containing unexpanded `%VAR%` environment placeholders.
+#[cfg(windows)]
 fn is_broken_target(target: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -328,6 +543,7 @@ fn is_broken_target(target: &Path) -> bool {
 
 /// Classify a Start Menu shortcut using name, extension, parent folder chain, resolved target,
 /// and shortcut arguments.
+#[cfg(windows)]
 pub fn classify_shortcut(
     name: &str,
     extension: &str,
@@ -369,7 +585,7 @@ pub fn classify_shortcut(
 
 /// Start Menu noise (Help, Uninstall, ReadMe, Manual, URL-only bookmarks) is hidden from
 /// default results but stays indexed and searchable when the query explicitly asks for it.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
     classify_shortcut(name, extension, &[], None, "") == AppTier::Noise
 }
@@ -406,6 +622,7 @@ pub fn is_non_app_shortcut(name: &str, target: Option<&Path>) -> bool {
     false
 }
 
+#[cfg(windows)]
 fn decode_text_lossy(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
@@ -432,6 +649,7 @@ fn decode_text_lossy(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
 
+#[cfg(windows)]
 fn parse_url_shortcut(raw: &str) -> Option<String> {
     let mut in_section = false;
     let mut saw_section = false;
@@ -463,6 +681,7 @@ fn parse_url_shortcut(raw: &str) -> Option<String> {
 
 /// Canonical dedupe identity for a Start Menu shortcut: resolved target path + args for `.lnk`,
 /// URL for `.url`, falling back to the normalised folder/name key for unresolved shortcuts.
+#[cfg(windows)]
 fn shortcut_identity(
     path: &Path,
     extension: &str,
@@ -492,6 +711,7 @@ fn shortcut_identity(
 }
 
 /// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
+#[cfg(windows)]
 pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     let mut scan = AppScan::default();
     let mut seen_keys: HashSet<String> = HashSet::new();
@@ -623,6 +843,7 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     scan
 }
 
+#[cfg(windows)]
 fn push_issue(issues: &mut Vec<String>, issue: String) {
     if issues.len() < MAX_SCAN_ISSUES {
         issues.push(issue);
@@ -683,6 +904,7 @@ fn unique_app_id(name: &str, seen: &mut HashSet<String>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     fn write(path: &Path, bytes: &str) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -690,6 +912,7 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn scans_lnk_and_url_shortcuts_recursively_with_keywords() {
         let dir = tempfile::tempdir().unwrap();
@@ -730,6 +953,7 @@ mod tests {
         assert!(code.id.starts_with("app:visual-studio-code"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn duplicate_url_shortcuts_with_the_same_target_are_deduped() {
         let dir = tempfile::tempdir().unwrap();
@@ -752,6 +976,7 @@ mod tests {
         assert_eq!(names, vec!["Other", "Rust Reference"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn duplicate_shortcuts_across_roots_are_ignored_user_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -765,6 +990,7 @@ mod tests {
         assert_eq!(bytes, b"user");
     }
 
+    #[cfg(windows)]
     #[test]
     fn same_name_in_different_folders_gets_unique_ids() {
         let dir = tempfile::tempdir().unwrap();
@@ -780,6 +1006,7 @@ mod tests {
         assert_eq!(scan.apps[1].id, "app:uninstall-2");
     }
 
+    #[cfg(windows)]
     #[test]
     fn missing_root_is_empty_without_issues() {
         let dir = tempfile::tempdir().unwrap();
@@ -788,6 +1015,7 @@ mod tests {
         assert!(scan.issues.is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn non_app_container_shortcuts_are_filtered() {
         let dir = tempfile::tempdir().unwrap();
@@ -818,6 +1046,7 @@ mod tests {
         assert_eq!(names, vec!["Access", "Antigravity"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn noise_shortcuts_are_flagged_but_still_indexed() {
         let dir = tempfile::tempdir().unwrap();
@@ -852,6 +1081,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn noise_terms_are_case_insensitive() {
         assert!(is_noise_shortcut("APP HELP", "lnk"));
@@ -861,6 +1091,7 @@ mod tests {
         assert!(!is_noise_shortcut("Calculator", "lnk"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn classifies_tools_shells_folders_docs_and_private_browsing() {
         let admin = vec!["Administrative Tools".to_owned()];
@@ -999,6 +1230,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "diagnostic: dumps the live deduped Start Menu index with --nocapture"]
     fn debug_dump_start_menu_apps() {
@@ -1038,6 +1270,7 @@ mod tests {
         eprintln!("duplicate display names: {dupes:?}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn start_apps_json_keeps_only_packaged_ids_and_cleans_bom() {
         let raw = "\u{feff}[{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Notepad\",\"AppID\":\"C:\\\\Windows\\\\notepad.exe\"},{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Store\",\"AppID\":\"Microsoft.WindowsStore_8wekyb3d8bbwe!App\"}]";
@@ -1063,5 +1296,56 @@ mod tests {
         assert_eq!(slugify("  C++ & Rust!! "), "c-rust");
         assert_eq!(slugify("!!!"), "command");
         assert_eq!(slugify("微信"), "command");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_desktop_entry_and_skips_hidden() {
+        let content = "[Desktop Entry]\n\
+Type=Application\n\
+Name=Zen Browser\n\
+GenericName=Web Browser\n\
+Comment=Fast browser\n\
+Exec=zen-browser %u\n\
+Icon=zen-browser\n\
+Keywords=web;browser;\n\
+Categories=Network;WebBrowser;\n";
+        let entry = parse_desktop_entry(
+            Path::new("/usr/share/applications/zen.desktop"),
+            content,
+            "zen.desktop",
+        )
+        .expect("should parse valid desktop entry");
+        assert_eq!(entry.name, "Zen Browser");
+        assert_eq!(entry.icon_key.as_deref(), Some("zen-browser"));
+        assert!(entry.keywords.contains(&"web".to_owned()));
+        assert!(entry.keywords.contains(&"network".to_owned()));
+
+        let hidden =
+            "[Desktop Entry]\nType=Application\nName=Hidden App\nExec=foo\nNoDisplay=true\n";
+        assert!(parse_desktop_entry(Path::new("/tmp/h.desktop"), hidden, "h.desktop").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scans_desktop_roots_with_user_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user");
+        let sys = tmp.path().join("sys");
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(&sys).unwrap();
+        fs::write(
+            user.join("app.desktop"),
+            "[Desktop Entry]\nType=Application\nName=User App\nExec=user-app\n",
+        )
+        .unwrap();
+        fs::write(
+            sys.join("app.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System App\nExec=sys-app\n",
+        )
+        .unwrap();
+        let scan = scan_desktop_entries(&[user, sys]);
+        assert_eq!(scan.apps.len(), 1);
+        assert_eq!(scan.apps[0].name, "User App");
     }
 }

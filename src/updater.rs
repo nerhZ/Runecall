@@ -1,18 +1,26 @@
 //! Background and on-demand auto-updater backed by GitHub Releases.
 //!
 //! Fetches `latest.json` from the latest stable GitHub release, verifies the
-//! downloaded NSIS setup installer's SHA-256 digest against the manifest, and
-//! runs it silently (`/S`) so it replaces and relaunches Runecall cleanly.
+//! downloaded asset's SHA-256 digest against the manifest, and installs it:
+//! - Windows: runs the NSIS setup installer silently (`/S`) and quits so it can replace and
+//!   relaunch Runecall.
+//! - Linux: stages the verified `.tar.gz`, prepares a same-directory replacement binary, quits,
+//!   and lets a detached post-exit helper atomically swap the binary and start it with the
+//!   original arguments.
 
 use std::collections::HashMap;
-use std::path::Path;
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_os = "linux")]
+use std::io::Read;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::process::{Command, Stdio};
 
 use serde::Deserialize;
 
-#[cfg(target_os = "windows")]
 const MANIFEST_URL: &str = "https://github.com/nerhZ/Runecall/releases/latest/download/latest.json";
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -24,26 +32,33 @@ const PLATFORM_KEY: &str = "windows-aarch64";
     not(any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 const PLATFORM_KEY: &str = "windows-unknown";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const PLATFORM_KEY: &str = "linux-x86_64";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const PLATFORM_KEY: &str = "linux-aarch64";
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+const PLATFORM_KEY: &str = "linux-unknown";
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+const PLATFORM_KEY: &str = "unknown";
 
+#[cfg(target_os = "windows")]
 const TEMP_INSTALLER_PREFIX: &str = "Runecall-";
+#[cfg(target_os = "windows")]
 const TEMP_INSTALLER_SUFFIX: &str = "-setup.exe";
 
-#[cfg(target_os = "windows")]
 const STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
-#[cfg(target_os = "windows")]
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
-#[cfg(target_os = "windows")]
 const INSTALL_TOAST_MARGIN: std::time::Duration = std::time::Duration::from_millis(200);
 #[cfg(target_os = "windows")]
 const LAUNCH_FALLBACK_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
-#[cfg(target_os = "windows")]
 fn install_launch_delay() -> std::time::Duration {
     crate::hud::UPDATE_TOAST_DURATION + INSTALL_TOAST_MARGIN
 }
-#[cfg(target_os = "windows")]
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
-#[cfg(target_os = "windows")]
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -54,6 +69,7 @@ static CHECK_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 pub enum UpdateCheckResult {
     UpToDate(String),
     SkippedLocalBuild,
+    SkippedUnsupportedInstall(String),
     AlreadyChecking,
     Failed(String),
 }
@@ -62,8 +78,8 @@ pub enum UpdateCheckResult {
 pub enum UpdateCheckEvent {
     Checking,
     Installing(String),
-    /// The installer spawned successfully; emitted only if the old process survives the launch
-    /// grace period so the app can flush state and quit cleanly.
+    /// The update was applied (or its installer launched) successfully so the app can flush
+    /// state and quit or relaunch cleanly.
     Launched,
     Finished(UpdateCheckResult),
 }
@@ -117,10 +133,14 @@ pub fn is_local_cargo_build() -> bool {
         return false;
     };
     let lower = exe.to_string_lossy().to_ascii_lowercase();
-    lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\")
+    lower.contains("\\target\\debug\\")
+        || lower.contains("\\target\\release\\")
+        || lower.contains("/target/debug/")
+        || lower.contains("/target/release/")
 }
 
 /// Remove any leftover `Runecall-*-setup.exe` installers from `%TEMP%`.
+#[cfg(target_os = "windows")]
 pub fn cleanup_temp_installers() {
     let temp = std::env::temp_dir();
     let Ok(entries) = std::fs::read_dir(&temp) else {
@@ -137,6 +157,34 @@ pub fn cleanup_temp_installers() {
         }
     }
 }
+
+/// Remove leftover Linux update archives and staging directories.
+#[cfg(target_os = "linux")]
+pub fn cleanup_temp_installers() {
+    let Ok(updates_dir) = linux_updates_dir() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&updates_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with("Runecall-") || name_str.starts_with("staging-") {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub fn cleanup_temp_installers() {}
 
 /// Enforce HTTPS URLs pointing strictly to Runecall's GitHub Releases downloads.
 pub fn allowed_download_url(url: &str) -> bool {
@@ -235,10 +283,8 @@ pub fn sha256_hex(input: &[u8]) -> String {
     format!("{:x}", Sha256::digest(input))
 }
 
-#[cfg(target_os = "windows")]
 struct ResetGuard;
 
-#[cfg(target_os = "windows")]
 impl Drop for ResetGuard {
     fn drop(&mut self) {
         CHECK_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -258,23 +304,37 @@ fn curl_binary() -> PathBuf {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(not(target_os = "windows"))]
+fn curl_binary() -> PathBuf {
+    PathBuf::from("curl")
+}
+
+fn curl_spawn_error(err: std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        "curl is required for auto-updates; install curl and retry".to_owned()
+    } else {
+        format!("failed to run curl: {err}")
+    }
+}
+
 fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new(curl_binary())
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            "15",
-            "--user-agent",
-            "Runecall-Updater",
-            url,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|err| format!("failed to run curl: {err}"))?;
+    let mut cmd = std::process::Command::new(curl_binary());
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--max-time",
+        "15",
+        "--user-agent",
+        "Runecall-Updater",
+        url,
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(curl_spawn_error)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if stderr.is_empty() {
@@ -289,25 +349,29 @@ fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
-#[cfg(target_os = "windows")]
 fn download_file(url: &str, dest: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let status = std::process::Command::new(curl_binary())
-        .args([
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--max-time",
-            "120",
-            "--user-agent",
-            "Runecall-Updater",
-            "-o",
-        ])
-        .arg(dest)
-        .arg(url)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|err| format!("failed to download update: {err}"))?;
+    let mut cmd = std::process::Command::new(curl_binary());
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--max-time",
+        "120",
+        "--user-agent",
+        "Runecall-Updater",
+        "-o",
+    ])
+    .arg(dest)
+    .arg(url);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd.status().map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => curl_spawn_error(err),
+        _ => format!("failed to download update: {err}"),
+    })?;
     if !status.success() {
         let _ = std::fs::remove_file(dest);
         return Err(format!("download failed ({status})"));
@@ -320,50 +384,387 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
 struct PreparedUpdate {
     version: String,
-    installer: PathBuf,
+    /// Windows: downloaded NSIS installer. Linux: extracted staging directory.
+    artifact: PathBuf,
 }
 
-#[cfg(target_os = "windows")]
-fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<Option<PreparedUpdate>, String> {
+#[cfg(target_os = "linux")]
+fn linux_state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join(crate::config::app_dir_name()));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".local")
+            .join("state")
+            .join(crate::config::app_dir_name()),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn linux_updates_dir() -> Result<PathBuf, String> {
+    let dir = linux_state_dir()
+        .ok_or_else(|| {
+            "Could not determine a state directory (set HOME or XDG_STATE_HOME)".to_owned()
+        })?
+        .join("updates");
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("Could not create update directory {}: {err}", dir.display()))?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Ok(dir)
+}
+
+/// Extract only the allowlisted update files from a verified release archive.
+#[cfg(target_os = "linux")]
+fn extract_linux_archive(archive: &Path, staging: &Path) -> Result<(), String> {
+    let file = std::fs::File::open(archive)
+        .map_err(|err| format!("Could not open update archive: {err}"))?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut tar = tar::Archive::new(decoder);
+    let entries = tar
+        .entries()
+        .map_err(|err| format!("Could not read update archive: {err}"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|err| format!("Could not read update entry: {err}"))?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .map_err(|err| format!("Invalid path in update archive: {err}"))?
+            .into_owned();
+        let mut components = path
+            .components()
+            .filter(|component| !matches!(component, std::path::Component::CurDir));
+        let Some(std::path::Component::Normal(name)) = components.next() else {
+            continue;
+        };
+        if components.next().is_some() {
+            return Err("Update archive contains nested paths".to_owned());
+        }
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !matches!(name, "runecall" | "runecall.desktop" | "runecall.svg") {
+            continue;
+        }
+        let dest = staging.join(name);
+        let mut out = std::fs::File::create(&dest)
+            .map_err(|err| format!("Could not create {}: {err}", dest.display()))?;
+        let mut limited = (&mut entry).take(MAX_BINARY_BYTES + 1);
+        let copied = std::io::copy(&mut limited, &mut out)
+            .map_err(|err| format!("Could not extract {}: {err}", dest.display()))?;
+        if copied > MAX_BINARY_BYTES {
+            return Err("Update archive member is too large".to_owned());
+        }
+    }
+    let binary = staging.join("runecall");
+    if !binary.is_file() {
+        return Err("Update archive is missing the runecall binary".to_owned());
+    }
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("Could not mark updated binary executable: {err}"))?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_linux_update(
+    manifest: &LatestManifest,
+    asset: &PlatformAsset,
+) -> Result<PreparedUpdate, String> {
+    let updates_dir = linux_updates_dir()?;
+    let version = manifest.version.trim().trim_start_matches('v');
+    let archive = updates_dir.join(format!("Runecall-{version}.tar.gz"));
+    let _ = std::fs::remove_file(&archive);
+    download_file(&asset.url, &archive)?;
+
+    let bytes =
+        std::fs::read(&archive).map_err(|err| format!("failed to read update archive: {err}"))?;
+    let actual = sha256_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(asset.sha256.trim()) {
+        let _ = std::fs::remove_file(&archive);
+        return Err("update SHA-256 verification failed".to_owned());
+    }
+    drop(bytes);
+
+    let staging = updates_dir.join(format!("staging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)
+        .map_err(|err| format!("Could not create update staging directory: {err}"))?;
+    let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700));
+    if let Err(err) = extract_linux_archive(&archive, &staging) {
+        let _ = std::fs::remove_file(&archive);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+    let _ = std::fs::remove_file(&archive);
+    Ok(PreparedUpdate {
+        version: manifest.version.clone(),
+        artifact: staging,
+    })
+}
+
+/// True when the executable lives inside the user's home directory.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_user_owned_install(exe: &Path, home: &Path) -> bool {
+    exe.starts_with(home) && exe != home
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn render_desktop_entry(template: &str, exec_quoted: &str) -> String {
+    let mut out = String::new();
+    for line in template.lines() {
+        if line == "Exec=runecall open" {
+            out.push_str("Exec=");
+            out.push_str(exec_quoted);
+            out.push_str(" open\n");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn linux_data_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(home).join(".local").join("share"))
+}
+
+#[cfg(target_os = "linux")]
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Invalid target path {}", path.display()))?;
+    let temp = parent.join(format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("runecall"),
+        std::process::id()
+    ));
+    std::fs::write(&temp, bytes)
+        .map_err(|err| format!("Could not write {}: {err}", temp.display()))?;
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("Could not replace {}: {err}", path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const LINUX_UPDATE_HELPER: &str = r#"cat >/dev/null
+if mv -f "$1" "$2"; then
+  rm -rf "$3"
+else
+  rm -f "$1"
+  rm -rf "$3"
+  exit 1
+fi
+shift 3
+exec "$@""#;
+
+/// Validate that this Linux install can self-update before downloading anything.
+#[cfg(target_os = "linux")]
+fn linux_update_preflight() -> Result<PathBuf, String> {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return Err(
+            "AppImage updates are not supported; download the new release from GitHub".to_owned(),
+        );
+    }
+    let current = std::env::current_exe()
+        .map_err(|err| format!("Could not locate the running Runecall binary: {err}"))?;
+    let current = current.canonicalize().unwrap_or(current);
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "Could not determine the home directory for the update".to_owned())?;
+    let home = home.canonicalize().unwrap_or(home);
+    if !is_user_owned_install(&current, &home) {
+        return Err(format!(
+            "Runecall is installed outside your home directory ({}); update it with your package manager",
+            current.display()
+        ));
+    }
+    crate::platform::linux::system::validate_desktop_exec_path(&current.to_string_lossy())?;
+    Ok(current)
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_update_inner(prepared: &PreparedUpdate) -> Result<(), String> {
+    let current = linux_update_preflight()?;
+    let staging = &prepared.artifact;
+    let new_binary = staging.join("runecall");
+    if !new_binary.is_file() {
+        return Err("Update staging is missing the runecall binary".to_owned());
+    }
+    let parent = current
+        .parent()
+        .ok_or_else(|| "Could not determine the binary directory".to_owned())?;
+    // Copy beside the target before quitting so cross-filesystem, permission and disk-space
+    // failures surface while the app is still running; the post-exit swap is then a same-filesystem
+    // atomic rename.
+    let temp_binary = parent.join(format!(".runecall.new.{}", std::process::id()));
+    if let Err(err) = std::fs::copy(&new_binary, &temp_binary) {
+        let _ = std::fs::remove_file(&temp_binary);
+        return Err(format!("Could not stage the updated binary: {err}"));
+    }
+    if let Err(err) = std::fs::set_permissions(&temp_binary, std::fs::Permissions::from_mode(0o755))
+    {
+        let _ = std::fs::remove_file(&temp_binary);
+        return Err(format!(
+            "Could not mark the updated binary executable: {err}"
+        ));
+    }
+
+    if let Some(data_dir) = linux_data_dir() {
+        let desktop_target = data_dir.join("applications").join("runecall.desktop");
+        if desktop_target.exists()
+            && let Ok(template) = std::fs::read_to_string(staging.join("runecall.desktop"))
+        {
+            let exec =
+                crate::platform::linux::system::quote_desktop_exec_arg(&current.to_string_lossy());
+            let body = render_desktop_entry(&template, &exec);
+            let _ = write_atomic(&desktop_target, body.as_bytes());
+        }
+        let icon_target = data_dir
+            .join("icons")
+            .join("hicolor")
+            .join("scalable")
+            .join("apps")
+            .join("runecall.svg");
+        if icon_target.exists()
+            && let Ok(bytes) = std::fs::read(staging.join("runecall.svg"))
+        {
+            let _ = write_atomic(&icon_target, &bytes);
+        }
+    }
+
+    // The helper waits on stdin until this process exits, then renames the same-directory temp
+    // binary over the target and starts it. Replacing the running executable before exit would
+    // make Rune's `current_exe()` resolve to a deleted path.
+    let mut cmd = if crate::platform::linux::command_exists("setsid") {
+        let mut c = Command::new("setsid");
+        c.arg("/bin/sh");
+        c
+    } else {
+        Command::new("/bin/sh")
+    };
+    cmd.arg("-c")
+        .arg(LINUX_UPDATE_HELPER)
+        .arg("runecall-update")
+        .arg(&temp_binary)
+        .arg(&current)
+        .arg(staging)
+        .arg(&current)
+        .args(std::env::args_os().skip(1))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            let _ = std::fs::remove_file(&temp_binary);
+            return Err(format!("Could not start the update helper: {err}"));
+        }
+    };
+    if let Some(stdin) = child.stdin.take() {
+        // Keep the write end open until this process exits; EOF wakes the helper to swap files.
+        std::mem::forget(stdin);
+    } else {
+        let _ = child.kill();
+        let _ = std::fs::remove_file(&temp_binary);
+        return Err("Could not keep the update helper waiting".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_update(prepared: &PreparedUpdate) -> Result<(), String> {
+    let result = apply_linux_update_inner(prepared);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&prepared.artifact);
+    }
+    result
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+enum CheckOutcome {
+    UpToDate,
+    Prepared(PreparedUpdate),
+    Unsupported(String),
+}
+
+fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<CheckOutcome, String> {
     let manifest: LatestManifest = serde_json::from_slice(manifest_bytes)
         .map_err(|err| format!("failed to parse latest.json: {err}"))?;
     let current = crate::model::APP_VERSION;
     if !is_newer_version(current, &manifest.version)? {
-        return Ok(None);
-    }
-    let asset = manifest
-        .platforms
-        .get(PLATFORM_KEY)
-        .ok_or_else(|| format!("release has no binary for {PLATFORM_KEY}"))?;
-    if !allowed_download_url(&asset.url) {
-        return Err("refusing unexpected update download URL".to_owned());
+        return Ok(CheckOutcome::UpToDate);
     }
 
-    let temp_path = std::env::temp_dir().join(format!(
-        "{TEMP_INSTALLER_PREFIX}{}{TEMP_INSTALLER_SUFFIX}",
-        manifest.version
-    ));
-    let _ = std::fs::remove_file(&temp_path);
-    download_file(&asset.url, &temp_path)?;
-
-    let bytes = std::fs::read(&temp_path).map_err(|err| format!("failed to read update: {err}"))?;
-    let actual = sha256_hex(&bytes);
-    if !actual.eq_ignore_ascii_case(asset.sha256.trim()) {
+    #[cfg(target_os = "windows")]
+    {
+        let asset = manifest
+            .platforms
+            .get(PLATFORM_KEY)
+            .ok_or_else(|| format!("release has no binary for {PLATFORM_KEY}"))?;
+        if !allowed_download_url(&asset.url) {
+            return Err("refusing unexpected update download URL".to_owned());
+        }
+        let temp_path = std::env::temp_dir().join(format!(
+            "{TEMP_INSTALLER_PREFIX}{}{TEMP_INSTALLER_SUFFIX}",
+            manifest.version
+        ));
         let _ = std::fs::remove_file(&temp_path);
-        return Err("update SHA-256 verification failed".to_owned());
+        download_file(&asset.url, &temp_path)?;
+
+        let bytes =
+            std::fs::read(&temp_path).map_err(|err| format!("failed to read update: {err}"))?;
+        let actual = sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(asset.sha256.trim()) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err("update SHA-256 verification failed".to_owned());
+        }
+
+        Ok(CheckOutcome::Prepared(PreparedUpdate {
+            version: manifest.version,
+            artifact: temp_path,
+        }))
     }
 
-    Ok(Some(PreparedUpdate {
-        version: manifest.version,
-        installer: temp_path,
-    }))
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(reason) = linux_update_preflight() {
+            return Ok(CheckOutcome::Unsupported(reason));
+        }
+        let asset = manifest
+            .platforms
+            .get(PLATFORM_KEY)
+            .ok_or_else(|| format!("release has no binary for {PLATFORM_KEY}"))?;
+        if !allowed_download_url(&asset.url) {
+            return Err("refusing unexpected update download URL".to_owned());
+        }
+        prepare_linux_update(&manifest, asset).map(CheckOutcome::Prepared)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = &manifest;
+        Ok(CheckOutcome::Unsupported(
+            "auto-update is only supported on Windows and Linux".to_owned(),
+        ))
+    }
 }
 
-#[cfg(target_os = "windows")]
-fn run_check(retry: bool) -> Result<Option<PreparedUpdate>, String> {
+fn run_check(retry: bool) -> Result<CheckOutcome, String> {
     let manifest_bytes = match fetch_bytes(MANIFEST_URL, MAX_MANIFEST_BYTES) {
         Ok(bytes) => bytes,
         Err(_) if retry => {
@@ -376,12 +777,24 @@ fn run_check(retry: bool) -> Result<Option<PreparedUpdate>, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn launch_installer(path: &Path) -> Result<(), String> {
-    std::process::Command::new(path)
+fn install_prepared(prepared: &PreparedUpdate) -> Result<(), String> {
+    std::process::Command::new(&prepared.artifact)
         .arg("/S")
         .spawn()
         .map(|_| ())
-        .map_err(|err| format!("failed to launch installer: {err}"))
+        .map_err(|err| format!("failed to launch installer: {err}"))?;
+    std::thread::sleep(LAUNCH_FALLBACK_DELAY);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn install_prepared(prepared: &PreparedUpdate) -> Result<(), String> {
+    apply_linux_update(prepared)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn install_prepared(_prepared: &PreparedUpdate) -> Result<(), String> {
+    Err("auto-update is only supported on Windows and Linux".to_owned())
 }
 
 /// Check GitHub Releases in the background. Boot checks wait briefly so logon is not slowed.
@@ -403,7 +816,7 @@ pub fn spawn_update_check(manual: bool, on_event: impl Fn(UpdateCheckEvent) + Se
         return;
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
         let cb = std::sync::Arc::clone(&on_event);
@@ -421,22 +834,22 @@ pub fn spawn_update_check(manual: bool, on_event: impl Fn(UpdateCheckEvent) + Se
                 };
                 notify(UpdateCheckEvent::Checking);
                 match run_check(!manual) {
-                    Ok(Some(prepared)) => {
-                        notify(UpdateCheckEvent::Installing(prepared.version));
+                    Ok(CheckOutcome::Prepared(prepared)) => {
+                        notify(UpdateCheckEvent::Installing(prepared.version.clone()));
                         std::thread::sleep(install_launch_delay());
-                        match launch_installer(&prepared.installer) {
-                            Ok(()) => {
-                                std::thread::sleep(LAUNCH_FALLBACK_DELAY);
-                                notify(UpdateCheckEvent::Launched);
-                            }
+                        match install_prepared(&prepared) {
+                            Ok(()) => notify(UpdateCheckEvent::Launched),
                             Err(err) => {
                                 notify(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(err)));
                             }
                         }
                     }
-                    Ok(None) => notify(UpdateCheckEvent::Finished(UpdateCheckResult::UpToDate(
-                        crate::model::APP_VERSION.to_owned(),
-                    ))),
+                    Ok(CheckOutcome::UpToDate) => notify(UpdateCheckEvent::Finished(
+                        UpdateCheckResult::UpToDate(crate::model::APP_VERSION.to_owned()),
+                    )),
+                    Ok(CheckOutcome::Unsupported(reason)) => notify(UpdateCheckEvent::Finished(
+                        UpdateCheckResult::SkippedUnsupportedInstall(reason),
+                    )),
                     Err(err) => notify(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(err))),
                 }
             });
@@ -450,12 +863,12 @@ pub fn spawn_update_check(manual: bool, on_event: impl Fn(UpdateCheckEvent) + Se
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         CHECK_IN_PROGRESS.store(false, Ordering::SeqCst);
         if manual {
             on_event(UpdateCheckEvent::Finished(UpdateCheckResult::Failed(
-                "auto-update is only supported on Windows".to_owned(),
+                "auto-update is only supported on Windows and Linux".to_owned(),
             )));
         }
     }
@@ -492,7 +905,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn installer_launch_delay_covers_update_toast_duration() {
         assert!(install_launch_delay() >= crate::hud::UPDATE_TOAST_DURATION);
@@ -538,5 +950,67 @@ mod tests {
             "http://github.com/nerhZ/Runecall/releases/download/v0.3.0/runecall.exe"
         ));
         assert!(!allowed_download_url("https://evil.example/runecall.exe"));
+    }
+
+    #[test]
+    fn user_owned_install_check_rejects_system_paths() {
+        let home = Path::new("/home/alex");
+        assert!(is_user_owned_install(
+            Path::new("/home/alex/.local/bin/runecall"),
+            home
+        ));
+        assert!(is_user_owned_install(
+            Path::new("/home/alex/bin/runecall"),
+            home
+        ));
+        assert!(!is_user_owned_install(Path::new("/usr/bin/runecall"), home));
+        assert!(!is_user_owned_install(
+            Path::new("/home/alex2/runecall"),
+            home
+        ));
+        assert!(!is_user_owned_install(home, home));
+    }
+
+    #[test]
+    fn desktop_entry_renderer_quotes_absolute_exec_path() {
+        let template = "[Desktop Entry]\nType=Application\nExec=runecall open\nIcon=runecall\n";
+        let rendered = render_desktop_entry(template, "\"/home/alex/My Apps/runecall\"");
+        assert!(rendered.contains("Exec=\"/home/alex/My Apps/runecall\" open\n"));
+        assert!(rendered.contains("Icon=runecall\n"));
+        assert!(!rendered.contains("Exec=runecall open"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_archive_extracts_only_allowlisted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("update.tar.gz");
+        {
+            let file = std::fs::File::create(&archive).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut builder = tar::Builder::new(encoder);
+            let files: [(&str, &[u8]); 4] = [
+                ("runecall", b"#!/bin/sh\nexit 0\n"),
+                ("runecall.desktop", b"Exec=runecall open\n"),
+                ("runecall.svg", b"<svg/>"),
+                ("install.sh", b"ignored"),
+            ];
+            for (name, data) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_path(name).unwrap();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append(&header, data).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let staging = dir.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        extract_linux_archive(&archive, &staging).unwrap();
+        assert!(staging.join("runecall").is_file());
+        assert!(staging.join("runecall.desktop").is_file());
+        assert!(staging.join("runecall.svg").is_file());
+        assert!(!staging.join("install.sh").exists());
     }
 }

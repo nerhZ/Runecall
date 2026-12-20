@@ -147,6 +147,10 @@ struct FakeHostInner {
     screen_ocr_error: RefCell<Option<String>>,
     color_pick_requests: RefCell<Vec<u64>>,
     color_pick_error: RefCell<Option<String>>,
+    missing_screen_ocr_tools: RefCell<Vec<String>>,
+    missing_color_picker_tools: RefCell<Vec<String>>,
+    dependency_install_command: RefCell<Option<String>>,
+    missing_tools_for_error: RefCell<Vec<String>>,
     file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
     brightness: RefCell<Option<crate::brightness::BrightnessInfo>>,
@@ -420,6 +424,25 @@ impl FakeHost {
 
     pub fn set_color_pick_error(&self, message: Option<&str>) {
         *self.inner.color_pick_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn set_missing_screen_ocr_tools(&self, tools: &[&str]) {
+        *self.inner.missing_screen_ocr_tools.borrow_mut() =
+            tools.iter().map(|tool| (*tool).to_owned()).collect();
+    }
+
+    pub fn set_missing_color_picker_tools(&self, tools: &[&str]) {
+        *self.inner.missing_color_picker_tools.borrow_mut() =
+            tools.iter().map(|tool| (*tool).to_owned()).collect();
+    }
+
+    pub fn set_dependency_install_command(&self, command: Option<&str>) {
+        *self.inner.dependency_install_command.borrow_mut() = command.map(str::to_owned);
+    }
+
+    pub fn set_missing_tools_for_error(&self, tools: &[&str]) {
+        *self.inner.missing_tools_for_error.borrow_mut() =
+            tools.iter().map(|tool| (*tool).to_owned()).collect();
     }
 
     pub fn file_preview_requests(&self) -> Vec<FilePreviewRequest> {
@@ -883,6 +906,22 @@ impl UiHost for FakeHost {
         }
         self.inner.color_pick_requests.borrow_mut().push(generation);
         Ok(())
+    }
+
+    fn missing_screen_ocr_tools(&self) -> Vec<String> {
+        self.inner.missing_screen_ocr_tools.borrow().clone()
+    }
+
+    fn missing_color_picker_tools(&self) -> Vec<String> {
+        self.inner.missing_color_picker_tools.borrow().clone()
+    }
+
+    fn dependency_install_command(&self, _tools: &[&str]) -> Option<String> {
+        self.inner.dependency_install_command.borrow().clone()
+    }
+
+    fn missing_tools_for_error(&self, _error: &str) -> Vec<String> {
+        self.inner.missing_tools_for_error.borrow().clone()
     }
 
     fn load_file_preview(&self, request: FilePreviewRequest) {

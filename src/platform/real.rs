@@ -21,11 +21,13 @@ use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
-use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
-use crate::platform::windows::{
-    audio, brightness, icons, input, media as win_media, memory, shell, shortcut, system,
-    uninstall, windows as win_windows,
-};
+#[cfg(target_os = "linux")]
+use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
+#[cfg(target_os = "linux")]
+use crate::platform::linux as native;
+#[cfg(windows)]
+use crate::platform::windows as native;
+
 use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
     FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
@@ -34,6 +36,11 @@ use crate::platform::{
 use crate::theme;
 use crate::tray::{self, TraySlot};
 use crate::watcher::{self, CommandsWatcher, FileWatcher};
+use native::clipboard::{self as win_clipboard, ClipboardWorker};
+use native::{
+    audio, brightness, icons, input, media as win_media, memory, shell, shortcut, system,
+    uninstall, windows as win_windows,
+};
 
 struct ResetFlag(Arc<AtomicBool>);
 
@@ -121,7 +128,7 @@ fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
                 while let Ok(next) = rx.try_recv() {
                     generation = next;
                 }
-                let result = crate::platform::windows::colors::pick_color();
+                let result = native::colors::pick_color();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_color_pick(generation, result, tx);
                 });
@@ -145,14 +152,14 @@ fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
                 while let Ok(next) = rx.try_recv() {
                     generation = next;
                 }
-                let result = crate::platform::windows::region_select::select_screen_region()
-                    .and_then(|selection| match selection {
+                let result = native::region_select::select_screen_region().and_then(|selection| {
+                    match selection {
                         Some((width, height, rgba)) => {
-                            crate::platform::windows::ocr::recognize_rgba(width, height, &rgba)
-                                .map(Some)
+                            native::ocr::recognize_rgba(width, height, &rgba).map(Some)
                         }
                         None => Ok(None),
-                    });
+                    }
+                });
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_screen_ocr(generation, result, tx);
                 });
@@ -170,7 +177,7 @@ fn spawn_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<OcrRequest> {
         .name("runecall-ocr".to_owned())
         .spawn(move || {
             while let Ok(request) = rx.recv() {
-                let result = crate::platform::windows::ocr::recognize_file(&request.path);
+                let result = native::ocr::recognize_file(&request.path);
                 let id = request.id;
                 match result {
                     Ok(text) => handle.update(move |s: &mut AppState, _tx: &mut Tx| {
@@ -349,6 +356,10 @@ pub struct RealHost {
     previous_foreground: AtomicIsize,
     main_shortcut_id: Mutex<Option<ShortcutId>>,
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
+    #[cfg(target_os = "linux")]
+    linux_hotkeys: native::hotkeys::HotkeyManager,
+    #[cfg(target_os = "linux")]
+    async_hotkeys: Arc<AsyncHotkeyTracker>,
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
     media_worker: Option<win_media::MediaWorker>,
     reduced_motion: Arc<AtomicBool>,
@@ -440,6 +451,10 @@ impl RealHost {
             previous_foreground: AtomicIsize::new(0),
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            linux_hotkeys: native::hotkeys::HotkeyManager::default(),
+            #[cfg(target_os = "linux")]
+            async_hotkeys: Arc::new(AsyncHotkeyTracker::default()),
             keep_awake: Mutex::new(None),
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
@@ -919,6 +934,7 @@ impl UiHost for RealHost {
             .name("runecall-icons".to_owned())
             .spawn(move || {
                 let _reset = ResetFlag(in_flight);
+                #[allow(clippy::let_unit_value)]
                 let _com = icons::init_com_guard();
                 let mut current = requests;
                 let own_pid = std::process::id();
@@ -932,8 +948,8 @@ impl UiHost for RealHost {
                             if window_sources.contains_key(&key) {
                                 continue;
                             }
-                            if let Some(path) = win_windows::process_image_path(window.pid) {
-                                window_sources.insert(key, path.to_string_lossy().into_owned());
+                            if let Some(source) = icons::window_icon_source(&window) {
+                                window_sources.insert(key, source);
                             }
                         }
                     }
@@ -1017,6 +1033,40 @@ impl UiHost for RealHost {
         self.color_picker_sender
             .send(generation)
             .map_err(|_| "Colour picker worker is unavailable".to_owned())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn missing_screen_ocr_tools(&self) -> Vec<String> {
+        native::deps::missing_screen_ocr_tools()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn missing_color_picker_tools(&self) -> Vec<String> {
+        native::deps::missing_color_picker_tools()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dependency_install_command(&self, tools: &[&str]) -> Option<String> {
+        native::deps::install_command(tools)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn missing_tools_for_error(&self, error: &str) -> Vec<String> {
+        let mut tools = native::deps::tools_for_error(error);
+        if tools.is_empty()
+            && error.contains("No controllable backlight or DDC/CI display found")
+            && !native::command_exists("brightnessctl")
+            && !native::command_exists("ddcutil")
+        {
+            tools = vec!["brightnessctl", "ddcutil"];
+        }
+        tools.into_iter().map(str::to_owned).collect()
     }
 
     fn load_file_preview(&self, request: FilePreviewRequest) {
@@ -1346,6 +1396,13 @@ impl UiHost for RealHost {
             if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = self.handle.unregister_shortcut(old_id);
             }
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                self.linux_hotkeys.clear(target);
+            }
             return Ok(());
         }
         let shortcut = trimmed
@@ -1354,7 +1411,76 @@ impl UiHost for RealHost {
         shortcut
             .require_modifier()
             .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
-        let new_id = match target {
+        // On Hyprland and Sway, use instant local compositor IPC binds instead of Rune's
+        // Wayland GlobalShortcuts portal (which can block up to 2 minutes waiting for consent).
+        #[cfg(target_os = "linux")]
+        if native::is_hyprland() || native::is_sway() {
+            self.linux_hotkeys.bind(target, trimmed)?;
+            if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = self.handle.unregister_shortcut(old_id);
+            }
+            if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                let _ = self.handle.unregister_shortcut(old_id);
+            }
+            return Ok(());
+        }
+        // On other Wayland desktops (GNOME/KDE), register via portal on a background thread so
+        // consent dialogues never freeze the UI event loop. Track the returned id so rebinds and
+        // clears unregister the real registration instead of leaking it.
+        #[cfg(target_os = "linux")]
+        if native::is_wayland() {
+            let generation = self.async_hotkeys.begin(target);
+            let tracker = Arc::clone(&self.async_hotkeys);
+            let handle = self.handle.clone();
+            let chord_owned = trimmed.to_owned();
+            let spawned = std::thread::Builder::new()
+                .name("runecall-hotkey".to_owned())
+                .spawn(move || {
+                    let registered = match target {
+                        HotkeyTarget::Main => handle
+                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                                s.toggle(tx)
+                            }),
+                        HotkeyTarget::Clipboard => handle
+                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                                s.toggle_clipboard_scope(tx)
+                            }),
+                    };
+                    match registered {
+                        Ok(new_id) => match tracker.finish_success(target, generation, new_id) {
+                            RegistrationOutcome::Applied { old_id } => {
+                                if let Some(old_id) = old_id {
+                                    let _ = handle.unregister_shortcut(old_id);
+                                }
+                            }
+                            RegistrationOutcome::Stale { discard_id } => {
+                                let _ = handle.unregister_shortcut(discard_id);
+                            }
+                        },
+                        Err(err) => {
+                            if tracker.finish_failure(target, generation) {
+                                let label = crate::config::hotkey_label(&chord_owned);
+                                let subcmd = match target {
+                                    HotkeyTarget::Main => "toggle",
+                                    HotkeyTarget::Clipboard => "clipboard",
+                                };
+                                let message = format!(
+                                    "Global shortcut `{label}` unavailable ({err:?}) - bind `runecall {subcmd}` in your desktop settings"
+                                );
+                                eprintln!("runecall: {message}");
+                                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.add_startup_warning(message);
+                                });
+                            }
+                        }
+                    }
+                });
+            if let Err(err) = spawned {
+                return Err(format!("Could not start hotkey worker: {err}"));
+            }
+            return Ok(());
+        }
+        let registered = match target {
             HotkeyTarget::Main => self
                 .handle
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| s.toggle(tx)),
@@ -1363,8 +1489,31 @@ impl UiHost for RealHost {
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
                     s.toggle_clipboard_scope(tx)
                 }),
-        }
-        .map_err(|err| format!("Could not register {trimmed}: {err:?}"))?;
+        };
+        let new_id = match registered {
+            Ok(id) => {
+                #[cfg(target_os = "linux")]
+                {
+                    self.linux_hotkeys.clear(target);
+                    if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                        let _ = self.handle.unregister_shortcut(old_id);
+                    }
+                }
+                id
+            }
+            #[cfg(target_os = "linux")]
+            Err(rune::ShortcutError::PermissionDenied | rune::ShortcutError::Unsupported) => {
+                self.linux_hotkeys.bind(target, trimmed)?;
+                if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(format!("Could not register {trimmed}: {err:?}")),
+        };
         let old_id = slot
             .lock()
             .unwrap_or_else(|e| e.into_inner())

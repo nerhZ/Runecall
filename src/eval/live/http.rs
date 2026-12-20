@@ -1,4 +1,4 @@
-//! Thin HTTP GET helper powered by built-in Windows `curl.exe` (zero extra crates).
+//! Thin HTTP GET helper powered by Windows `curl.exe` or Linux `curl` (zero extra crates).
 
 #[cfg(windows)]
 pub fn get_text(url: &str) -> Result<String, String> {
@@ -31,6 +31,27 @@ pub fn get_text(url: &str) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-pub fn get_text(_url: &str) -> Result<String, String> {
-    Err("Live network lookup is only configured on Windows".to_owned())
+pub fn get_text(url: &str) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+
+    let output = Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "5",
+            "--fail",
+            "--header",
+            "User-Agent: Runecall/0.6 (Linux command overlay)",
+            url,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| format!("curl failed: {err}"))?;
+    if !output.status.success() {
+        return Err(format!("Request failed ({})", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

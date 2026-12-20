@@ -1,0 +1,512 @@
+//! Linux system actions, Keep Awake inhibitor, autostart `.desktop`, notification sound,
+//! and POSIX locale detection.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+use crate::model::SystemAction;
+
+pub struct KeepAwakeGuard(Option<Child>);
+
+impl Drop for KeepAwakeGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn start_keep_awake() -> Result<KeepAwakeGuard, String> {
+    if super::command_exists("systemd-inhibit") {
+        let child = Command::new("systemd-inhibit")
+            .args([
+                "--what=idle:sleep",
+                "--who=Runecall",
+                "--why=Keep Awake enabled by user",
+                "sleep",
+                "infinity",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("Could not start systemd-inhibit: {err}"))?;
+        return Ok(KeepAwakeGuard(Some(child)));
+    }
+    Err("Keep Awake requires `systemd-inhibit`".to_owned())
+}
+
+fn spawn_bg(program: &str, args: &[&str]) -> Result<(), String> {
+    Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Could not run `{program}`: {err}"))
+}
+
+fn local_ip_address() -> Result<String, String> {
+    if let Ok(out) = super::run_output("ip", &["-4", "route", "get", "1.1.1.1"])
+        && out.status.success()
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        if let Some(pos) = tokens.iter().position(|t| *t == "src")
+            && let Some(ip) = tokens.get(pos + 1)
+        {
+            return Ok((*ip).to_owned());
+        }
+    }
+    if let Ok(out) = super::run_output("hostname", &["-I"])
+        && out.status.success()
+        && let Some(ip) = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .next()
+    {
+        return Ok(ip.to_owned());
+    }
+    Err("Could not determine local IP address".to_owned())
+}
+
+fn empty_trash() -> Result<String, String> {
+    if super::command_exists("gio") {
+        let out = super::run_output("gio", &["trash", "--empty"])?;
+        if out.status.success() {
+            return Ok("Bin emptied".to_owned());
+        }
+    }
+    let trash = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        PathBuf::from(xdg).join("Trash")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/Trash")
+    };
+    for sub in ["files", "info"] {
+        let dir = trash.join(sub);
+        if dir.is_dir() {
+            let _ = fs::remove_dir_all(&dir);
+            let _ = fs::create_dir_all(&dir);
+        }
+    }
+    Ok("Bin emptied".to_owned())
+}
+
+fn toggle_dark_mode() -> Result<String, String> {
+    if super::command_exists("gsettings") {
+        let current = super::run_output(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "color-scheme"],
+        )?;
+        let is_dark = String::from_utf8_lossy(&current.stdout).contains("prefer-dark");
+        let next = if is_dark { "default" } else { "prefer-dark" };
+        let out = super::run_output(
+            "gsettings",
+            &["set", "org.gnome.desktop.interface", "color-scheme", next],
+        )?;
+        if out.status.success() {
+            return Ok(if is_dark {
+                "Light mode enabled".to_owned()
+            } else {
+                "Dark mode enabled".to_owned()
+            });
+        }
+    }
+    Err("Toggling colour scheme requires `gsettings`".to_owned())
+}
+
+fn open_first_available(candidates: &[(&str, &[&str])], label: &str) -> Result<String, String> {
+    for (bin, args) in candidates {
+        if super::command_exists(bin) {
+            spawn_bg(bin, args)?;
+            return Ok(format!("Opened {label}"));
+        }
+    }
+    Err(format!("No {label} utility found"))
+}
+
+pub fn run(action: SystemAction) -> Result<String, String> {
+    match action {
+        SystemAction::LockScreen => {
+            if super::command_exists("loginctl") {
+                let _ = super::run_output("loginctl", &["lock-session"]);
+                return Ok("Screen locked".to_owned());
+            }
+            if super::command_exists("hyprlock") {
+                spawn_bg("hyprlock", &[])?;
+                return Ok("Screen locked".to_owned());
+            }
+            if super::command_exists("swaylock") {
+                spawn_bg("swaylock", &[])?;
+                return Ok("Screen locked".to_owned());
+            }
+            Err("No screen locker found (loginctl, hyprlock, or swaylock)".to_owned())
+        }
+        SystemAction::Sleep => {
+            let out = super::run_output("systemctl", &["suspend"])?;
+            if out.status.success() {
+                Ok("Sleeping".to_owned())
+            } else {
+                Err("Suspend failed".to_owned())
+            }
+        }
+        SystemAction::Hibernate => {
+            let out = super::run_output("systemctl", &["hibernate"])?;
+            if out.status.success() {
+                Ok("Hibernating".to_owned())
+            } else {
+                Err("Hibernate failed".to_owned())
+            }
+        }
+        SystemAction::Restart => {
+            let out = super::run_output("systemctl", &["reboot"])?;
+            if out.status.success() {
+                Ok("Restarting".to_owned())
+            } else {
+                Err("Reboot failed".to_owned())
+            }
+        }
+        SystemAction::ShutDown => {
+            let out = super::run_output("systemctl", &["poweroff"])?;
+            if out.status.success() {
+                Ok("Shutting down".to_owned())
+            } else {
+                Err("Power off failed".to_owned())
+            }
+        }
+        SystemAction::SignOut => {
+            if super::is_hyprland() {
+                let _ = super::run_output("hyprctl", &["dispatch", "exit"]);
+                return Ok("Signing out".to_owned());
+            }
+            if super::is_sway() {
+                let _ = super::run_output("swaymsg", &["exit"]);
+                return Ok("Signing out".to_owned());
+            }
+            if let Ok(session) = std::env::var("XDG_SESSION_ID")
+                && !session.is_empty()
+                && super::command_exists("loginctl")
+            {
+                let _ = super::run_output("loginctl", &["terminate-session", &session]);
+                return Ok("Signing out".to_owned());
+            }
+            Err("Could not sign out of the current session".to_owned())
+        }
+        SystemAction::EmptyRecycleBin => empty_trash(),
+        SystemAction::ToggleDarkMode => toggle_dark_mode(),
+        SystemAction::ToggleMute => {
+            if super::command_exists("pactl") {
+                let _ = super::run_output("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "toggle"]);
+                return Ok("Toggled mute".to_owned());
+            }
+            if super::command_exists("wpctl") {
+                let _ = super::run_output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+                return Ok("Toggled mute".to_owned());
+            }
+            Err("Mute toggle requires `pactl` or `wpctl`".to_owned())
+        }
+        SystemAction::FlushDns => {
+            if super::command_exists("resolvectl") {
+                let out = super::run_output("resolvectl", &["flush-caches"])?;
+                if out.status.success() {
+                    return Ok("DNS cache flushed".to_owned());
+                }
+            }
+            Err("Flushing DNS cache requires `resolvectl` (systemd-resolved)".to_owned())
+        }
+        SystemAction::CopyLocalIp => local_ip_address(),
+        SystemAction::DisplaySettings => open_first_available(
+            &[
+                ("nwg-displays", &[]),
+                ("wdisplays", &[]),
+                ("gnome-control-center", &["display"]),
+                ("systemsettings", &["kcm_kscreen"]),
+                ("arandr", &[]),
+            ],
+            "Display Settings",
+        ),
+        SystemAction::SoundSettings => open_first_available(
+            &[
+                ("pavucontrol", &[]),
+                ("gnome-control-center", &["sound"]),
+                ("systemsettings", &["kcm_pulseaudio"]),
+            ],
+            "Sound Settings",
+        ),
+        SystemAction::NetworkSettings => open_first_available(
+            &[
+                ("nm-connection-editor", &[]),
+                ("gnome-control-center", &["network"]),
+                ("systemsettings", &["kcm_networkmanagement"]),
+            ],
+            "Network Settings",
+        ),
+        SystemAction::BluetoothSettings => open_first_available(
+            &[
+                ("blueman-manager", &[]),
+                ("gnome-control-center", &["bluetooth"]),
+                ("systemsettings", &["kcm_bluetooth"]),
+            ],
+            "Bluetooth Settings",
+        ),
+        SystemAction::WindowsUpdate => open_first_available(
+            &[
+                ("gnome-software", &["--mode=updates"]),
+                ("plasma-discover", &["--mode", "update"]),
+            ],
+            "System Updates",
+        ),
+        SystemAction::ToggleKeepAwake
+        | SystemAction::SnapLeft
+        | SystemAction::SnapRight
+        | SystemAction::SnapTop
+        | SystemAction::SnapBottom
+        | SystemAction::MaximizeWindow
+        | SystemAction::CenterWindow
+        | SystemAction::NextDisplay
+        | SystemAction::PreviousDisplay => Err("Handled directly by host".to_owned()),
+    }
+}
+
+pub fn notification_beep() {
+    let sound = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+    if std::path::Path::new(sound).is_file() {
+        if super::command_exists("paplay") {
+            let _ = spawn_bg("paplay", &[sound]);
+        } else if super::command_exists("pw-play") {
+            let _ = spawn_bg("pw-play", &[sound]);
+        }
+    }
+}
+
+fn autostart_file_path() -> Option<PathBuf> {
+    let file_name = format!("{}.desktop", crate::config::app_dir_name());
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("autostart").join(&file_name));
+    }
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+    Some(
+        PathBuf::from(home)
+            .join(".config")
+            .join("autostart")
+            .join(file_name),
+    )
+}
+
+pub(crate) fn validate_desktop_exec_path(value: &str) -> Result<(), String> {
+    if value.contains('=') {
+        Err(
+            "Runecall's install path contains '=' which cannot be represented in a desktop entry Exec= line"
+                .to_owned(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn quote_desktop_exec_arg(value: &str) -> String {
+    const RESERVED: &[char] = &[
+        ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(',
+        ')', '`', '%',
+    ];
+    let escaped_percent = value.replace('%', "%%");
+    if !escaped_percent.is_empty() && !escaped_percent.chars().any(|c| RESERVED.contains(&c)) {
+        return escaped_percent;
+    }
+    let mut exec_layer = String::with_capacity(escaped_percent.len() + 2);
+    exec_layer.push('"');
+    for ch in escaped_percent.chars() {
+        if matches!(ch, '"' | '`' | '$' | '\\') {
+            exec_layer.push('\\');
+        }
+        exec_layer.push(ch);
+    }
+    exec_layer.push('"');
+    // Desktop entry key-file strings process backslash escapes before Exec quoting, so every
+    // Exec-layer backslash must be doubled for the file value.
+    exec_layer.replace('\\', "\\\\")
+}
+
+pub fn startup_enabled() -> bool {
+    autostart_file_path().is_some_and(|p| p.is_file())
+}
+
+pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    let path = autostart_file_path()
+        .ok_or_else(|| "Could not determine XDG autostart directory".to_owned())?;
+    if !enabled {
+        if path.exists() {
+            fs::remove_file(&path)
+                .map_err(|err| format!("Could not remove autostart entry: {err}"))?;
+        }
+        return Ok(());
+    }
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("Could not determine Runecall binary path: {err}"))?;
+    validate_desktop_exec_path(&exe.to_string_lossy())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Could not create autostart directory: {err}"))?;
+    }
+    let exe_arg = quote_desktop_exec_arg(&exe.to_string_lossy());
+    let content = format!(
+        "[Desktop Entry]\nType=Application\nName=Runecall\nExec={exe_arg}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
+    );
+    fs::write(&path, content).map_err(|err| format!("Could not write autostart entry: {err}"))
+}
+
+/// Parse a POSIX locale string (e.g. `en_GB.UTF-8`) into `(bcp47, decimal, group, currency, country)`.
+pub fn parse_posix_locale(raw: &str) -> (String, String, String, String, String) {
+    let base = raw
+        .split('.')
+        .next()
+        .unwrap_or(raw)
+        .split('@')
+        .next()
+        .unwrap_or(raw)
+        .trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+        return (
+            "en-US".to_owned(),
+            ".".to_owned(),
+            ",".to_owned(),
+            "USD".to_owned(),
+            "US".to_owned(),
+        );
+    }
+    let tag = base.replace('_', "-");
+    let country = tag
+        .split('-')
+        .nth(1)
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_default();
+    let lower = tag.to_ascii_lowercase();
+    let (decimal, group) = if lower.starts_with("de-ch") || lower.starts_with("fr-ch") {
+        (".", "'")
+    } else if lower.starts_with("de")
+        || lower.starts_with("es")
+        || lower.starts_with("it")
+        || lower.starts_with("nl")
+        || lower.starts_with("pt-br")
+        || lower.starts_with("da")
+        || lower.starts_with("tr")
+    {
+        (",", ".")
+    } else if lower.starts_with("fr")
+        || lower.starts_with("sv")
+        || lower.starts_with("no")
+        || lower.starts_with("fi")
+        || lower.starts_with("pl")
+    {
+        (",", "\u{202f}")
+    } else {
+        (".", ",")
+    };
+    let currency = match country.as_str() {
+        "GB" => "GBP",
+        "US" => "USD",
+        "CA" => "CAD",
+        "AU" => "AUD",
+        "NZ" => "NZD",
+        "JP" => "JPY",
+        "CH" => "CHF",
+        "SE" => "SEK",
+        "NO" => "NOK",
+        "DK" => "DKK",
+        "PL" => "PLN",
+        "DE" | "FR" | "ES" | "IT" | "NL" | "BE" | "AT" | "IE" | "FI" | "PT" => "EUR",
+        _ => "",
+    };
+    (
+        tag,
+        decimal.to_owned(),
+        group.to_owned(),
+        currency.to_owned(),
+        country,
+    )
+}
+
+pub fn user_locale() -> (String, String, String, String, String) {
+    let raw = std::env::var("LC_ALL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("LC_MONETARY").ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var("LANG").ok().filter(|v| !v.is_empty()))
+        .unwrap_or_default();
+    parse_posix_locale(&raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_equals_in_desktop_exec_paths() {
+        assert!(validate_desktop_exec_path("/home/u/.local/bin/runecall").is_ok());
+        assert!(validate_desktop_exec_path("/home/u/a=b/runecall").is_err());
+    }
+
+    #[test]
+    fn quotes_autostart_exec_paths_with_spaces_and_specials() {
+        assert_eq!(
+            quote_desktop_exec_arg("/usr/bin/runecall"),
+            "/usr/bin/runecall"
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/My Apps/runecall"),
+            "\"/home/u/My Apps/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/$HOME/runecall"),
+            "\"/home/u/\\\\$HOME/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/`id`/runecall"),
+            "\"/home/u/\\\\`id\\\\`/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/100%/runecall"),
+            "\"/home/u/100%%/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/a\\b/runecall"),
+            "\"/home/u/a\\\\\\\\b/runecall\""
+        );
+    }
+
+    #[test]
+    fn parses_posix_locales() {
+        assert_eq!(
+            parse_posix_locale("en_GB.UTF-8"),
+            (
+                "en-GB".to_owned(),
+                ".".to_owned(),
+                ",".to_owned(),
+                "GBP".to_owned(),
+                "GB".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_posix_locale("de_DE.UTF-8"),
+            (
+                "de-DE".to_owned(),
+                ",".to_owned(),
+                ".".to_owned(),
+                "EUR".to_owned(),
+                "DE".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_posix_locale("C"),
+            (
+                "en-US".to_owned(),
+                ".".to_owned(),
+                ",".to_owned(),
+                "USD".to_owned(),
+                "US".to_owned()
+            )
+        );
+    }
+}

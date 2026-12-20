@@ -29,12 +29,16 @@ impl Default for LocaleFormat {
 }
 
 impl LocaleFormat {
-    /// Read the active OS user locale (falls back to `en-US` off Windows).
+    /// Read the active OS user locale (falls back to `en-US` when unavailable).
     pub fn from_system() -> Self {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
+            #[cfg(windows)]
             let (tag, decimal, group, currency, country) =
                 crate::platform::windows::system::user_locale();
+            #[cfg(target_os = "linux")]
+            let (tag, decimal, group, currency, country) =
+                crate::platform::linux::system::user_locale();
             let decimal_sep = if decimal.is_empty() {
                 ".".to_owned()
             } else {
@@ -65,7 +69,7 @@ impl LocaleFormat {
                 uses_imperial,
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             Self::default()
         }

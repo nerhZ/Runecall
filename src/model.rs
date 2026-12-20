@@ -321,7 +321,13 @@ impl SystemAction {
             SystemAction::Sleep => "Sleep",
             SystemAction::Restart => "Restart…",
             SystemAction::ShutDown => "Shut Down…",
-            SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
+            SystemAction::EmptyRecycleBin => {
+                if cfg!(target_os = "linux") {
+                    "Empty Bin…"
+                } else {
+                    "Empty Recycle Bin…"
+                }
+            }
             SystemAction::ToggleDarkMode => "Toggle Dark / Light Mode",
             SystemAction::ToggleMute => "Mute / Unmute Audio",
             SystemAction::ToggleKeepAwake => "Keep Awake (Caffeine)",
@@ -333,7 +339,13 @@ impl SystemAction {
             SystemAction::SoundSettings => "Sound Settings",
             SystemAction::NetworkSettings => "Network Settings",
             SystemAction::BluetoothSettings => "Bluetooth Settings",
-            SystemAction::WindowsUpdate => "Windows Update",
+            SystemAction::WindowsUpdate => {
+                if cfg!(target_os = "linux") {
+                    "System Updates"
+                } else {
+                    "Windows Update"
+                }
+            }
             SystemAction::SnapLeft => "Window: Left Half",
             SystemAction::SnapRight => "Window: Right Half",
             SystemAction::SnapTop => "Window: Top Half",
@@ -372,18 +384,40 @@ impl SystemAction {
 
     pub const fn confirm_body(self) -> &'static str {
         match self {
-            SystemAction::Restart => "Restart Windows now? Unsaved work in open apps may be lost.",
+            SystemAction::Restart => {
+                if cfg!(target_os = "linux") {
+                    "Restart now? Unsaved work in open apps may be lost."
+                } else {
+                    "Restart Windows now? Unsaved work in open apps may be lost."
+                }
+            }
             SystemAction::ShutDown => {
-                "Shut down Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Shut down now? Unsaved work in open apps may be lost."
+                } else {
+                    "Shut down Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::Hibernate => {
-                "Hibernate Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Hibernate now? Unsaved work in open apps may be lost."
+                } else {
+                    "Hibernate Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::SignOut => {
-                "Sign out of Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Sign out now? Unsaved work in open apps may be lost."
+                } else {
+                    "Sign out of Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::EmptyRecycleBin => {
-                "Permanently delete all items in the Recycle Bin? This cannot be undone."
+                if cfg!(target_os = "linux") {
+                    "Permanently delete all items in the Bin? This cannot be undone."
+                } else {
+                    "Permanently delete all items in the Recycle Bin? This cannot be undone."
+                }
             }
             _ => "",
         }
@@ -840,6 +874,9 @@ pub struct Settings {
     pub web_fallback: bool,
     /// Offer a "run command" fallback. Off by default so keystrokes never execute implicitly.
     pub run_command_fallback: bool,
+    /// Hide the overlay automatically when another window takes focus.
+    /// Defaults to `false` on Linux (focus-follows-mouse compositors) and `true` on Windows.
+    pub close_on_focus_loss: bool,
     /// Disable typing, list, and panel animations when true (animations are enabled by default).
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
@@ -861,6 +898,7 @@ impl Default for Settings {
             ocr_images: true,
             web_fallback: true,
             run_command_fallback: false,
+            close_on_focus_loss: !cfg!(target_os = "linux"),
             reduced_motion: false,
             auto_update: true,
             evaluation: crate::eval::EngineConfig::default(),
@@ -1528,6 +1566,16 @@ impl Notice {
     }
 }
 
+/// Modal data describing missing Linux helper dependencies and an install command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyPrompt {
+    pub feature: String,
+    pub tools: Vec<String>,
+    pub command: Option<String>,
+    pub copied: bool,
+    pub copy_error: Option<String>,
+}
+
 /// Modal overlays owned by the app state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Modal {
@@ -1568,6 +1616,8 @@ pub enum Modal {
         title: String,
     },
     PatchNotes,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    MissingDependencies(DependencyPrompt),
 }
 
 /// Kind of file-system entry created from the path browser.

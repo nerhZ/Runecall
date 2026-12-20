@@ -4,8 +4,13 @@
 //! can drive the exact same state transitions without touching the desktop.
 
 pub mod fake;
+#[cfg(target_os = "linux")]
+pub mod hotkey_tracker;
+pub mod png_util;
 pub mod real;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
@@ -27,12 +32,24 @@ pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     windows::dpapi::unprotect(data)
 }
 
-#[cfg(not(windows))]
+/// Encrypt local data for the current Linux user (Secret Service key or 0600 keyfile).
+#[cfg(target_os = "linux")]
+pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
+    linux::secret::protect(data)
+}
+
+/// Decrypt local data previously protected for the current Linux user.
+#[cfg(target_os = "linux")]
+pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
+    linux::secret::unprotect(data)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
 }
@@ -43,7 +60,7 @@ pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
     windows::random::fill(buf)
 }
 
-/// Non-Windows fallback used only for cross-platform compilation; production targets Windows.
+/// Non-Windows fallback used by Linux and cross-platform builds.
 /// Reads from the OS entropy device instead of a wall-clock-derived hash.
 #[cfg(not(windows))]
 pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
@@ -55,13 +72,33 @@ pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
         .map_err(|err| format!("could not read secure random bytes: {err}"))
 }
 
+/// Build a missing-dependencies modal prompt from host-provided tools and install command.
+pub fn dependency_prompt(
+    feature: &str,
+    tools: &[String],
+    command: Option<String>,
+) -> crate::model::DependencyPrompt {
+    crate::model::DependencyPrompt {
+        feature: feature.to_owned(),
+        tools: tools.to_vec(),
+        command,
+        copied: false,
+        copy_error: None,
+    }
+}
+
 /// Load a bounded thumbnail (decoded RGBA pixels) for a previewed image file.
 #[cfg(windows)]
 pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
     windows::icons::extract_thumbnail(path, width, height).ok()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
+    linux::icons::extract_thumbnail(path, width, height).ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn load_image_thumbnail(
     _path: &Path,
     _width: u32,
@@ -71,22 +108,22 @@ pub fn load_image_thumbnail(
 }
 
 /// Pure classification of OneDrive cloud reparse tags (`IO_REPARSE_TAG_CLOUD` through `_F`).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_cloud_reparse_tag(tag: u32) -> bool {
     (tag & 0xFFFF_0FFF) == 0x9000_001A
 }
 
 /// True when `path` is a OneDrive Files-On-Demand cloud reparse point rather than a symlink,
 /// junction, or device reparse. Indexing and browsing may list these without hydrating them.
+#[cfg(windows)]
 pub fn is_cloud_reparse_point(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        windows::reparse::reparse_tag(path).is_some_and(is_cloud_reparse_tag)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        false
-    }
+    windows::reparse::reparse_tag(path).is_some_and(is_cloud_reparse_tag)
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn is_cloud_reparse_point(_path: &Path) -> bool {
+    false
 }
 
 /// Background file-index scan request. `generation` lets the app discard stale results.
@@ -307,6 +344,23 @@ pub trait UiHost {
     /// Open the fullscreen eyedropper off-thread; completion calls
     /// `AppState::finish_color_pick` with the picked hex, cancellation, or an error.
     fn pick_screen_color(&self, generation: u64) -> Result<(), String>;
+    /// Missing Linux helper tools required before Text from Screen can run.
+    fn missing_screen_ocr_tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Missing Linux helper tools required before Pick Colour can run.
+    fn missing_color_picker_tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Copyable install command for missing Linux helper tools, when a supported package
+    /// manager is available.
+    fn dependency_install_command(&self, _tools: &[&str]) -> Option<String> {
+        None
+    }
+    /// Linux helper tools implied by a missing-dependency platform error message.
+    fn missing_tools_for_error(&self, _error: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Build a bounded file/folder preview off-thread; completion calls
     /// `AppState::finish_file_preview`.
     fn load_file_preview(&self, request: FilePreviewRequest);

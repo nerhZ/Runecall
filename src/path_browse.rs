@@ -95,25 +95,35 @@ fn parse_with_home(query: &str, home: Option<&Path>) -> Option<ParsedPathQuery> 
         return Some(ParsedPathQuery { path });
     }
     let bytes = trimmed.as_bytes();
-    if has_unc_prefix(trimmed) || trimmed.starts_with('/') {
+    if trimmed.starts_with('/') {
         return Some(ParsedPathQuery {
             path: PathBuf::from(trimmed),
         });
     }
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        if bytes.len() == 2 {
-            let mut root = trimmed.to_owned();
-            root.push(std::path::MAIN_SEPARATOR);
-            return Some(ParsedPathQuery {
-                path: PathBuf::from(root),
-            });
-        }
-        if matches!(bytes[2], b'/' | b'\\') {
+    #[cfg(windows)]
+    {
+        if has_unc_prefix(trimmed) {
             return Some(ParsedPathQuery {
                 path: PathBuf::from(trimmed),
             });
         }
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            if bytes.len() == 2 {
+                let mut root = trimmed.to_owned();
+                root.push(std::path::MAIN_SEPARATOR);
+                return Some(ParsedPathQuery {
+                    path: PathBuf::from(root),
+                });
+            }
+            if matches!(bytes[2], b'/' | b'\\') {
+                return Some(ParsedPathQuery {
+                    path: PathBuf::from(trimmed),
+                });
+            }
+        }
     }
+    #[cfg(not(windows))]
+    let _ = bytes;
     None
 }
 
@@ -313,7 +323,7 @@ pub fn path_contains(parent: &Path, child: &Path) -> bool {
 
 /// True when the trimmed query names a UNC network path (which must not be probed synchronously).
 pub fn is_unc_query(query: &str) -> bool {
-    has_unc_prefix(query.trim())
+    cfg!(windows) && has_unc_prefix(query.trim())
 }
 
 fn is_reparse(path: &Path, metadata: &fs::Metadata) -> bool {
@@ -555,20 +565,35 @@ mod tests {
         assert!(parse_path_query(r"\\?\C:\Windows").is_none());
         assert!(parse_path_query(r"\\./PhysicalDrive0").is_none());
         assert!(parse_path_query(r"\\?/C:\Windows").is_none());
-        assert!(parse_path_query(r"C:\").is_some());
-        assert!(parse_path_query("C:/dev").is_some());
-        assert!(parse_path_query(r"\\server\share").is_some());
-        assert!(parse_path_query(r"\/server\share").is_some());
         assert!(parse_path_query(r"/\server\share").is_some());
-        assert!(is_unc_query(r"\\server\share"));
-        assert!(is_unc_query(r"\/server\share"));
-        assert!(is_unc_query(r"/\server\share"));
+        #[cfg(windows)]
+        {
+            assert!(parse_path_query(r"C:\").is_some());
+            assert!(parse_path_query("C:/dev").is_some());
+            assert!(parse_path_query(r"\\server\share").is_some());
+            assert!(parse_path_query(r"\/server\share").is_some());
+            assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+            assert!(is_unc_query(r"\\server\share"));
+            assert!(is_unc_query(r"\/server\share"));
+            assert!(is_unc_query(r"/\server\share"));
+            assert!(is_unc_query("//server/share"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(parse_path_query("C:").is_none());
+            assert!(parse_path_query("C:/dev").is_none());
+            assert!(parse_path_query(r"\\server\share").is_none());
+            assert!(parse_path_query(r"\/server\share").is_none());
+            assert!(parse_path_query("/dev").is_some());
+            assert!(!is_unc_query(r"\\server\share"));
+            assert!(!is_unc_query("//server/share"));
+        }
         assert!(!is_unc_query(r"\\?/C:\Windows"));
         assert!(!is_unc_query(r"\\./PhysicalDrive0"));
         assert!(!is_unc_query(r"C:\dev"));
-        assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn verbatim_prefixes_compare_and_contain_like_plain_paths() {
         assert!(same_path(Path::new(r"\\?\C:\foo"), Path::new(r"C:\foo")));

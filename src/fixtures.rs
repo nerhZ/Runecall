@@ -828,6 +828,18 @@ pub fn scene_patch_notes(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_dependencies(state: &mut AppState) {
+    apply_demo(state);
+    state.modal = Modal::MissingDependencies(crate::model::DependencyPrompt {
+        feature: "Text from Screen".into(),
+        tools: vec!["grim".into(), "slurp".into(), "tesseract".into()],
+        command: Some("sudo pacman -S --needed grim slurp tesseract tesseract-data-eng".into()),
+        copied: false,
+        copy_error: None,
+    });
+    state.refresh_overlays();
+}
+
 pub type Scene = (&'static str, fn(&mut AppState));
 
 pub const SCENES: &[Scene] = &[
@@ -870,6 +882,7 @@ pub const SCENES: &[Scene] = &[
     ("picked-color", scene_picked_color),
     ("color-palette", scene_color_palette),
     ("patch-notes", scene_patch_notes),
+    ("dependencies", scene_dependencies),
     ("gen", scene_gen),
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),

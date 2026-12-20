@@ -1,4 +1,4 @@
-//! Developer generators: UUID, passwords, lorem ipsum, hashes, cron previews, and IPv4 CIDR math.
+//! Developer generators: UUID, passwords, lorem ipsum, hashes, cron previews, and IPv4 CIDR maths.
 
 use std::net::Ipv4Addr;
 use std::sync::Mutex;

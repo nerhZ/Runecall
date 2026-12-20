@@ -1,0 +1,41 @@
+name: Linux CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libfontconfig1-dev \
+            libdbus-1-dev \
+            pkg-config
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Check installer syntax
+        run: bash -n packaging/linux/install.sh
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test --quiet
+
+      - name: Render headless snapshot
+        run: |
+          cargo run -- --scene default --snap /tmp/runecall-linux-default.png --size 960x608 --scale 2
+          test -s /tmp/runecall-linux-default.png
+          rm -f /tmp/runecall-linux-default.png

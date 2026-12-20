@@ -2791,6 +2791,14 @@ struct BuiltinCandidate {
     alias: Option<&'static str>,
 }
 
+fn os_text(linux: &'static str, windows: &'static str) -> &'static str {
+    if cfg!(target_os = "linux") {
+        linux
+    } else {
+        windows
+    }
+}
+
 fn system_builtin(
     action: SystemAction,
     subtitle: &str,
@@ -2800,6 +2808,8 @@ fn system_builtin(
     let id_source = match action {
         SystemAction::MaximizeWindow => "Window: Maximize",
         SystemAction::CenterWindow => "Window: Center",
+        SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
+        SystemAction::WindowsUpdate => "Windows Update",
         _ => action.title(),
     };
     let id = format!(
@@ -2863,7 +2873,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
     out.extend([
         system_builtin(
             SystemAction::LockScreen,
-            "Lock this Windows session",
+            os_text("Lock this session", "Lock this Windows session"),
             &["lock", "screen", "win+l", "security", "system", "sys"],
         ),
         system_builtin(
@@ -2873,22 +2883,34 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         system_builtin(
             SystemAction::Restart,
-            "Restart Windows (confirmation required)",
+            os_text(
+                "Restart the computer (confirmation required)",
+                "Restart Windows (confirmation required)",
+            ),
             &["restart", "reboot", "power", "system", "sys"],
         ),
         system_builtin(
             SystemAction::ShutDown,
-            "Shut down Windows (confirmation required)",
+            os_text(
+                "Shut down the computer (confirmation required)",
+                "Shut down Windows (confirmation required)",
+            ),
             &["shutdown", "shut", "down", "power", "off", "system", "sys"],
         ),
         system_builtin(
             SystemAction::EmptyRecycleBin,
-            "Permanently delete items in the Recycle Bin",
+            os_text(
+                "Permanently delete items in the Bin",
+                "Permanently delete items in the Recycle Bin",
+            ),
             &["empty", "recycle", "bin", "trash", "clean", "system", "sys"],
         ),
         system_builtin(
             SystemAction::ToggleDarkMode,
-            "Switch Windows app and system theme",
+            os_text(
+                "Switch the desktop colour scheme",
+                "Switch Windows app and system theme",
+            ),
             &[
                 "dark",
                 "light",
@@ -2922,19 +2944,28 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         system_builtin(
             SystemAction::Hibernate,
-            "Hibernate Windows (confirmation required)",
+            os_text(
+                "Hibernate the computer (confirmation required)",
+                "Hibernate Windows (confirmation required)",
+            ),
             &["hibernate", "power", "sleep", "system", "sys"],
         ),
         system_builtin(
             SystemAction::SignOut,
-            "Sign out of Windows (confirmation required)",
+            os_text(
+                "Sign out (confirmation required)",
+                "Sign out of Windows (confirmation required)",
+            ),
             &[
                 "sign", "out", "logoff", "logout", "account", "system", "sys",
             ],
         ),
         system_builtin(
             SystemAction::FlushDns,
-            "Run ipconfig /flushdns in the background",
+            os_text(
+                "Flush the DNS cache in the background",
+                "Run ipconfig /flushdns in the background",
+            ),
             &[
                 "dns", "flush", "network", "cache", "ipconfig", "system", "sys",
             ],
@@ -2946,7 +2977,7 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         system_builtin(
             SystemAction::DisplaySettings,
-            "Open Windows Display Settings",
+            os_text("Open Display Settings", "Open Windows Display Settings"),
             &[
                 "display",
                 "monitor",
@@ -2958,22 +2989,22 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         ),
         system_builtin(
             SystemAction::SoundSettings,
-            "Open Windows Sound Settings",
+            os_text("Open Sound Settings", "Open Windows Sound Settings"),
             &["sound", "audio", "speaker", "microphone", "settings", "sys"],
         ),
         system_builtin(
             SystemAction::NetworkSettings,
-            "Open Windows Network Settings",
+            os_text("Open Network Settings", "Open Windows Network Settings"),
             &["network", "wifi", "ethernet", "internet", "settings", "sys"],
         ),
         system_builtin(
             SystemAction::BluetoothSettings,
-            "Open Windows Bluetooth Settings",
+            os_text("Open Bluetooth Settings", "Open Windows Bluetooth Settings"),
             &["bluetooth", "devices", "headphones", "settings", "sys"],
         ),
         system_builtin(
             SystemAction::WindowsUpdate,
-            "Open Windows Update",
+            os_text("Open System Updates", "Open Windows Update"),
             &["update", "windows", "patch", "settings", "sys"],
         ),
         system_builtin(
@@ -3467,7 +3498,10 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "builtin:reload",
             RowKind::Action,
             "Reload commands & apps",
-            "Rescan Start Menu shortcuts and commands.toml",
+            os_text(
+                "Rescan installed apps and commands.toml",
+                "Rescan Start Menu shortcuts and commands.toml",
+            ),
             Action::Builtin(BuiltinAction::ReloadCatalog),
         ),
         action: BuiltinAction::ReloadCatalog,

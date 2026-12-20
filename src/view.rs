@@ -126,18 +126,39 @@ pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
 
 // ---- Header & scope rail ---------------------------------------------------------------------
 
-/// Crisp vector 4-pane Windows logo glyph built from rounded squares.
+/// Crisp vector windows glyph: overlapping windows on Linux, 4-pane logo on Windows.
 fn windows_glyph(size: f32, color: Color) -> El {
-    let gap = (size * 0.14).max(1.5);
-    let pane = ((size - gap) * 0.5).max(3.0);
-    let r = (pane * 0.18).max(1.0);
-    let sq = || el().size(pane, pane).radius(r).fill(color);
-    col()
-        .size(size, size)
-        .gap(gap)
-        .center()
-        .child(row().gap(gap).child(sq()).child(sq()))
-        .child(row().gap(gap).child(sq()).child(sq()))
+    #[cfg(target_os = "linux")]
+    {
+        let stroke = (size * 0.11).clamp(1.1, 1.5);
+        let win_w = (size * 0.72).round();
+        let win_h = (size * 0.64).round();
+        let r = (size * 0.14).max(1.5);
+        let bg = el()
+            .pin(Some(size - win_w), Some(size * 0.08), None, None)
+            .size(win_w, win_h)
+            .radius(r)
+            .border(stroke, color.alpha(0.55));
+        let fg = el()
+            .pin(Some(0.0), None, None, Some(size * 0.08))
+            .size(win_w, win_h)
+            .radius(r)
+            .border(stroke, color);
+        el().size(size, size).child(bg).child(fg)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let gap = (size * 0.14).max(1.5);
+        let pane = ((size - gap) * 0.5).max(3.0);
+        let r = (pane * 0.18).max(1.0);
+        let sq = || el().size(pane, pane).radius(r).fill(color);
+        col()
+            .size(size, size)
+            .gap(gap)
+            .center()
+            .child(row().gap(gap).child(sq()).child(sq()))
+            .child(row().gap(gap).child(sq()).child(sq()))
+    }
 }
 
 /// Crisp vector clipboard glyph (rounded board outline + top clip tab + short text lines).
@@ -296,7 +317,13 @@ fn scope_icon(scope: Scope, color: Color) -> El {
 /// Search placeholder and accessible field label for the active scope.
 pub fn placeholder_for(scope: Scope) -> &'static str {
     match scope {
-        Scope::All => "Search apps, files, paths (C:\\ or ~/), windows, clipboard, or calculate...",
+        Scope::All => {
+            if cfg!(target_os = "linux") {
+                "Search apps, files, paths (/ or ~/), windows, clipboard, or calculate..."
+            } else {
+                "Search apps, files, paths (C:\\ or ~/), windows, clipboard, or calculate..."
+            }
+        }
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
@@ -3676,14 +3703,14 @@ fn script_output_view(s: &AppState) -> El {
         if has_output {
             actions = actions.child(
                 small_button("script-copy-output", "Copy Output", false)
-                    .on_press(|s: &mut AppState, _tx: &mut Tx| s.copy_script_output())
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_output(tx))
                     .preserve_focus_on_press(true),
             );
         }
     }
     actions = actions.child(
         small_button("script-copy-command", "Copy Command", false)
-            .on_press(|s: &mut AppState, _tx: &mut Tx| s.copy_script_command())
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_command(tx))
             .preserve_focus_on_press(true),
     );
 
@@ -4396,7 +4423,11 @@ fn settings_general_tab(s: &AppState) -> El {
         .child(section_label("Toggles"))
         .child(settings_toggle_row(
             "toggle-startup",
-            "Start with Windows",
+            if cfg!(target_os = "linux") {
+                "Start on sign-in"
+            } else {
+                "Start with Windows"
+            },
             "Launch Runecall automatically in the tray when you sign in.",
             s.host.startup_enabled(),
             |s, _tx| s.toggle_startup(),
@@ -4424,7 +4455,11 @@ fn settings_general_tab(s: &AppState) -> El {
         ))
         .child(settings_toggle_row(
             "toggle-noise",
-            "Include Start Menu tools & noise",
+            if cfg!(target_os = "linux") {
+                "Include launcher tools & noise"
+            } else {
+                "Include Start Menu tools & noise"
+            },
             "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
             s.settings.include_start_menu_noise,
             |s, _tx| s.toggle_include_noise(),
@@ -4442,6 +4477,13 @@ fn settings_general_tab(s: &AppState) -> El {
             "Offer a Run “…” row (executes only when explicitly selected).",
             s.settings.run_command_fallback,
             |s, _tx| s.toggle_run_command_fallback(),
+        ))
+        .child(settings_toggle_row(
+            "toggle-close-on-focus-loss",
+            "Close on focus loss",
+            "Hide Runecall automatically when another window takes focus.",
+            s.settings.close_on_focus_loss,
+            |s, _tx| s.toggle_close_on_focus_loss(),
         ))
         .child(settings_toggle_row(
             "toggle-reduced-motion",
@@ -4572,7 +4614,11 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_alias_row(
             "sys ",
             "sys",
-            "Windows system commands (lock, dark mode, mute…)",
+            if cfg!(target_os = "linux") {
+                "System commands (lock, dark mode, mute…)"
+            } else {
+                "Windows system commands (lock, dark mode, mute…)"
+            },
         ))
         .child(guide_alias_row(
             "em ",
@@ -5437,7 +5483,11 @@ fn empty_state(s: &AppState) -> El {
                     (
                         "R",
                         "Indexing apps…".to_owned(),
-                        "Built-ins are ready while Start Menu shortcuts are scanned.".to_owned(),
+                        if cfg!(target_os = "linux") {
+                            "Built-ins are ready while installed apps are scanned."
+                        } else {
+                            "Built-ins are ready while Start Menu shortcuts are scanned."
+                        }.to_owned(),
                     )
                 } else if s.catalog.apps.is_empty() {
                     (
@@ -5930,9 +5980,15 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         )),
         Modal::ConfirmUninstall { name, target } => {
             let body = if matches!(target, crate::model::LaunchTarget::PackagedApp { .. }) {
-                format!(
-                    "Uninstall \"{name}\"? Windows will remove the packaged app for your account. Save your work and close the app first."
-                )
+                if cfg!(target_os = "linux") {
+                    format!(
+                        "Uninstall \"{name}\"? Flatpak will remove this packaged app for your account. Save your work and close the app first."
+                    )
+                } else {
+                    format!(
+                        "Uninstall \"{name}\"? Windows will remove the packaged app for your account. Save your work and close the app first."
+                    )
+                }
             } else {
                 format!(
                     "Uninstall \"{name}\"? This launches the app's own uninstaller. Save your work and close the app first."
@@ -5960,7 +6016,16 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         Modal::CreateEntry { parent, kind } => Some(create_entry_dialog(s, parent, *kind)),
         Modal::MoveFile { paths, name } => Some(move_dialog(s, paths.len(), name)),
         Modal::ConfirmRecycle { paths, name } => {
-            let body = if paths.len() == 1 {
+            let body = if cfg!(target_os = "linux") {
+                if paths.len() == 1 {
+                    format!("Move \"{name}\" to the Bin? You can restore it later from the Bin.")
+                } else {
+                    format!(
+                        "Move {} items to the Bin? You can restore them later from the Bin.",
+                        paths.len()
+                    )
+                }
+            } else if paths.len() == 1 {
                 format!(
                     "Move \"{name}\" to the Recycle Bin? You can restore it later from the Recycle Bin."
                 )
@@ -5970,12 +6035,22 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                     paths.len()
                 )
             };
+            let title = if cfg!(target_os = "linux") {
+                "Move to Bin?"
+            } else {
+                "Move to Recycle Bin?"
+            };
+            let btn = if cfg!(target_os = "linux") {
+                "Move to Bin"
+            } else {
+                "Move to Recycle Bin"
+            };
             Some(confirm_dialog(
                 "recycle-dialog",
-                "Move to Recycle Bin?",
+                title,
                 &body,
                 "modal-recycle",
-                "Move to Recycle Bin",
+                btn,
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
@@ -5988,7 +6063,274 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             |s, tx| s.confirm_delete_note(tx),
         )),
         Modal::PatchNotes => Some(patch_notes_dialog()),
+        Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),
     }
+}
+
+fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
+    let has_command = prompt.command.is_some();
+    let mut tools_row = row().w_full().gap(6.0).flex_wrap();
+    for tool in &prompt.tools {
+        tools_row = tools_row.child(
+            row()
+                .h(23.0)
+                .px(8.0)
+                .radius(6.0)
+                .center()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_FAINT)
+                .child(
+                    text(tool.clone())
+                        .font(theme::style(10.5, 600.0))
+                        .color(INK),
+                ),
+        );
+    }
+
+    let intro = if has_command {
+        format!(
+            "{} can't run on Linux until these tools are installed. Install them, then try again.",
+            prompt.feature
+        )
+    } else {
+        format!(
+            "{} can't run on Linux until these tools are installed. Install them with your package manager, then try again.",
+            prompt.feature
+        )
+    };
+
+    let mut body = col()
+        .w_full()
+        .gap(12.0)
+        .px(20.0)
+        .pt(20.0)
+        .pb(16.0)
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(
+                    el().size(30.0, 30.0)
+                        .radius(9.0)
+                        .fill(theme::alpha(theme::ORANGE, 0.18))
+                        .border(1.0, theme::alpha(theme::ORANGE, 0.44))
+                        .center()
+                        .child(
+                            text("!")
+                                .font(theme::style(15.0, 760.0))
+                                .color(theme::ORANGE_SOFT),
+                        ),
+                )
+                .child(
+                    col()
+                        .gap(1.0)
+                        .child(
+                            text("Install missing dependencies")
+                                .font(theme::style(17.0, 650.0))
+                                .color(INK),
+                        )
+                        .child(
+                            text(prompt.feature.clone())
+                                .font(theme::style(10.5, 450.0))
+                                .color(FAINT),
+                        ),
+                ),
+        )
+        .child(
+            text(intro)
+                .font(theme::style(12.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            text("MISSING TOOLS")
+                .font(theme::style(9.0, 700.0))
+                .color(FAINT),
+        )
+        .child(tools_row);
+
+    if let Some(command) = &prompt.command {
+        let cmd_len = command.len();
+        body = body
+            .child(
+                text("INSTALL COMMAND")
+                    .font(theme::style(9.0, 700.0))
+                    .color(FAINT),
+            )
+            .child(
+                col()
+                    .key("dependency-command-box")
+                    .w_full()
+                    .padding(12.0)
+                    .radius(10.0)
+                    .fill(INSET_TINT)
+                    .border(1.0, BORDER_FAINT)
+                    .child(
+                        text(command.clone())
+                            .font(theme::style(11.5, 480.0).lh(17.0))
+                            .span_family(0..cmd_len, SpanFamily::Mono)
+                            .color(INK)
+                            .wrap(),
+                    ),
+            );
+    }
+
+    let copy_label = if prompt.copied {
+        "Copied"
+    } else {
+        "Copy command"
+    };
+    let copy_button = row()
+        .key("dependency-copy")
+        .role("button")
+        .label(copy_label)
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(if prompt.copied {
+            theme::alpha(theme::GREEN, 0.22)
+        } else {
+            theme::alpha(theme::PROMPT_GREEN, 0.18)
+        })
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.28))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
+        .autofocus()
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_dependency_command(tx))
+        .child(
+            text(copy_label)
+                .font(theme::style(12.5, 600.0))
+                .color(if prompt.copied {
+                    theme::GREEN_SOFT
+                } else {
+                    INK
+                }),
+        );
+
+    let mut close_button = row()
+        .key("dependency-close")
+        .role("button")
+        .label("Close")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(Color::WHITE.alpha(0.06))
+        .border(1.0, BORDER_SOFT)
+        .hover_fill(Color::WHITE.alpha(0.11))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return();
+    if !has_command {
+        // Without a detected package manager the only action is closing the modal.
+        close_button = close_button.autofocus().default_button();
+    }
+    let close_button = close_button
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .child(text("Close").font(theme::style(12.5, 600.0)).color(INK));
+
+    let mut actions = row().w_full().gap(8.0).center_y();
+    if let Some(error) = &prompt.copy_error {
+        actions = actions.child(
+            text(format!("Could not copy: {error}"))
+                .font(theme::style(10.5, 520.0))
+                .color(ROSE)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    } else if prompt.copied {
+        actions = actions.child(
+            text("Copied to clipboard")
+                .font(theme::style(10.5, 540.0))
+                .color(theme::GREEN_SOFT)
+                .grow(1.0),
+        );
+    } else {
+        actions = actions.child(el().grow(1.0));
+    }
+    if has_command {
+        actions = actions.child(copy_button);
+    }
+    actions = actions.child(close_button);
+    body = body.child(actions);
+
+    let mut footer_bar = row()
+        .key("dependency-footer")
+        .w_full()
+        .h(FOOTER_HEIGHT)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.34,
+        });
+    if has_command {
+        footer_bar = footer_bar
+            .child(footer_hint_choices(&["Enter", "Ctrl+C"], "Copy command"))
+            .child(footer_hint("Tab", "Move"))
+            .child(footer_hint("Esc", "Close"));
+    } else {
+        footer_bar = footer_bar.child(footer_hint_choices(&["Enter", "Esc"], "Close"));
+    }
+
+    let dialog = col()
+        .key("dependency-dialog")
+        .role("dialog")
+        .label("Install missing dependencies")
+        .directional_focus()
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            s.handle_dependency_modal_shortcut(ev, tx)
+        })
+        .w(500.0)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(body)
+        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+        .child(footer_bar);
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
 }
 
 fn patch_notes_dialog() -> El {
@@ -6295,7 +6637,11 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
                 .wrap()
         }))
         .child(
-            text("Include the extension if needed. Invalid Windows characters and existing names are rejected.")
+            text(if cfg!(target_os = "linux") {
+                "Include the extension if needed. Invalid filename characters and existing names are rejected."
+            } else {
+                "Include the extension if needed. Invalid Windows characters and existing names are rejected."
+            })
                 .font(theme::style(11.5, 450.0))
                 .color(MUTED)
                 .wrap(),
@@ -6431,10 +6777,14 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
                 .wrap()
         }))
         .child(
-            text("Invalid Windows characters and existing names are rejected.")
-                .font(theme::style(11.5, 450.0))
-                .color(MUTED)
-                .wrap(),
+            text(if cfg!(target_os = "linux") {
+                "Invalid filename characters and existing names are rejected."
+            } else {
+                "Invalid Windows characters and existing names are rejected."
+            })
+            .font(theme::style(11.5, 450.0))
+            .color(MUTED)
+            .wrap(),
         )
         .child(
             row()

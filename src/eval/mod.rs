@@ -1,7 +1,7 @@
 //! Unified Instant Evaluation Engine.
 //!
 //! Single entry point (`evaluate`) routing root-search queries across deterministic local modules
-//! (Math, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Colour/WCAG) and optional keyless
+//! (Maths, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Colour/WCAG) and optional keyless
 //! async live resolvers (Weather, Travel Time).
 
 pub mod color;
@@ -42,7 +42,7 @@ pub enum EvalModule {
 impl EvalModule {
     pub const fn label(self) -> &'static str {
         match self {
-            EvalModule::Math => "Math",
+            EvalModule::Math => "Maths",
             EvalModule::Unit => "Unit",
             EvalModule::Currency => "Currency",
             EvalModule::DateTime => "Date & Time",

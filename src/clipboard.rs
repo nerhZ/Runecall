@@ -245,6 +245,7 @@ impl ClipboardStore {
 
     /// Insert a captured `CF_HDROP` file/folder clip. Dedupes by the normalised path list.
     #[cfg(test)]
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn upsert_files(&self, id: String, files: Vec<String>, copied_at: u64) -> UpsertOutcome {
         self.upsert_files_with_source(id, files, copied_at, None)
     }
@@ -898,6 +899,7 @@ mod tests {
         assert!(raw.contains("\"kind\": \"url\""));
     }
 
+    #[cfg(windows)]
     #[test]
     fn file_entries_dedupe_and_ocr_text_roundtrip_through_store() {
         let store = ClipboardStore::new(Vec::new());
