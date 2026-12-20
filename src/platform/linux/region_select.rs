@@ -26,6 +26,12 @@ fn parse_slurp_dims(geom: &str) -> Option<(u32, u32)> {
 }
 
 pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if super::is_wayland() && !(super::is_hyprland() || super::is_sway()) {
+        return Err(format!(
+            "Text from Screen on Wayland requires a wlroots compositor such as Hyprland or Sway with `grim` and `slurp`; on GNOME/KDE Wayland use clipboard-image OCR instead. Text recognition also requires {}.",
+            super::ocr::TESSERACT_INSTALL_HINT
+        ));
+    }
     if super::is_wayland() && super::command_exists("slurp") && super::command_exists("grim") {
         let mut freeze = FreezeGuard(None);
         if super::command_exists("hyprpicker") {

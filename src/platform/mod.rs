@@ -72,6 +72,21 @@ pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
         .map_err(|err| format!("could not read secure random bytes: {err}"))
 }
 
+/// Build a missing-dependencies modal prompt from host-provided tools and install command.
+pub fn dependency_prompt(
+    feature: &str,
+    tools: &[String],
+    command: Option<String>,
+) -> crate::model::DependencyPrompt {
+    crate::model::DependencyPrompt {
+        feature: feature.to_owned(),
+        tools: tools.to_vec(),
+        command,
+        copied: false,
+        copy_error: None,
+    }
+}
+
 /// Load a bounded thumbnail (decoded RGBA pixels) for a previewed image file.
 #[cfg(windows)]
 pub fn load_image_thumbnail(path: &Path, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -329,6 +344,23 @@ pub trait UiHost {
     /// Open the fullscreen eyedropper off-thread; completion calls
     /// `AppState::finish_color_pick` with the picked hex, cancellation, or an error.
     fn pick_screen_color(&self, generation: u64) -> Result<(), String>;
+    /// Missing Linux helper tools required before Text from Screen can run.
+    fn missing_screen_ocr_tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Missing Linux helper tools required before Pick Colour can run.
+    fn missing_color_picker_tools(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Copyable install command for missing Linux helper tools, when a supported package
+    /// manager is available.
+    fn dependency_install_command(&self, _tools: &[&str]) -> Option<String> {
+        None
+    }
+    /// Linux helper tools implied by a missing-dependency platform error message.
+    fn missing_tools_for_error(&self, _error: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// Build a bounded file/folder preview off-thread; completion calls
     /// `AppState::finish_file_preview`.
     fn load_file_preview(&self, request: FilePreviewRequest);

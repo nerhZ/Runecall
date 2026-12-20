@@ -295,24 +295,38 @@ fn autostart_file_path() -> Option<PathBuf> {
     )
 }
 
-fn quote_desktop_exec_arg(value: &str) -> String {
+pub(crate) fn validate_desktop_exec_path(value: &str) -> Result<(), String> {
+    if value.contains('=') {
+        Err(
+            "Runecall's install path contains '=' which cannot be represented in a desktop entry Exec= line"
+                .to_owned(),
+        )
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn quote_desktop_exec_arg(value: &str) -> String {
     const RESERVED: &[char] = &[
         ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(',
-        ')', '`',
+        ')', '`', '%',
     ];
-    if !value.is_empty() && !value.chars().any(|c| RESERVED.contains(&c)) {
-        return value.to_owned();
+    let escaped_percent = value.replace('%', "%%");
+    if !escaped_percent.is_empty() && !escaped_percent.chars().any(|c| RESERVED.contains(&c)) {
+        return escaped_percent;
     }
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for ch in value.chars() {
+    let mut exec_layer = String::with_capacity(escaped_percent.len() + 2);
+    exec_layer.push('"');
+    for ch in escaped_percent.chars() {
         if matches!(ch, '"' | '`' | '$' | '\\') {
-            out.push('\\');
+            exec_layer.push('\\');
         }
-        out.push(ch);
+        exec_layer.push(ch);
     }
-    out.push('"');
-    out
+    exec_layer.push('"');
+    // Desktop entry key-file strings process backslash escapes before Exec quoting, so every
+    // Exec-layer backslash must be doubled for the file value.
+    exec_layer.replace('\\', "\\\\")
 }
 
 pub fn startup_enabled() -> bool {
@@ -331,6 +345,7 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
     }
     let exe = std::env::current_exe()
         .map_err(|err| format!("Could not determine Runecall binary path: {err}"))?;
+    validate_desktop_exec_path(&exe.to_string_lossy())?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create autostart directory: {err}"))?;
@@ -428,6 +443,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_equals_in_desktop_exec_paths() {
+        assert!(validate_desktop_exec_path("/home/u/.local/bin/runecall").is_ok());
+        assert!(validate_desktop_exec_path("/home/u/a=b/runecall").is_err());
+    }
+
+    #[test]
     fn quotes_autostart_exec_paths_with_spaces_and_specials() {
         assert_eq!(
             quote_desktop_exec_arg("/usr/bin/runecall"),
@@ -439,7 +460,19 @@ mod tests {
         );
         assert_eq!(
             quote_desktop_exec_arg("/home/u/$HOME/runecall"),
-            "\"/home/u/\\$HOME/runecall\""
+            "\"/home/u/\\\\$HOME/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/`id`/runecall"),
+            "\"/home/u/\\\\`id\\\\`/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/100%/runecall"),
+            "\"/home/u/100%%/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/a\\b/runecall"),
+            "\"/home/u/a\\\\\\\\b/runecall\""
         );
     }
 

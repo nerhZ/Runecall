@@ -82,9 +82,87 @@ jobs:
           name: runecall-${{ matrix.arch }}
           path: dist-installer/*
 
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            arch: x86_64
+            platform_key: linux-x86_64
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            arch: aarch64
+            platform_key: linux-aarch64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set version from tag
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            sed -i "s/^version = .*/version = \"${VERSION}\"/" Cargo.toml
+            echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+            echo "Cargo.toml version -> ${VERSION}"
+          else
+            VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+            echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+            echo "Not a tag ref (${GITHUB_REF_NAME}); using repository version ${VERSION}"
+          fi
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libfontconfig1-dev \
+            libdbus-1-dev \
+            pkg-config
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build release binary (${{ matrix.target }})
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Package Linux release archive and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="Runecall_${VERSION}_linux-${{ matrix.arch }}.tar.gz"
+          mkdir -p linux-stage dist-linux
+          cp "target/${{ matrix.target }}/release/runecall" linux-stage/runecall
+          cp packaging/linux/install.sh linux-stage/install.sh
+          cp packaging/linux/runecall.desktop linux-stage/runecall.desktop
+          cp packaging/linux/runecall.svg linux-stage/runecall.svg
+          cp LICENSE linux-stage/LICENSE
+          chmod +x linux-stage/runecall linux-stage/install.sh
+          tar -C linux-stage -czf "dist-linux/${ARCHIVE}" \
+            runecall install.sh runecall.desktop runecall.svg LICENSE
+          HASH=$(sha256sum "dist-linux/${ARCHIVE}" | awk '{print $1}')
+          echo "${HASH}  ${ARCHIVE}" > "dist-linux/${ARCHIVE}.sha256"
+          cat > "dist-linux/${{ matrix.platform_key }}.json" <<EOF
+          {
+            "platform_key": "${{ matrix.platform_key }}",
+            "filename": "${ARCHIVE}",
+            "sha256": "${HASH}"
+          }
+          EOF
+
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: runecall-linux-${{ matrix.arch }}
+          path: dist-linux/*
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -103,12 +181,17 @@ jobs:
 
           mkdir -p release
           cp artifacts/*-setup.exe release/
+          cp artifacts/*.tar.gz release/
           cat artifacts/*.sha256 > release/SHA256SUMS.txt
 
           X64_FILE=$(jq -r '.filename' artifacts/windows-x86_64.json)
           X64_SHA=$(jq -r '.sha256' artifacts/windows-x86_64.json)
           ARM64_FILE=$(jq -r '.filename' artifacts/windows-aarch64.json)
           ARM64_SHA=$(jq -r '.sha256' artifacts/windows-aarch64.json)
+          LINUX_X64_FILE=$(jq -r '.filename' artifacts/linux-x86_64.json)
+          LINUX_X64_SHA=$(jq -r '.sha256' artifacts/linux-x86_64.json)
+          LINUX_ARM64_FILE=$(jq -r '.filename' artifacts/linux-aarch64.json)
+          LINUX_ARM64_SHA=$(jq -r '.sha256' artifacts/linux-aarch64.json)
 
           cat > release/latest.json <<EOF
           {
@@ -123,6 +206,14 @@ jobs:
               "windows-aarch64": {
                 "url": "${BASE_URL}/${ARM64_FILE}",
                 "sha256": "${ARM64_SHA}"
+              },
+              "linux-x86_64": {
+                "url": "${BASE_URL}/${LINUX_X64_FILE}",
+                "sha256": "${LINUX_X64_SHA}"
+              },
+              "linux-aarch64": {
+                "url": "${BASE_URL}/${LINUX_ARM64_FILE}",
+                "sha256": "${LINUX_ARM64_SHA}"
               }
             }
           }
@@ -136,5 +227,6 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             release/*-setup.exe
+            release/*.tar.gz
             release/latest.json
             release/SHA256SUMS.txt

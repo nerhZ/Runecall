@@ -6381,6 +6381,223 @@ fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
     assert_eq!(rt.state.subview, Some(SubView::Settings));
 }
 
+fn sample_dependency_prompt(command: Option<&str>) -> crate::model::DependencyPrompt {
+    crate::model::DependencyPrompt {
+        feature: "Text from Screen".into(),
+        tools: vec!["grim".into(), "slurp".into(), "tesseract".into()],
+        command: command.map(str::to_owned),
+        copied: false,
+        copy_error: None,
+    }
+}
+
+#[test]
+fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
+    use rune::a11y::Role;
+
+    let (mut rt, host) = runtime();
+    let command = "sudo apt install grim slurp tesseract-ocr tesseract-ocr-eng";
+    rt.update(|s, tx| {
+        s.open_dependency_modal(sample_dependency_prompt(Some(command)), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(rt.state.modal, Modal::MissingDependencies(_)));
+    assert!(rt.find("dependency-dialog").is_some());
+    assert!(rt.find("dependency-command-box").is_some());
+    assert!(rt.find("dependency-footer").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("dependency-copy"));
+
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Dialog
+            && node
+                .label()
+                .is_some_and(|label| label.contains("Install missing dependencies"))
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        matches!(node.role(), Role::Button | Role::DefaultButton)
+            && node.label().is_some_and(|label| label == "Copy command")
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Button && node.label().is_some_and(|label| label == "Close")
+    }));
+
+    // Enter on the focused Copy command button copies the command and keeps the modal open.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied(), vec![command.to_owned()]);
+    assert!(matches!(
+        &rt.state.modal,
+        Modal::MissingDependencies(prompt) if prompt.copied && prompt.copy_error.is_none()
+    ));
+
+    // Copy failures surface inline without closing the modal, and a later copy can succeed.
+    host.set_copy_error(Some("clipboard unavailable"));
+    send(&mut rt, with_mods(Key::Command('c'), ctrl()));
+    assert_eq!(host.copied().len(), 1);
+    assert!(matches!(
+        &rt.state.modal,
+        Modal::MissingDependencies(prompt)
+            if !prompt.copied && prompt.copy_error.as_deref() == Some("clipboard unavailable")
+    ));
+    host.set_copy_error(None);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied().len(), 2);
+    assert!(matches!(
+        &rt.state.modal,
+        Modal::MissingDependencies(prompt) if prompt.copied && prompt.copy_error.is_none()
+    ));
+
+    // Tab moves focus to Close, Left/Right switch buttons, and Enter closes the modal.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("dependency-copy"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Escape closes the modal from the copy button.
+    rt.update(|s, tx| {
+        s.open_dependency_modal(sample_dependency_prompt(Some(command)), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn dependency_modal_without_install_command_focuses_close() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_dependency_modal(sample_dependency_prompt(None), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("dependency-dialog").is_some());
+    assert!(rt.find("dependency-command-box").is_none());
+    assert!(rt.find("dependency-footer").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn clipboard_image_ocr_failure_stays_silent() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.settings.ocr_images = true;
+        s.ocr_pending.insert("clip-ocr".into());
+        s.finish_clipboard_ocr("clip-ocr", None);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.ocr_failed.contains("clip-ocr"));
+    assert!(rt.state.notice.is_none());
+}
+
+#[test]
+fn missing_dependency_preflight_blocks_screen_ocr_and_color_pick() {
+    let (mut rt, host) = runtime();
+    host.set_missing_screen_ocr_tools(&["grim", "slurp", "tesseract"]);
+    host.set_dependency_install_command(Some(
+        "sudo apt install grim slurp tesseract-ocr tesseract-ocr-eng",
+    ));
+    rt.update(|s, tx| s.start_screen_ocr(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.visible,
+        "the preflight dialog should keep the overlay visible"
+    );
+    assert!(host.screen_ocr_requests().is_empty());
+    match &rt.state.modal {
+        Modal::MissingDependencies(prompt) => {
+            assert_eq!(prompt.feature, "Text from Screen");
+            assert_eq!(prompt.tools, vec!["grim", "slurp", "tesseract"]);
+            assert_eq!(
+                prompt.command.as_deref(),
+                Some("sudo apt install grim slurp tesseract-ocr tesseract-ocr-eng")
+            );
+        }
+        other => panic!("expected dependency modal, got {other:?}"),
+    }
+    assert!(rt.find("dependency-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("dependency-copy"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+
+    host.set_missing_screen_ocr_tools(&[]);
+    rt.update(|s, tx| s.start_screen_ocr(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+    assert_eq!(host.screen_ocr_requests().len(), 1);
+
+    let (mut rt, host) = runtime();
+    host.set_missing_color_picker_tools(&["xcolor", "grabc"]);
+    host.set_dependency_install_command(Some("sudo dnf install xcolor grabc"));
+    rt.update(|s, tx| s.start_color_pick(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert!(host.color_pick_requests().is_empty());
+    match &rt.state.modal {
+        Modal::MissingDependencies(prompt) => {
+            assert_eq!(prompt.feature, "Pick Colour");
+            assert_eq!(prompt.tools, vec!["xcolor", "grabc"]);
+            assert_eq!(
+                prompt.command.as_deref(),
+                Some("sudo dnf install xcolor grabc")
+            );
+        }
+        other => panic!("expected dependency modal, got {other:?}"),
+    }
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+
+    host.set_missing_color_picker_tools(&[]);
+    rt.update(|s, tx| s.start_color_pick(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+    assert_eq!(host.color_pick_requests().len(), 1);
+}
+
+#[test]
+fn missing_helper_error_opens_dependency_modal_with_install_command() {
+    let (mut rt, host) = runtime();
+    host.set_missing_tools_for_error(&["wl-copy"]);
+    host.set_dependency_install_command(Some("sudo apt install wl-clipboard"));
+    host.set_copy_error(Some(
+        "No clipboard tool found (install wl-clipboard or xclip)",
+    ));
+    rt.update(|s, tx| s.copy_with_hud("hello", "Copied", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert!(rt.state.notice.is_none());
+    match &rt.state.modal {
+        Modal::MissingDependencies(prompt) => {
+            assert_eq!(prompt.feature, "Copy to clipboard");
+            assert_eq!(prompt.tools, vec!["wl-copy"]);
+            assert_eq!(
+                prompt.command.as_deref(),
+                Some("sudo apt install wl-clipboard")
+            );
+        }
+        other => panic!("expected dependency modal, got {other:?}"),
+    }
+    send(&mut rt, key(Key::Escape));
+
+    host.set_missing_tools_for_error(&[]);
+    host.set_dependency_install_command(None);
+    rt.update(|s, tx| s.copy_with_hud("hello", "Copied", tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == crate::model::NoticeTone::Error
+            && notice.text.contains("No clipboard tool found")
+    }));
+}
+
 #[test]
 fn update_hud_progression_and_updated_launch_toast() {
     let dir = tempfile::tempdir().unwrap();
@@ -6446,7 +6663,7 @@ fn update_hud_progression_and_updated_launch_toast() {
     });
     assert_eq!(host.huds().last().unwrap().0, "Update check skipped");
 
-    // Installing writes the marker, shows the HUD, and leaves the installer to relaunch.
+    // Installing writes the marker, shows the HUD, and leaves the update flow to relaunch.
     rt.update(|s, tx| {
         s.on_update_event(
             crate::updater::UpdateCheckEvent::Installing("0.9.0".into()),
@@ -6484,7 +6701,7 @@ fn update_hud_progression_and_updated_launch_toast() {
     assert!(!rt.state.update_installing);
     assert_eq!(host.huds().last().unwrap().0, "Could not install update");
 
-    // A pending marker matching the relaunched version shows the Updated toast.
+    // A pending marker matching the updated version shows the Updated toast.
     crate::updater::write_pending_update(&marker, crate::model::APP_VERSION).unwrap();
     rt.update(|s, _| s.report_updated_on_launch());
     let huds = host.huds();
@@ -6670,6 +6887,48 @@ fn launched_update_event_flushes_and_quits_when_installer_leaves_app_alive() {
         "dirty notes should flush before quitting"
     );
     assert!(!rt.state.notes_dirty);
+}
+
+#[test]
+fn unsupported_install_update_skip_is_silent_auto_and_reported_manual() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.update_manual = false;
+        s.update_installing = true;
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::SkippedUnsupportedInstall(
+                    "installed outside home".into(),
+                ),
+            ),
+            tx,
+        );
+    });
+    assert!(!rt.state.update_installing);
+    assert!(rt.state.update_status.is_none());
+    assert!(host.huds().is_empty());
+
+    rt.update(|s, tx| {
+        s.update_manual = true;
+        s.on_update_event(
+            crate::updater::UpdateCheckEvent::Finished(
+                crate::updater::UpdateCheckResult::SkippedUnsupportedInstall(
+                    "installed outside home".into(),
+                ),
+            ),
+            tx,
+        );
+    });
+    assert!(
+        rt.state
+            .update_status
+            .as_deref()
+            .is_some_and(|status| status.contains("installed outside home"))
+    );
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Update check skipped")
+    );
 }
 
 #[test]

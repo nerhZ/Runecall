@@ -1566,6 +1566,16 @@ impl Notice {
     }
 }
 
+/// Modal data describing missing Linux helper dependencies and an install command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DependencyPrompt {
+    pub feature: String,
+    pub tools: Vec<String>,
+    pub command: Option<String>,
+    pub copied: bool,
+    pub copy_error: Option<String>,
+}
+
 /// Modal overlays owned by the app state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Modal {
@@ -1606,6 +1616,8 @@ pub enum Modal {
         title: String,
     },
     PatchNotes,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    MissingDependencies(DependencyPrompt),
 }
 
 /// Kind of file-system entry created from the path browser.

@@ -16,7 +16,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - When UI changes visibly, regenerate screenshots with the **debug** binary (release uses `windows_subsystem = "windows"`) after every round of changes, before reporting done:
   - Refresh the six README screenshots in `docs\images\`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build` (omit `-Build` if the debug binary is already current).
   - Single scene: `target\debug\runecall.exe --scene <name> --snap docs\images\<name>.png --size 960x608 --scale 2`
-  - Full verification set (44 scenes → `target\snapshots`): `scripts\snapshots.ps1`
+  - Full verification set (45 scenes → `target\snapshots`): `scripts\snapshots.ps1`
 - README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`. Visually inspect regenerated PNGs before committing.
 
 ## Architecture & Safety Boundaries

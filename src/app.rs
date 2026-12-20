@@ -2650,7 +2650,9 @@ impl AppState {
                 self.panel_open = false;
                 self.record_usage(&id);
                 self.hide(tx);
-                if let Err(err) = self.host.launch_admin(&target) {
+                if let Err(err) = self.host.launch_admin(&target)
+                    && !self.open_dependency_for_error("Run as Administrator", &err, tx)
+                {
                     self.reopen_with_error(format!("Could not run as administrator: {err}"), tx);
                 }
             }
@@ -2754,7 +2756,10 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not copy file: {err}")));
+                        if !self.open_dependency_for_error("Copy files", &err, tx) {
+                            self.notice =
+                                Some(Notice::error(format!("Could not copy file: {err}")));
+                        }
                     }
                 }
             }
@@ -2893,7 +2898,10 @@ impl AppState {
                         self.host.show_hud("Copied image", "");
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                        if !self.open_dependency_for_error("Copy image", &err, tx) {
+                            self.notice =
+                                Some(Notice::error(format!("Could not copy image: {err}")));
+                        }
                     }
                 }
             }
@@ -3141,7 +3149,10 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not copy emoji: {err}")));
+                        if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                            self.notice =
+                                Some(Notice::error(format!("Could not copy emoji: {err}")));
+                        }
                     }
                 }
             }
@@ -3160,7 +3171,9 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                        if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                            self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                        }
                     }
                 }
             }
@@ -3972,7 +3985,7 @@ impl AppState {
         self.start_script_command(name, target, tx);
     }
 
-    pub fn copy_script_output(&mut self) {
+    pub fn copy_script_output(&mut self, tx: &mut Tx) {
         let Some(view) = self.script_view.as_ref() else {
             return;
         };
@@ -3983,18 +3996,26 @@ impl AppState {
         }
         match self.host.copy_text(&text) {
             Ok(()) => self.notice = Some(Notice::success("Copied script output")),
-            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+            Err(err) => {
+                if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
+            }
         }
     }
 
-    pub fn copy_script_command(&mut self) {
+    pub fn copy_script_command(&mut self, tx: &mut Tx) {
         let Some(view) = self.script_view.as_ref() else {
             return;
         };
         let command = crate::model::format_command_line(&view.program, &view.args);
         match self.host.copy_text(&command) {
             Ok(()) => self.notice = Some(Notice::success("Copied script command")),
-            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+            Err(err) => {
+                if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
+            }
         }
     }
 
@@ -4066,7 +4087,9 @@ impl AppState {
                     .show_hud(hud_title, preview_line(text, 60).as_str());
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
             }
         }
     }
@@ -4090,7 +4113,9 @@ impl AppState {
                     .show_hud(hud_title, preview_line(text, 60).as_str());
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
             }
         }
     }
@@ -4121,7 +4146,9 @@ impl AppState {
                 }
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
             }
         }
     }
@@ -4183,7 +4210,9 @@ impl AppState {
                 self.host.show_hud(&title, &Self::files_hud_body(files));
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                }
             }
         }
     }
@@ -4208,7 +4237,9 @@ impl AppState {
                 }
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                }
             }
         }
     }
@@ -4246,7 +4277,9 @@ impl AppState {
                 true
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                }
                 false
             }
         }
@@ -4273,7 +4306,9 @@ impl AppState {
                 }
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                }
             }
         }
     }
@@ -5221,6 +5256,19 @@ impl AppState {
                     self.update_status = None;
                 }
             }
+            UpdateCheckResult::SkippedUnsupportedInstall(reason) => {
+                self.update_installing = false;
+                if manual {
+                    self.update_status = Some(format!("Update skipped: {reason}"));
+                    self.host.show_hud_for(
+                        "Update check skipped",
+                        &reason,
+                        crate::hud::UPDATE_TOAST_DURATION,
+                    );
+                } else {
+                    self.update_status = None;
+                }
+            }
             UpdateCheckResult::AlreadyChecking => {
                 if !installing {
                     if manual {
@@ -5575,7 +5623,9 @@ impl AppState {
                 };
                 self.invalidate_snapshot();
                 self.recompute(false);
-                tx.focus("query", false);
+                if !self.promote_notice_to_dependency_modal("Brightness", tx) {
+                    tx.focus("query", false);
+                }
                 return;
             }
             BrightnessAction::Set { percent } => percent.min(100),
@@ -5594,7 +5644,9 @@ impl AppState {
                     }
                     self.invalidate_snapshot();
                     self.recompute(false);
-                    tx.focus("query", false);
+                    if !self.promote_notice_to_dependency_modal("Brightness", tx) {
+                        tx.focus("query", false);
+                    }
                     return;
                 };
                 crate::brightness::apply_delta(current, delta)
@@ -5615,7 +5667,9 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        tx.focus("query", false);
+        if !self.promote_notice_to_dependency_modal("Brightness", tx) {
+            tx.focus("query", false);
+        }
     }
 
     // ---- Audio devices & volume ------------------------------------------------------------
@@ -5695,7 +5749,9 @@ impl AppState {
                 };
                 self.invalidate_snapshot();
                 self.recompute(false);
-                tx.focus("query", false);
+                if !self.promote_notice_to_dependency_modal("Audio", tx) {
+                    tx.focus("query", false);
+                }
                 return;
             }
             _ => {}
@@ -5750,7 +5806,9 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        tx.focus("query", false);
+        if succeeded || !self.promote_notice_to_dependency_modal("Audio", tx) {
+            tx.focus("query", false);
+        }
     }
 
     // ---- SMTC media controls ----------------------------------------------------------------
@@ -5794,7 +5852,7 @@ impl AppState {
         action: crate::media::MediaAction,
         result: Result<(), String>,
         state: crate::media::MediaState,
-        _tx: &mut Tx,
+        tx: &mut Tx,
     ) {
         self.apply_media_state(state);
         match result {
@@ -5804,7 +5862,11 @@ impl AppState {
                     &self.media,
                 )));
             }
-            Err(err) => self.notice = Some(Notice::error(err)),
+            Err(err) => {
+                if !self.open_dependency_for_error("Media controls", &err, tx) {
+                    self.notice = Some(Notice::error(err));
+                }
+            }
         }
         if self.visible && self.is_media_query_active() {
             self.invalidate_snapshot();
@@ -5822,9 +5884,12 @@ impl AppState {
             };
             self.invalidate_snapshot();
             self.recompute(false);
-            tx.focus("query", false);
+            if !self.promote_notice_to_dependency_modal("Media controls", tx) {
+                tx.focus("query", false);
+            }
             return;
         }
+        let mut promoted = false;
         match self.host.media_command(action) {
             Ok(MediaCommandAck::State(state)) => {
                 self.media = state;
@@ -5841,14 +5906,23 @@ impl AppState {
                 self.read_media();
                 self.invalidate_snapshot();
                 self.recompute(false);
+                promoted = self.promote_notice_to_dependency_modal("Media controls", tx);
             }
         }
-        tx.focus("query", false);
+        if !promoted {
+            tx.focus("query", false);
+        }
     }
 
     // ---- Full-screen OCR --------------------------------------------------------------------
 
     pub fn start_screen_ocr(&mut self, tx: &mut Tx) {
+        let missing = self.host.missing_screen_ocr_tools();
+        if !missing.is_empty() {
+            let prompt = self.missing_dependencies_prompt("Text from Screen", &missing);
+            self.open_dependency_modal(prompt, tx);
+            return;
+        }
         // Hide first: hide cancels older in-flight captures, then this new generation starts below.
         self.hide(tx);
         self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
@@ -5887,7 +5961,13 @@ impl AppState {
                 tx.focus("query", false);
                 return;
             }
-            Err(err) => crate::screen_ocr::ScreenOcrOutcome::Error(err),
+            Err(err) => {
+                if self.open_dependency_for_error("Text from Screen", &err, tx) {
+                    self.screen_ocr = None;
+                    return;
+                }
+                crate::screen_ocr::ScreenOcrOutcome::Error(err)
+            }
         };
         self.screen_ocr = Some(outcome);
         self.reset_screen_ocr_scroll();
@@ -5906,7 +5986,7 @@ impl AppState {
         self.open_subview(SubView::ScreenOcr, tx);
     }
 
-    pub fn copy_screen_ocr_text(&mut self, _tx: &mut Tx) {
+    pub fn copy_screen_ocr_text(&mut self, tx: &mut Tx) {
         let Some(text) = self
             .screen_ocr
             .as_ref()
@@ -5918,7 +5998,11 @@ impl AppState {
         };
         match self.host.copy_text(&text) {
             Ok(()) => self.notice = Some(Notice::success("Copied screen text")),
-            Err(err) => self.notice = Some(Notice::error(format!("Could not copy: {err}"))),
+            Err(err) => {
+                if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
+            }
         }
     }
 
@@ -5939,6 +6023,12 @@ impl AppState {
     // ---- Colour picker / eyedropper --------------------------------------------------------
 
     pub fn start_color_pick(&mut self, tx: &mut Tx) {
+        let missing = self.host.missing_color_picker_tools();
+        if !missing.is_empty() {
+            let prompt = self.missing_dependencies_prompt("Pick Colour", &missing);
+            self.open_dependency_modal(prompt, tx);
+            return;
+        }
         // Hide first so resetting transient capture state does not cancel this new pick.
         self.hide(tx);
         self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
@@ -5984,6 +6074,9 @@ impl AppState {
                 tx.focus("query", false);
             }
             Err(err) => {
+                if self.open_dependency_for_error("Pick Colour", &err, tx) {
+                    return;
+                }
                 self.reopen_overlay_preserving(tx);
                 self.notice = Some(Notice::error(err));
                 tx.focus("query", false);
@@ -6549,6 +6642,85 @@ impl AppState {
         tx.focus_when_shown("patch-notes-dialog", true);
     }
 
+    pub fn open_dependency_modal(&mut self, prompt: crate::model::DependencyPrompt, tx: &mut Tx) {
+        let focus_key = if prompt.command.is_some() {
+            "dependency-copy"
+        } else {
+            "dependency-close"
+        };
+        self.reopen_overlay_preserving(tx);
+        self.modal = Modal::MissingDependencies(prompt);
+        self.panel_open = false;
+        self.notice = None;
+        tx.focus_when_shown(focus_key, true);
+    }
+
+    fn missing_dependencies_prompt(
+        &self,
+        feature: &str,
+        tools: &[String],
+    ) -> crate::model::DependencyPrompt {
+        let refs: Vec<&str> = tools.iter().map(String::as_str).collect();
+        let command = self.host.dependency_install_command(&refs);
+        crate::platform::dependency_prompt(feature, tools, command)
+    }
+
+    /// Open the missing-dependencies modal when `error` is a Linux missing-helper failure.
+    fn open_dependency_for_error(&mut self, feature: &str, error: &str, tx: &mut Tx) -> bool {
+        let tools = self.host.missing_tools_for_error(error);
+        if !tools.is_empty() {
+            let prompt = self.missing_dependencies_prompt(feature, &tools);
+            self.open_dependency_modal(prompt, tx);
+            return true;
+        }
+        false
+    }
+
+    /// Convert the current error notice into the dependency modal when it reports a missing tool.
+    fn promote_notice_to_dependency_modal(&mut self, feature: &str, tx: &mut Tx) -> bool {
+        let message = match self.notice.as_ref() {
+            Some(notice) if notice.tone == crate::model::NoticeTone::Error => notice.text.clone(),
+            _ => return false,
+        };
+        self.open_dependency_for_error(feature, &message, tx)
+    }
+
+    pub fn copy_dependency_command(&mut self, _tx: &mut Tx) {
+        let command = match &self.modal {
+            Modal::MissingDependencies(prompt) => match &prompt.command {
+                Some(command) => command.clone(),
+                None => return,
+            },
+            _ => return,
+        };
+        match self.host.copy_text(&command) {
+            Ok(()) => {
+                if let Modal::MissingDependencies(prompt) = &mut self.modal {
+                    prompt.copied = true;
+                    prompt.copy_error = None;
+                }
+            }
+            Err(err) => {
+                if let Modal::MissingDependencies(prompt) = &mut self.modal {
+                    prompt.copied = false;
+                    prompt.copy_error = Some(err);
+                }
+            }
+        }
+    }
+
+    /// Ctrl+C in the missing-dependencies modal copies the install command.
+    pub fn handle_dependency_modal_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::MissingDependencies(_)) {
+            return false;
+        }
+        if ctrl_char(ev) == Some('c') {
+            self.copy_dependency_command(tx);
+            return true;
+        }
+        false
+    }
+
     /// Keyboard controls for the patch notes modal: Enter closes, Up/Down scroll the notes.
     pub fn handle_patch_notes_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.modal != Modal::PatchNotes || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
@@ -6720,8 +6892,11 @@ impl AppState {
                 self.host.show_hud(&msg, "");
             }
             Err(err) => {
-                self.notice = Some(Notice::error(err));
-                tx.focus("query", false);
+                let feature = action.title().trim_end_matches('.');
+                if !self.open_dependency_for_error(feature, &err, tx) {
+                    self.notice = Some(Notice::error(err));
+                    tx.focus("query", false);
+                }
             }
         }
     }
@@ -8100,6 +8275,9 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.recording_hotkey.is_some() {
         return s.handle_hotkey_record_key(ev);
+    }
+    if s.handle_dependency_modal_shortcut(ev, tx) {
+        return true;
     }
     if s.handle_patch_notes_key(ev, tx) {
         return true;

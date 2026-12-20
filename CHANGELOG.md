@@ -1,5 +1,12 @@
 # Runecall Changelog
 
+## 0.7.0
+
+- Linux support: Runecall now runs natively on Linux with Hyprland, Sway, and X11 desktops, including app launching, window switching and snapping, clipboard history, Text from Screen, colour picking, audio, media, brightness, system actions, timers, notes, file search, and encrypted local storage. GNOME/KDE Plasma Wayland sessions have partial support for features that do not need compositor-specific protocols.
+- Linux installer and auto-update: GitHub Releases now include Linux `x86_64` and `aarch64` `.tar.gz` archives with `install.sh`, which installs the binary, desktop entry, icon, and runtime helpers by default using pacman, apt, or dnf (`--skip-deps`/`--no-deps` skips system packages, and `--wayland`/`--x11` chooses session helpers). Runecall can also auto-update user-owned Linux installs from the release archive.
+- Missing dependency dialog: when a Linux helper such as `grim`, `slurp`, `tesseract`, `playerctl`, or `wl-clipboard` is missing, explicit actions now show a keyboard-friendly dialog listing the tools and a copyable install command for your package manager (`Enter` or `Ctrl+C` copies, `Esc` closes). Background clipboard OCR stays silent.
+- Release installers: tagged releases now publish Windows NSIS installers for x64 and ARM64 alongside the Linux archives, with `latest.json` and `SHA256SUMS.txt` covering both platforms.
+
 ## 0.6.0
 
 - Background memory: Runecall now starts without a window, releases its window, GPU resources, decoded clipboard previews, and icon caches while hidden, streams clipboard image text decoding without a full-resolution buffer, and trims idle memory for a much smaller footprint between summons.

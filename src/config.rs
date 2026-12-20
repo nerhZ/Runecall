@@ -127,7 +127,7 @@ run_command_fallback = false
 # Set to true to turn off typing, list, and panel animations (animations are enabled by default).
 reduced_motion = false
 
-# Check GitHub Releases on startup (auto-install is currently Windows-only).
+# Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
 "#;
 
@@ -1550,6 +1550,31 @@ mod tests {
         assert_eq!(fs::read_to_string(&paths.usage).unwrap(), "new\n");
         assert!(legacy_config.join("config.toml").is_file());
         assert!(legacy_data.join("usage.json").is_file());
+    }
+
+    #[test]
+    fn fresh_installs_default_auto_update_on() {
+        assert!(Settings::default().auto_update);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        ensure_default_files(&paths);
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            settings.auto_update,
+            "fresh installs should check for updates by default"
+        );
+
+        // Older config files that predate the setting also inherit the on-by-default value.
+        fs::write(&paths.settings, "hotkey = \"alt+space\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            settings.auto_update,
+            "missing auto_update should default to on"
+        );
     }
 
     #[test]

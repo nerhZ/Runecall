@@ -1035,6 +1035,40 @@ impl UiHost for RealHost {
             .map_err(|_| "Colour picker worker is unavailable".to_owned())
     }
 
+    #[cfg(target_os = "linux")]
+    fn missing_screen_ocr_tools(&self) -> Vec<String> {
+        native::deps::missing_screen_ocr_tools()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn missing_color_picker_tools(&self) -> Vec<String> {
+        native::deps::missing_color_picker_tools()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dependency_install_command(&self, tools: &[&str]) -> Option<String> {
+        native::deps::install_command(tools)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn missing_tools_for_error(&self, error: &str) -> Vec<String> {
+        let mut tools = native::deps::tools_for_error(error);
+        if tools.is_empty()
+            && error.contains("No controllable backlight or DDC/CI display found")
+            && !native::command_exists("brightnessctl")
+            && !native::command_exists("ddcutil")
+        {
+            tools = vec!["brightnessctl", "ddcutil"];
+        }
+        tools.into_iter().map(str::to_owned).collect()
+    }
+
     fn load_file_preview(&self, request: FilePreviewRequest) {
         if let Err(err) = self.preview_sender.send(request) {
             eprintln!("runecall: preview worker unavailable: {err}");

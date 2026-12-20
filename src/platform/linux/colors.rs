@@ -19,7 +19,13 @@ pub fn normalize_slurp_point(raw: &str) -> Option<String> {
 }
 
 pub fn pick_color() -> Result<Option<String>, String> {
-    if super::is_wayland() && super::command_exists("hyprpicker") {
+    if super::is_wayland() && !(super::is_hyprland() || super::is_sway()) {
+        return Err(
+            "Colour picker on Wayland requires Hyprland or Sway; GNOME/KDE Wayland is not supported"
+                .to_owned(),
+        );
+    }
+    if super::is_hyprland() && super::command_exists("hyprpicker") {
         let mut cmd = Command::new("hyprpicker");
         cmd.args(["-n", "-f", "hex"])
             .stdin(Stdio::null())
