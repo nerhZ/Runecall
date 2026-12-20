@@ -3039,9 +3039,15 @@ fn recycle_modal_confirms_then_calls_host() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file]);
+    let bin = if cfg!(target_os = "linux") {
+        "Bin"
+    } else {
+        "Recycle Bin"
+    };
+    let expected_notice = format!("Moved \"trash.txt\" to the {bin}");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
-        Some("Moved \"trash.txt\" to the Recycle Bin")
+        Some(expected_notice.as_str())
     );
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
@@ -4139,9 +4145,14 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy 2 Items");
     assert_eq!(rt.state.panel_label(PanelAction::CutFile), "Cut 2 Items");
     assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move 2 Items…");
+    let bin = if cfg!(target_os = "linux") {
+        "Bin"
+    } else {
+        "Recycle Bin"
+    };
     assert_eq!(
         rt.state.panel_label(PanelAction::RecycleFile),
-        "Move 2 Items to Recycle Bin"
+        format!("Move 2 Items to {bin}")
     );
     assert!(!rt.state.panel_actions.contains(&PanelAction::RenameFile));
 
@@ -4194,9 +4205,10 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
     tap_key(&mut rt, "modal-recycle");
     assert_eq!(host.recycled_paths().len(), 2);
+    let expected_notice = format!("Moved 2 items to the {bin}");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
-        Some("Moved 2 items to the Recycle Bin")
+        Some(expected_notice.as_str())
     );
 }
 
