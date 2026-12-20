@@ -103,7 +103,14 @@ fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
                 while let Ok(next) = rx.try_recv() {
                     generation = next;
                 }
-                let result = crate::platform::windows::ocr::recognize_pointer_monitor();
+                let result = crate::platform::windows::region_select::select_screen_region()
+                    .and_then(|selection| match selection {
+                        Some((width, height, rgba)) => {
+                            crate::platform::windows::ocr::recognize_rgba(width, height, &rgba)
+                                .map(Some)
+                        }
+                        None => Ok(None),
+                    });
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_screen_ocr(generation, result, tx);
                 });

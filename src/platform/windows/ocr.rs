@@ -29,18 +29,12 @@ pub fn recognize_file(path: &Path) -> Result<String, String> {
     recognize_image_bytes(&bytes)
 }
 
-/// Capture the monitor containing the pointer and extract its visible text.
-pub fn recognize_pointer_monitor() -> Result<String, String> {
-    let (width, height, rgba) = super::capture::capture_pointer_monitor()?;
-    recognize_rgba(width, height, &rgba)
-}
-
 pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
     let (width, height, rgba) = super::icons::decode_png(bytes)?;
     recognize_rgba(width, height, &rgba)
 }
 
-fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
+pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))

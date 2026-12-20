@@ -1,5 +1,9 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Screen OCR region selection: `ocr` now freezes the screen with a dimmed snipping overlay; drag a rectangle and release to extract text from just that area, with Esc or right-click to cancel.
+
 ## 0.5.1
 
 - Clipboard image OCR: extracted text now preserves line breaks and is more accurate on small or low-contrast screenshots; existing clipboard images are re-processed once after upgrading.

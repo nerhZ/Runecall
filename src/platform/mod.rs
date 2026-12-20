@@ -262,8 +262,9 @@ pub trait UiHost {
     /// Extract text from a stored clipboard image off-thread; completion calls
     /// `AppState::finish_clipboard_ocr`.
     fn run_ocr(&self, request: OcrRequest);
-    /// Capture the pointer monitor and run OCR off-thread; completion calls
-    /// `AppState::finish_screen_ocr` with the same generation.
+    /// Capture the virtual desktop for region selection and run OCR on the chosen crop
+    /// off-thread; completion calls `AppState::finish_screen_ocr` with the same generation:
+    /// `Ok(Some(text))`, `Ok(None)` when selection is cancelled, or an error.
     fn run_screen_ocr(&self, generation: u64) -> Result<(), String>;
     /// Open the fullscreen eyedropper off-thread; completion calls
     /// `AppState::finish_color_pick` with the picked hex, cancellation, or an error.

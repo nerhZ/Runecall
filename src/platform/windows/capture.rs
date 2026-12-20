@@ -1,4 +1,4 @@
-//! GDI capture helpers for pointer-monitor OCR and full-desktop eyedropper capture.
+//! GDI capture helpers for region OCR and full-desktop eyedropper capture.
 //!
 //! Every GDI object is wrapped in a RAII guard so early returns release DCs and bitmaps
 //! cleanly. Capture buffers are 32-bit top-down BGRX pixels; callers that need RGBA convert
@@ -8,17 +8,13 @@
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
-    HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY,
-    SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 const MAX_CAPTURE_DIMENSION: i32 = 16_384;
-const MAX_CAPTURE_PIXELS: u64 = 24_000_000;
 
 struct ScreenDc(HDC);
 
@@ -166,51 +162,4 @@ pub fn capture_rect_bgra(
         }
         Ok(buffer)
     }
-}
-
-/// Capture the monitor containing the pointer as opaque RGBA8 pixels in top-down order.
-pub fn capture_pointer_monitor() -> Result<(u32, u32, Vec<u8>), String> {
-    // SAFETY: all outputs are initialised stack structs; monitor queries are read-only.
-    let rect = unsafe {
-        let mut point = POINT { x: 0, y: 0 };
-        let monitor = if GetCursorPos(&mut point) != 0 {
-            MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST)
-        } else {
-            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
-        };
-        if monitor.is_null() {
-            return Err("No active display was found for capture".to_owned());
-        }
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            rcMonitor: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            rcWork: RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            },
-            dwFlags: 0,
-        };
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return Err("Could not query the display under the pointer".to_owned());
-        }
-        info.rcMonitor
-    };
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    if width <= 0 || height <= 0 {
-        return Err("The display under the pointer has no capturable area".to_owned());
-    }
-    let mut buffer = capture_rect_bgra(rect.left, rect.top, width, height, MAX_CAPTURE_PIXELS)?;
-    for pixel in buffer.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
-    }
-    Ok((width as u32, height as u32, buffer))
 }

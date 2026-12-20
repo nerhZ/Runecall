@@ -2931,20 +2931,20 @@ fn screen_ocr_view(s: &AppState) -> El {
 
     let (display_text, is_placeholder, text_key) = match &outcome {
         ScreenOcrOutcome::Running => (
-            "Capturing the display under the pointer...".to_owned(),
+            "Drag to select text on the screen, then release to capture.".to_owned(),
             true,
             "screen-ocr-running",
         ),
         ScreenOcrOutcome::Text(text) => (text.clone(), false, "screen-ocr-text"),
         ScreenOcrOutcome::Empty => (
-            "No text was found on the captured display. Try Retry to capture again, or press Esc to go back."
+            "No text was found in the selected region. Try Retry to select another area, or press Esc to go back."
                 .to_owned(),
             true,
             "screen-ocr-empty",
         ),
         ScreenOcrOutcome::Error(error) => (
             format!(
-                "Could not extract screen text: {error}\n\nTry Retry to capture again, or press Esc to go back."
+                "Could not extract screen text: {error}\n\nTry Retry to select another area, or press Esc to go back."
             ),
             false,
             "screen-ocr-error",
@@ -3007,7 +3007,7 @@ fn screen_ocr_view(s: &AppState) -> El {
             Some(status_badge),
         ))
         .child(
-            text("Captured the monitor under the pointer with Windows OCR. Text is extracted locally.")
+            text("Captured the selected region with Windows OCR. Text is extracted locally.")
                 .font(theme::style(10.5, 460.0))
                 .color(FAINT),
         )

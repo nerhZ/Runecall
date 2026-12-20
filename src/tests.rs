@@ -5278,7 +5278,7 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
 
     let text = "Quarterly report\nRevenue grew 18%";
     rt.update(|s, tx| {
-        s.finish_screen_ocr(generation, Ok(text.to_owned()), tx);
+        s.finish_screen_ocr(generation, Ok(Some(text.to_owned())), tx);
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
@@ -5321,7 +5321,7 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
         .last()
         .expect("second capture request should be recorded");
     rt.update(|s, tx| {
-        s.finish_screen_ocr(second_generation, Ok(text.to_owned()), tx);
+        s.finish_screen_ocr(second_generation, Ok(Some(text.to_owned())), tx);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
@@ -5403,7 +5403,7 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
 
     // Empty OCR result reopens with an empty state and no Copy button.
     rt.update(|s, tx| {
-        s.finish_screen_ocr(first_generation, Ok("  \n ".into()), tx);
+        s.finish_screen_ocr(first_generation, Ok(Some("  \n ".into())), tx);
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
@@ -5421,7 +5421,7 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     let second_generation = host.screen_ocr_requests()[1];
     assert!(second_generation > first_generation);
     rt.update(|s, tx| {
-        s.finish_screen_ocr(first_generation, Ok("Stale text".into()), tx);
+        s.finish_screen_ocr(first_generation, Ok(Some("Stale text".into())), tx);
     });
     assert!(!rt.state.visible);
     assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
@@ -5457,6 +5457,84 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
         &rt.state.screen_ocr,
         Some(ScreenOcrOutcome::Error(message)) if message.contains("worker is unavailable")
     ));
+}
+
+#[test]
+fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
+    use crate::app::ListEntry;
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_text(
+                "clip-screen".into(),
+                "screen ocr helper".into(),
+                1,
+            )]);
+        s.invalidate_snapshot();
+        s.set_query_text("screen o");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ListEntry::Header { .. }))
+    );
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Screen OCR")
+        .expect("partial screen OCR query should surface the command");
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(
+        rt.state.screen_ocr,
+        Some(crate::screen_ocr::ScreenOcrOutcome::Running)
+    );
+    let generation = host.screen_ocr_requests()[0];
+    rt.update(|s, tx| s.finish_screen_ocr(generation, Ok(None), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.screen_ocr, None);
+    assert_eq!(rt.state.query.text, "screen o");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(
+        rt.state
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ListEntry::Header { .. }))
+    );
+    assert!(host.copied().is_empty());
+    assert!(host.screen_ocr_requests().len() == 1);
+
+    // Cancelling after Retry must also rebuild section headers for the restored query view.
+    send(&mut rt, key(Key::Enter));
+    let retry_generation = host.screen_ocr_requests()[1];
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(retry_generation, Ok(Some("Captured text".into())), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    tap_key(&mut rt, "screen-ocr-retry");
+    assert!(!rt.state.visible);
+    let cancel_generation = host.screen_ocr_requests()[2];
+    rt.update(|s, tx| s.finish_screen_ocr(cancel_generation, Ok(None), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "screen o");
+    assert!(
+        rt.state
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ListEntry::Header { .. })),
+        "Retry cancellation should rebuild grouped entries"
+    );
 }
 
 // ---- Phase B: colour picker / eyedropper ------------------------------------------------------

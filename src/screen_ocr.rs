@@ -1,4 +1,7 @@
-//! Full-screen OCR keywords and result state.
+//! Screen OCR keywords, result state, and selection geometry.
+
+/// Minimum width and height accepted for a screen OCR selection.
+pub const MIN_SELECTION_SIZE: u32 = 4;
 
 /// State shown in the Screen OCR sub-view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,7 +25,94 @@ impl ScreenOcrOutcome {
     }
 }
 
-/// Recognise the supported full-screen OCR command keywords.
+/// A normalized selection rectangle in captured desktop-buffer coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenSelection {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Normalize a drag between two points into a clamped non-empty rectangle.
+pub fn normalize_drag(
+    start: (i32, i32),
+    end: (i32, i32),
+    bounds_width: u32,
+    bounds_height: u32,
+) -> Option<ScreenSelection> {
+    if bounds_width == 0 || bounds_height == 0 {
+        return None;
+    }
+    let max_x = bounds_width.min(i32::MAX as u32) as i32;
+    let max_y = bounds_height.min(i32::MAX as u32) as i32;
+    let x0 = start.0.clamp(0, max_x).min(end.0.clamp(0, max_x));
+    let x1 = start.0.clamp(0, max_x).max(end.0.clamp(0, max_x));
+    let y0 = start.1.clamp(0, max_y).min(end.1.clamp(0, max_y));
+    let y1 = start.1.clamp(0, max_y).max(end.1.clamp(0, max_y));
+    let width = x1.saturating_sub(x0) as u32;
+    let height = y1.saturating_sub(y0) as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(ScreenSelection {
+        left: x0 as u32,
+        top: y0 as u32,
+        width,
+        height,
+    })
+}
+
+/// Normalize a drag and reject tiny accidental selections.
+pub fn selection_from_drag(
+    start: (i32, i32),
+    end: (i32, i32),
+    bounds_width: u32,
+    bounds_height: u32,
+) -> Option<ScreenSelection> {
+    normalize_drag(start, end, bounds_width, bounds_height).filter(|selection| {
+        selection.width >= MIN_SELECTION_SIZE && selection.height >= MIN_SELECTION_SIZE
+    })
+}
+
+/// Crop a top-down BGRA capture buffer into opaque RGBA pixels for OCR.
+pub fn crop_bgra_to_rgba(
+    pixels: &[u8],
+    image_width: u32,
+    image_height: u32,
+    selection: ScreenSelection,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let expected = (image_width as usize)
+        .checked_mul(image_height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "Screen capture size overflow".to_owned())?;
+    if image_width == 0 || image_height == 0 || pixels.len() != expected {
+        return Err("Screen capture buffer has invalid dimensions".to_owned());
+    }
+    let right = selection
+        .left
+        .checked_add(selection.width)
+        .ok_or_else(|| "Selection is out of bounds".to_owned())?;
+    let bottom = selection
+        .top
+        .checked_add(selection.height)
+        .ok_or_else(|| "Selection is out of bounds".to_owned())?;
+    if selection.width == 0 || selection.height == 0 || right > image_width || bottom > image_height
+    {
+        return Err("Selection is out of bounds".to_owned());
+    }
+    let mut rgba = Vec::with_capacity(selection.width as usize * selection.height as usize * 4);
+    for y in selection.top..bottom {
+        let row_start = ((y as usize) * (image_width as usize) + selection.left as usize) * 4;
+        let row_end = row_start + selection.width as usize * 4;
+        for px in pixels[row_start..row_end].as_chunks::<4>().0 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        }
+    }
+    Ok((selection.width, selection.height, rgba))
+}
+
+/// Recognise the supported screen OCR command keywords.
 pub fn is_query(raw: &str) -> bool {
     let collapsed = raw
         .split_whitespace()
@@ -66,5 +156,57 @@ mod tests {
         assert_eq!(ScreenOcrOutcome::Error("boom".into()).text(), None);
         assert_eq!(ScreenOcrOutcome::Running.text(), None);
         assert!(ScreenOcrOutcome::Running.is_running());
+    }
+
+    #[test]
+    fn selection_geometry_normalizes_reverse_drags_and_clamps() {
+        assert_eq!(
+            selection_from_drag((120, 80), (20, 30), 200, 100),
+            Some(ScreenSelection {
+                left: 20,
+                top: 30,
+                width: 100,
+                height: 50,
+            })
+        );
+        assert_eq!(
+            selection_from_drag((-10, -20), (500, 500), 200, 100),
+            Some(ScreenSelection {
+                left: 0,
+                top: 0,
+                width: 200,
+                height: 100,
+            })
+        );
+        assert_eq!(selection_from_drag((10, 10), (12, 10), 200, 100), None);
+        assert_eq!(
+            normalize_drag((10, 10), (12, 12), 200, 100).unwrap().width,
+            2
+        );
+        assert_eq!(selection_from_drag((10, 10), (12, 12), 200, 100), None);
+        assert_eq!(selection_from_drag((0, 0), (10, 10), 0, 100), None);
+    }
+
+    #[test]
+    fn cropping_swaps_bgra_to_rgba_and_rejects_bad_bounds() {
+        let pixels = vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+        let selection = ScreenSelection {
+            left: 0,
+            top: 1,
+            width: 2,
+            height: 1,
+        };
+        let (width, height, rgba) = crop_bgra_to_rgba(&pixels, 2, 2, selection).unwrap();
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(rgba, vec![9, 8, 7, 255, 12, 11, 10, 255]);
+
+        let out_of_bounds = ScreenSelection {
+            left: 1,
+            top: 1,
+            width: 2,
+            height: 1,
+        };
+        assert!(crop_bgra_to_rgba(&pixels, 2, 2, out_of_bounds).is_err());
+        assert!(crop_bgra_to_rgba(&pixels[..4], 2, 2, selection).is_err());
     }
 }

@@ -5745,17 +5745,25 @@ impl AppState {
     pub fn finish_screen_ocr(
         &mut self,
         generation: u64,
-        result: Result<String, String>,
+        result: Result<Option<String>, String>,
         tx: &mut Tx,
     ) {
         if generation != self.screen_ocr_generation {
             return;
         }
-        self.screen_ocr = Some(match result {
-            Ok(text) if text.trim().is_empty() => crate::screen_ocr::ScreenOcrOutcome::Empty,
-            Ok(text) => crate::screen_ocr::ScreenOcrOutcome::Text(text),
+        let outcome = match result {
+            Ok(Some(text)) if text.trim().is_empty() => crate::screen_ocr::ScreenOcrOutcome::Empty,
+            Ok(Some(text)) => crate::screen_ocr::ScreenOcrOutcome::Text(text),
+            Ok(None) => {
+                self.screen_ocr = None;
+                self.rebuild_entries();
+                self.reopen_overlay_preserving(tx);
+                tx.focus("query", false);
+                return;
+            }
             Err(err) => crate::screen_ocr::ScreenOcrOutcome::Error(err),
-        });
+        };
+        self.screen_ocr = Some(outcome);
         self.reset_screen_ocr_scroll();
         self.animate_if_enabled(tx);
         self.open_screen_ocr_view(tx);

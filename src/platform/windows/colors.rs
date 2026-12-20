@@ -15,16 +15,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     SRCCOPY, StretchDIBits, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetForegroundWindow, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowThreadProcessId, IDC_CROSS, IsWindow,
-    LoadCursorW, MSG, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY,
-    WM_PAINT, WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDC_CROSS,
+    IsWindow, LoadCursorW, MSG, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 const MAX_PICK_PIXELS: u64 = 40_000_000;
@@ -160,31 +158,6 @@ unsafe extern "system" fn picker_wndproc(
     }
 }
 
-fn activate_picker(hwnd: HWND) -> bool {
-    // SAFETY: all calls are read-only thread/window queries or standard activation calls for the
-    // live HWND created by the picker worker. AttachThreadInput is detached immediately.
-    unsafe {
-        let foreground = GetForegroundWindow();
-        let foreground_thread = if foreground.is_null() {
-            0
-        } else {
-            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
-        };
-        let current_thread = GetCurrentThreadId();
-        let attached = foreground_thread != 0
-            && foreground_thread != current_thread
-            && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetActiveWindow(hwnd);
-        let _ = SetFocus(hwnd);
-        if attached {
-            let _ = AttachThreadInput(current_thread, foreground_thread, 0);
-        }
-        GetForegroundWindow() == hwnd
-    }
-}
-
 /// Capture the full virtual desktop and let the user click a pixel.
 ///
 /// Returns `Ok(Some("#rrggbb"))` when a pixel is picked, `Ok(None)` when cancelled, or an error
@@ -255,10 +228,10 @@ pub fn pick_color() -> Result<Option<String>, String> {
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
-        if !activate_picker(hwnd) {
+        if !super::overlay::activate_overlay_window(hwnd) {
             // Foreground activation can lose a race immediately after showing; retry once.
             std::thread::sleep(std::time::Duration::from_millis(15));
-            if !activate_picker(hwnd) {
+            if !super::overlay::activate_overlay_window(hwnd) {
                 let _ = DestroyWindow(hwnd);
                 return Err("Could not focus the colour picker window".to_owned());
             }
