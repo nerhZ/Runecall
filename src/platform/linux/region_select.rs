@@ -64,7 +64,7 @@ pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         return Ok(Some(decoded));
     }
 
-    if super::is_x11() && super::command_exists("maim") {
+    if super::is_native_x11() && super::command_exists("maim") {
         let out = super::run_output("maim", &["-s", "-f", "png"])?;
         if !out.status.success() {
             return Ok(None);

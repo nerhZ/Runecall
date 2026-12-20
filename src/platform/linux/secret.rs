@@ -10,7 +10,6 @@
 use std::ffi::OsStr;
 #[cfg(not(test))]
 use std::fs::{self, OpenOptions};
-use std::io;
 #[cfg(not(test))]
 use std::io::Write;
 #[cfg(not(test))]
@@ -253,9 +252,6 @@ pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     let key = load_or_create_key()?;
     unprotect_with_key(&key, data)
 }
-
-#[allow(dead_code)]
-fn _ignore_io(_: io::Error) {}
 
 #[cfg(test)]
 mod tests {

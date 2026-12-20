@@ -282,19 +282,16 @@ pub fn notification_beep() {
 }
 
 fn autostart_file_path() -> Option<PathBuf> {
+    let file_name = format!("{}.desktop", crate::config::app_dir_name());
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return Some(
-            PathBuf::from(xdg)
-                .join("autostart")
-                .join("runecall.desktop"),
-        );
+        return Some(PathBuf::from(xdg).join("autostart").join(&file_name));
     }
     let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
     Some(
         PathBuf::from(home)
             .join(".config")
             .join("autostart")
-            .join("runecall.desktop"),
+            .join(file_name),
     )
 }
 

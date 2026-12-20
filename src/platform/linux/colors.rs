@@ -63,7 +63,7 @@ pub fn pick_color() -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    if super::is_x11() {
+    if super::is_native_x11() {
         if super::command_exists("xcolor")
             && let Ok(out) = super::run_output("xcolor", &["--format", "hex"])
             && out.status.success()

@@ -2194,15 +2194,24 @@ impl AppState {
             }
             PanelAction::RecycleFile => {
                 let count = self.context_paths(row).len();
-                if count > 1 {
-                    format!("Move {count} Items to Recycle Bin")
+                let bin = if cfg!(target_os = "linux") {
+                    "Bin"
                 } else {
-                    "Move to Recycle Bin".to_owned()
+                    "Recycle Bin"
+                };
+                if count > 1 {
+                    format!("Move {count} Items to {bin}")
+                } else {
+                    format!("Move to {bin}")
                 }
             }
             PanelAction::OpenFolder => {
                 if matches!(row.action, Action::BrowseFolder { .. }) {
-                    "Open in Explorer".to_owned()
+                    if cfg!(target_os = "linux") {
+                        "Open in File Manager".to_owned()
+                    } else {
+                        "Open in Explorer".to_owned()
+                    }
                 } else {
                     "Open Folder".to_owned()
                 }
@@ -3795,15 +3804,25 @@ impl AppState {
         }
         if failures.is_empty() {
             let count = changes.len();
-            self.notice = Some(Notice::success(if count == 1 {
-                format!("Moved \"{name}\" to the Recycle Bin")
+            let bin = if cfg!(target_os = "linux") {
+                "Bin"
             } else {
-                format!("Moved {count} items to the Recycle Bin")
+                "Recycle Bin"
+            };
+            self.notice = Some(Notice::success(if count == 1 {
+                format!("Moved \"{name}\" to the {bin}")
+            } else {
+                format!("Moved {count} items to the {bin}")
             }));
             self.refresh_after_path_changes(&changes, tx);
         } else {
+            let bin = if cfg!(target_os = "linux") {
+                "Bin"
+            } else {
+                "Recycle Bin"
+            };
             self.notice = Some(Notice::error(format!(
-                "Could not move \"{name}\" to the Recycle Bin: {}",
+                "Could not move \"{name}\" to the {bin}: {}",
                 failures.join("; ")
             )));
             if !changes.is_empty() {

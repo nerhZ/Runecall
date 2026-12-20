@@ -31,25 +31,6 @@ const VISIBLE_POLL: Duration = Duration::from_millis(500);
 const HIDDEN_POLL: Duration = Duration::from_millis(900);
 const PASSWORD_MANAGER_MIME: &str = "x-kde-passwordmanagerhint";
 
-#[allow(dead_code)]
-pub enum Capture {
-    Text {
-        text: String,
-        source_app: Option<String>,
-    },
-    Image {
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-        source_app: Option<String>,
-    },
-    Files {
-        files: Vec<String>,
-        source_app: Option<String>,
-    },
-    Ignore,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelfCopy {
     Text(String),
@@ -582,6 +563,9 @@ fn worker_loop(
         if let Some(app) = &source_app
             && is_denylisted(app, &denylist)
         {
+            // Do not advance last_hash for denied content: copying the same text later from an
+            // allowed app must still be captured.
+            last_hash = None;
             continue;
         }
 

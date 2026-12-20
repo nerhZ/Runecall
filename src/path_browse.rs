@@ -323,7 +323,7 @@ pub fn path_contains(parent: &Path, child: &Path) -> bool {
 
 /// True when the trimmed query names a UNC network path (which must not be probed synchronously).
 pub fn is_unc_query(query: &str) -> bool {
-    has_unc_prefix(query.trim())
+    cfg!(windows) && has_unc_prefix(query.trim())
 }
 
 fn is_reparse(path: &Path, metadata: &fs::Metadata) -> bool {
@@ -573,6 +573,10 @@ mod tests {
             assert!(parse_path_query(r"\\server\share").is_some());
             assert!(parse_path_query(r"\/server\share").is_some());
             assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+            assert!(is_unc_query(r"\\server\share"));
+            assert!(is_unc_query(r"\/server\share"));
+            assert!(is_unc_query(r"/\server\share"));
+            assert!(is_unc_query("//server/share"));
         }
         #[cfg(not(windows))]
         {
@@ -581,10 +585,9 @@ mod tests {
             assert!(parse_path_query(r"\\server\share").is_none());
             assert!(parse_path_query(r"\/server\share").is_none());
             assert!(parse_path_query("/dev").is_some());
+            assert!(!is_unc_query(r"\\server\share"));
+            assert!(!is_unc_query("//server/share"));
         }
-        assert!(is_unc_query(r"\\server\share"));
-        assert!(is_unc_query(r"\/server\share"));
-        assert!(is_unc_query(r"/\server\share"));
         assert!(!is_unc_query(r"\\?/C:\Windows"));
         assert!(!is_unc_query(r"\\./PhysicalDrive0"));
         assert!(!is_unc_query(r"C:\dev"));

@@ -110,13 +110,12 @@ impl ParsedChord {
             "/" | "slash" => "slash".to_owned(),
             "\\" | "backslash" => "backslash".to_owned(),
             ";" | "semicolon" => "semicolon".to_owned(),
-            "'" | "apostrophe" => "apostrophe".to_owned(),
+            "'" | "apostrophe" | "quote" => "apostrophe".to_owned(),
             "[" | "bracketleft" => "bracketleft".to_owned(),
             "]" | "bracketright" => "bracketright".to_owned(),
             "-" | "minus" => "minus".to_owned(),
-            "=" | "equal" => "equal".to_owned(),
-            "`" | "grave" => "grave".to_owned(),
-            "+" | "plus" => "plus".to_owned(),
+            "=" | "equal" | "+" | "plus" => "equal".to_owned(),
+            "`" | "grave" | "backquote" => "grave".to_owned(),
             k if k.len() > 1
                 && k.starts_with('f')
                 && k[1..].chars().all(|c| c.is_ascii_digit()) =>
@@ -180,13 +179,12 @@ impl ParsedChord {
             "/" | "slash" => "slash".to_owned(),
             "\\" | "backslash" => "backslash".to_owned(),
             ";" | "semicolon" => "semicolon".to_owned(),
-            "'" | "apostrophe" => "apostrophe".to_owned(),
+            "'" | "apostrophe" | "quote" => "apostrophe".to_owned(),
             "[" | "bracketleft" => "bracketleft".to_owned(),
             "]" | "bracketright" => "bracketright".to_owned(),
             "-" | "minus" => "minus".to_owned(),
-            "=" | "equal" => "equal".to_owned(),
-            "`" | "grave" => "grave".to_owned(),
-            "+" | "plus" => "plus".to_owned(),
+            "=" | "equal" | "+" | "plus" => "equal".to_owned(),
+            "`" | "grave" | "backquote" => "grave".to_owned(),
             k if k.len() > 1
                 && k.starts_with('f')
                 && k[1..].chars().all(|c| c.is_ascii_digit()) =>
@@ -236,6 +234,15 @@ fn lua_escape(raw: &str) -> String {
         .replace('"', "\\\"")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
+}
+
+fn same_physical_chord(raw: &str, parsed: &ParsedChord) -> bool {
+    ParsedChord::parse(raw).is_some_and(|other| {
+        other.hyprland_modmask() == parsed.hyprland_modmask()
+            && other
+                .hyprland_key()
+                .eq_ignore_ascii_case(&parsed.hyprland_key())
+    })
 }
 
 fn target_slot(target: HotkeyTarget) -> &'static str {
@@ -345,14 +352,17 @@ impl HotkeyManager {
                 HotkeyTarget::Main => guard.main.as_ref().map(|(c, _)| c.clone()),
                 HotkeyTarget::Clipboard => guard.clipboard.as_ref().map(|(c, _)| c.clone()),
             };
-            if current_chord.as_deref() == Some(chord) {
+            if current_chord
+                .as_deref()
+                .is_some_and(|current| same_physical_chord(current, &parsed))
+            {
                 return Ok(());
             }
             let other_chord = match target {
                 HotkeyTarget::Main => guard.clipboard.as_ref().map(|(c, _)| c.as_str()),
                 HotkeyTarget::Clipboard => guard.main.as_ref().map(|(c, _)| c.as_str()),
             };
-            if other_chord == Some(chord) {
+            if other_chord.is_some_and(|other| same_physical_chord(other, &parsed)) {
                 return Err(format!(
                     "{label} is already bound to Runecall's other hotkey"
                 ));
@@ -469,6 +479,12 @@ mod tests {
         let letter_f = ParsedChord::parse("alt+f").unwrap();
         assert_eq!(letter_f.hyprland_key(), "F");
         assert_eq!(letter_f.sway_chord(), "Mod1+f");
+        let quote = ParsedChord::parse("ctrl+quote").unwrap();
+        assert_eq!(quote.hyprland_key(), "apostrophe");
+        assert_eq!(quote.sway_chord(), "Control+apostrophe");
+        let plus = ParsedChord::parse("ctrl+plus").unwrap();
+        assert_eq!(plus.hyprland_key(), "equal");
+        assert_eq!(plus.sway_chord(), "Control+equal");
     }
 
     #[test]

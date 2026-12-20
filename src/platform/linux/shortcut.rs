@@ -53,8 +53,3 @@ pub fn shortcut_target_missing(path: &Path) -> bool {
         None => true,
     }
 }
-
-#[allow(dead_code)]
-pub fn canonical_path_key(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
