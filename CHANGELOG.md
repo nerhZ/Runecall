@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.5.1
 
 - Clipboard image OCR: extracted text now preserves line breaks and is more accurate on small or low-contrast screenshots; existing clipboard images are re-processed once after upgrading.
 - Copy text from clipboard images: image entries with extracted text now offer a Copy Text action (Ctrl+Shift+Enter).
