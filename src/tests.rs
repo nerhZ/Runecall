@@ -15,6 +15,7 @@ use crate::model::{
     PanelAction, Quicklink, RowKind, Scope, ScriptOutputMode, Settings, SubView, WindowEntry,
 };
 use crate::platform::ScriptRunResult;
+use crate::platform::UiHost;
 use crate::platform::fake::FakeHost;
 use crate::theme;
 use crate::usage::Usage;
@@ -63,6 +64,7 @@ fn runtime() -> (Runtime<AppState>, FakeHost) {
             scale: 2.0,
         },
     );
+    rt.on_key = Some(crate::app::handle_app_key);
     rt.frame(0.0);
     (rt, host)
 }
@@ -3290,8 +3292,11 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     }
     // No persistent app-count label in the main header, and no scope chip inside the input.
     assert!(rt.find("scope-chip").is_none());
-    // Starting to type closes the subview and searches again.
-    paste(&mut rt, "code");
+    // Starting to type closes the subview and searches again, even with focus on a Settings
+    // control rather than the query field.
+    for ch in ["c", "o", "d", "e"] {
+        send(&mut rt, key(Key::Text(ch.into())));
+    }
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
 
@@ -3306,9 +3311,10 @@ fn alt_s_toggles_settings_from_query_and_action_panel() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
 
     // Command-form Alt+S (platform key event variant) works too.
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
@@ -3360,7 +3366,7 @@ fn settings_records_and_clears_hotkeys_live() {
         vec![(crate::model::HotkeyTarget::Clipboard, "ctrl+shift+v".into())]
     );
 
-    rt.update(|s, _| s.clear_clipboard_hotkey());
+    rt.update(|s, tx| s.clear_clipboard_hotkey(tx));
     assert!(rt.state.settings.clipboard_hotkey.is_empty());
     assert_eq!(
         host.hotkey_updates().last(),
@@ -3425,6 +3431,549 @@ fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
         );
         assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+v");
     }
+}
+
+#[test]
+fn settings_keyboard_navigation_toggles_and_tabs() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+
+    // Tab reaches the first toggle; Enter and Space toggle it and keep focus on the row.
+    let mut reached_toggle = false;
+    for _ in 0..8 {
+        send(&mut rt, key(Key::Tab));
+        if rt.presented_focus_key() == Some("toggle-startup") {
+            reached_toggle = true;
+            break;
+        }
+    }
+    assert!(
+        reached_toggle,
+        "Tab should reach toggle-startup, got {:?}",
+        rt.presented_focus_key()
+    );
+    let before = host.startup_enabled();
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.startup_enabled(), !before);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, key(Key::Text(" ".into())));
+    assert_eq!(host.startup_enabled(), before);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+
+    // Arrow Down moves to the next toggle and Enter toggles it without leaving Settings.
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
+    let paused = rt.state.paused;
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.paused, !paused);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+
+    // Reload keeps focus on its button instead of jumping back to the query.
+    rt.update(|_, tx| tx.focus("settings-reload", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("settings-reload"));
+
+    // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
+
+    // Tab bar arrows switch tabs and keep focus on the tab bar; Down enters the content.
+    rt.update(|_, tx| tx.focus("settings-tab-eval", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-library"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+}
+
+#[test]
+fn settings_eval_fields_and_library_forms_work_from_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.commands = Some(dir.path().join("commands.toml"));
+    });
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
+
+    let mut reached_field = false;
+    for _ in 0..12 {
+        send(&mut rt, key(Key::Tab));
+        if rt.presented_focus_key() == Some("eval-rem-base") {
+            reached_field = true;
+            break;
+        }
+    }
+    assert!(
+        reached_field,
+        "Tab should reach eval-rem-base, got {:?}",
+        rt.presented_focus_key()
+    );
+    rt.update(|s, _| {
+        let focused = s.rem_base_draft.focused;
+        s.rem_base_draft = rune::TextEdit::new("20");
+        s.rem_base_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-rem-base"));
+
+    // Library form: Enter on + Command opens the form and focuses Name, Tab moves fields, and
+    // Enter in a field submits the form and returns focus to + Command.
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
+    assert_eq!(rt.presented_focus_key(), Some("lib-name"));
+    paste(&mut rt, "Open GitHub");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("lib-target"));
+    paste(&mut rt, "https://github.com");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
+    paste(&mut rt, "GitHub");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::None);
+    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+    assert!(
+        rt.state
+            .catalog
+            .commands
+            .iter()
+            .any(|command| command.name == "Open GitHub")
+    );
+}
+
+#[test]
+fn settings_hotkey_keyboard_and_modal_focus_return() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+
+    // Enter starts recording on the query field; Esc cancels and returns focus.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Main)
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+
+    // A recorded chord saves and returns focus to the record button.
+    send(&mut rt, key(Key::Enter));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.settings.hotkey, "ctrl+shift+v");
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+
+    // Clipboard hotkey: record, then activate Clear and return focus to the record button.
+    rt.update(|_, tx| tx.focus("hotkey-clipboard-record", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("c".into()),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+c");
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-clipboard-record"));
+    rt.update(|_, tx| tx.focus("hotkey-clipboard-clear", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.settings.clipboard_hotkey.is_empty());
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-clipboard-record"));
+
+    // Patch notes opens from the keyboard and returns focus to its opener on Esc.
+    rt.update(|_, tx| tx.focus("settings-patch-notes", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+}
+
+#[test]
+fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    rt.update(|_, tx| tx.focus("settings-clear-clipboard", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("settings-clear-clipboard"));
+
+    // Confirming clears history; the opener disappears, but focus stays inside Settings.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.clipboard.is_empty());
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    let focus = rt.presented_focus_key();
+    assert_eq!(
+        focus,
+        Some("settings-check-updates"),
+        "focus should move to the nearest Settings action after Clear clipboard disappears"
+    );
+}
+
+#[test]
+fn settings_text_field_escape_and_backspace_resume_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.commands = Some(dir.path().join("commands.toml"));
+    });
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
+    assert_eq!(rt.presented_focus_key(), Some("lib-name"));
+
+    // Esc cancels the Library form and returns focus to + Command.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+
+    // Escape in an Eval field closes Settings.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    rt.update(|_, tx| tx.focus("eval-rem-base", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Backspace on a non-text Settings control closes Settings and edits the query.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cod");
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    send(&mut rt, key(Key::Backspace));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "co");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn settings_guide_alias_enter_fills_query_and_closes() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "cb ");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn settings_aliases_and_diagnostics_are_keyboard_operable() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.set_alias("app:visual-studio-code", "vsc");
+    });
+    rt.update(|s, tx| {
+        s.set_settings_tab(crate::model::SettingsTab::Aliases);
+        s.open_subview(SubView::Settings, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("alias-remove-0"));
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        !rt.state
+            .local
+            .aliases
+            .contains_key("app:visual-studio-code")
+    );
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    let focus = rt.presented_focus_key();
+    assert_eq!(
+        focus,
+        Some("settings-back"),
+        "removing the only alias leaves focus on Back inside Settings"
+    );
+
+    rt.update(|s, tx| {
+        s.set_settings_tab(crate::model::SettingsTab::Diagnostics);
+        s.open_subview(SubView::Settings, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("settings-edit-commands"));
+}
+
+#[test]
+fn hidden_pinned_keyboard_unpins_and_keeps_focus_in_view() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["app:visual-studio-code".into()];
+        s.local.hidden = vec!["app:spotify".into()];
+        s.refresh_overlays();
+    });
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("manage-unpin-0"));
+    let before = rt.state.managed_items().len();
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.managed_items().len(), before - 1);
+    assert_eq!(rt.state.subview, Some(SubView::HiddenPinned));
+    let focus = rt.presented_focus_key();
+    assert_eq!(
+        focus,
+        Some("hidden-pinned-back"),
+        "removing the focused action falls back to Back inside Hidden & Pinned"
+    );
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn eval_history_keyboard_uses_and_removes_entries() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.eval_history
+            .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
+        s.eval_history.record_raw(
+            crate::eval::EvalModule::Math,
+            "3*3",
+            "3*3",
+            "9",
+            "9",
+            s.now + 1,
+        );
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+
+    // Use re-runs the query and closes the history view.
+    rt.update(|_, tx| tx.focus("eval-hist-use-0", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.query.text, "3*3");
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Remove deletes the entry and stays in the view with focus somewhere useful.
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    let before = rt.state.eval_history.entries.len();
+    rt.update(|_, tx| tx.focus("eval-hist-rm-0", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.eval_history.entries.len(), before - 1);
+    assert_eq!(rt.state.subview, Some(SubView::EvalHistory));
+    let focus = rt.presented_focus_key();
+    assert_eq!(
+        focus,
+        Some("eval-hist-rm-0"),
+        "removing the first row leaves focus on the next row's remove button"
+    );
+
+    // Enter on a row copies the result and closes with the HUD.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.eval_history
+            .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, None);
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied().last().map(String::as_str), Some("4"));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, _)| title == "Copied result")
+    );
+}
+
+#[test]
+fn script_output_keyboard_cancels_reruns_and_copies() {
+    let (mut rt, host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Hello script",
+        Some("hello {name}"),
+        &["-c", "echo {name}"],
+        ScriptOutputMode::Panel,
+    );
+    paste(&mut rt, "hello");
+    send(&mut rt, key(Key::Enter));
+    paste(&mut rt, "world");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
+
+    // Enter cancels the running script; finishing returns focus to Rerun.
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.script_view.as_ref().unwrap().cancelling);
+    assert_eq!(host.cancelled_scripts().len(), 1);
+    let first_id = host.script_runs()[0].run_id;
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            first_id,
+            ScriptRunResult {
+                cancelled: true,
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("script-rerun"));
+
+    // Enter reruns and focuses Cancel; finishing a successful run returns focus to Rerun.
+    send(&mut rt, key(Key::Enter));
+    settle(&mut rt);
+    assert_eq!(host.script_runs().len(), 2);
+    assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
+    let second_id = host.script_runs()[1].run_id;
+    rt.update(|s, tx| {
+        s.finish_script_run(
+            second_id,
+            ScriptRunResult {
+                exit_code: Some(0),
+                stdout: "hello world\n".into(),
+                ..ScriptRunResult::default()
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("script-rerun"));
+
+    // Tab reaches Copy Output; Enter copies and keeps the view open with focus on the button.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("script-copy-output"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("hello world\n")
+    );
+    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.presented_focus_key(), Some("script-copy-output"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn screen_ocr_buttons_are_keyboard_reachable() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(0, Ok(Some("Captured text".into())), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.state.query.focused);
+
+    // Tab reaches Back and the action group; Enter on Copy Text copies and keeps the view open.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-back"));
+    assert!(!rt.state.query.focused);
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("Captured text")
+    );
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
+
+    // Ctrl+Enter works while focus is on a button too.
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied().len(), 2);
+    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+
+    // Right moves within the action group to Retry; Enter starts a fresh capture.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-retry"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.screen_ocr_requests().len(), 1);
 }
 
 #[test]
@@ -7296,9 +7845,9 @@ fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     tap_key(&mut rt, "settings-tab-eval");
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
     for _ in 0..12 {
         rt.wheel(480.0, 320.0, -300.0);
         rt.frame(1.0 / 60.0);
@@ -7306,11 +7855,12 @@ fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
     tap_key(&mut rt, "eval-save");
     assert_eq!(
         rt.presented_focus_key(),
-        Some("query"),
-        "Settings button clicks must preserve query focus"
+        Some("eval-save"),
+        "Settings button clicks keep focus on the button for keyboard navigation"
     );
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
 #[test]

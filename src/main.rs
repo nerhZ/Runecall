@@ -145,6 +145,7 @@ fn main() {
         )
     };
     let mut app = App::new(spec)
+        .tab_visits_controls(true)
         .window_options(window_options())
         .windowless()
         .release_gpu_when_closed()

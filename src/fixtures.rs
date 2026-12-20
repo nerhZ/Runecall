@@ -508,6 +508,7 @@ pub fn scene_settings(state: &mut AppState) {
     state.local.pinned = vec!["app:visual-studio-code".into()];
     state.local.hidden = vec!["app:spotify".into()];
     state.refresh_overlays();
+    state.query.focused = false;
     state.subview = Some(SubView::Settings);
     state.refresh_overlays();
 }

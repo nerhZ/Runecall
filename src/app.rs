@@ -1278,6 +1278,45 @@ impl AppState {
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
     }
 
+    /// Typing while focus sits on a non-text subview control closes the subview and resumes
+    /// searching, preserving the launcher's type-to-search behaviour.
+    fn close_subview_for_query_edit(&mut self, tx: &mut Tx) -> bool {
+        if self.subview.is_none()
+            || self.modal.is_open()
+            || self.panel_open
+            || self.recording_hotkey.is_some()
+        {
+            return false;
+        }
+        self.close_subview(tx);
+        self.query.focused = true;
+        let len = self.query.text.len();
+        self.query.anchor = self.query.anchor.min(len);
+        self.query.focus = self.query.focus.min(len);
+        true
+    }
+
+    pub fn type_to_search_from_subview(&mut self, text: &str, tx: &mut Tx) -> bool {
+        if !self.close_subview_for_query_edit(tx) {
+            return false;
+        }
+        self.query.insert(text);
+        self.on_query_changed(tx);
+        tx.focus("query", false);
+        true
+    }
+
+    /// Backspace/Delete on a non-text subview control closes the subview and edits the query.
+    pub fn edit_query_from_subview(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.close_subview_for_query_edit(tx) {
+            return false;
+        }
+        let _ = self.query.key(ev, None);
+        self.on_query_changed(tx);
+        tx.focus("query", false);
+        true
+    }
+
     pub fn selected_row(&self) -> Option<&ResultRow> {
         self.results.get(self.selected)
     }
@@ -2607,7 +2646,7 @@ impl AppState {
                     self.panel_open = false;
                     self.settings_tab = SettingsTab::Commands;
                     self.open_subview(SubView::Settings, tx);
-                    tx.focus_when_shown("lib-extra", false);
+                    tx.focus_when_shown("lib-extra", tx.by_keys());
                 }
             }
             PanelAction::Transform(tr) => {
@@ -3934,6 +3973,8 @@ impl AppState {
         if view.run_id != run_id {
             return;
         }
+        let refocus_rerun =
+            self.subview == Some(SubView::ScriptOutput) && tx.focus_within("script-cancel");
         view.cancelling = false;
         view.stdout = result.stdout;
         view.stderr = result.stderr;
@@ -3950,6 +3991,9 @@ impl AppState {
         };
         self.animate_if_enabled(tx);
         self.invalidate_snapshot();
+        if refocus_rerun {
+            tx.focus_when_shown("script-rerun", true);
+        }
     }
 
     pub fn cancel_script_view(&mut self) {
@@ -4471,23 +4515,121 @@ impl AppState {
         self.reset_settings_scroll();
     }
 
+    /// Ctrl+Tab / Ctrl+Shift+Tab from anywhere in Settings: switch tabs and focus the first
+    /// interactive control in the new tab.
+    pub fn cycle_settings_tab(&mut self, backwards: bool, tx: &mut Tx) {
+        let tabs = SettingsTab::ALL;
+        let pos = tabs
+            .iter()
+            .position(|tab| *tab == self.settings_tab)
+            .unwrap_or(0);
+        let next = if backwards {
+            (pos + tabs.len() - 1) % tabs.len()
+        } else {
+            (pos + 1) % tabs.len()
+        };
+        self.set_settings_tab(tabs[next]);
+        let key = self.settings_initial_focus_key();
+        tx.focus_when_shown(key, true);
+    }
+
+    pub(crate) fn settings_initial_focus_key(&self) -> String {
+        match self.settings_tab {
+            SettingsTab::General => "hotkey-main-record".to_owned(),
+            SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
+            SettingsTab::Commands => "lib-add-cmd".to_owned(),
+            SettingsTab::Guide => "guide-alias-cb".to_owned(),
+            SettingsTab::Aliases => {
+                if !self.managed_aliases().is_empty() {
+                    "alias-remove-0".to_owned()
+                } else if let Some((_, _, pinned, _)) = self.managed_items().first() {
+                    if *pinned {
+                        "manage-unpin-0".to_owned()
+                    } else {
+                        "manage-unhide-0".to_owned()
+                    }
+                } else {
+                    "settings-tab-aliases".to_owned()
+                }
+            }
+            SettingsTab::Diagnostics => "settings-open-folder".to_owned(),
+        }
+    }
+
+    /// Down from the Settings tab bar enters the active tab's first control. Rune's tab
+    /// focus group otherwise uses Up/Down to rove between tabs.
+    pub fn handle_settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Settings) || self.modal.is_open() {
+            return false;
+        }
+        if ev.key != Key::Down || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+            return false;
+        }
+        if tx
+            .focused()
+            .is_some_and(|key| key.starts_with("settings-tab-"))
+        {
+            let key = self.settings_initial_focus_key();
+            tx.focus(key, true);
+            return true;
+        }
+        false
+    }
+
+    fn hidden_pinned_initial_focus_key(&self) -> &'static str {
+        match self.managed_items().first() {
+            Some((_, _, true, _)) => "manage-unpin-0",
+            Some((_, _, false, _)) => "manage-unhide-0",
+            None => "hidden-pinned-back",
+        }
+    }
+
+    fn eval_history_initial_focus_key(&self) -> &'static str {
+        if self.eval_history.entries.is_empty() {
+            "eval-hist-back"
+        } else {
+            "eval-hist-0"
+        }
+    }
+
+    fn script_output_initial_focus_key(&self) -> Option<&'static str> {
+        let view = self.script_view.as_ref()?;
+        Some(if view.status.is_running() {
+            "script-cancel"
+        } else {
+            "script-rerun"
+        })
+    }
+
+    fn restore_hotkey_focus(&self, target: HotkeyTarget, tx: &mut Tx) {
+        if self.subview == Some(SubView::Settings) && self.modal == Modal::None {
+            tx.focus(hotkey_record_key(target), true);
+        }
+    }
+
     pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
         self.recording_hotkey = Some(target);
         self.notice = Some(Notice::info(
             "Press a key combination (e.g. Ctrl+Shift+V), or Esc to cancel",
         ));
+        // Capture chords (including Space and Enter) on the query field, then return focus to the
+        // record button when recording finishes or is cancelled.
         tx.focus("query", false);
     }
 
-    pub fn cancel_recording_hotkey(&mut self) {
-        self.recording_hotkey = None;
+    pub fn cancel_recording_hotkey(&mut self, tx: &mut Tx) {
+        let target = self.recording_hotkey.take();
         self.notice = None;
+        if let Some(target) = target {
+            self.restore_hotkey_focus(target, tx);
+        }
     }
 
-    pub fn clear_clipboard_hotkey(&mut self) {
+    pub fn clear_clipboard_hotkey(&mut self, tx: &mut Tx) {
         self.recording_hotkey = None;
         if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
             self.notice = Some(Notice::error(err));
+            self.restore_hotkey_focus(HotkeyTarget::Clipboard, tx);
             return;
         }
         self.settings.clipboard_hotkey.clear();
@@ -4496,9 +4638,10 @@ impl AppState {
         } else {
             self.notice = Some(Notice::info("Clipboard hotkey disabled"));
         }
+        self.restore_hotkey_focus(HotkeyTarget::Clipboard, tx);
     }
 
-    fn apply_recorded_hotkey(&mut self, target: HotkeyTarget, chord: &str) {
+    fn apply_recorded_hotkey(&mut self, target: HotkeyTarget, chord: &str, tx: &mut Tx) {
         let current = match target {
             HotkeyTarget::Main => self.settings.hotkey.as_str(),
             HotkeyTarget::Clipboard => self.settings.clipboard_hotkey.as_str(),
@@ -4506,6 +4649,7 @@ impl AppState {
         if current.eq_ignore_ascii_case(chord) {
             self.recording_hotkey = None;
             self.notice = None;
+            self.restore_hotkey_focus(target, tx);
             return;
         }
         if let Err(err) = self.host.set_hotkey(target, chord) {
@@ -4534,14 +4678,15 @@ impl AppState {
                 "{name} hotkey updated to {label} (active now)"
             )));
         }
+        self.restore_hotkey_focus(target, tx);
     }
 
-    fn handle_hotkey_record_key(&mut self, ev: &KeyEvent) -> bool {
+    fn handle_hotkey_record_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(target) = self.recording_hotkey else {
             return false;
         };
         if ev.key == Key::Escape {
-            self.cancel_recording_hotkey();
+            self.cancel_recording_hotkey(tx);
             return true;
         }
         let Some(chord) = shortcut_string_from_event(ev) else {
@@ -4552,7 +4697,7 @@ impl AppState {
             }));
             return true;
         };
-        self.apply_recorded_hotkey(target, &chord);
+        self.apply_recorded_hotkey(target, &chord, tx);
         true
     }
 
@@ -4861,8 +5006,10 @@ impl AppState {
                 } else {
                     "lib-name"
                 },
-                false,
+                tx.by_keys(),
             );
+        } else if self.subview == Some(SubView::Settings) {
+            tx.focus_when_shown("lib-add-cmd", true);
         }
     }
 
@@ -5405,7 +5552,30 @@ impl AppState {
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
-        tx.focus("query", false);
+        match view {
+            SubView::Settings => {
+                let key = self.settings_initial_focus_key();
+                tx.focus_when_shown(key, true);
+            }
+            SubView::HiddenPinned => {
+                let key = self.hidden_pinned_initial_focus_key();
+                tx.focus_when_shown(key, true);
+            }
+            SubView::EvalHistory => {
+                let key = self.eval_history_initial_focus_key();
+                tx.focus_when_shown(key, true);
+            }
+            SubView::ScriptOutput => {
+                if let Some(key) = self.script_output_initial_focus_key() {
+                    tx.focus_when_shown(key, true);
+                } else {
+                    tx.focus("query", false);
+                }
+            }
+            // These two keep the query focused so their existing Enter shortcuts stay unchanged.
+            SubView::ScreenOcr | SubView::ColorPalette => tx.focus("query", false),
+            SubView::Notes => unreachable!("Notes returns above"),
+        }
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
@@ -6510,7 +6680,7 @@ impl AppState {
     }
 
     /// Unhide/unpin an item from the Hidden & Pinned manager.
-    pub fn unhide_item(&mut self, id: &str, tx: &mut Tx) {
+    pub fn unhide_item(&mut self, id: &str, _tx: &mut Tx) {
         if self.local.hidden.iter().any(|h| h == id) {
             self.local.toggle_hidden(id);
             self.persist_local();
@@ -6518,10 +6688,9 @@ impl AppState {
             self.recompute(false);
             self.notice = Some(Notice::success("Visible in results again"));
         }
-        tx.focus("query", false);
     }
 
-    pub fn unpin_item(&mut self, id: &str, tx: &mut Tx) {
+    pub fn unpin_item(&mut self, id: &str, _tx: &mut Tx) {
         if self.local.pinned.iter().any(|p| p == id) {
             self.local.toggle_pin(id);
             self.clipboard.set_pinned(&self.local.pinned);
@@ -6530,7 +6699,6 @@ impl AppState {
             self.recompute(false);
             self.notice = Some(Notice::info("Unpinned"));
         }
-        tx.focus("query", false);
     }
 
     // ---- Clipboard controls ------------------------------------------------------------------
@@ -6549,7 +6717,9 @@ impl AppState {
             }),
         });
         self.recompute(false);
-        tx.focus("query", false);
+        if self.subview.is_none() {
+            tx.focus("query", false);
+        }
     }
 
     /// Tray toggle (kept for tests): update the menu and state without opening the panel.
@@ -6776,7 +6946,7 @@ impl AppState {
         if was_delete_note && self.subview == Some(SubView::Notes) {
             let focus = self.notes_focus;
             self.focus_notes(focus, tx);
-        } else {
+        } else if self.subview.is_none() {
             tx.focus("query", false);
         }
     }
@@ -6795,7 +6965,11 @@ impl AppState {
             self.invalidate_snapshot();
         }
         self.recompute(false);
-        tx.focus("query", false);
+        if self.subview == Some(SubView::Settings) {
+            tx.focus_when_shown("settings-check-updates", true);
+        } else {
+            tx.focus("query", false);
+        }
     }
 
     pub fn confirm_uninstall_app(&mut self, tx: &mut Tx) {
@@ -6987,7 +7161,9 @@ impl AppState {
             "Reloaded commands; rescanning apps…"
         }));
         self.recompute(false);
-        tx.focus("query", false);
+        if self.subview.is_none() {
+            tx.focus("query", false);
+        }
     }
 
     /// Called by the background watcher when `commands.toml` changed on disk.
@@ -7598,7 +7774,7 @@ impl AppState {
     /// Key handler for the query input. Returns true when the key was consumed.
     pub fn handle_query_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.recording_hotkey.is_some() {
-            return self.handle_hotkey_record_key(ev);
+            return self.handle_hotkey_record_key(ev, tx);
         }
         if self.modal.is_open() {
             return false;
@@ -8274,7 +8450,7 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if s.recording_hotkey.is_some() {
-        return s.handle_hotkey_record_key(ev);
+        return s.handle_hotkey_record_key(ev, tx);
     }
     if s.handle_dependency_modal_shortcut(ev, tx) {
         return true;
@@ -8289,9 +8465,63 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.panel_open {
         return s.handle_panel_filter_key(ev, tx);
     }
+    if s.modal == Modal::None && s.subview == Some(SubView::Settings) && ctrl_tab_shortcut(ev) {
+        s.cycle_settings_tab(ev.mods.shift, tx);
+        return true;
+    }
+    if s.modal == Modal::None
+        && s.subview == Some(SubView::ScreenOcr)
+        && (ev.mods.ctrl || ev.mods.cmd)
+        && !ev.mods.shift
+        && ev.key == Key::Enter
+    {
+        s.copy_screen_ocr_text(tx);
+        return true;
+    }
+    if s.modal == Modal::None && !s.panel_open && s.subview.is_some() {
+        if let Some(text) = plain_text_key(ev) {
+            return s.type_to_search_from_subview(&text, tx);
+        }
+        if plain_edit_key(ev) {
+            return s.edit_query_from_subview(ev, tx);
+        }
+    }
     if s.modal == Modal::None && (settings_shortcut(ev) || ctrl_char(ev) == Some(',')) {
         s.toggle_settings(tx);
         return true;
     }
     false
+}
+
+/// `Ctrl+Tab` / `Ctrl+Shift+Tab` for cycling Settings tabs.
+fn ctrl_tab_shortcut(ev: &KeyEvent) -> bool {
+    (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt && ev.key == Key::Tab
+}
+
+/// Backspace/Delete that should resume search and edit the query from a non-text subview control.
+fn plain_edit_key(ev: &KeyEvent) -> bool {
+    !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && matches!(ev.key, Key::Backspace | Key::Delete)
+}
+
+/// Printable text that should resume search when typed on a non-text subview control.
+fn plain_text_key(ev: &KeyEvent) -> Option<String> {
+    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+        return None;
+    }
+    let text = match &ev.key {
+        Key::Text(text) => text.clone(),
+        Key::Command(ch) if !ch.is_control() => ch.to_string(),
+        _ => return None,
+    };
+    if text.is_empty() || text.chars().all(char::is_whitespace) {
+        return None;
+    }
+    Some(text)
+}
+
+fn hotkey_record_key(target: HotkeyTarget) -> &'static str {
+    match target {
+        HotkeyTarget::Main => "hotkey-main-record",
+        HotkeyTarget::Clipboard => "hotkey-clipboard-record",
+    }
 }

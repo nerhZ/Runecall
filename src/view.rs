@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
+    Color, Cx, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
     SurfaceFit, SystemMaterial, Transition, Tx, auto_grow, col, el, row, text, text_input,
 };
 
@@ -64,8 +64,12 @@ pub fn on_panel_filter_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool
 }
 
 /// Root view function passed to `AppSpec`.
-pub fn view(s: &AppState, _cx: &mut Cx<AppState>) -> El {
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
+    // Keyboard-first menus: Return activates the focused control like a click, and every
+    // focusable control uses the Carbon Quiet accent ring unless it draws its own highlight.
+    cx.press_on_return();
+    cx.focus_ring(2.0, 1.0, theme::ORANGE);
     if !s.visible {
         return el().key("root").w_full().h_full();
     }
@@ -2940,22 +2944,25 @@ fn screen_ocr_view(s: &AppState) -> El {
     if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
         actions = actions.child(
             small_button("screen-ocr-copy", "Copy Text", true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_screen_ocr_text(tx))
-                .preserve_focus_on_press(true),
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_screen_ocr_text(tx)),
         );
     }
     if !outcome.is_running() {
         actions = actions.child(
             small_button("screen-ocr-retry", "Retry", false)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.retry_screen_ocr(tx))
-                .preserve_focus_on_press(true),
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.retry_screen_ocr(tx)),
         );
     }
+    let query_focused = s.query.focused;
     if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
         actions = actions.child(
-            text("Enter: copy & close   Ctrl+Enter: copy & keep open")
-                .font(theme::style(10.0, 500.0))
-                .color(FAINT),
+            text(if query_focused {
+                "Enter: copy & close   Ctrl+Enter: copy & keep open"
+            } else {
+                "Enter: activate focused button   Ctrl+Enter: copy & keep open"
+            })
+            .font(theme::style(10.0, 500.0))
+            .color(FAINT),
         );
     }
 
@@ -3030,6 +3037,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
+        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             SubView::ScreenOcr.title(),
@@ -3451,6 +3459,12 @@ fn eval_history_view(s: &AppState) -> El {
             list = list.child(
                 row()
                     .key(format!("eval-hist-{idx}"))
+                    .role("button")
+                    .label(format!(
+                        "Copy result for {}: {}",
+                        entry.normalized_expression, entry.formatted_output
+                    ))
+                    .focusable(true)
                     .w_full()
                     .min_h(36.0)
                     .px(10.0)
@@ -3461,7 +3475,9 @@ fn eval_history_view(s: &AppState) -> El {
                     .fill(Color::WHITE.alpha(0.025))
                     .border(1.0, BORDER_FAINT)
                     .hover_fill(Color::WHITE.alpha(0.06))
-                    .preserve_focus_on_press(true)
+                    .focus_fill(theme::alpha(theme::ORANGE, 0.11))
+                    .focus_border(theme::alpha(theme::ORANGE, 0.58))
+                    .no_focus_ring()
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         s.copy_with_hud(&copy_val, "Copied result", tx);
                     })
@@ -3517,6 +3533,7 @@ fn eval_history_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
+        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             SubView::EvalHistory.title(),
@@ -3524,7 +3541,7 @@ fn eval_history_view(s: &AppState) -> El {
             Some(clear_btn),
         ))
         .child(
-            text("Stored locally for 90 days. Click a row to copy, or Use to re-run.")
+            text("Stored locally for 90 days. Press Enter to copy a row, or Use to re-run.")
                 .font(theme::style(10.5, 460.0))
                 .color(FAINT),
         )
@@ -3691,27 +3708,23 @@ fn script_output_view(s: &AppState) -> El {
                 },
                 false,
             )
-            .on_press(|s: &mut AppState, _tx: &mut Tx| s.cancel_script_view())
-            .preserve_focus_on_press(true),
+            .on_press(|s: &mut AppState, _tx: &mut Tx| s.cancel_script_view()),
         );
     } else {
         actions = actions.child(
             small_button("script-rerun", "Rerun", true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.rerun_script_view(tx))
-                .preserve_focus_on_press(true),
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.rerun_script_view(tx)),
         );
         if has_output {
             actions = actions.child(
                 small_button("script-copy-output", "Copy Output", false)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_output(tx))
-                    .preserve_focus_on_press(true),
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_output(tx)),
             );
         }
     }
     actions = actions.child(
         small_button("script-copy-command", "Copy Command", false)
-            .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_command(tx))
-            .preserve_focus_on_press(true),
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_script_command(tx)),
     );
 
     col()
@@ -3720,6 +3733,7 @@ fn script_output_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
+        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             &run.name,
@@ -3731,21 +3745,15 @@ fn script_output_view(s: &AppState) -> El {
         .child(output_box)
 }
 
-/// Small Settings button that restores query focus after its action so global shortcuts such as
-/// Ctrl+, and Alt+S keep working even after pointer clicks.
+/// Small Settings action button. Focus stays on the button after keyboard activation so arrows
+/// and Tab keep working inside Settings.
 fn settings_action_button(
     key: impl Into<String>,
     label: impl Into<String>,
     primary: bool,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    small_button(key, label, primary).on_press(move |s: &mut AppState, tx: &mut Tx| {
-        action(s, tx);
-        if s.subview == Some(SubView::Settings) && !s.modal.is_open() {
-            s.query.focused = true;
-            tx.focus("query", false);
-        }
-    })
+    small_button(key, label, primary).on_press(action)
 }
 
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
@@ -3778,7 +3786,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         } else {
             Color::WHITE.alpha(0.11)
         })
-        .preserve_focus_on_press(true)
+        .focus_border(theme::alpha(theme::ORANGE, 0.72))
         .motion(spring_or_none(theme::CARD_MOTION))
         .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
 }
@@ -3855,6 +3863,7 @@ fn settings_toggle_row(
         .key(key)
         .role("switch")
         .label(format!("{label}, {}", if enabled { "on" } else { "off" }))
+        .focusable(true)
         .w_full()
         .min_h(35.0)
         .px(10.0)
@@ -3865,7 +3874,9 @@ fn settings_toggle_row(
         .fill(Color::WHITE.alpha(0.025))
         .border(1.0, BORDER_FAINT)
         .hover_fill(Color::WHITE.alpha(0.055))
-        .preserve_focus_on_press(true)
+        .focus_fill(theme::alpha(theme::ORANGE, 0.11))
+        .focus_border(theme::alpha(theme::ORANGE, 0.62))
+        .no_focus_ring()
         .on_press(on_press)
         .child(
             col()
@@ -3909,8 +3920,10 @@ fn settings_toggle_row(
 
 fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static str) -> El {
     row()
+        .key(format!("guide-alias-{display}"))
         .role("button")
         .label(format!("Try {display}: {desc}"))
+        .focusable(true)
         .w_full()
         .min_h(28.0)
         .px(8.0)
@@ -3921,7 +3934,9 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .fill(Color::WHITE.alpha(0.02))
         .border(1.0, BORDER_FAINT)
         .hover_fill(Color::WHITE.alpha(0.055))
-        .preserve_focus_on_press(true)
+        .focus_fill(theme::alpha(theme::ORANGE, 0.11))
+        .focus_border(theme::alpha(theme::ORANGE, 0.58))
+        .no_focus_ring()
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(prefix, tx))
         .child(alias_badge(display))
         .child(
@@ -3963,13 +3978,15 @@ fn guide_key_row(key: &str, desc: &'static str) -> El {
 }
 
 fn settings_view(s: &AppState) -> El {
-    let mut tab_bar = row().role("tablist").gap(3.0).center_y();
+    let mut tab_bar = row().role("tablist").focus_group().gap(3.0).center_y();
     for tab in crate::model::SettingsTab::ALL {
         let active = s.settings_tab == tab;
         tab_bar = tab_bar.child(
             row()
                 .key(format!("settings-tab-{}", tab.label().to_lowercase()))
                 .role("tab")
+                .focusable(true)
+                .focus_selected(active)
                 .a11y_selected(active)
                 .h(26.0)
                 .px(10.0)
@@ -3993,8 +4010,10 @@ fn settings_view(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
+                .focus_fill(theme::alpha(theme::ORANGE, 0.14))
+                .focus_border(theme::alpha(theme::ORANGE, 0.62))
+                .no_focus_ring()
                 .motion(spring_or_none(theme::TAB_MOTION))
-                .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
                 .child(
                     text(tab.label())
@@ -4027,6 +4046,16 @@ fn settings_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
+        .directional_focus()
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_settings_key(ev, tx))
+        .on_mount(|s: &mut AppState, tx: &mut Tx| {
+            // Fixture scenes set `subview` directly (without `open_subview`), so make sure the
+            // first control gets the same initial focus as a real Settings open.
+            if s.subview == Some(SubView::Settings) && !s.query.focused && tx.focused().is_none() {
+                let key = s.settings_initial_focus_key();
+                tx.focus_when_shown(key, true);
+            }
+        })
         .child(subview_title(
             SubView::Settings.title(),
             "settings-back",
@@ -4079,7 +4108,7 @@ fn settings_hotkey_row(
     if allow_clear && !current_chord.is_empty() && !recording {
         controls = controls.child(
             small_button(format!("{key}-clear"), "Clear", false)
-                .on_press(|s: &mut AppState, _tx: &mut Tx| s.clear_clipboard_hotkey()),
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.clear_clipboard_hotkey(tx)),
         );
     }
     controls = controls.child(
@@ -4091,6 +4120,7 @@ fn settings_hotkey_row(
             } else {
                 format!("Change {label} hotkey (currently {display})")
             })
+            .focusable(true)
             .h(26.0)
             .px(10.0)
             .radius(6.0)
@@ -4113,10 +4143,10 @@ fn settings_hotkey_row(
             } else {
                 Color::WHITE.alpha(0.09)
             })
-            .preserve_focus_on_press(true)
+            .focus_border(theme::alpha(theme::ORANGE, 0.78))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if s.recording_hotkey == Some(target) {
-                    s.cancel_recording_hotkey();
+                    s.cancel_recording_hotkey(tx);
                 } else {
                     s.start_recording_hotkey(target, tx);
                 }
@@ -4152,6 +4182,7 @@ fn settings_hotkey_row(
                 BORDER_FAINT
             },
         )
+        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
         .child(
             col()
                 .grow(1.0)
@@ -4185,6 +4216,7 @@ fn settings_eval_field(
         .center_y()
         .fill(Color::WHITE.alpha(0.025))
         .border(1.0, BORDER_FAINT)
+        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
         .child(
             text(label)
                 .font(theme::style(11.5, 560.0))
@@ -4204,12 +4236,22 @@ fn settings_eval_field(
                 .child(
                     text_input(edit, theme::style(11.5, 460.0))
                         .key(key)
+                        .label(label)
                         .single_line()
                         .grow(1.0)
                         .color(INK)
                         .placeholder(placeholder, FAINT)
                         .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
-                        .on_edit(on_edit),
+                        .on_edit(on_edit)
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                            if ev.key == Key::Escape {
+                                s.handle_escape(tx);
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .on_submit(|s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings()),
                 ),
         )
 }
@@ -4401,7 +4443,7 @@ fn settings_general_tab(s: &AppState) -> El {
     col()
         .w_full()
         .gap(3.0)
-        .child(section_label("Hotkeys (click to rebind)"))
+        .child(section_label("Hotkeys (Enter to rebind)"))
         .child(settings_hotkey_row(
             s,
             "hotkey-main",
@@ -4539,6 +4581,9 @@ fn settings_guide_tab(s: &AppState) -> El {
         .gap(4.0)
         .child(guide_key_row(&scope_keys, "Switch scope"))
         .child(guide_key_row("Tab / Arrows", "Switch dialogue buttons"))
+        .child(guide_key_row("↑↓ / ←→", "Move between controls"))
+        .child(guide_key_row("Enter / Space", "Toggle or activate"))
+        .child(guide_key_row("Ctrl+Tab", "Switch Settings tabs"))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
             "Parent / Back / Forward path",
@@ -4557,7 +4602,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_key_row("Ctrl+/ / Esc", "Guide / Back or hide"));
 
     let mut examples = row().w_full().gap(6.0).flex_wrap().pt(2.0);
-    for (example, desc) in [
+    for (index, (example, desc)) in [
         ("=2+2", "Explicit calc"),
         ("10 km to mi", "Unit convert"),
         ("100 usd to gbp", "Currency"),
@@ -4574,11 +4619,16 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("all colours", "Colour palette"),
         ("gen", "Generators"),
         ("notes", "Scratchpad"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         examples = examples.child(
             row()
+                .key(format!("guide-example-{index}"))
                 .role("button")
                 .label(format!("Try {example} ({desc})"))
+                .focusable(true)
                 .h(24.0)
                 .px(8.0)
                 .gap(5.0)
@@ -4587,7 +4637,9 @@ fn settings_guide_tab(s: &AppState) -> El {
                 .fill(Color::WHITE.alpha(0.03))
                 .border(1.0, BORDER_FAINT)
                 .hover_fill(Color::WHITE.alpha(0.07))
-                .preserve_focus_on_press(true)
+                .focus_fill(theme::alpha(theme::ORANGE, 0.12))
+                .focus_border(theme::alpha(theme::ORANGE, 0.58))
+                .no_focus_ring()
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(example, tx))
                 .child(
                     text(example)
@@ -4601,7 +4653,7 @@ fn settings_guide_tab(s: &AppState) -> El {
     col()
         .w_full()
         .gap(4.0)
-        .child(section_label("Section aliases (click to try)"))
+        .child(section_label("Section aliases (Enter to try)"))
         .child(guide_alias_row("cb ", "cb", "Search clipboard history"))
         .child(guide_alias_row("win ", "win", "Switch open windows"))
         .child(guide_alias_row("app ", "app", "Search applications only"))
@@ -4662,6 +4714,14 @@ fn lib_input_box(
         .placeholder(placeholder, MUTED)
         .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
         .on_edit(accessor)
+        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                s.set_lib_mode(crate::app::LibAddMode::None, tx);
+                true
+            } else {
+                false
+            }
+        })
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx));
     col()
         .w_full()
@@ -4676,6 +4736,7 @@ fn lib_input_box(
                 .center_y()
                 .fill(INSET_TINT)
                 .border(1.0, BORDER_SOFT)
+                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
                 .child(input),
         )
 }
@@ -4850,6 +4911,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                     .child(
                         col()
                             .grow(1.0)
@@ -4909,6 +4971,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                     .child(
                         col().grow(1.0).min_w(0.0).gap(1.0).child(title_row).child(
                             text(sn.text.replace('\n', " "))
@@ -5006,6 +5069,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                     .child(
                         text(root.clone())
                             .font(theme::style(11.5, 480.0))
@@ -5059,6 +5123,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                     .child(alias_badge(&alias))
                     .child(
                         text(label)
@@ -5114,6 +5179,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .radius(8.0)
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                     .center_y()
                     .child(
                         col()
@@ -5350,6 +5416,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
                 .radius(8.0)
                 .fill(Color::WHITE.alpha(0.035))
                 .border(1.0, BORDER_FAINT)
+                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
                 .center_y()
                 .child(
                     col()
@@ -5383,6 +5450,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(6.0)
+        .directional_focus()
         .scroll(ScrollSpec::default())
         .child(subview_title(
             SubView::HiddenPinned.title(),
@@ -5671,7 +5739,13 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Enter", "Run"))
             .child(footer_hint("← / Esc", "Back"));
     } else if s.subview.is_some() {
-        if s.subview == Some(SubView::ScriptOutput) {
+        if s.subview == Some(SubView::Settings) {
+            hints = hints
+                .child(footer_hint("Esc", "Back"))
+                .child(footer_hint("↑↓", "Select"))
+                .child(footer_hint("Enter", "Toggle / Activate"))
+                .child(footer_hint("Ctrl+Tab", "Tabs"));
+        } else if s.subview == Some(SubView::ScriptOutput) {
             let running = s
                 .script_view
                 .as_ref()
@@ -5681,18 +5755,30 @@ fn footer(s: &AppState) -> El {
                     "Esc",
                     if running { "Cancel & close" } else { "Back" },
                 ))
-                .child(footer_hint("Click", "Copy / Rerun / Cancel"));
+                .child(footer_hint("Tab", "Select"))
+                .child(footer_hint("Enter", "Activate"));
         } else if s.subview == Some(SubView::ScreenOcr) {
             hints = hints.child(footer_hint("Esc", "Back"));
             if matches!(
                 s.screen_ocr,
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             ) {
+                if s.query.focused {
+                    hints = hints
+                        .child(footer_hint("Enter", "Copy & close"))
+                        .child(footer_hint("Ctrl+Enter", "Copy & keep open"))
+                        .child(footer_hint("Tab", "Actions"));
+                } else {
+                    hints = hints
+                        .child(footer_hint("Tab", "Select"))
+                        .child(footer_hint("Enter", "Activate"))
+                        .child(footer_hint("Ctrl+Enter", "Copy & keep open"));
+                }
+            } else {
                 hints = hints
-                    .child(footer_hint("Enter", "Copy & close"))
-                    .child(footer_hint("Ctrl+Enter", "Copy & keep open"));
+                    .child(footer_hint("Tab", "Actions"))
+                    .child(footer_hint("Enter", "Activate"));
             }
-            hints = hints.child(footer_hint("Click", "Copy / Retry"));
         } else if s.subview == Some(SubView::Notes) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -5705,11 +5791,12 @@ fn footer(s: &AppState) -> El {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓←→", "Select"))
-                .child(footer_hint_choices(&["Enter", "Click"], "Copy hex"));
+                .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
-                .child(footer_hint("Click", "Activate"));
+                .child(footer_hint("↑↓", "Select"))
+                .child(footer_hint("Enter", "Activate"));
         }
     } else {
         let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);

@@ -156,10 +156,15 @@ runecall quit       # Stop the running daemon
 | Shortcut | Action |
 |---|---|
 | `Alt+Space` | Open or hide Runecall (customisable in Settings) |
-| `↑` / `↓` | Move selection |
-| `Enter` | Open / switch / paste / copy the selected result |
+| `↑` / `↓` | Move selection in results, Settings, sub-views, and menus |
+| `←` / `→` | Move between Settings tabs and horizontal controls |
+| `Enter` | Open a result, or activate the focused Settings, sub-view, or dialogue control |
+| `Space` | Toggle or activate the focused Settings, sub-view, or dialogue control |
+| `Esc` | Go back one step, close a modal or sub-view, clear query, or hide |
+| `Alt+S` / `Ctrl+,` | Open Settings |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch Settings tabs from anywhere in Settings |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
+| `Tab` / `Shift+Tab` | Cycle controls in Settings, sub-views, and dialogues; switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `Alt+Up` / `Alt+Down` | Jump to the previous / next result section (for example Runecall Commands -> Search & Run -> Clipboard), wrapping at the ends; outside path browsing |
 | `Alt+Left` / `Alt+Right` | Go back / forward through path history |
@@ -169,9 +174,7 @@ runecall quit       # Stop the running daemon
 | `→` / `Ctrl+K` | Focus the Action Panel (type to filter; pin, transform, copy path, reveal, swap units…) |
 | `←` / `Esc` | Return from the Action Panel to results, or go back one step |
 | `Ctrl+T` | Filter clipboard history by type (All, Text, URL, Colour, Image, Files) |
-| `Alt+S` / `Ctrl+,` | Open Settings |
 | `Ctrl+/` | Open the in-app Guide |
-| `Esc` | Go back one step, clear query, or hide |
 
 ## Quick Examples
 
