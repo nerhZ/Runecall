@@ -84,9 +84,33 @@ fn spawn_detached(mut cmd: Command) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|err| format!("Launch failed: {err}"))
+    // Double-fork via `setsid -f` when available so PID 1 adopts the child and no zombie lingers.
+    if super::command_exists("setsid") {
+        let mut wrapper = Command::new("setsid");
+        wrapper
+            .arg("-f")
+            .arg(cmd.get_program())
+            .args(cmd.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cmd.get_current_dir() {
+            wrapper.current_dir(dir);
+        }
+        let mut child = wrapper
+            .spawn()
+            .map_err(|err| format!("Launch failed: {err}"))?;
+        let _ = child.wait();
+        return Ok(());
+    }
+    let mut child = cmd.spawn().map_err(|err| format!("Launch failed: {err}"))?;
+    let _ = std::thread::Builder::new()
+        .name("runecall-reap".to_owned())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 /// Split a `.desktop` `Exec=` line into tokens while stripping FreeDesktop field codes (`%u`, `%F`, etc.).

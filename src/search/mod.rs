@@ -2800,6 +2800,8 @@ fn system_builtin(
     let id_source = match action {
         SystemAction::MaximizeWindow => "Window: Maximize",
         SystemAction::CenterWindow => "Window: Center",
+        SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
+        SystemAction::WindowsUpdate => "Windows Update",
         _ => action.title(),
     };
     let id = format!(

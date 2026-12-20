@@ -110,6 +110,78 @@ fn snapshot_pactl() -> Result<AudioInfo, String> {
     })
 }
 
+/// Parse `wpctl status` Audio Sinks and Sources into `(outputs, inputs)`.
+pub fn parse_wpctl_status(output: &str) -> (Vec<AudioDevice>, Vec<AudioDevice>) {
+    let mut outputs = Vec::new();
+    let mut inputs = Vec::new();
+    let mut in_audio = false;
+    let mut section: Option<AudioFlow> = None;
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Audio" {
+            in_audio = true;
+            section = None;
+            continue;
+        }
+        if !in_audio {
+            continue;
+        }
+        if matches!(trimmed, "Video" | "Settings") {
+            break;
+        }
+        if trimmed.contains("Sinks:") {
+            section = Some(AudioFlow::Output);
+            continue;
+        }
+        if trimmed.contains("Sources:") {
+            section = Some(AudioFlow::Input);
+            continue;
+        }
+        if trimmed.contains("Filters:")
+            || trimmed.contains("Streams:")
+            || trimmed.contains("Devices:")
+        {
+            section = None;
+            continue;
+        }
+        let Some(flow) = section else {
+            continue;
+        };
+        let stripped = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']);
+        let (is_default, rest) = match stripped.strip_prefix('*') {
+            Some(r) => (true, r.trim_start()),
+            None => (false, stripped),
+        };
+        let Some((id_str, desc_part)) = rest.split_once('.') else {
+            continue;
+        };
+        let id = id_str.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let name = desc_part
+            .split("[vol:")
+            .next()
+            .unwrap_or(desc_part)
+            .trim()
+            .to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let device = AudioDevice {
+            id: id.to_owned(),
+            name,
+            is_default,
+        };
+        match flow {
+            AudioFlow::Output => outputs.push(device),
+            AudioFlow::Input => inputs.push(device),
+        }
+    }
+    (outputs, inputs)
+}
+
 fn snapshot_wpctl() -> Result<AudioInfo, String> {
     let out = super::run_output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])?;
     if !out.status.success() {
@@ -117,9 +189,14 @@ fn snapshot_wpctl() -> Result<AudioInfo, String> {
     }
     let (volume, muted) = parse_wpctl_volume(&String::from_utf8_lossy(&out.stdout))
         .ok_or_else(|| "Could not parse wpctl volume output".to_owned())?;
+    let (outputs, inputs) = super::run_output("wpctl", &["status"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_wpctl_status(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
     Ok(AudioInfo {
-        outputs: Vec::new(),
-        inputs: Vec::new(),
+        outputs,
+        inputs,
         volume,
         muted,
     })
@@ -252,5 +329,30 @@ mod tests {
         assert!(parse_pactl_mute("Mute: yes\n"));
         assert!(!parse_pactl_mute("Mute: no\n"));
         assert_eq!(parse_wpctl_volume("Volume: 0.42 [MUTED]"), Some((42, true)));
+    }
+
+    #[test]
+    fn parses_wpctl_status_devices() {
+        let status = "\
+Audio
+ ├─ Devices:
+ │      57. GPU HDMI [alsa]
+ ├─ Sinks:
+ │      34. Speakers [vol: 1.00]
+ │  *   70. Arctis Nova 7 [vol: 0.80]
+ ├─ Sources:
+ │  *   71. Yeti Stereo Microphone [vol: 1.00]
+ │      72. Webcam Mic [vol: 1.00]
+ └─ Streams:
+Video
+";
+        let (outputs, inputs) = parse_wpctl_status(status);
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[1].id, "70");
+        assert_eq!(outputs[1].name, "Arctis Nova 7");
+        assert!(outputs[1].is_default);
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0].id, "71");
+        assert!(inputs[0].is_default);
     }
 }

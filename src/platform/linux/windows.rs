@@ -188,7 +188,7 @@ fn find_sway_focused(node: &Value) -> Option<(isize, u32, String)> {
     None
 }
 
-/// Parse `wmctrl -lp` lines into switchable windows, excluding `own_pid`.
+/// Parse `wmctrl -lpx` (or fallback `wmctrl -lp`) lines into switchable windows, excluding `own_pid`.
 pub fn parse_wmctrl_lines(output: &str, own_pid: u32) -> Vec<WindowEntry> {
     let mut out = Vec::new();
     for line in output.lines() {
@@ -202,9 +202,6 @@ pub fn parse_wmctrl_lines(output: &str, own_pid: u32) -> Vec<WindowEntry> {
         let Some(pid_str) = parts.next() else {
             continue;
         };
-        let Some(_host) = parts.next() else {
-            continue;
-        };
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
@@ -214,21 +211,37 @@ pub fn parse_wmctrl_lines(output: &str, own_pid: u32) -> Vec<WindowEntry> {
         let Some(hwnd) = parse_hex_address(id_str) else {
             continue;
         };
-        let title = parts.collect::<Vec<&str>>().join(" ");
+        let Some(col4) = parts.next() else {
+            continue;
+        };
+        // `-lpx` puts `instance.Class` before host; `-lp` puts host directly.
+        let (icon_key, app, title) = if col4.contains('.') {
+            let class = col4.rsplit('.').next().unwrap_or(col4).trim();
+            let _host = parts.next();
+            let title = parts.collect::<Vec<&str>>().join(" ");
+            (
+                (!class.is_empty()).then(|| class.to_ascii_lowercase()),
+                friendly_process_name(class),
+                title,
+            )
+        } else {
+            let title = parts.collect::<Vec<&str>>().join(" ");
+            let app = process_image_path(pid)
+                .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .map(|stem| friendly_process_name(&stem))
+                .unwrap_or_default();
+            (None, app, title)
+        };
         if title.is_empty() {
             continue;
         }
-        let app = process_image_path(pid)
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .map(|stem| friendly_process_name(&stem))
-            .unwrap_or_default();
         out.push(WindowEntry {
             hwnd,
             pid,
             title,
             app,
             minimized: false,
-            icon_key: None,
+            icon_key,
         });
     }
     out
@@ -250,12 +263,17 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
         collect_sway_windows(&tree, own_pid, &mut windows);
         return windows;
     }
-    if super::is_x11()
-        && super::command_exists("wmctrl")
-        && let Ok(out) = super::run_output("wmctrl", &["-lp"])
-        && out.status.success()
-    {
-        return parse_wmctrl_lines(&String::from_utf8_lossy(&out.stdout), own_pid);
+    if super::is_x11() && super::command_exists("wmctrl") {
+        if let Ok(out) = super::run_output("wmctrl", &["-lpx"])
+            && out.status.success()
+        {
+            return parse_wmctrl_lines(&String::from_utf8_lossy(&out.stdout), own_pid);
+        }
+        if let Ok(out) = super::run_output("wmctrl", &["-lp"])
+            && out.status.success()
+        {
+            return parse_wmctrl_lines(&String::from_utf8_lossy(&out.stdout), own_pid);
+        }
     }
     Vec::new()
 }
@@ -450,34 +468,136 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
     }
 }
 
-/// Active monitor logical height (falls back to 1080).
+/// Parse Hyprland `monitors -j` into usable logical work area `(x, y, w, h)` accounting for
+/// scale, rotation transform, and reserved bar/panel insets.
+pub fn parse_hyprland_workarea(json: &str) -> Option<(i32, i32, i32, i32)> {
+    let Value::Array(monitors) = serde_json::from_str::<Value>(json).ok()? else {
+        return None;
+    };
+    let mon = monitors
+        .iter()
+        .find(|m| m.get("focused").and_then(|v| v.as_bool()) == Some(true))
+        .or_else(|| monitors.first())?;
+    let x = mon.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let y = mon.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let raw_w = mon.get("width").and_then(|v| v.as_i64()).unwrap_or(1920) as i32;
+    let raw_h = mon.get("height").and_then(|v| v.as_i64()).unwrap_or(1080) as i32;
+    let transform = mon.get("transform").and_then(|v| v.as_i64()).unwrap_or(0);
+    let (rot_w, rot_h) = if matches!(transform, 1 | 3 | 5 | 7) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    let scale = mon
+        .get("scale")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1.0)
+        .max(0.5);
+    let logical_w = (rot_w as f64 / scale).round() as i32;
+    let logical_h = (rot_h as f64 / scale).round() as i32;
+    let (res_l, res_t, res_r, res_b) = mon
+        .get("reserved")
+        .and_then(|v| v.as_array())
+        .filter(|a| a.len() == 4)
+        .map(|a| {
+            (
+                a[0].as_i64().unwrap_or(0) as i32,
+                a[1].as_i64().unwrap_or(0) as i32,
+                a[2].as_i64().unwrap_or(0) as i32,
+                a[3].as_i64().unwrap_or(0) as i32,
+            )
+        })
+        .unwrap_or((0, 0, 0, 0));
+    let usable_w = (logical_w - res_l - res_r).max(200);
+    let usable_h = (logical_h - res_t - res_b).max(200);
+    Some((x + res_l, y + res_t, usable_w, usable_h))
+}
+
+/// Parse `wmctrl -d` work area (`WA: X,Y WxH`) from the active desktop line.
+pub fn parse_wmctrl_workarea(output: &str) -> Option<(i32, i32, i32, i32)> {
+    let line = output
+        .lines()
+        .find(|l| l.split_whitespace().nth(1) == Some("*"))
+        .or_else(|| output.lines().next())?;
+    let idx = line.find("WA:")?;
+    let rest = line[idx + 3..].trim();
+    let mut parts = rest.split_whitespace();
+    let (xs, ys) = parts.next()?.split_once(',')?;
+    let (ws, hs) = parts.next()?.split_once('x')?;
+    Some((
+        xs.parse().ok()?,
+        ys.parse().ok()?,
+        ws.parse().ok()?,
+        hs.parse().ok()?,
+    ))
+}
+
+/// Parse primary or first connected monitor geometry from `xrandr --current`.
+pub fn parse_xrandr_geometry(output: &str) -> Option<(i32, i32, i32, i32)> {
+    let mut fallback: Option<(i32, i32, i32, i32)> = None;
+    for line in output.lines() {
+        if !line.contains(" connected ") {
+            continue;
+        }
+        let geom = line.split_whitespace().find(|tok| {
+            let mut it = tok.split(['x', '+']);
+            let Some(w) = it.next() else { return false };
+            let Some(h) = it.next() else { return false };
+            let Some(x) = it.next() else { return false };
+            let Some(y) = it.next() else { return false };
+            [w, h, x, y]
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+        });
+        if let Some(tok) = geom {
+            let nums: Vec<i32> = tok
+                .split(['x', '+'])
+                .filter_map(|p| p.parse().ok())
+                .collect();
+            if nums.len() == 4 {
+                let rect = (nums[2], nums[3], nums[0], nums[1]);
+                if line.contains(" primary ") {
+                    return Some(rect);
+                }
+                if fallback.is_none() {
+                    fallback = Some(rect);
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// Compute the target `(x, y, width, height)` rectangle for a snap action within a work area.
+pub fn compute_snap_rect(
+    workarea: (i32, i32, i32, i32),
+    action: SystemAction,
+) -> Option<(i32, i32, i32, i32)> {
+    let (wx, wy, ww, wh) = workarea;
+    let hw = (ww / 2).max(200);
+    let hh = (wh / 2).max(200);
+    match action {
+        SystemAction::SnapLeft => Some((wx, wy, hw, wh)),
+        SystemAction::SnapRight => Some((wx + hw, wy, ww - hw, wh)),
+        SystemAction::SnapTop => Some((wx, wy, ww, hh)),
+        SystemAction::SnapBottom => Some((wx, wy + hh, ww, wh - hh)),
+        SystemAction::CenterWindow => {
+            let cw = (ww * 2 / 3).max(400).min(ww);
+            let ch = (wh * 2 / 3).max(300).min(wh);
+            Some((wx + (ww - cw) / 2, wy + (wh - ch) / 2, cw, ch))
+        }
+        _ => None,
+    }
+}
+
+/// Active monitor usable work area `(x, y, w, h)` (falls back to `0,0,1920,1080`).
 fn active_monitor_geometry() -> (i32, i32, i32, i32) {
     if super::is_hyprland()
         && let Ok(out) = super::run_output("hyprctl", &["monitors", "-j"])
         && out.status.success()
-        && let Ok(Value::Array(monitors)) = serde_json::from_slice::<Value>(&out.stdout)
+        && let Some(rect) = parse_hyprland_workarea(&String::from_utf8_lossy(&out.stdout))
     {
-        let mon = monitors
-            .iter()
-            .find(|m| m.get("focused").and_then(|v| v.as_bool()) == Some(true))
-            .or_else(|| monitors.first());
-        if let Some(m) = mon {
-            let x = m.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let y = m.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let w = m.get("width").and_then(|v| v.as_i64()).unwrap_or(1920) as i32;
-            let h = m.get("height").and_then(|v| v.as_i64()).unwrap_or(1080) as i32;
-            let scale = m
-                .get("scale")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0)
-                .max(0.5);
-            return (
-                x,
-                y,
-                (w as f64 / scale).round() as i32,
-                (h as f64 / scale).round() as i32,
-            );
-        }
+        return rect;
     }
     if super::is_sway()
         && let Ok(out) = super::run_output("swaymsg", &["-t", "get_outputs"])
@@ -496,6 +616,22 @@ fn active_monitor_geometry() -> (i32, i32, i32, i32) {
             return (x, y, w, h);
         }
     }
+    if super::is_x11() {
+        if super::command_exists("wmctrl")
+            && let Ok(out) = super::run_output("wmctrl", &["-d"])
+            && out.status.success()
+            && let Some(rect) = parse_wmctrl_workarea(&String::from_utf8_lossy(&out.stdout))
+        {
+            return rect;
+        }
+        if super::command_exists("xrandr")
+            && let Ok(out) = super::run_output("xrandr", &["--current"])
+            && out.status.success()
+            && let Some(rect) = parse_xrandr_geometry(&String::from_utf8_lossy(&out.stdout))
+        {
+            return rect;
+        }
+    }
     (0, 0, 1920, 1080)
 }
 
@@ -511,7 +647,8 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
     }
     focus_window(hwnd_raw)?;
     if super::is_hyprland() {
-        let (_, _, mon_w, mon_h) = active_monitor_geometry();
+        let addr = format!("address:0x{:x}", hwnd_raw as usize);
+        let workarea = active_monitor_geometry();
         let dispatch = |args: &[&str]| -> Result<(), String> {
             let out = Command::new("hyprctl")
                 .arg("dispatch")
@@ -527,56 +664,18 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
             }
         };
-        let half_w = (mon_w / 2).max(200);
-        let half_h = (mon_h / 2).max(200);
+        if let Some((tx, ty, tw, th)) = compute_snap_rect(workarea, action) {
+            dispatch(&["setfloating", &addr])?;
+            let resize_arg = format!("exact {tw} {th},{addr}");
+            let move_arg = format!("exact {tx} {ty},{addr}");
+            dispatch(&["resizewindowpixel", &resize_arg])?;
+            dispatch(&["movewindowpixel", &move_arg])?;
+            return Ok(action.title().to_owned());
+        }
         return match action {
-            SystemAction::SnapLeft => {
-                dispatch(&["movewindow", "l"])?;
-                let _ = dispatch(&[
-                    "resizeactive",
-                    "exact",
-                    &half_w.to_string(),
-                    &mon_h.to_string(),
-                ]);
-                Ok("Snapped Left".to_owned())
-            }
-            SystemAction::SnapRight => {
-                dispatch(&["movewindow", "r"])?;
-                let _ = dispatch(&[
-                    "resizeactive",
-                    "exact",
-                    &half_w.to_string(),
-                    &mon_h.to_string(),
-                ]);
-                Ok("Snapped Right".to_owned())
-            }
-            SystemAction::SnapTop => {
-                dispatch(&["movewindow", "u"])?;
-                let _ = dispatch(&[
-                    "resizeactive",
-                    "exact",
-                    &mon_w.to_string(),
-                    &half_h.to_string(),
-                ]);
-                Ok("Snapped Top".to_owned())
-            }
-            SystemAction::SnapBottom => {
-                dispatch(&["movewindow", "d"])?;
-                let _ = dispatch(&[
-                    "resizeactive",
-                    "exact",
-                    &mon_w.to_string(),
-                    &half_h.to_string(),
-                ]);
-                Ok("Snapped Bottom".to_owned())
-            }
             SystemAction::MaximizeWindow => {
                 dispatch(&["fullscreen", "1"])?;
                 Ok("Maximised Window".to_owned())
-            }
-            SystemAction::CenterWindow => {
-                dispatch(&["centerwindow"])?;
-                Ok("Centred Window".to_owned())
             }
             SystemAction::NextDisplay => {
                 dispatch(&["movewindow", "mon:+1"])?;
@@ -590,19 +689,25 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
         };
     }
     if super::is_sway() {
-        let cmd = match action {
-            SystemAction::SnapLeft => "move left",
-            SystemAction::SnapRight => "move right",
-            SystemAction::SnapTop => "move up",
-            SystemAction::SnapBottom => "move down",
-            SystemAction::MaximizeWindow => "fullscreen toggle",
-            SystemAction::CenterWindow => "move position center",
-            SystemAction::NextDisplay => "move window to output right",
-            SystemAction::PreviousDisplay => "move window to output left",
-            _ => return Err("Not a window snap action".to_owned()),
+        let workarea = active_monitor_geometry();
+        let cmd = if let Some((tx, ty, tw, th)) = compute_snap_rect(workarea, action) {
+            format!(
+                "[con_id={hwnd_raw}] floating enable, resize set {tw} px {th} px, move position {tx} px {ty} px"
+            )
+        } else {
+            match action {
+                SystemAction::MaximizeWindow => format!("[con_id={hwnd_raw}] fullscreen toggle"),
+                SystemAction::NextDisplay => {
+                    format!("[con_id={hwnd_raw}] move container to output right")
+                }
+                SystemAction::PreviousDisplay => {
+                    format!("[con_id={hwnd_raw}] move container to output left")
+                }
+                _ => return Err("Not a window snap action".to_owned()),
+            }
         };
         let status = Command::new("swaymsg")
-            .arg(cmd)
+            .arg(&cmd)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .status()
@@ -613,40 +718,30 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
         return Err("swaymsg window snap failed".to_owned());
     }
     if super::is_x11() && super::command_exists("wmctrl") {
-        let (mx, my, mw, mh) = active_monitor_geometry();
-        let hw = (mw / 2).max(200);
-        let hh = (mh / 2).max(200);
+        let workarea = active_monitor_geometry();
         let id = format!("0x{:x}", hwnd_raw as usize);
-        let mvarg = match action {
-            SystemAction::SnapLeft => format!("0,{mx},{my},{hw},{mh}"),
-            SystemAction::SnapRight => format!("0,{},{my},{hw},{mh}", mx + hw),
-            SystemAction::SnapTop => format!("0,{mx},{my},{mw},{hh}"),
-            SystemAction::SnapBottom => format!("0,{mx},{},{mw},{hh}", my + hh),
-            SystemAction::CenterWindow => {
-                let cw = (mw * 2 / 3).max(400);
-                let ch = (mh * 2 / 3).max(300);
-                format!("0,{},{},{cw},{ch}", mx + (mw - cw) / 2, my + (mh - ch) / 2)
+        if let Some((tx, ty, tw, th)) = compute_snap_rect(workarea, action) {
+            let mvarg = format!("0,{tx},{ty},{tw},{th}");
+            let status = Command::new("wmctrl")
+                .args(["-ir", &id, "-e", &mvarg])
+                .status()
+                .map_err(|err| format!("wmctrl failed: {err}"))?;
+            if status.success() {
+                return Ok(action.title().to_owned());
             }
-            SystemAction::MaximizeWindow => {
-                let status = Command::new("wmctrl")
-                    .args(["-ir", &id, "-b", "toggle,maximized_vert,maximized_horz"])
-                    .status()
-                    .map_err(|err| format!("wmctrl failed: {err}"))?;
-                if status.success() {
-                    return Ok("Maximised Window".to_owned());
-                }
-                return Err("wmctrl maximise failed".to_owned());
-            }
-            _ => return Err("Multi-display move requires Hyprland or Sway".to_owned()),
-        };
-        let status = Command::new("wmctrl")
-            .args(["-ir", &id, "-e", &mvarg])
-            .status()
-            .map_err(|err| format!("wmctrl failed: {err}"))?;
-        if status.success() {
-            return Ok(action.title().to_owned());
+            return Err("wmctrl window snap failed".to_owned());
         }
-        return Err("wmctrl window snap failed".to_owned());
+        if action == SystemAction::MaximizeWindow {
+            let status = Command::new("wmctrl")
+                .args(["-ir", &id, "-b", "toggle,maximized_vert,maximized_horz"])
+                .status()
+                .map_err(|err| format!("wmctrl failed: {err}"))?;
+            if status.success() {
+                return Ok("Maximised Window".to_owned());
+            }
+            return Err("wmctrl maximise failed".to_owned());
+        }
+        return Err("Multi-display move requires Hyprland or Sway".to_owned());
     }
     Err("Window snapping requires Hyprland, Sway, or wmctrl".to_owned())
 }
@@ -673,13 +768,36 @@ mod tests {
     #[test]
     fn parses_wmctrl_lines() {
         let output = "\
-0x03200007  0 4242 hostname Firefox - Home\n\
-0x03200008  0 9999 hostname Runecall\n";
+0x03200007  0 4242 firefox.Firefox hostname Firefox - Home\n\
+0x03200008  0 9999 runecall.Runecall hostname Runecall\n";
         let wins = parse_wmctrl_lines(output, 9999);
         assert_eq!(wins.len(), 1);
         assert_eq!(wins[0].hwnd, 0x03200007);
         assert_eq!(wins[0].pid, 4242);
         assert_eq!(wins[0].title, "Firefox - Home");
+        assert_eq!(wins[0].app, "Firefox");
+        assert_eq!(wins[0].icon_key.as_deref(), Some("firefox"));
+    }
+
+    #[test]
+    fn parses_workareas_and_computes_snap_rects() {
+        let hypr = r#"[{"x":-3440,"y":900,"width":3440,"height":1440,"scale":1,"transform":0,"reserved":[0,42,0,0],"focused":true}]"#;
+        let wa = parse_hyprland_workarea(hypr).unwrap();
+        assert_eq!(wa, (-3440, 942, 3440, 1398));
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapLeft),
+            Some((-3440, 942, 1720, 1398))
+        );
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapRight),
+            Some((-1720, 942, 1720, 1398))
+        );
+
+        let wmctrl = "0  * DG: 3440x1440  VP: 0,0  WA: 0,32 3440x1408  Workspace 1\n";
+        assert_eq!(parse_wmctrl_workarea(wmctrl), Some((0, 32, 3440, 1408)));
+
+        let xrandr = "Screen 0: minimum 320 x 200\nDP-1 connected primary 2560x1440+0+0 (normal)\n";
+        assert_eq!(parse_xrandr_geometry(xrandr), Some((0, 0, 2560, 1440)));
     }
 
     #[test]

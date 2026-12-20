@@ -4777,9 +4777,17 @@ impl AppState {
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
                 self.notice = Some(Notice::success(if next {
-                    "Runecall will start with Windows"
+                    if cfg!(target_os = "linux") {
+                        "Runecall will start automatically on sign-in"
+                    } else {
+                        "Runecall will start with Windows"
+                    }
                 } else {
-                    "Removed Runecall from Windows startup"
+                    if cfg!(target_os = "linux") {
+                        "Removed Runecall from autostart"
+                    } else {
+                        "Removed Runecall from Windows startup"
+                    }
                 }));
             }
             Err(err) => self.notice = Some(Notice::error(err)),

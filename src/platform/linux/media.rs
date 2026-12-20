@@ -112,7 +112,7 @@ fn read_media_state() -> MediaState {
     }
 }
 
-fn run_media_command(action: MediaAction) -> Result<(), String> {
+fn run_media_command(action: MediaAction, player: Option<&str>) -> Result<(), String> {
     if action == MediaAction::Refresh {
         return Ok(());
     }
@@ -127,7 +127,11 @@ fn run_media_command(action: MediaAction) -> Result<(), String> {
         MediaAction::Next => "next",
         MediaAction::Previous => "previous",
     };
-    let out = super::run_output("playerctl", &[verb])?;
+    let out = if let Some(name) = player.filter(|n| !n.trim().is_empty()) {
+        super::run_output("playerctl", &["-p", name, verb])?
+    } else {
+        super::run_output("playerctl", &[verb])?
+    };
     if out.status.success() {
         Ok(())
     } else {
@@ -171,7 +175,12 @@ fn worker_loop(
                 hidden_ticks = 0;
             }
             Ok(MediaWorkerRequest::Command(action)) => {
-                let result = run_media_command(action);
+                let target_player = last
+                    .as_ref()
+                    .and_then(|s| s.ready())
+                    .map(|info| info.app.as_str())
+                    .filter(|s| !s.is_empty());
+                let result = run_media_command(action, target_player);
                 if action != MediaAction::Refresh {
                     thread::sleep(Duration::from_millis(120));
                 }

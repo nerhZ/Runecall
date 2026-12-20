@@ -43,13 +43,86 @@ fn xdg_icon_roots() -> Vec<PathBuf> {
     roots
 }
 
+const IMAGE_EXTS: &[&str] = &["png", "svg", "xpm", "ico", "jpg", "jpeg", "webp"];
+
+/// Resolve an icon lookup name for a running Linux window.
+/// Never returns raw ELF binary paths such as `/usr/bin/kitty`.
+pub fn window_icon_source(window: &crate::model::WindowEntry) -> Option<String> {
+    if let Some(key) = window.icon_key.as_deref() {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            if let Some(icon) = find_desktop_icon_for_class(trimmed) {
+                return Some(icon);
+            }
+            return Some(trimmed.to_owned());
+        }
+    }
+    super::windows::process_image_path(window.pid)
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .filter(|s| !s.is_empty())
+}
+
+fn find_desktop_icon_for_class(wm_class: &str) -> Option<String> {
+    let target = wm_class.to_ascii_lowercase();
+    for root in crate::catalog::desktop_app_roots() {
+        let Ok(entries) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let stem_match = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(&target));
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut in_entry = false;
+            let mut icon: Option<String> = None;
+            let mut class_match = stem_match;
+            for line in content.lines() {
+                let t = line.trim();
+                if t.starts_with('[') && t.ends_with(']') {
+                    in_entry = t == "[Desktop Entry]";
+                    continue;
+                }
+                if !in_entry {
+                    continue;
+                }
+                if let Some((k, v)) = t.split_once('=') {
+                    match k.trim() {
+                        "Icon" if !v.trim().is_empty() => icon = Some(v.trim().to_owned()),
+                        "StartupWMClass" if v.trim().eq_ignore_ascii_case(&target) => {
+                            class_match = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if class_match && icon.is_some() {
+                return icon;
+            }
+        }
+    }
+    None
+}
+
+fn is_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 fn find_icon_file(source: &str) -> Option<PathBuf> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
     }
     let direct = Path::new(trimmed);
-    if direct.is_absolute() && direct.is_file() {
+    if direct.is_absolute() && direct.is_file() && is_image_path(direct) {
         return Some(direct.to_path_buf());
     }
 

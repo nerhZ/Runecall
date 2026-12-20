@@ -39,6 +39,11 @@ pub fn init_com_guard() -> super::shortcut::ComGuard {
     super::shortcut::ComGuard::init_sta()
 }
 
+/// Resolve the icon source string for a running window on Windows (its executable path).
+pub fn window_icon_source(window: &crate::model::WindowEntry) -> Option<String> {
+    super::windows::process_image_path(window.pid).map(|p| p.to_string_lossy().into_owned())
+}
+
 // ---- IShellItemImageFactory (minimal vtable) ------------------------------------------------
 
 #[repr(C)]

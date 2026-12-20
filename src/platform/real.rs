@@ -942,8 +942,8 @@ impl UiHost for RealHost {
                             if window_sources.contains_key(&key) {
                                 continue;
                             }
-                            if let Some(path) = win_windows::process_image_path(window.pid) {
-                                window_sources.insert(key, path.to_string_lossy().into_owned());
+                            if let Some(source) = icons::window_icon_source(&window) {
+                                window_sources.insert(key, source);
                             }
                         }
                     }
@@ -1366,6 +1366,51 @@ impl UiHost for RealHost {
         shortcut
             .require_modifier()
             .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
+        // On Hyprland and Sway, use instant local compositor IPC binds instead of Rune's
+        // Wayland GlobalShortcuts portal (which can block up to 2 minutes waiting for consent).
+        #[cfg(target_os = "linux")]
+        if native::is_hyprland() || native::is_sway() {
+            self.linux_hotkeys.bind(target, trimmed)?;
+            if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = self.handle.unregister_shortcut(old_id);
+            }
+            return Ok(());
+        }
+        // On other Wayland desktops (GNOME/KDE), register via portal on a background thread so
+        // consent dialogues never freeze the UI event loop.
+        #[cfg(target_os = "linux")]
+        if native::is_wayland() {
+            let handle = self.handle.clone();
+            let chord_owned = trimmed.to_owned();
+            let spawned = std::thread::Builder::new()
+                .name("runecall-hotkey".to_owned())
+                .spawn(move || {
+                    let registered = match target {
+                        HotkeyTarget::Main => handle
+                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                                s.toggle(tx)
+                            }),
+                        HotkeyTarget::Clipboard => handle
+                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                                s.toggle_clipboard_scope(tx)
+                            }),
+                    };
+                    if let Err(err) = registered {
+                        let label = crate::config::hotkey_label(&chord_owned);
+                        let subcmd = match target {
+                            HotkeyTarget::Main => "toggle",
+                            HotkeyTarget::Clipboard => "clipboard",
+                        };
+                        eprintln!(
+                            "runecall: global shortcut `{label}` unavailable ({err:?}); bind `runecall {subcmd}` in your desktop settings"
+                        );
+                    }
+                });
+            if let Err(err) = spawned {
+                return Err(format!("Could not start hotkey worker: {err}"));
+            }
+            return Ok(());
+        }
         let registered = match target {
             HotkeyTarget::Main => self
                 .handle

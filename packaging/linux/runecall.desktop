@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Runecall
+GenericName=Application Launcher
+Comment=Fast keyboard launcher, clipboard manager, calculator, and system controls
+Exec=runecall open
+Icon=runecall
+Terminal=false
+Categories=Utility;
+StartupNotify=false
+Keywords=launcher;search;clipboard;emoji;calculator;

@@ -321,7 +321,13 @@ impl SystemAction {
             SystemAction::Sleep => "Sleep",
             SystemAction::Restart => "Restart…",
             SystemAction::ShutDown => "Shut Down…",
-            SystemAction::EmptyRecycleBin => "Empty Recycle Bin…",
+            SystemAction::EmptyRecycleBin => {
+                if cfg!(target_os = "linux") {
+                    "Empty Bin…"
+                } else {
+                    "Empty Recycle Bin…"
+                }
+            }
             SystemAction::ToggleDarkMode => "Toggle Dark / Light Mode",
             SystemAction::ToggleMute => "Mute / Unmute Audio",
             SystemAction::ToggleKeepAwake => "Keep Awake (Caffeine)",
@@ -333,7 +339,13 @@ impl SystemAction {
             SystemAction::SoundSettings => "Sound Settings",
             SystemAction::NetworkSettings => "Network Settings",
             SystemAction::BluetoothSettings => "Bluetooth Settings",
-            SystemAction::WindowsUpdate => "Windows Update",
+            SystemAction::WindowsUpdate => {
+                if cfg!(target_os = "linux") {
+                    "System Updates"
+                } else {
+                    "Windows Update"
+                }
+            }
             SystemAction::SnapLeft => "Window: Left Half",
             SystemAction::SnapRight => "Window: Right Half",
             SystemAction::SnapTop => "Window: Top Half",
@@ -372,18 +384,40 @@ impl SystemAction {
 
     pub const fn confirm_body(self) -> &'static str {
         match self {
-            SystemAction::Restart => "Restart Windows now? Unsaved work in open apps may be lost.",
+            SystemAction::Restart => {
+                if cfg!(target_os = "linux") {
+                    "Restart now? Unsaved work in open apps may be lost."
+                } else {
+                    "Restart Windows now? Unsaved work in open apps may be lost."
+                }
+            }
             SystemAction::ShutDown => {
-                "Shut down Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Shut down now? Unsaved work in open apps may be lost."
+                } else {
+                    "Shut down Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::Hibernate => {
-                "Hibernate Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Hibernate now? Unsaved work in open apps may be lost."
+                } else {
+                    "Hibernate Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::SignOut => {
-                "Sign out of Windows now? Unsaved work in open apps may be lost."
+                if cfg!(target_os = "linux") {
+                    "Sign out now? Unsaved work in open apps may be lost."
+                } else {
+                    "Sign out of Windows now? Unsaved work in open apps may be lost."
+                }
             }
             SystemAction::EmptyRecycleBin => {
-                "Permanently delete all items in the Recycle Bin? This cannot be undone."
+                if cfg!(target_os = "linux") {
+                    "Permanently delete all items in the Bin? This cannot be undone."
+                } else {
+                    "Permanently delete all items in the Recycle Bin? This cannot be undone."
+                }
             }
             _ => "",
         }

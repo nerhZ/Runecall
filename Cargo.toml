@@ -24,6 +24,9 @@ notify = "8"
 sha2 = "0.10"
 md-5 = "0.10"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+chacha20poly1305 = "0.10"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Foundation",

@@ -1,11 +1,11 @@
-//! Linux local-data encryption at rest.
+//! Linux local-data encryption at rest using `ChaCha20-Poly1305` AEAD.
 //!
 //! Uses a 32-byte per-user master key stored in the Freedesktop Secret Service via
 //! `secret-tool` when available, falling back to a `0600` keyfile under
-//! `$XDG_DATA_HOME/runecall/.master-key` (or `RUNECALL_DATA_DIR`).
+//! `$XDG_STATE_HOME/runecall/.master-key` (separate from the encrypted data directory).
 //!
-//! Ciphertext format (encrypt-then-MAC, pure Rust using `sha2`):
-//! `b"LS1" || nonce(16) || ctr_sha256_ciphertext(N) || hmac_sha256_tag(32)`
+//! Ciphertext format:
+//! `b"LC1" || nonce(12) || chacha20poly1305_ciphertext_and_tag`
 
 #[cfg(not(test))]
 use std::fs::{self, OpenOptions};
@@ -20,11 +20,11 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use sha2::{Digest, Sha256};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 
-const HEADER: &[u8] = b"LS1";
-const NONCE_LEN: usize = 16;
-const TAG_LEN: usize = 32;
+const HEADER: &[u8] = b"LC1";
+const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 
 #[cfg(not(test))]
@@ -36,16 +36,13 @@ static CACHED_KEY: OnceLock<[u8; KEY_LEN]> = OnceLock::new();
 
 #[cfg(not(test))]
 fn keyfile_path() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RUNECALL_DATA_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir).join("runecall").join(".master-key");
-    }
-    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("runecall").join(".master-key");
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(home)
             .join(".local")
-            .join("share")
+            .join("state")
             .join("runecall")
             .join(".master-key");
     }
@@ -144,6 +141,7 @@ fn write_keyfile(key: &[u8; KEY_LEN]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -162,7 +160,7 @@ fn load_or_create_key() -> Result<[u8; KEY_LEN], String> {
     if let Some(key) = CACHED_KEY.get() {
         return Ok(*key);
     }
-    // Keep unit tests isolated from the user's real keyring and data directory.
+    // Keep unit tests isolated from the user's real keyring and state directory.
     #[cfg(test)]
     {
         let mut key = [0u8; KEY_LEN];
@@ -189,73 +187,25 @@ fn load_or_create_key() -> Result<[u8; KEY_LEN], String> {
     }
 }
 
-fn derive_subkey(master: &[u8; KEY_LEN], label: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(label);
-    hasher.update([0u8]);
-    hasher.update(master);
-    hasher.finalize().into()
-}
-
-fn xor_keystream(enc_key: &[u8; 32], nonce: &[u8; NONCE_LEN], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len());
-    for (counter, chunk) in (0_u64..).zip(data.chunks(32)) {
-        let mut hasher = Sha256::new();
-        hasher.update(enc_key);
-        hasher.update(nonce);
-        hasher.update(counter.to_le_bytes());
-        let block = hasher.finalize();
-        for (i, byte) in chunk.iter().enumerate() {
-            out.push(byte ^ block[i]);
-        }
-    }
-    out
-}
-
-fn hmac_sha256(key: &[u8; 32], header: &[u8], nonce: &[u8; NONCE_LEN], body: &[u8]) -> [u8; 32] {
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for (i, &b) in key.iter().enumerate() {
-        ipad[i] ^= b;
-        opad[i] ^= b;
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(header);
-    inner.update(nonce);
-    inner.update(body);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 pub fn protect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut nonce = [0u8; NONCE_LEN];
-    crate::platform::secure_random(&mut nonce)?;
-    let enc_key = derive_subkey(key, b"runecall-enc-v1");
-    let mac_key = derive_subkey(key, b"runecall-mac-v1");
-    let ciphertext = xor_keystream(&enc_key, &nonce, data);
-    let tag = hmac_sha256(&mac_key, HEADER, &nonce, &ciphertext);
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    crate::platform::secure_random(&mut nonce_bytes)?;
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: data,
+                aad: HEADER,
+            },
+        )
+        .map_err(|_| "Local storage encryption failed".to_owned())?;
 
-    let mut out = Vec::with_capacity(HEADER.len() + NONCE_LEN + ciphertext.len() + TAG_LEN);
+    let mut out = Vec::with_capacity(HEADER.len() + NONCE_LEN + ciphertext.len());
     out.extend_from_slice(HEADER);
-    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
-    out.extend_from_slice(&tag);
     Ok(out)
 }
 
@@ -263,21 +213,21 @@ pub fn unprotect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, S
     let Some(rest) = data.strip_prefix(HEADER) else {
         return Err("Unrecognised Linux local storage ciphertext header".to_owned());
     };
-    if rest.len() < NONCE_LEN + TAG_LEN {
+    if rest.len() < NONCE_LEN + 16 {
         return Err("Truncated local storage ciphertext".to_owned());
     }
-    let (nonce_bytes, tail) = rest.split_at(NONCE_LEN);
-    let (ciphertext, tag_bytes) = tail.split_at(tail.len() - TAG_LEN);
-    let nonce: [u8; NONCE_LEN] = nonce_bytes
-        .try_into()
-        .map_err(|_| "Invalid nonce length".to_owned())?;
-    let mac_key = derive_subkey(key, b"runecall-mac-v1");
-    let expected_tag = hmac_sha256(&mac_key, HEADER, &nonce, ciphertext);
-    if !constant_time_eq(tag_bytes, &expected_tag) {
-        return Err("Local storage authentication failed".to_owned());
-    }
-    let enc_key = derive_subkey(key, b"runecall-enc-v1");
-    Ok(xor_keystream(&enc_key, &nonce, ciphertext))
+    let (nonce_bytes, ciphertext) = rest.split_at(NONCE_LEN);
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let nonce = Nonce::from_slice(nonce_bytes);
+    cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad: HEADER,
+            },
+        )
+        .map_err(|_| "Local storage authentication failed".to_owned())
 }
 
 pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {

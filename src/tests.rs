@@ -2418,7 +2418,11 @@ fn clipboard_split_rows_use_simplified_titles_short_ages_and_scope_placeholders(
     use rune::a11y::Role;
     assert_eq!(
         view::placeholder_for(Scope::All),
-        "Search apps, files, paths (C:\\ or ~/), windows, clipboard, or calculate..."
+        if cfg!(target_os = "linux") {
+            "Search apps, files, paths (/ or ~/), windows, clipboard, or calculate..."
+        } else {
+            "Search apps, files, paths (C:\\ or ~/), windows, clipboard, or calculate..."
+        }
     );
     assert_eq!(
         view::placeholder_for(Scope::Windows),

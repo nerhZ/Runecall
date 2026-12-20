@@ -235,7 +235,11 @@ pub fn hyprland_bind_exists(binds_json: &str, modmask: u32, key: &str) -> bool {
             .get("mouse")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        same_mask && same_key && !is_mouse
+        let is_runecall = entry
+            .get("description")
+            .and_then(|v| v.as_str())
+            .is_some_and(|d| d.starts_with("runecall:"));
+        same_mask && same_key && !is_mouse && !is_runecall
     })
 }
 
@@ -280,30 +284,24 @@ impl HotkeyManager {
             let modmask = parsed.hyprland_modmask();
             let hypr_key = parsed.hyprland_key();
 
+            let slot = target_slot(target);
+            // Clear any stale bind left in this Runecall slot (e.g. after a restart or crash)
+            // before checking whether another Hyprland bind already owns the chord.
+            let clear_code = format!("if _G.{slot} then _G.{slot}:unbind() _G.{slot} = nil end");
+            let _ = super::run_output("hyprctl", &["eval", &clear_code]);
+
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let own_current = match target {
-                HotkeyTarget::Main => guard
-                    .main
-                    .as_ref()
-                    .is_some_and(|(c, _)| c.eq_ignore_ascii_case(chord)),
-                HotkeyTarget::Clipboard => guard
-                    .clipboard
-                    .as_ref()
-                    .is_some_and(|(c, _)| c.eq_ignore_ascii_case(chord)),
-            };
-            if !own_current
-                && let Ok(out) = super::run_output("hyprctl", &["binds", "-j"])
+            if let Ok(out) = super::run_output("hyprctl", &["binds", "-j"])
                 && out.status.success()
                 && hyprland_bind_exists(&String::from_utf8_lossy(&out.stdout), modmask, &hypr_key)
             {
                 return Err(format!("{label} is already bound in Hyprland"));
             }
 
-            let slot = target_slot(target);
             let lua_chord = parsed.hyprland_lua_chord();
             let shell_cmd = format!("'{}' {subcmd}", exe.replace('\'', "'\\''"));
             let eval_code = format!(
-                "if _G.{slot} then _G.{slot}:unbind() _G.{slot} = nil end; _G.{slot} = hl.bind(\"{}\", hl.dsp.exec_cmd(\"{}\"))",
+                "_G.{slot} = hl.bind(\"{}\", hl.dsp.exec_cmd(\"{}\"))",
                 lua_escape(&lua_chord),
                 lua_escape(&shell_cmd),
             );

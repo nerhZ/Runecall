@@ -3,6 +3,21 @@
 
 use std::process::{Command, Stdio};
 
+/// Normalise `slurp -p` output (`"x,y"` or `"x,y wxh"`) into valid `grim -g` geometry.
+pub fn normalize_slurp_point(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(char::is_whitespace) {
+        return Some(trimmed.to_owned());
+    }
+    let (x, y) = trimmed.split_once(',')?;
+    let _x: i32 = x.trim().parse().ok()?;
+    let _y: i32 = y.trim().parse().ok()?;
+    Some(format!("{trimmed} 1x1"))
+}
+
 pub fn pick_color() -> Result<Option<String>, String> {
     if super::is_wayland() && super::command_exists("hyprpicker") {
         let mut cmd = Command::new("hyprpicker");
@@ -31,10 +46,9 @@ pub fn pick_color() -> Result<Option<String>, String> {
         if !slurp.status.success() {
             return Ok(None);
         }
-        let geom = String::from_utf8_lossy(&slurp.stdout).trim().to_owned();
-        if geom.is_empty() {
+        let Some(geom) = normalize_slurp_point(&String::from_utf8_lossy(&slurp.stdout)) else {
             return Ok(None);
-        }
+        };
         let grim = super::run_output("grim", &["-g", &geom, "-t", "png", "-"])?;
         if !grim.status.success() {
             return Err("Could not sample pixel with grim".to_owned());
@@ -49,5 +63,52 @@ pub fn pick_color() -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    Err("Colour picker requires `hyprpicker` or `grim` + `slurp`".to_owned())
+    if super::is_x11() {
+        if super::command_exists("xcolor")
+            && let Ok(out) = super::run_output("xcolor", &["--format", "hex"])
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            if text.starts_with('#') && text.len() == 7 {
+                return Ok(Some(text.to_ascii_lowercase()));
+            }
+            return Ok(None);
+        }
+        if super::command_exists("grabc")
+            && let Ok(out) = super::run_output("grabc", &[])
+            && out.status.success()
+        {
+            let text = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            if text.starts_with('#') && text.len() == 7 {
+                return Ok(Some(text.to_ascii_lowercase()));
+            }
+            return Ok(None);
+        }
+    }
+
+    Err("Colour picker requires `hyprpicker`, `grim` + `slurp` (Wayland), or `xcolor`/`grabc` (X11)".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_slurp_point_for_grim() {
+        assert_eq!(
+            normalize_slurp_point("420,180"),
+            Some("420,180 1x1".to_owned())
+        );
+        assert_eq!(
+            normalize_slurp_point("420,180 2x2"),
+            Some("420,180 2x2".to_owned())
+        );
+        assert_eq!(normalize_slurp_point(""), None);
+        assert_eq!(normalize_slurp_point("invalid"), None);
+    }
 }
