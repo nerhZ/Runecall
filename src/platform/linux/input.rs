@@ -4,9 +4,16 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub fn paste_after_restore(previous: isize, cursor_left: usize) -> Result<(), String> {
+    let cursor_left = cursor_left.min(200);
     if previous != 0 {
-        let _ = super::windows::focus_window(previous);
-        std::thread::sleep(Duration::from_millis(60));
+        super::windows::focus_window(previous).map_err(|err| {
+            format!("Copied to clipboard, but could not restore the previous window: {err}")
+        })?;
+        std::thread::sleep(Duration::from_millis(100));
+    } else {
+        // No tracked previous window (for example GNOME/KDE Wayland): give the hide a moment to
+        // settle so Ctrl+V is not delivered to Runecall's own window.
+        std::thread::sleep(Duration::from_millis(100));
     }
     if super::is_wayland() {
         if super::command_exists("wtype") {

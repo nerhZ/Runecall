@@ -1,11 +1,22 @@
 //! Configuration files, `commands.toml` loading, and user-facing default templates.
 //!
-//! - Settings and launcher definitions live under `%APPDATA%\runecall\`.
+//! - Settings and launcher definitions live under `%APPDATA%\runecall\` (or `runecall-dev` for
+//!   debug builds).
 //! - The files are user-owned: missing files are created from templates, invalid files are never
 //!   overwritten, and problems are surfaced as non-fatal banner issues.
 
 pub const APP_DIR_NAME: &str = "runecall";
 const LEGACY_APP_DIR_NAMES: &[&str] = &["runekeeper", "runekey", "rune-command"];
+
+/// Default config/data directory name. Debug builds use a separate directory so `cargo run` can
+/// coexist with an installed release instance without sharing or clobbering its state.
+pub fn app_dir_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        "runecall-dev"
+    } else {
+        APP_DIR_NAME
+    }
+}
 
 use std::collections::HashSet;
 use std::fs;
@@ -258,7 +269,10 @@ impl AppPaths {
                 .map(|b| b.data_local_dir().to_path_buf())
                 .unwrap_or_else(|| config_root.clone())
         });
-        Self::from_roots(config_root.join(APP_DIR_NAME), data_root.join(APP_DIR_NAME))
+        Self::from_roots(
+            config_root.join(app_dir_name()),
+            data_root.join(app_dir_name()),
+        )
     }
 
     pub fn from_roots(config_dir: impl Into<PathBuf>, data_dir: impl Into<PathBuf>) -> Self {
@@ -304,7 +318,13 @@ impl AppPaths {
 /// Returns `false` if a legacy folder exists and renaming it failed, so callers leave the target
 /// absent and retry on the next launch instead of stranding legacy data.
 fn migrate_legacy_dir(dir: &Path, issues: &mut Vec<String>) -> bool {
-    if dir.file_name().and_then(|name| name.to_str()) != Some(APP_DIR_NAME) || dir.exists() {
+    let name = dir.file_name().and_then(|n| n.to_str());
+    if !matches!(name, Some(n) if n == app_dir_name() || n == APP_DIR_NAME) || dir.exists() {
+        return true;
+    }
+    // Debug builds' own default directory starts clean; explicit APP_DIR_NAME paths (tests or
+    // custom roots) still exercise legacy migration.
+    if cfg!(debug_assertions) && name == Some(app_dir_name()) {
         return true;
     }
     let Some(parent) = dir.parent() else {

@@ -6490,6 +6490,7 @@ impl AppState {
         to_save.include_start_menu_noise = self.settings.include_start_menu_noise;
         to_save.web_fallback = self.settings.web_fallback;
         to_save.run_command_fallback = self.settings.run_command_fallback;
+        to_save.close_on_focus_loss = self.settings.close_on_focus_loss;
         to_save.reduced_motion = self.settings.reduced_motion;
         to_save.auto_update = self.settings.auto_update;
         to_save.file_search = self.settings.file_search;
@@ -6845,6 +6846,9 @@ impl AppState {
             RowKind::App => {
                 let app = self.catalog.apps.iter().find(|app| app.id == row.id)?;
                 let key = row.icon_key.clone().unwrap_or_else(|| app.id.clone());
+                // `shell:AppsFolder` AUMIDs are Windows-only; Linux Flatpak entries use the
+                // desktop `Icon=` key stored in `app.icon_key`.
+                #[cfg(windows)]
                 if let Some(app_id) = &app.packaged_id {
                     return Some(IconRequest {
                         key,

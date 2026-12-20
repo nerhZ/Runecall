@@ -3483,6 +3483,41 @@ fn close_on_focus_loss_respects_setting() {
 }
 
 #[test]
+fn close_on_focus_loss_persists_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (mut state, _host) = state_with(host, fixtures::demo_windows());
+    state.settings.close_on_focus_loss = false;
+    state.paths = StatePaths {
+        settings: Some(settings_path.clone()),
+        ..StatePaths::default()
+    };
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.update(|s, _| s.toggle_close_on_focus_loss());
+    assert!(rt.state.settings.close_on_focus_loss);
+
+    let mut issues = Vec::new();
+    let reloaded = crate::config::load_settings(&settings_path, &mut issues);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(reloaded.close_on_focus_loss);
+
+    // A later unrelated settings write must not clobber the persisted toggle.
+    rt.update(|s, _| s.toggle_close_on_focus_loss());
+    let reloaded = crate::config::load_settings(&settings_path, &mut issues);
+    assert!(issues.is_empty(), "{issues:?}");
+    assert!(!reloaded.close_on_focus_loss);
+}
+
+#[test]
 fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = dir.path().join("config.toml");

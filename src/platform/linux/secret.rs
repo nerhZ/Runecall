@@ -15,7 +15,7 @@ use std::io;
 use std::io::Write;
 #[cfg(not(test))]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 #[cfg(not(test))]
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -30,44 +30,29 @@ const KEY_LEN: usize = 32;
 #[cfg(not(test))]
 const SECRET_SERVICE_ATTR_KEY: &str = "application";
 #[cfg(not(test))]
-const SECRET_SERVICE_ATTR_VAL: &str = "dev.rune.runecall.master-key";
+fn secret_service_attr_val() -> String {
+    format!("{}.master-key", crate::instance_id())
+}
 
 static CACHED_KEY: OnceLock<[u8; KEY_LEN]> = OnceLock::new();
 
-/// Resolve the fallback keyfile path without ever pointing directly at the shared temp root.
-fn state_keyfile_path(
-    xdg_state_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-    temp_dir: &Path,
-    user: Option<&str>,
-) -> PathBuf {
-    if let Some(dir) = xdg_state_home.filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("runecall").join(".master-key");
-    }
-    if let Some(home) = home.filter(|v| !v.is_empty()) {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("runecall")
-            .join(".master-key");
-    }
-    let user = user.filter(|u| !u.is_empty()).unwrap_or("user");
-    temp_dir
-        .join(format!("runecall-{user}-state"))
-        .join(".master-key")
+/// Resolve the fallback keyfile path from a user-owned state directory. Never falls back to a
+/// shared temp root; returns `None` when neither `XDG_STATE_HOME` nor `HOME` is available.
+fn state_keyfile_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let dir = if let Some(dir) = xdg_state_home.filter(|v| !v.is_empty()) {
+        PathBuf::from(dir)
+    } else {
+        let home = home.filter(|v| !v.is_empty())?;
+        PathBuf::from(home).join(".local").join("state")
+    };
+    Some(dir.join(crate::config::app_dir_name()).join(".master-key"))
 }
 
 #[cfg(not(test))]
-fn keyfile_path() -> PathBuf {
+fn keyfile_path() -> Option<PathBuf> {
     let xdg_state_home = std::env::var_os("XDG_STATE_HOME");
     let home = std::env::var_os("HOME");
-    let user = std::env::var("USER").ok();
-    state_keyfile_path(
-        xdg_state_home.as_deref(),
-        home.as_deref(),
-        &std::env::temp_dir(),
-        user.as_deref(),
-    )
+    state_keyfile_path(xdg_state_home.as_deref(), home.as_deref())
 }
 
 #[cfg(not(test))]
@@ -103,7 +88,11 @@ fn lookup_keyring_key() -> Option<[u8; KEY_LEN]> {
         return None;
     }
     let output = Command::new("secret-tool")
-        .args(["lookup", SECRET_SERVICE_ATTR_KEY, SECRET_SERVICE_ATTR_VAL])
+        .args([
+            "lookup",
+            SECRET_SERVICE_ATTR_KEY,
+            &secret_service_attr_val(),
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -121,12 +110,13 @@ fn store_keyring_key(key: &[u8; KEY_LEN]) -> bool {
     if cfg!(test) || !super::command_exists("secret-tool") {
         return false;
     }
+    let attr_val = secret_service_attr_val();
     let mut child = match Command::new("secret-tool")
         .args([
             "store",
             "--label=Runecall Local Storage Key",
             SECRET_SERVICE_ATTR_KEY,
-            SECRET_SERVICE_ATTR_VAL,
+            &attr_val,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -144,7 +134,7 @@ fn store_keyring_key(key: &[u8; KEY_LEN]) -> bool {
 
 #[cfg(not(test))]
 fn read_keyfile() -> Option<[u8; KEY_LEN]> {
-    let bytes = fs::read(keyfile_path()).ok()?;
+    let bytes = fs::read(keyfile_path()?).ok()?;
     if bytes.len() == KEY_LEN {
         return bytes.try_into().ok();
     }
@@ -158,7 +148,10 @@ fn read_keyfile() -> Option<[u8; KEY_LEN]> {
 
 #[cfg(not(test))]
 fn write_keyfile(key: &[u8; KEY_LEN]) -> Result<(), String> {
-    let path = keyfile_path();
+    let path = keyfile_path().ok_or_else(|| {
+        "Could not determine a state directory for the Linux master key (set HOME or XDG_STATE_HOME)"
+            .to_owned()
+    })?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create {}: {err}", parent.display()))?;
@@ -269,28 +262,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keyfile_paths_never_target_the_temp_root() {
-        let temp = Path::new("/tmp");
+    fn keyfile_paths_require_a_user_state_directory() {
         assert_eq!(
-            state_keyfile_path(
-                Some(OsStr::new("/state")),
-                Some(OsStr::new("/home/alex")),
-                temp,
-                Some("alex"),
-            ),
-            PathBuf::from("/state/runecall/.master-key")
+            state_keyfile_path(Some(OsStr::new("/state")), Some(OsStr::new("/home/alex"))),
+            Some(PathBuf::from(format!(
+                "/state/{}/.master-key",
+                crate::config::app_dir_name()
+            )))
         );
         assert_eq!(
-            state_keyfile_path(None, Some(OsStr::new("/home/alex")), temp, Some("alex")),
-            PathBuf::from("/home/alex/.local/state/runecall/.master-key")
+            state_keyfile_path(None, Some(OsStr::new("/home/alex"))),
+            Some(PathBuf::from(format!(
+                "/home/alex/.local/state/{}/.master-key",
+                crate::config::app_dir_name()
+            )))
         );
-        let fallback = state_keyfile_path(None, None, temp, Some("alex"));
-        assert_eq!(
-            fallback,
-            PathBuf::from("/tmp/runecall-alex-state/.master-key")
-        );
-        assert_eq!(fallback.parent().and_then(|p| p.parent()), Some(temp));
-        assert_ne!(fallback.parent(), Some(temp));
+        assert_eq!(state_keyfile_path(None, None), None);
     }
 
     #[test]

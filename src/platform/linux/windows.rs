@@ -263,7 +263,7 @@ pub fn list_windows(own_pid: u32) -> Vec<WindowEntry> {
         collect_sway_windows(&tree, own_pid, &mut windows);
         return windows;
     }
-    if super::is_x11() && super::command_exists("wmctrl") {
+    if super::is_native_x11() && super::command_exists("wmctrl") {
         if let Ok(out) = super::run_output("wmctrl", &["-lpx"])
             && out.status.success()
         {
@@ -296,7 +296,7 @@ pub fn active_window_class() -> Option<String> {
     {
         return Some(class);
     }
-    if super::is_x11()
+    if super::is_native_x11()
         && super::command_exists("xdotool")
         && let Ok(out) = super::run_output("xdotool", &["getactivewindow", "getwindowclassname"])
         && out.status.success()
@@ -325,7 +325,7 @@ pub fn foreground_window() -> isize {
     {
         return id;
     }
-    if super::is_x11()
+    if super::is_native_x11()
         && super::command_exists("xdotool")
         && let Ok(out) = super::run_output("xdotool", &["getactivewindow"])
         && out.status.success()
@@ -345,7 +345,7 @@ pub fn window_pid(hwnd: isize) -> u32 {
             return win.pid;
         }
     }
-    if super::is_x11()
+    if super::is_native_x11()
         && super::command_exists("xdotool")
         && let Ok(out) = super::run_output("xdotool", &["getwindowpid", &hwnd.to_string()])
         && out.status.success()
@@ -410,7 +410,7 @@ pub fn focus_window(hwnd: isize) -> Result<(), String> {
             String::from_utf8_lossy(&status.stderr).trim()
         ));
     }
-    if super::is_x11() {
+    if super::is_native_x11() {
         if super::command_exists("wmctrl") {
             let id = format!("0x{:x}", hwnd as usize);
             let status = Command::new("wmctrl")
@@ -616,7 +616,7 @@ fn active_monitor_geometry() -> (i32, i32, i32, i32) {
             return (x, y, w, h);
         }
     }
-    if super::is_x11() {
+    if super::is_native_x11() {
         if super::command_exists("wmctrl")
             && let Ok(out) = super::run_output("wmctrl", &["-d"])
             && out.status.success()
@@ -717,7 +717,7 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
         }
         return Err("swaymsg window snap failed".to_owned());
     }
-    if super::is_x11() && super::command_exists("wmctrl") {
+    if super::is_native_x11() && super::command_exists("wmctrl") {
         let workarea = active_monitor_geometry();
         let id = format!("0x{:x}", hwnd_raw as usize);
         if let Some((tx, ty, tw, th)) = compute_snap_rect(workarea, action) {

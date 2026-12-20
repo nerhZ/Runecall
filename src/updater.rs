@@ -27,7 +27,9 @@ const PLATFORM_KEY: &str = "windows-aarch64";
 ))]
 const PLATFORM_KEY: &str = "windows-unknown";
 
+#[cfg(target_os = "windows")]
 const TEMP_INSTALLER_PREFIX: &str = "Runecall-";
+#[cfg(target_os = "windows")]
 const TEMP_INSTALLER_SUFFIX: &str = "-setup.exe";
 
 #[cfg(target_os = "windows")]
@@ -130,6 +132,7 @@ pub fn is_local_cargo_build() -> bool {
 }
 
 /// Remove any leftover `Runecall-*-setup.exe` installers from `%TEMP%`.
+#[cfg(target_os = "windows")]
 pub fn cleanup_temp_installers() {
     let temp = std::env::temp_dir();
     let Ok(entries) = std::fs::read_dir(&temp) else {
@@ -147,15 +150,18 @@ pub fn cleanup_temp_installers() {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn cleanup_temp_installers() {}
+
 /// Enforce HTTPS URLs pointing strictly to Runecall's GitHub Releases downloads.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 pub fn allowed_download_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     lower.starts_with("https://github.com/nerhz/runecall/releases/download/")
         || lower.starts_with("https://objects.githubusercontent.com/")
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 #[derive(Debug, PartialEq, Eq)]
 struct ParsedVersion {
     major: u64,
@@ -164,7 +170,7 @@ struct ParsedVersion {
     pre: Option<String>,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     let trimmed = raw.trim().trim_start_matches('v');
     let without_build = trimmed.split('+').next().unwrap_or(trimmed);
@@ -199,7 +205,7 @@ fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     })
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
@@ -232,7 +238,7 @@ fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering 
 }
 
 /// Return true if `remote_version` is strictly newer than `current_version`.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 pub fn is_newer_version(current_version: &str, remote_version: &str) -> Result<bool, String> {
     let cur = parse_version(current_version)?;
     let rem = parse_version(remote_version)?;
@@ -244,7 +250,7 @@ pub fn is_newer_version(current_version: &str, remote_version: &str) -> Result<b
 }
 
 /// Compute lowercase hex SHA-256 digest using the workspace `sha2` dependency.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(target_os = "windows")]
 pub fn sha256_hex(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(input))
@@ -480,6 +486,7 @@ pub fn spawn_update_check(manual: bool, on_event: impl Fn(UpdateCheckEvent) + Se
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn version_comparison_handles_v_prefix_and_prereleases() {
         assert!(is_newer_version("0.2.0", "0.2.1").unwrap());
@@ -491,6 +498,7 @@ mod tests {
         assert!(!is_newer_version("0.2.0", "0.2.0-beta.1").unwrap());
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn sha256_matches_nist_vectors() {
         assert_eq!(
@@ -541,6 +549,7 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[cfg(target_os = "windows")]
     #[test]
     fn allowed_download_url_restricts_to_runecall_releases() {
         assert!(allowed_download_url(

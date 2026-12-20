@@ -46,6 +46,10 @@ pub fn is_sway() -> bool {
     std::env::var_os("SWAYSOCK").is_some_and(|v| !v.is_empty())
 }
 
+pub fn is_native_x11() -> bool {
+    is_x11() && !is_wayland()
+}
+
 /// True when running under an X11 display server (or XWayland fallback).
 pub fn is_x11() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())

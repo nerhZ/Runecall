@@ -79,7 +79,30 @@ pub fn spawn_script_captured(
     })
 }
 
+fn program_available(cmd: &Command) -> bool {
+    let program = cmd.get_program();
+    let path = Path::new(program);
+    if program.to_string_lossy().contains('/') {
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(dir) = cmd.get_current_dir() {
+            dir.join(path)
+        } else {
+            path.to_path_buf()
+        };
+        candidate.is_file()
+    } else {
+        super::find_binary(&program.to_string_lossy()).is_some()
+    }
+}
+
 fn spawn_detached(mut cmd: Command) -> Result<(), String> {
+    if !program_available(&cmd) {
+        return Err(format!(
+            "Could not find `{}`",
+            Path::new(cmd.get_program()).display()
+        ));
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -393,6 +416,18 @@ fn is_gecko_browser(desktop_id: &str) -> bool {
         .any(|name| lower.contains(name))
 }
 
+/// True only when the desktop `Exec=` starts with a Gecko browser binary, not a wrapper such as
+/// `flatpak`, `snap`, `env`, or `sh`.
+fn is_direct_gecko_binary(program: &str) -> bool {
+    let Some(name) = Path::new(program).file_name() else {
+        return false;
+    };
+    matches!(
+        name.to_string_lossy().to_ascii_lowercase().as_str(),
+        "firefox" | "firefox-bin" | "zen" | "zen-browser" | "librewolf" | "floorp" | "waterfox"
+    )
+}
+
 fn percent_encode(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -427,8 +462,13 @@ pub fn search_web(query: &str) -> Result<(), String> {
         && is_gecko_browser(&desktop_id)
         && let Some(path) = find_desktop_file_by_id(&desktop_id)
         && let Ok(spec) = read_desktop_launch(&path)
+        && spec
+            .exec
+            .first()
+            .is_some_and(|program| is_direct_gecko_binary(program))
     {
         let mut cmd = Command::new(&spec.exec[0]);
+        cmd.args(&spec.exec[1..]);
         cmd.args(["--search", trimmed]);
         return spawn_detached(cmd);
     }
@@ -674,6 +714,16 @@ mod tests {
             parse_desktop_exec("firefox %u %%literal"),
             vec!["firefox", "%literal"]
         );
+    }
+
+    #[test]
+    fn gecko_search_fast_path_rejects_launcher_wrappers() {
+        assert!(is_direct_gecko_binary("/usr/lib/firefox/firefox"));
+        assert!(is_direct_gecko_binary("zen-browser"));
+        assert!(!is_direct_gecko_binary("/usr/bin/flatpak"));
+        assert!(!is_direct_gecko_binary("/usr/bin/snap"));
+        assert!(!is_direct_gecko_binary("/usr/bin/env"));
+        assert!(!is_direct_gecko_binary("sh"));
     }
 
     #[test]

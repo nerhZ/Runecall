@@ -104,7 +104,23 @@ impl ParsedChord {
             "down" => "DOWN".to_owned(),
             "left" => "LEFT".to_owned(),
             "right" => "RIGHT".to_owned(),
-            k if k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => {
+            "printscreen" | "print" | "prtsc" => "Print".to_owned(),
+            "," | "comma" => "comma".to_owned(),
+            "." | "period" => "period".to_owned(),
+            "/" | "slash" => "slash".to_owned(),
+            "\\" | "backslash" => "backslash".to_owned(),
+            ";" | "semicolon" => "semicolon".to_owned(),
+            "'" | "apostrophe" => "apostrophe".to_owned(),
+            "[" | "bracketleft" => "bracketleft".to_owned(),
+            "]" | "bracketright" => "bracketright".to_owned(),
+            "-" | "minus" => "minus".to_owned(),
+            "=" | "equal" => "equal".to_owned(),
+            "`" | "grave" => "grave".to_owned(),
+            "+" | "plus" => "plus".to_owned(),
+            k if k.len() > 1
+                && k.starts_with('f')
+                && k[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
                 k.to_ascii_uppercase()
             }
             k => k.to_ascii_uppercase(),
@@ -158,7 +174,23 @@ impl ParsedChord {
             "end" => "End".to_owned(),
             "pageup" | "pgup" => "Prior".to_owned(),
             "pagedown" | "pgdn" => "Next".to_owned(),
-            k if k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => {
+            "printscreen" | "print" | "prtsc" => "Print".to_owned(),
+            "," | "comma" => "comma".to_owned(),
+            "." | "period" => "period".to_owned(),
+            "/" | "slash" => "slash".to_owned(),
+            "\\" | "backslash" => "backslash".to_owned(),
+            ";" | "semicolon" => "semicolon".to_owned(),
+            "'" | "apostrophe" => "apostrophe".to_owned(),
+            "[" | "bracketleft" => "bracketleft".to_owned(),
+            "]" | "bracketright" => "bracketright".to_owned(),
+            "-" | "minus" => "minus".to_owned(),
+            "=" | "equal" => "equal".to_owned(),
+            "`" | "grave" => "grave".to_owned(),
+            "+" | "plus" => "plus".to_owned(),
+            k if k.len() > 1
+                && k.starts_with('f')
+                && k[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
                 k.to_ascii_uppercase()
             }
             k => k.to_owned(),
@@ -220,27 +252,50 @@ fn target_subcommand(target: HotkeyTarget) -> &'static str {
     }
 }
 
-/// Returns `true` if `hyprctl binds -j` reports an existing bind with the same `(modmask, key)`.
+fn is_runecall_owned_bind(entry: &Value) -> bool {
+    if entry
+        .get("description")
+        .and_then(|v| v.as_str())
+        .is_some_and(|d| d.starts_with("runecall:"))
+    {
+        return true;
+    }
+    let arg = entry.get("arg").and_then(|v| v.as_str()).unwrap_or("");
+    let lower = arg.to_ascii_lowercase();
+    lower.contains("runecall") && (lower.contains(" toggle") || lower.contains(" clipboard"))
+}
+
+fn matches_hyprland_chord(entry: &Value, modmask: u32, key: &str) -> bool {
+    let same_mask = entry.get("modmask").and_then(|v| v.as_u64()) == Some(u64::from(modmask));
+    let same_key = entry
+        .get("key")
+        .and_then(|v| v.as_str())
+        .is_some_and(|k| k.eq_ignore_ascii_case(key));
+    let is_mouse = entry
+        .get("mouse")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    same_mask && same_key && !is_mouse
+}
+
+/// Returns `true` if `hyprctl binds -j` reports a non-Runecall bind with the same `(modmask, key)`.
 pub fn hyprland_bind_exists(binds_json: &str, modmask: u32, key: &str) -> bool {
     let Ok(Value::Array(binds)) = serde_json::from_str::<Value>(binds_json) else {
         return false;
     };
-    binds.iter().any(|entry| {
-        let same_mask = entry.get("modmask").and_then(|v| v.as_u64()) == Some(u64::from(modmask));
-        let same_key = entry
-            .get("key")
-            .and_then(|v| v.as_str())
-            .is_some_and(|k| k.eq_ignore_ascii_case(key));
-        let is_mouse = entry
-            .get("mouse")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let is_runecall = entry
-            .get("description")
-            .and_then(|v| v.as_str())
-            .is_some_and(|d| d.starts_with("runecall:"));
-        same_mask && same_key && !is_mouse && !is_runecall
-    })
+    binds
+        .iter()
+        .any(|entry| matches_hyprland_chord(entry, modmask, key) && !is_runecall_owned_bind(entry))
+}
+
+/// Returns `true` if `hyprctl binds -j` already has a Runecall-owned bind for this chord.
+fn hyprland_owned_bind_exists(binds_json: &str, modmask: u32, key: &str) -> bool {
+    let Ok(Value::Array(binds)) = serde_json::from_str::<Value>(binds_json) else {
+        return false;
+    };
+    binds
+        .iter()
+        .any(|entry| matches_hyprland_chord(entry, modmask, key) && is_runecall_owned_bind(entry))
 }
 
 fn unbind_compositor(binding: &ActiveBinding) {
@@ -285,23 +340,40 @@ impl HotkeyManager {
             let hypr_key = parsed.hyprland_key();
 
             let slot = target_slot(target);
-            // Clear any stale bind left in this Runecall slot (e.g. after a restart or crash)
-            // before checking whether another Hyprland bind already owns the chord.
-            let clear_code = format!("if _G.{slot} then _G.{slot}:unbind() _G.{slot} = nil end");
-            let _ = super::run_output("hyprctl", &["eval", &clear_code]);
-
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Ok(out) = super::run_output("hyprctl", &["binds", "-j"])
-                && out.status.success()
-                && hyprland_bind_exists(&String::from_utf8_lossy(&out.stdout), modmask, &hypr_key)
+            let current_chord = match target {
+                HotkeyTarget::Main => guard.main.as_ref().map(|(c, _)| c.clone()),
+                HotkeyTarget::Clipboard => guard.clipboard.as_ref().map(|(c, _)| c.clone()),
+            };
+            if current_chord.as_deref() == Some(chord) {
+                return Ok(());
+            }
+            let other_chord = match target {
+                HotkeyTarget::Main => guard.clipboard.as_ref().map(|(c, _)| c.as_str()),
+                HotkeyTarget::Clipboard => guard.main.as_ref().map(|(c, _)| c.as_str()),
+            };
+            if other_chord == Some(chord) {
+                return Err(format!(
+                    "{label} is already bound to Runecall's other hotkey"
+                ));
+            }
+
+            let binds_json = super::run_output("hyprctl", &["binds", "-j"])
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+            if let Some(json) = binds_json.as_deref()
+                && hyprland_bind_exists(json, modmask, &hypr_key)
             {
                 return Err(format!("{label} is already bound in Hyprland"));
             }
 
             let lua_chord = parsed.hyprland_lua_chord();
             let shell_cmd = format!("'{}' {subcmd}", exe.replace('\'', "'\\''"));
+            // Rebind atomically in Lua: keep the old binding if the new one fails, and unbind the
+            // old one only after the new bind succeeds.
             let eval_code = format!(
-                "_G.{slot} = hl.bind(\"{}\", hl.dsp.exec_cmd(\"{}\"))",
+                "local _old = _G.{slot}; local _new = hl.bind(\"{}\", hl.dsp.exec_cmd(\"{}\")); if not _new then error(\"runecall bind failed\") end; if _old then _old:unbind() end; _G.{slot} = _new",
                 lua_escape(&lua_chord),
                 lua_escape(&shell_cmd),
             );
@@ -314,6 +386,14 @@ impl HotkeyManager {
             } else {
                 // Fallback for classic hyprland.conf (non-Lua) sessions.
                 let spec = format!("{}, {hypr_key}", parsed.hyprland_mods_str());
+                // Remove a stale Runecall bind (for example from a crashed process) before adding
+                // the replacement; non-Runecall conflicts were rejected above.
+                if binds_json
+                    .as_deref()
+                    .is_some_and(|json| hyprland_owned_bind_exists(json, modmask, &hypr_key))
+                {
+                    let _ = super::run_output("hyprctl", &["keyword", "unbind", &spec]);
+                }
                 let bind_arg = format!("{spec}, exec, {shell_cmd}");
                 let out = super::run_output("hyprctl", &["keyword", "bind", &bind_arg])?;
                 let reply = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -323,14 +403,17 @@ impl HotkeyManager {
                 ActiveBinding::HyprlandLegacy { spec }
             };
 
+            let new_is_lua = matches!(&binding, ActiveBinding::HyprlandLua { .. });
             let prev = match target {
                 HotkeyTarget::Main => guard.main.replace((chord.to_owned(), binding)),
                 HotkeyTarget::Clipboard => guard.clipboard.replace((chord.to_owned(), binding)),
             };
-            if let Some((_, old)) = prev
-                && !matches!(old, ActiveBinding::HyprlandLua { .. })
-            {
-                unbind_compositor(&old);
+            if let Some((_, old)) = prev {
+                // A replaced Lua binding was already unbound inside the Lua script above;
+                // unbinding its slot name again would remove the new binding.
+                if !(new_is_lua && matches!(&old, ActiveBinding::HyprlandLua { .. })) {
+                    unbind_compositor(&old);
+                }
             }
             return Ok(());
         }
@@ -379,16 +462,30 @@ mod tests {
         assert_eq!(ctrl_v.hyprland_modmask(), 4 | 8);
         assert_eq!(ctrl_v.hyprland_lua_chord(), "CTRL + ALT + V");
         assert_eq!(ctrl_v.sway_chord(), "Control+Mod1+v");
+
+        let comma = ParsedChord::parse("ctrl+,").unwrap();
+        assert_eq!(comma.hyprland_key(), "comma");
+        assert_eq!(comma.sway_chord(), "Control+comma");
+        let letter_f = ParsedChord::parse("alt+f").unwrap();
+        assert_eq!(letter_f.hyprland_key(), "F");
+        assert_eq!(letter_f.sway_chord(), "Mod1+f");
     }
 
     #[test]
     fn detects_existing_hyprland_bind_conflicts() {
         let json = r#"[
             {"modmask": 64, "key": "SPACE", "mouse": false},
-            {"modmask": 64, "key": "mouse:272", "mouse": true}
+            {"modmask": 64, "key": "mouse:272", "mouse": true},
+            {"modmask": 64, "key": "K", "mouse": false, "arg": "'/usr/bin/runecall' toggle"},
+            {"modmask": 64, "key": "J", "mouse": false, "description": "runecall:main"}
         ]"#;
         assert!(hyprland_bind_exists(json, 64, "space"));
         assert!(!hyprland_bind_exists(json, 64, "f19"));
         assert!(!hyprland_bind_exists(json, 64, "mouse:272"));
+        assert!(!hyprland_bind_exists(json, 64, "k"));
+        assert!(!hyprland_bind_exists(json, 64, "j"));
+        assert!(hyprland_owned_bind_exists(json, 64, "k"));
+        assert!(hyprland_owned_bind_exists(json, 64, "j"));
+        assert!(!hyprland_owned_bind_exists(json, 64, "space"));
     }
 }

@@ -298,6 +298,26 @@ fn autostart_file_path() -> Option<PathBuf> {
     )
 }
 
+fn quote_desktop_exec_arg(value: &str) -> String {
+    const RESERVED: &[char] = &[
+        ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(',
+        ')', '`',
+    ];
+    if !value.is_empty() && !value.chars().any(|c| RESERVED.contains(&c)) {
+        return value.to_owned();
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        if matches!(ch, '"' | '`' | '$' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
 pub fn startup_enabled() -> bool {
     autostart_file_path().is_some_and(|p| p.is_file())
 }
@@ -318,9 +338,9 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|err| format!("Could not create autostart directory: {err}"))?;
     }
+    let exe_arg = quote_desktop_exec_arg(&exe.to_string_lossy());
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName=Runecall\nExec={}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n",
-        exe.display()
+        "[Desktop Entry]\nType=Application\nName=Runecall\nExec={exe_arg}\nX-GNOME-Autostart-enabled=true\nNoDisplay=true\n"
     );
     fs::write(&path, content).map_err(|err| format!("Could not write autostart entry: {err}"))
 }
@@ -409,6 +429,22 @@ pub fn user_locale() -> (String, String, String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_autostart_exec_paths_with_spaces_and_specials() {
+        assert_eq!(
+            quote_desktop_exec_arg("/usr/bin/runecall"),
+            "/usr/bin/runecall"
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/My Apps/runecall"),
+            "\"/home/u/My Apps/runecall\""
+        );
+        assert_eq!(
+            quote_desktop_exec_arg("/home/u/$HOME/runecall"),
+            "\"/home/u/\\$HOME/runecall\""
+        );
+    }
 
     #[test]
     fn parses_posix_locales() {

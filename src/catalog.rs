@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+#[cfg(windows)]
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use crate::model::{AppEntry, AppTier};
 
 const MAX_SCAN_DEPTH: usize = 8;
 const MAX_SCAN_APPS: usize = 4_000;
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const MAX_SCAN_ISSUES: usize = 8;
 
 #[derive(Clone, Debug, Default)]
@@ -22,7 +23,7 @@ pub struct AppScan {
 }
 
 /// User and machine Start Menu program folders, user first so user shortcuts win duplicates.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 pub fn start_menu_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -47,7 +48,7 @@ pub fn start_menu_roots() -> Vec<PathBuf> {
     roots
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy()
         .eq_ignore_ascii_case(&b.to_string_lossy())
@@ -59,7 +60,7 @@ pub fn scan_start_menu() -> AppScan {
     {
         scan_desktop_entries(&desktop_app_roots())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
         let mut scan = scan_roots(&start_menu_roots());
         let packaged = scan_packaged_apps();
@@ -104,6 +105,10 @@ pub fn scan_start_menu() -> AppScan {
                 .then_with(|| a.path.cmp(&b.path))
         });
         scan
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        AppScan::default()
     }
 }
 
@@ -306,7 +311,7 @@ pub fn scan_desktop_entries(roots: &[PathBuf]) -> AppScan {
     scan
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 struct PackagedScan {
     entries: Vec<(String, String)>,
     issues: Vec<String>,
@@ -314,71 +319,61 @@ struct PackagedScan {
 
 /// Enumerate packaged apps visible in the Start Menu. Non-fatal: a failed query yields an issue
 /// and the classic `.lnk`/`.url` index still works.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn scan_packaged_apps() -> PackagedScan {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
-        let ps = crate::platform::windows::shell::system_binary(
-            r"System32\WindowsPowerShell\v1.0\powershell.exe",
-        );
-        let output = Command::new(ps)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match output {
-            Ok(out) if out.status.success() => {
-                let raw = String::from_utf8_lossy(&out.stdout);
-                match parse_start_apps_json(&raw) {
-                    Ok(entries) => PackagedScan {
-                        entries,
-                        issues: Vec::new(),
-                    },
-                    Err(err) => PackagedScan {
-                        entries: Vec::new(),
-                        issues: vec![format!("Start Menu (packaged apps): {err}")],
-                    },
-                }
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress";
+    let ps = crate::platform::windows::shell::system_binary(
+        r"System32\WindowsPowerShell\v1.0\powershell.exe",
+    );
+    let output = Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let raw = String::from_utf8_lossy(&out.stdout);
+            match parse_start_apps_json(&raw) {
+                Ok(entries) => PackagedScan {
+                    entries,
+                    issues: Vec::new(),
+                },
+                Err(err) => PackagedScan {
+                    entries: Vec::new(),
+                    issues: vec![format!("Start Menu (packaged apps): {err}")],
+                },
             }
-            Ok(out) => PackagedScan {
-                entries: Vec::new(),
-                issues: vec![format!(
-                    "Start Menu (packaged apps): Get-StartApps exited with {}",
-                    out.status
-                )],
-            },
-            Err(err) => PackagedScan {
-                entries: Vec::new(),
-                issues: vec![format!(
-                    "Start Menu (packaged apps): could not run PowerShell: {err}"
-                )],
-            },
         }
-    }
-    #[cfg(not(windows))]
-    {
-        PackagedScan {
+        Ok(out) => PackagedScan {
             entries: Vec::new(),
-            issues: Vec::new(),
-        }
+            issues: vec![format!(
+                "Start Menu (packaged apps): Get-StartApps exited with {}",
+                out.status
+            )],
+        },
+        Err(err) => PackagedScan {
+            entries: Vec::new(),
+            issues: vec![format!(
+                "Start Menu (packaged apps): could not run PowerShell: {err}"
+            )],
+        },
     }
 }
 
 /// Parse `Get-StartApps | ConvertTo-Json` output and keep only packaged app IDs (which contain
 /// `!`). Classic Win32 entries are already indexed from Start Menu shortcuts.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
     let trimmed = raw.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
@@ -412,7 +407,7 @@ fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const NOISE_NAME_TERMS: &[&str] = &[
     "help",
     "uninstall",
@@ -438,15 +433,15 @@ const NOISE_NAME_TERMS: &[&str] = &[
     "debuggable package manager",
 ];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const NOISE_TARGET_EXTENSIONS: &[&str] = &[
     "chm", "htm", "html", "pdf", "txt", "md", "rtf", "doc", "docx", "hlp",
 ];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const NOISE_TARGET_FILES: &[&str] = &["hh.exe", "winhlp32.exe", "msiexec.exe"];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const TOOL_FOLDERS: &[&str] = &[
     "administrative tools",
     "visual studio tools",
@@ -456,7 +451,7 @@ const TOOL_FOLDERS: &[&str] = &[
     "microsoft office tools",
 ];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const TOOL_NAME_TERMS: &[&str] = &[
     "private browsing",
     "command prompt for vs",
@@ -470,10 +465,10 @@ const TOOL_NAME_TERMS: &[&str] = &[
     "odbc data sources",
 ];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 const SHELL_WRAPPERS: &[&str] = &["cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"];
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn is_shell_wrapper(target: &Path, args: &str) -> bool {
     let trimmed = args.trim();
     if trimmed.is_empty() {
@@ -505,7 +500,7 @@ fn is_shell_wrapper(target: &Path, args: &str) -> bool {
         || SCRIPT_EXTS.iter().any(|ext| lower.contains(ext))
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 pub(crate) fn is_noise_target(target: &Path) -> bool {
     if let Some(ext) = target.extension().and_then(|e| e.to_str())
         && NOISE_TARGET_EXTENSIONS
@@ -526,7 +521,7 @@ pub(crate) fn is_noise_target(target: &Path) -> bool {
 
 /// Check if a resolved absolute target path is missing on disk.
 /// Skips targets containing unexpanded `%VAR%` environment placeholders.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn is_broken_target(target: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -548,7 +543,7 @@ fn is_broken_target(target: &Path) -> bool {
 
 /// Classify a Start Menu shortcut using name, extension, parent folder chain, resolved target,
 /// and shortcut arguments.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 pub fn classify_shortcut(
     name: &str,
     extension: &str,
@@ -590,7 +585,7 @@ pub fn classify_shortcut(
 
 /// Start Menu noise (Help, Uninstall, ReadMe, Manual, URL-only bookmarks) is hidden from
 /// default results but stays indexed and searchable when the query explicitly asks for it.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub fn is_noise_shortcut(name: &str, extension: &str) -> bool {
     classify_shortcut(name, extension, &[], None, "") == AppTier::Noise
 }
@@ -627,7 +622,7 @@ pub fn is_non_app_shortcut(name: &str, target: Option<&Path>) -> bool {
     false
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn decode_text_lossy(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
@@ -654,7 +649,7 @@ fn decode_text_lossy(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn parse_url_shortcut(raw: &str) -> Option<String> {
     let mut in_section = false;
     let mut saw_section = false;
@@ -686,7 +681,7 @@ fn parse_url_shortcut(raw: &str) -> Option<String> {
 
 /// Canonical dedupe identity for a Start Menu shortcut: resolved target path + args for `.lnk`,
 /// URL for `.url`, falling back to the normalised folder/name key for unresolved shortcuts.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn shortcut_identity(
     path: &Path,
     extension: &str,
@@ -716,7 +711,7 @@ fn shortcut_identity(
 }
 
 /// Scan arbitrary root folders. Exposed for tests and deterministic fixtures.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     let mut scan = AppScan::default();
     let mut seen_keys: HashSet<String> = HashSet::new();
@@ -848,7 +843,7 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
     scan
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(windows)]
 fn push_issue(issues: &mut Vec<String>, issue: String) {
     if issues.len() < MAX_SCAN_ISSUES {
         issues.push(issue);
@@ -909,6 +904,7 @@ fn unique_app_id(name: &str, seen: &mut HashSet<String>) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     fn write(path: &Path, bytes: &str) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -916,6 +912,7 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn scans_lnk_and_url_shortcuts_recursively_with_keywords() {
         let dir = tempfile::tempdir().unwrap();
@@ -956,6 +953,7 @@ mod tests {
         assert!(code.id.starts_with("app:visual-studio-code"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn duplicate_url_shortcuts_with_the_same_target_are_deduped() {
         let dir = tempfile::tempdir().unwrap();
@@ -978,6 +976,7 @@ mod tests {
         assert_eq!(names, vec!["Other", "Rust Reference"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn duplicate_shortcuts_across_roots_are_ignored_user_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -991,6 +990,7 @@ mod tests {
         assert_eq!(bytes, b"user");
     }
 
+    #[cfg(windows)]
     #[test]
     fn same_name_in_different_folders_gets_unique_ids() {
         let dir = tempfile::tempdir().unwrap();
@@ -1006,6 +1006,7 @@ mod tests {
         assert_eq!(scan.apps[1].id, "app:uninstall-2");
     }
 
+    #[cfg(windows)]
     #[test]
     fn missing_root_is_empty_without_issues() {
         let dir = tempfile::tempdir().unwrap();
@@ -1045,6 +1046,7 @@ mod tests {
         assert_eq!(names, vec!["Access", "Antigravity"]);
     }
 
+    #[cfg(windows)]
     #[test]
     fn noise_shortcuts_are_flagged_but_still_indexed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1079,6 +1081,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn noise_terms_are_case_insensitive() {
         assert!(is_noise_shortcut("APP HELP", "lnk"));
@@ -1227,6 +1230,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "diagnostic: dumps the live deduped Start Menu index with --nocapture"]
     fn debug_dump_start_menu_apps() {
@@ -1266,6 +1270,7 @@ mod tests {
         eprintln!("duplicate display names: {dupes:?}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn start_apps_json_keeps_only_packaged_ids_and_cleans_bom() {
         let raw = "\u{feff}[{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Notepad\",\"AppID\":\"C:\\\\Windows\\\\notepad.exe\"},{\"Name\":\"Settings\",\"AppID\":\"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel\"},{\"Name\":\"Store\",\"AppID\":\"Microsoft.WindowsStore_8wekyb3d8bbwe!App\"}]";

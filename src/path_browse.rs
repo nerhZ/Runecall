@@ -95,25 +95,35 @@ fn parse_with_home(query: &str, home: Option<&Path>) -> Option<ParsedPathQuery> 
         return Some(ParsedPathQuery { path });
     }
     let bytes = trimmed.as_bytes();
-    if has_unc_prefix(trimmed) || trimmed.starts_with('/') {
+    if trimmed.starts_with('/') {
         return Some(ParsedPathQuery {
             path: PathBuf::from(trimmed),
         });
     }
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        if bytes.len() == 2 {
-            let mut root = trimmed.to_owned();
-            root.push(std::path::MAIN_SEPARATOR);
-            return Some(ParsedPathQuery {
-                path: PathBuf::from(root),
-            });
-        }
-        if matches!(bytes[2], b'/' | b'\\') {
+    #[cfg(windows)]
+    {
+        if has_unc_prefix(trimmed) {
             return Some(ParsedPathQuery {
                 path: PathBuf::from(trimmed),
             });
         }
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            if bytes.len() == 2 {
+                let mut root = trimmed.to_owned();
+                root.push(std::path::MAIN_SEPARATOR);
+                return Some(ParsedPathQuery {
+                    path: PathBuf::from(root),
+                });
+            }
+            if matches!(bytes[2], b'/' | b'\\') {
+                return Some(ParsedPathQuery {
+                    path: PathBuf::from(trimmed),
+                });
+            }
+        }
     }
+    #[cfg(not(windows))]
+    let _ = bytes;
     None
 }
 
@@ -555,21 +565,29 @@ mod tests {
         assert!(parse_path_query(r"\\?\C:\Windows").is_none());
         assert!(parse_path_query(r"\\./PhysicalDrive0").is_none());
         assert!(parse_path_query(r"\\?/C:\Windows").is_none());
-        assert!(parse_path_query(r"C:\").is_some());
-        assert!(parse_path_query("C:/dev").is_some());
-        assert!(parse_path_query(r"\\server\share").is_some());
-        assert!(parse_path_query(r"\/server\share").is_some());
         assert!(parse_path_query(r"/\server\share").is_some());
+        #[cfg(windows)]
+        {
+            assert!(parse_path_query(r"C:\").is_some());
+            assert!(parse_path_query("C:/dev").is_some());
+            assert!(parse_path_query(r"\\server\share").is_some());
+            assert!(parse_path_query(r"\/server\share").is_some());
+            assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(parse_path_query("C:").is_none());
+            assert!(parse_path_query("C:/dev").is_none());
+            assert!(parse_path_query(r"\\server\share").is_none());
+            assert!(parse_path_query(r"\/server\share").is_none());
+            assert!(parse_path_query("/dev").is_some());
+        }
         assert!(is_unc_query(r"\\server\share"));
         assert!(is_unc_query(r"\/server\share"));
         assert!(is_unc_query(r"/\server\share"));
         assert!(!is_unc_query(r"\\?/C:\Windows"));
         assert!(!is_unc_query(r"\\./PhysicalDrive0"));
         assert!(!is_unc_query(r"C:\dev"));
-        #[cfg(windows)]
-        assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from(r"C:\"));
-        #[cfg(not(windows))]
-        assert_eq!(parse_path_query("C:").unwrap().path, PathBuf::from("C:/"));
     }
 
     #[cfg(windows)]

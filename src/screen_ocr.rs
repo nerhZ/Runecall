@@ -1,7 +1,7 @@
 //! Text from Screen keywords, result state, and selection geometry.
 
 /// Minimum width and height accepted for a Text from Screen selection.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub const MIN_SELECTION_SIZE: u32 = 4;
 
 /// Shared keyword table for exact and fuzzy discovery of the Text from Screen command.
@@ -92,8 +92,8 @@ impl ScreenOcrOutcome {
 }
 
 /// A normalized selection rectangle in captured desktop-buffer coordinates.
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub struct ScreenSelection {
     pub left: u32,
     pub top: u32,
@@ -102,7 +102,7 @@ pub struct ScreenSelection {
 }
 
 /// Normalize a drag between two points into a clamped non-empty rectangle.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn normalize_drag(
     start: (i32, i32),
     end: (i32, i32),
@@ -132,7 +132,7 @@ pub fn normalize_drag(
 }
 
 /// Normalize a drag and reject tiny accidental selections.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn selection_from_drag(
     start: (i32, i32),
     end: (i32, i32),
@@ -145,7 +145,7 @@ pub fn selection_from_drag(
 }
 
 /// Crop a top-down BGRA capture buffer into opaque RGBA pixels for OCR.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn crop_bgra_to_rgba(
     pixels: &[u8],
     image_width: u32,
@@ -298,6 +298,7 @@ mod tests {
         assert!(ScreenOcrOutcome::Running.is_running());
     }
 
+    #[cfg(windows)]
     #[test]
     fn selection_geometry_normalizes_reverse_drags_and_clamps() {
         assert_eq!(
@@ -327,6 +328,7 @@ mod tests {
         assert_eq!(selection_from_drag((0, 0), (10, 10), 0, 100), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn cropping_swaps_bgra_to_rgba_and_rejects_bad_bounds() {
         let pixels = vec![1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];

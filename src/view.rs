@@ -4455,7 +4455,11 @@ fn settings_general_tab(s: &AppState) -> El {
         ))
         .child(settings_toggle_row(
             "toggle-noise",
-            "Include Start Menu tools & noise",
+            if cfg!(target_os = "linux") {
+                "Include launcher tools & noise"
+            } else {
+                "Include Start Menu tools & noise"
+            },
             "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
             s.settings.include_start_menu_noise,
             |s, _tx| s.toggle_include_noise(),

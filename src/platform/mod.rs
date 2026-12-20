@@ -4,7 +4,7 @@
 //! can drive the exact same state transitions without touching the desktop.
 
 pub mod fake;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
 pub mod hotkey_tracker;
 pub mod png_util;
 pub mod real;
@@ -60,7 +60,7 @@ pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {
     windows::random::fill(buf)
 }
 
-/// Non-Windows fallback used only for cross-platform compilation; production targets Windows.
+/// Non-Windows fallback used by Linux and cross-platform builds.
 /// Reads from the OS entropy device instead of a wall-clock-derived hash.
 #[cfg(not(windows))]
 pub fn secure_random(buf: &mut [u8]) -> Result<(), String> {

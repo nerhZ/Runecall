@@ -186,7 +186,7 @@ pub fn decode_png_scaled(
 }
 
 /// Composite one straight-alpha sRGB pixel over white and convert it to 8-bit luminance.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn composite_luma(r: u8, g: u8, b: u8, a: u8) -> u8 {
     let alpha = u32::from(a);
     let blend =
@@ -199,7 +199,7 @@ pub fn composite_luma(r: u8, g: u8, b: u8, a: u8) -> u8 {
 }
 
 /// Decode a PNG directly into luminance bytes (white-composited, matching [`composite_luma`]).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn decode_png_luma(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -380,6 +380,7 @@ mod tests {
         assert_eq!(scaled.len(), 4);
     }
 
+    #[cfg(windows)]
     #[test]
     fn streaming_luma_matches_composite_luma_across_png_colour_types() {
         fn encode(color: png::ColorType, data: &[u8], width: u32, height: u32) -> Vec<u8> {

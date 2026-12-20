@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_code)]
 
-//! Runecall - a keyboard-first command overlay for Windows.
+//! Runecall - a fast, keyboard-first command overlay for Windows and Linux.
 
 mod app;
 mod audio;

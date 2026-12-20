@@ -108,7 +108,7 @@ pub fn apply_delta(percent: u8, delta: i16) -> u8 {
 }
 
 /// Convert a native hardware brightness value into a rounded 0 to 100 percentage.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn percent_from_raw(raw: u32, min: u32, max: u32) -> u8 {
     if max <= min {
         return 0;
@@ -119,7 +119,7 @@ pub fn percent_from_raw(raw: u32, min: u32, max: u32) -> u8 {
 }
 
 /// Convert a 0 to 100 percentage into the nearest native hardware brightness value.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 pub fn raw_for_percent(percent: u8, min: u32, max: u32) -> u32 {
     if max <= min {
         return min;
@@ -175,15 +175,18 @@ mod tests {
 
     #[test]
     fn converts_native_ranges_and_clamps_adjustments() {
-        assert_eq!(percent_from_raw(0, 0, 100), 0);
-        assert_eq!(percent_from_raw(60, 0, 100), 60);
-        assert_eq!(percent_from_raw(100, 0, 100), 100);
-        assert_eq!(percent_from_raw(60, 10, 110), 50);
-        assert_eq!(percent_from_raw(999, 0, 100), 100);
-        assert_eq!(raw_for_percent(50, 10, 110), 60);
-        assert_eq!(raw_for_percent(0, 10, 110), 10);
-        assert_eq!(raw_for_percent(100, 10, 110), 110);
-        assert_eq!(raw_for_percent(120, 0, 100), 100);
+        #[cfg(windows)]
+        {
+            assert_eq!(percent_from_raw(0, 0, 100), 0);
+            assert_eq!(percent_from_raw(60, 0, 100), 60);
+            assert_eq!(percent_from_raw(100, 0, 100), 100);
+            assert_eq!(percent_from_raw(60, 10, 110), 50);
+            assert_eq!(percent_from_raw(999, 0, 100), 100);
+            assert_eq!(raw_for_percent(50, 10, 110), 60);
+            assert_eq!(raw_for_percent(0, 10, 110), 10);
+            assert_eq!(raw_for_percent(100, 10, 110), 110);
+            assert_eq!(raw_for_percent(120, 0, 100), 100);
+        }
         assert_eq!(apply_delta(60, 10), 70);
         assert_eq!(apply_delta(5, -10), 0);
         assert_eq!(apply_delta(95, 10), 100);

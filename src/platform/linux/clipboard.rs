@@ -4,7 +4,7 @@
 //! are skipped automatically. Writes via `wl-copy` always redirect stdout/stderr to `/dev/null`
 //! so `wl-copy`'s background fork does not keep our pipes open.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -292,17 +292,56 @@ fn read_clipboard_types() -> Vec<String> {
     Vec::new()
 }
 
-fn read_clipboard_mime(mime: &str) -> Option<Vec<u8>> {
-    if super::is_wayland() && super::command_exists("wl-paste") {
-        let out = super::run_output("wl-paste", &["--no-newline", "--type", mime]).ok()?;
-        return out.status.success().then_some(out.stdout);
+/// Pick the clipboard MIME type to capture in priority order: files, images, then text.
+/// Returns `(hash tag, MIME type, size limit)`.
+fn selected_mime(types: &[String], allow_images: bool) -> Option<(u8, &'static str, usize)> {
+    if types.iter().any(|t| t == "text/uri-list") {
+        return Some((b'f', "text/uri-list", MAX_CLIP_TEXT_BYTES));
     }
-    if super::command_exists("xclip") {
-        let out =
-            super::run_output("xclip", &["-selection", "clipboard", "-t", mime, "-o"]).ok()?;
-        return out.status.success().then_some(out.stdout);
+    if allow_images && types.iter().any(|t| t == "image/png") {
+        return Some((b'i', "image/png", MAX_IMAGE_PNG_BYTES));
+    }
+    if types.iter().any(|t| t == "text/plain;charset=utf-8") {
+        return Some((b't', "text/plain;charset=utf-8", MAX_CLIP_TEXT_BYTES));
+    }
+    if types.iter().any(|t| t == "UTF8_STRING") {
+        return Some((b't', "UTF8_STRING", MAX_CLIP_TEXT_BYTES));
+    }
+    if types.iter().any(|t| t == "text/plain") {
+        return Some((b't', "text/plain", MAX_CLIP_TEXT_BYTES));
     }
     None
+}
+
+/// Read a clipboard MIME payload without buffering more than `limit` bytes.
+fn read_clipboard_mime_limited(mime: &str, limit: usize) -> Option<Vec<u8>> {
+    let mut cmd = if super::is_wayland() && super::command_exists("wl-paste") {
+        let mut c = Command::new("wl-paste");
+        c.args(["--no-newline", "--type", mime]);
+        c
+    } else if super::command_exists("xclip") {
+        let mut c = Command::new("xclip");
+        c.args(["-selection", "clipboard", "-t", mime, "-o"]);
+        c
+    } else {
+        return None;
+    };
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let mut buf = Vec::with_capacity(limit.min(64 * 1024).saturating_add(1));
+    let read = stdout.take(limit as u64 + 1).read_to_end(&mut buf);
+    if read.is_err() || buf.len() > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    let status = child.wait().ok()?;
+    status.success().then_some(buf)
 }
 
 fn hash_bytes(tag: u8, bytes: &[u8]) -> [u8; 32] {
@@ -310,6 +349,24 @@ fn hash_bytes(tag: u8, bytes: &[u8]) -> [u8; 32] {
     hasher.update([tag]);
     hasher.update(bytes);
     hasher.finalize().into()
+}
+
+/// Hash the current clipboard contents without recording them, used to resync after a pause.
+fn current_clipboard_hash(allow_images: bool) -> Option<[u8; 32]> {
+    let types = read_clipboard_types();
+    if types.is_empty()
+        || types
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(PASSWORD_MANAGER_MIME))
+    {
+        return None;
+    }
+    let (tag, mime, limit) = selected_mime(&types, allow_images)?;
+    let raw = read_clipboard_mime_limited(mime, limit)?;
+    if raw.is_empty() {
+        return None;
+    }
+    Some(hash_bytes(tag, &raw))
 }
 
 fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
@@ -479,7 +536,8 @@ fn worker_loop(
                 continue;
             }
             Ok(ClipboardCommand::Resume) => {
-                last_hash = None;
+                // Never backfill copies made while paused: resync to current clipboard first.
+                last_hash = current_clipboard_hash(images_dir.is_some());
                 persist(&store, path.as_ref());
                 continue;
             }
@@ -493,16 +551,29 @@ fn worker_loop(
         prune_expired_self_copies(&self_copies);
 
         let types = read_clipboard_types();
-        if types.is_empty() {
-            continue;
-        }
-        if types
-            .iter()
-            .any(|t| t.eq_ignore_ascii_case(PASSWORD_MANAGER_MIME))
+        if types.is_empty()
+            || types
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(PASSWORD_MANAGER_MIME))
         {
             continue;
         }
+        let Some((tag, mime, limit)) = selected_mime(&types, images_dir.is_some()) else {
+            continue;
+        };
+        let Some(raw) = read_clipboard_mime_limited(mime, limit) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let hash = hash_bytes(tag, &raw);
+        if last_hash == Some(hash) {
+            continue;
+        }
+        last_hash = Some(hash);
 
+        // Only query the compositor once the clipboard content actually changed.
         let source_app = if !overlay_visible.load(Ordering::Acquire) {
             super::windows::active_window_class()
         } else {
@@ -519,82 +590,42 @@ fn worker_loop(
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let has_uri = types.iter().any(|t| t == "text/uri-list");
-        let has_png = types.iter().any(|t| t == "image/png");
-        let has_text = types
-            .iter()
-            .any(|t| t == "text/plain;charset=utf-8" || t == "text/plain" || t == "UTF8_STRING");
-
-        if has_uri
-            && let Some(raw) = read_clipboard_mime("text/uri-list")
-            && raw.len() <= MAX_CLIP_TEXT_BYTES
-        {
-            let hash = hash_bytes(b'f', &raw);
-            if last_hash == Some(hash) {
-                continue;
-            }
-            last_hash = Some(hash);
-            let files = parse_uri_list(&String::from_utf8_lossy(&raw));
-            if files.is_empty() {
-                continue;
-            }
-            let mut token = files.clone();
-            token.sort();
-            if consume_self_copy(&self_copies, &SelfCopy::Files(token)) {
-                continue;
-            }
-            let outcome =
-                store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
-            if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                persist(&store, path.as_ref());
-                notify_changed(&handle);
-            }
-            continue;
-        }
-
-        if has_png
-            && let Some(ref dir) = images_dir
-            && let Some(raw) = read_clipboard_mime("image/png")
-            && !raw.is_empty()
-            && raw.len() <= MAX_IMAGE_PNG_BYTES
-        {
-            let hash = hash_bytes(b'i', &raw);
-            if last_hash == Some(hash) {
-                continue;
-            }
-            last_hash = Some(hash);
-            if consume_self_copy(&self_copies, &SelfCopy::Image) {
-                continue;
-            }
-            if let Ok((w, h, rgba)) = decode_png(&raw)
-                && matches!(
-                    store_image_capture(&store, dir, w, h, &rgba, source_app),
-                    Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_))
-                )
-            {
-                persist(&store, path.as_ref());
-                notify_changed(&handle);
-            }
-            continue;
-        }
-
-        if has_text {
-            let mime = if types.iter().any(|t| t == "text/plain;charset=utf-8") {
-                "text/plain;charset=utf-8"
-            } else if types.iter().any(|t| t == "UTF8_STRING") {
-                "UTF8_STRING"
-            } else {
-                "text/plain"
-            };
-            if let Some(raw) = read_clipboard_mime(mime)
-                && !raw.is_empty()
-                && raw.len() <= MAX_CLIP_TEXT_BYTES
-            {
-                let hash = hash_bytes(b't', &raw);
-                if last_hash == Some(hash) {
+        match tag {
+            b'f' => {
+                let files = parse_uri_list(&String::from_utf8_lossy(&raw));
+                if files.is_empty() {
                     continue;
                 }
-                last_hash = Some(hash);
+                let mut token = files.clone();
+                token.sort();
+                if consume_self_copy(&self_copies, &SelfCopy::Files(token)) {
+                    continue;
+                }
+                let outcome =
+                    store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
+                if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
+                    persist(&store, path.as_ref());
+                    notify_changed(&handle);
+                }
+            }
+            b'i' => {
+                let Some(ref dir) = images_dir else {
+                    continue;
+                };
+                if consume_self_copy(&self_copies, &SelfCopy::Image) {
+                    continue;
+                }
+                if let Ok((w, h, rgba)) = decode_png(&raw)
+                    && matches!(
+                        store_image_capture(&store, dir, w, h, &rgba, source_app),
+                        Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_))
+                    )
+                {
+                    persist(&store, path.as_ref());
+                    notify_changed(&handle);
+                }
+            }
+            b't' => {
                 let text = String::from_utf8_lossy(&raw).into_owned();
                 if text.trim().is_empty() {
                     continue;
@@ -608,6 +639,7 @@ fn worker_loop(
                     notify_changed(&handle);
                 }
             }
+            _ => {}
         }
     }
 }
@@ -639,5 +671,29 @@ mod tests {
         assert!(is_denylisted("KeePassXC", &list));
         assert!(is_denylisted("1password", &list));
         assert!(!is_denylisted("kitty", &list));
+    }
+
+    #[test]
+    fn selected_mime_prefers_files_then_images_then_utf8_text() {
+        let files = vec![
+            "text/plain;charset=utf-8".to_owned(),
+            "text/uri-list".to_owned(),
+        ];
+        assert_eq!(
+            selected_mime(&files, true).map(|m| m.1),
+            Some("text/uri-list")
+        );
+        let image_and_text = vec!["text/plain".to_owned(), "image/png".to_owned()];
+        assert_eq!(
+            selected_mime(&image_and_text, true).map(|m| m.1),
+            Some("image/png")
+        );
+        assert_eq!(
+            selected_mime(&image_and_text, false).map(|m| m.1),
+            Some("text/plain")
+        );
+        let text = vec!["text/plain".to_owned(), "UTF8_STRING".to_owned()];
+        assert_eq!(selected_mime(&text, true).map(|m| m.1), Some("UTF8_STRING"));
+        assert!(selected_mime(&[], true).is_none());
     }
 }

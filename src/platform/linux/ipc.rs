@@ -11,19 +11,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use rune::{AppHandle, Tx};
 
 use crate::app::AppState;
 use crate::model::Scope;
 
-/// Path to the per-user Runecall IPC socket.
-pub fn socket_path() -> PathBuf {
-    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(runtime).join("runecall.sock");
+fn socket_file_name() -> &'static str {
+    if cfg!(debug_assertions) {
+        "runecall-debug.sock"
+    } else {
+        "runecall.sock"
     }
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
-    PathBuf::from(format!("/tmp/runecall-{user}.sock"))
+}
+
+/// Path to the per-user Runecall IPC socket inside `$XDG_RUNTIME_DIR`. Returns `None` when no
+/// private runtime directory exists, rather than falling back to the shared temp root.
+pub fn socket_path() -> Option<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(runtime).join(socket_file_name()))
 }
 
 /// Supported CLI/IPC control commands.
@@ -67,8 +74,10 @@ impl IpcCommand {
 
 /// Send a command to an already-running daemon. Returns `Ok(response)` if a server answered.
 pub fn send_command(cmd: IpcCommand) -> Result<String, String> {
-    let mut stream = UnixStream::connect(socket_path())
-        .map_err(|err| format!("No running Runecall instance: {err}"))?;
+    let path = socket_path()
+        .ok_or_else(|| "XDG_RUNTIME_DIR is not set; Runecall IPC is unavailable".to_owned())?;
+    let mut stream =
+        UnixStream::connect(path).map_err(|err| format!("No running Runecall instance: {err}"))?;
     writeln!(stream, "{}", cmd.as_str()).map_err(|err| format!("IPC write failed: {err}"))?;
     stream
         .flush()
@@ -84,7 +93,8 @@ pub fn spawn_server(
     handle: AppHandle<AppState>,
     visible: Arc<AtomicBool>,
 ) -> Result<PathBuf, String> {
-    let path = socket_path();
+    let path = socket_path()
+        .ok_or_else(|| "XDG_RUNTIME_DIR is not set; Runecall IPC is unavailable".to_owned())?;
     spawn_server_at(path.clone(), handle, visible)?;
     Ok(path)
 }
@@ -95,10 +105,18 @@ fn spawn_server_at(
     visible: Arc<AtomicBool>,
 ) -> Result<(), String> {
     if path.exists() {
+        // Never unlink a socket that answers: another live instance still owns it.
+        if UnixStream::connect(&path).is_ok() {
+            return Err(format!(
+                "IPC socket {} is already in use by another Runecall instance",
+                path.display()
+            ));
+        }
         let _ = fs::remove_file(&path);
     }
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Could not create IPC runtime directory: {err}"))?;
     }
     let listener =
         UnixListener::bind(&path).map_err(|err| format!("Could not bind IPC socket: {err}"))?;
@@ -106,6 +124,8 @@ fn spawn_server_at(
         .name("runecall-ipc".to_owned())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
                 let mut reader = BufReader::new(&stream);
                 let mut line = String::new();
                 if reader.read_line(&mut line).is_err() {

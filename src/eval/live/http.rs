@@ -1,4 +1,4 @@
-//! Thin HTTP GET helper powered by built-in Windows `curl.exe` (zero extra crates).
+//! Thin HTTP GET helper powered by Windows `curl.exe` or Linux `curl` (zero extra crates).
 
 #[cfg(windows)]
 pub fn get_text(url: &str) -> Result<String, String> {
