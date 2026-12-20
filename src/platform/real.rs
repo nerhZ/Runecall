@@ -354,6 +354,8 @@ pub struct RealHost {
     previous_foreground: AtomicIsize,
     main_shortcut_id: Mutex<Option<ShortcutId>>,
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
+    #[cfg(target_os = "linux")]
+    linux_hotkeys: native::hotkeys::HotkeyManager,
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
     media_worker: Option<win_media::MediaWorker>,
     reduced_motion: Arc<AtomicBool>,
@@ -445,6 +447,8 @@ impl RealHost {
             previous_foreground: AtomicIsize::new(0),
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            linux_hotkeys: native::hotkeys::HotkeyManager::default(),
             keep_awake: Mutex::new(None),
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
@@ -1352,6 +1356,8 @@ impl UiHost for RealHost {
             if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 let _ = self.handle.unregister_shortcut(old_id);
             }
+            #[cfg(target_os = "linux")]
+            self.linux_hotkeys.clear(target);
             return Ok(());
         }
         let shortcut = trimmed
@@ -1360,7 +1366,7 @@ impl UiHost for RealHost {
         shortcut
             .require_modifier()
             .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
-        let new_id = match target {
+        let registered = match target {
             HotkeyTarget::Main => self
                 .handle
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| s.toggle(tx)),
@@ -1369,8 +1375,23 @@ impl UiHost for RealHost {
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
                     s.toggle_clipboard_scope(tx)
                 }),
-        }
-        .map_err(|err| format!("Could not register {trimmed}: {err:?}"))?;
+        };
+        let new_id = match registered {
+            Ok(id) => {
+                #[cfg(target_os = "linux")]
+                self.linux_hotkeys.clear(target);
+                id
+            }
+            #[cfg(target_os = "linux")]
+            Err(rune::ShortcutError::PermissionDenied | rune::ShortcutError::Unsupported) => {
+                self.linux_hotkeys.bind(target, trimmed)?;
+                if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = self.handle.unregister_shortcut(old_id);
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(format!("Could not register {trimmed}: {err:?}")),
+        };
         let old_id = slot
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -3359,6 +3359,65 @@ fn settings_records_and_clears_hotkeys_live() {
 }
 
 #[test]
+fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+
+    // Super + Space (Mods::logo) records super+space.
+    rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Main, tx));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text(" ".into()),
+            Mods {
+                logo: true,
+                ..Mods::default()
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings.hotkey, "super+space");
+    assert_eq!(
+        host.hotkey_updates().last(),
+        Some(&(crate::model::HotkeyTarget::Main, "super+space".into()))
+    );
+
+    // Shift + Super + Space delivered as Key::Command(' ') records shift+super+space.
+    rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Main, tx));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Command(' '),
+            Mods {
+                shift: true,
+                logo: true,
+                ..Mods::default()
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings.hotkey, "shift+super+space");
+
+    // On Linux/Windows, Rune sets Mods::cmd alongside Mods::ctrl; it must record ctrl+shift+v, not super.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
+        send(
+            &mut rt,
+            with_mods(
+                Key::Text("v".into()),
+                Mods {
+                    ctrl: true,
+                    cmd: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            ),
+        );
+        assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+v");
+    }
+}
+
+#[test]
 fn modal_outside_click_and_os_close_reset_state() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "clear");

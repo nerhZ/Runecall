@@ -9,6 +9,7 @@ pub mod audio;
 pub mod brightness;
 pub mod clipboard;
 pub mod colors;
+pub mod hotkeys;
 pub mod icons;
 pub mod input;
 pub mod ipc;

@@ -1288,7 +1288,13 @@ pub fn hotkey_label(hotkey: &str) -> String {
             "ctrl" | "control" => "Ctrl".to_owned(),
             "alt" | "option" => "Alt".to_owned(),
             "shift" => "Shift".to_owned(),
-            "cmd" | "command" | "super" | "win" | "windows" | "logo" | "meta" => "Win".to_owned(),
+            "cmd" | "command" | "super" | "win" | "windows" | "logo" | "meta" => {
+                if cfg!(target_os = "linux") {
+                    "Super".to_owned()
+                } else {
+                    "Win".to_owned()
+                }
+            }
             _ => {
                 let lower = part.to_ascii_lowercase();
                 let mut chars = lower.chars();
@@ -1991,7 +1997,14 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
     fn hotkey_labels_are_friendly() {
         assert_eq!(hotkey_label("alt+space"), "Alt+Space");
         assert_eq!(hotkey_label("ctrl+alt+space"), "Ctrl+Alt+Space");
-        assert_eq!(hotkey_label("win+shift+k"), "Win+Shift+K");
+        assert_eq!(
+            hotkey_label("win+shift+k"),
+            if cfg!(target_os = "linux") {
+                "Super+Shift+K"
+            } else {
+                "Win+Shift+K"
+            }
+        );
         assert_eq!(hotkey_label("f13"), "F13");
         assert_eq!(hotkey_label(""), "");
     }

@@ -4491,9 +4491,11 @@ impl AppState {
             return true;
         }
         let Some(chord) = shortcut_string_from_event(ev) else {
-            self.notice = Some(Notice::info(
-                "Hold a modifier (Alt, Ctrl, or Shift) with another key, or Esc to cancel",
-            ));
+            self.notice = Some(Notice::info(if cfg!(target_os = "linux") {
+                "Hold a modifier (Super, Alt, Ctrl, or Shift) with another key, or Esc to cancel"
+            } else {
+                "Hold a modifier (Win, Alt, Ctrl, or Shift) with another key, or Esc to cancel"
+            }));
             return true;
         };
         self.apply_recorded_hotkey(target, &chord);
@@ -7821,6 +7823,7 @@ fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
             }
             _ => return None,
         },
+        Key::Command(' ') => "space".to_owned(),
         Key::Command(c) if c.is_ascii_graphic() => c.to_ascii_lowercase().to_string(),
         Key::Function(n) => format!("f{n}"),
         Key::Enter => "enter".to_owned(),
@@ -7847,7 +7850,7 @@ fn shortcut_string_from_event(ev: &KeyEvent) -> Option<String> {
     if ev.mods.shift {
         parts.push("shift".to_owned());
     }
-    if ev.mods.cmd {
+    if ev.mods.logo || (cfg!(any(target_os = "macos", target_os = "ios")) && ev.mods.cmd) {
         parts.push("super".to_owned());
     }
     let has_mod = !parts.is_empty();
