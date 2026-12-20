@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.5.0
 
 - Patch notes: Runecall now shows a concise What's new dialog the first time you open it after an update. Reopen current and past notes anytime from Settings -> Patch notes.
 - All Colours palette: type "show colours" or "all colours" to browse every CSS named colour with swatches, keyboard selection, and Enter or click to copy its hex code.
