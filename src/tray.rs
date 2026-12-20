@@ -28,14 +28,14 @@ fn rounded_rect_sdf(px: f32, py: f32, half: f32, radius: f32) -> f32 {
     out + qx.max(qy).min(0.0) - radius
 }
 
-/// Programmatic 44×44 tray glyph matching the `Carbon Quiet` / `Prompt + Dot` mark:
+/// Programmatic 44×44 tray glyph matching the `Warm Carbon` / `Prompt + Dot` mark:
 /// matte carbon rounded tile, subtle charcoal rim, crisp white `>` chevron, and warm orange dot.
 pub fn tray_icon() -> TrayIcon {
     const SIZE: u32 = 44;
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let bg = [18u8, 19, 18]; // #121312
-    let border = [50u8, 53, 50]; // #323532
-    let chevron_fg = [240u8, 240, 236]; // #F0F0EC
+    let bg = [21u8, 20, 18]; // #151412
+    let border = [44u8, 42, 39]; // #2C2A27
+    let chevron_fg = [236u8, 234, 229]; // #ECEAE5
     let dot_fg = [235u8, 123, 62]; // #EB7B3E
     let blend = |base: [u8; 3], top: [u8; 3], t: f32| -> [u8; 3] {
         [

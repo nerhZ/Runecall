@@ -1,8 +1,9 @@
-//! Visual tokens for the carbon-black terminal command deck (`lymbery.dev` palette).
+//! Visual tokens for the warm carbon terminal command deck (`lymbery.dev` palette).
 //!
-//! Deep carbon black/charcoal surfaces, crisp warm-white text, solar orange secondary colour,
-//! and terminal mint-green accents. Rune `Color` stores linear-light sRGB; hex values noted in
-//! comments are decoded via pre-decoded constants or `from_srgb8`.
+//! Warm charcoal surfaces anchored to lymbery.dev (`#0E0D0C` background, `#ECEAE5` ink),
+//! solar orange secondary colour, and terminal mint-green accents. Rune `Color` stores
+//! linear-light sRGB; hex values noted in comments are decoded via pre-decoded constants or
+//! `from_srgb8`.
 
 use rune::{Color, Spring, SpringPair, TextStyle};
 
@@ -24,30 +25,30 @@ pub const SPLIT_LIST_WIDTH: f32 = 328.0;
 /// Persistent contextual Action Panel rail shown beside results (and clipboard preview).
 pub const PANEL_WIDTH: f32 = 264.0;
 
-// Core inks (sRGB #F0F0EC, #8C918B, #5E635D, #B8BDB7).
+// Core inks (sRGB #ECEAE5, #A6A29A, #706B64, #B0ACA3).
 pub const INK: Color = Color {
-    r: 0.871,
-    g: 0.871,
-    b: 0.840,
+    r: 0.8388,
+    g: 0.8228,
+    b: 0.7835,
     a: 1.0,
 };
 pub const MUTED: Color = Color {
-    r: 0.262,
-    g: 0.283,
-    b: 0.258,
+    r: 0.3813,
+    g: 0.3613,
+    b: 0.3231,
     a: 1.0,
 };
 pub const FAINT: Color = Color {
-    r: 0.112,
-    g: 0.125,
-    b: 0.109,
+    r: 0.1620,
+    g: 0.1470,
+    b: 0.1274,
     a: 1.0,
 };
 /// Neutral light grey for keycaps, active counts, and selected category labels.
 pub const KEYCAP_TEXT: Color = Color {
-    r: 0.480,
-    g: 0.509,
-    b: 0.474,
+    r: 0.434154,
+    g: 0.412543,
+    b: 0.366253,
     a: 1.0,
 };
 
@@ -88,7 +89,7 @@ pub const PROMPT_GREEN: Color = Color {
     a: 1.0,
 };
 
-// Semantic aliases kept consistent across the carbon / orange / green system.
+// Semantic aliases kept consistent across the warm carbon / orange / green system.
 pub const IRIS: Color = GREEN;
 pub const IRIS_SOFT: Color = GREEN_SOFT;
 pub const VIOLET: Color = ORANGE;
@@ -118,58 +119,60 @@ pub const ERROR_TEXT: Color = Color {
 
 pub const TILE_COLORS: [Color; 6] = [MUTED, ORANGE, PROMPT_GREEN, KEYCAP_TEXT, ORANGE_SOFT, MUTED];
 
-/// Deep carbon obsidian glass painted over native Acrylic (sRGB #0B0C0B at 92%).
+/// Warm carbon glass painted over native Acrylic (sRGB #0E0D0C at 92%).
 pub const CARD_TINT: Color = Color {
-    r: 0.0033,
-    g: 0.0037,
-    b: 0.0033,
+    r: 0.0044,
+    g: 0.0040,
+    b: 0.0037,
     a: 0.92,
 };
-/// Slightly deeper inset surface for previews and panels (sRGB #080908 at 88%).
+/// Slightly deeper inset surface for previews and panels (sRGB #080807 at 88%).
 pub const INSET_TINT: Color = Color {
-    r: 0.0022,
-    g: 0.0026,
-    b: 0.0022,
+    r: 0.0024,
+    g: 0.0024,
+    b: 0.0021,
     a: 0.88,
 };
-/// Elevated charcoal surface for the brand mark and keycaps (sRGB #141514).
+/// Elevated warm charcoal surface for the brand mark and keycaps (sRGB #151412).
 pub const SURFACE_RAISED: Color = Color {
-    r: 0.007,
-    g: 0.0075,
-    b: 0.007,
+    r: 0.0075,
+    g: 0.0070,
+    b: 0.0060,
     a: 0.98,
 };
-/// Neutral raised fill for active scope tabs (sRGB #1B1D1B).
+/// Neutral raised fill for active scope tabs (sRGB #1D1B18).
 pub const TAB_ACTIVE_FILL: Color = Color {
-    r: 0.011,
-    g: 0.012,
-    b: 0.011,
+    r: 0.0123,
+    g: 0.0110,
+    b: 0.0091,
     a: 1.0,
 };
-/// Neutral hairline border for active scope tabs (sRGB #323532).
+/// Neutral warm hairline border for active scope tabs (sRGB #2C2A27).
 pub const TAB_ACTIVE_BORDER: Color = Color {
-    r: 0.032,
-    g: 0.036,
-    b: 0.032,
+    r: 0.0252,
+    g: 0.0232,
+    b: 0.0203,
     a: 1.0,
 };
-/// Neutral hairline border for the selected row / option (sRGB #2D302D).
+/// Neutral warm hairline border for the selected row / option (sRGB #2C2A27).
 pub const SELECTION_BORDER: Color = Color {
-    r: 0.026,
-    g: 0.030,
-    b: 0.026,
+    r: 0.0252,
+    g: 0.0232,
+    b: 0.0203,
     a: 1.0,
 };
+/// Warm-tinted hairline border (sRGB #ECEAE5 at 8.5%).
 pub const BORDER_FAINT: Color = Color {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 0.075,
+    r: 0.8388,
+    g: 0.8228,
+    b: 0.7835,
+    a: 0.085,
 };
+/// Warm-tinted soft border (sRGB #ECEAE5 at 12%).
 pub const BORDER_SOFT: Color = Color {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
+    r: 0.8388,
+    g: 0.8228,
+    b: 0.7835,
     a: 0.12,
 };
 
@@ -239,11 +242,11 @@ pub fn monogram(text: &str) -> String {
         .unwrap_or_else(|| "•".to_owned())
 }
 
-/// Neutral charcoal behind the active row / option (sRGB #161816).
+/// Warm charcoal behind the active row / option (sRGB #181614).
 pub const SELECTION_TINT: Color = Color {
-    r: 0.008,
-    g: 0.009,
-    b: 0.008,
+    r: 0.0091,
+    g: 0.0080,
+    b: 0.0070,
     a: 1.0,
 };
 

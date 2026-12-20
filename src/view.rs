@@ -67,7 +67,7 @@ pub fn on_panel_filter_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
     // Keyboard-first menus: Return activates the focused control like a click, and every
-    // focusable control uses the Carbon Quiet accent ring unless it draws its own highlight.
+    // focusable control uses the theme accent ring unless it draws its own highlight.
     cx.press_on_return();
     cx.focus_ring(2.0, 1.0, theme::ORANGE);
     if !s.visible {

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Runecall">
-  <rect x="5" y="5" width="54" height="54" rx="12" fill="#121312" stroke="#323532" stroke-width="2"/>
-  <path d="M20 24 L34 32 L20 40" fill="none" stroke="#F0F0EC" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="5" y="5" width="54" height="54" rx="12" fill="#151412" stroke="#2C2A27" stroke-width="2"/>
+  <path d="M20 24 L34 32 L20 40" fill="none" stroke="#ECEAE5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
   <circle cx="45" cy="19" r="4" fill="#EB7B3E"/>
 </svg>

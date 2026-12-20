@@ -36,6 +36,6 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Rune `Color` stores linear-light sRGB, not raw sRGB; use pre-decoded constants or `theme::from_srgb8`.
 
 ## Product & UX Conventions
-- Follow the Carbon Quiet palette (`src/theme.rs`): ~92% carbon/white/grey, warm orange (`#EB7B3E`) secondary, muted green accents.
+- Follow the Warm Carbon palette (`src/theme.rs`): ~92% warm charcoal/off-white/grey anchored to lymbery.dev (`#0E0D0C`, `#ECEAE5`, `#A6A29A`, `#2C2A27`), warm orange (`#EB7B3E`) secondary, muted green accents.
 - UI-first Settings: never nudge users to manually edit `.toml` files in normal UI screens.
 - Search ordering: `Section::Fallbacks` (web search) comes **above** `Section::Clipboard` (last in query results). Bare domains (e.g. `youtube.com`) and `web <domain>` open directly; `web `, `g `, and `search ` launch the default browser's configured search engine (`--search` on Gecko/Firefox/Zen).
