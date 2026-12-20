@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Background memory: Runecall now starts without a window, releases its window, GPU resources, decoded clipboard previews, and icon caches while hidden, streams clipboard OCR decoding without a full-resolution buffer, and trims idle memory for a much smaller footprint between summons.
-- Screen OCR region selection: `ocr` now freezes the screen with a dimmed snipping overlay; drag a rectangle and release to extract text from just that area, with Esc or right-click to cancel.
+- Background memory: Runecall now starts without a window, releases its window, GPU resources, decoded clipboard previews, and icon caches while hidden, streams clipboard image text decoding without a full-resolution buffer, and trims idle memory for a much smaller footprint between summons.
+- Text from Screen: Screen OCR is now named Text from Screen with plain-language labels and helper copy. Queries accept natural phrases such as `text from screen`, `text in screenshot`, `copy text in screen`, `screenshot text`, and `screenshot to text` (with `from`, `in`, and `on` interchangeable, optional articles like `the` or `a`, and legacy `ocr` / `screen ocr` / `capture screen text` still working), and the region-selection flow freezes the screen with a dimmed snipping overlay; drag a rectangle and release to read text from just that area, with Esc or right-click to cancel.
+- Text from copied images: the Settings toggle, image preview, and Action Panel now use plain-language names (**Text from copied images**, **TEXT FROM IMAGE**, and **Copy Text from Image** with `Ctrl+Shift+Enter`); Action Panel filters accept `text from image`, `text in image`, and `screenshot text`.
 
 ## 0.5.1
 

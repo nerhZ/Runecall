@@ -50,7 +50,7 @@ include_start_menu_noise = false
 # Optional extra folders indexed in addition to the defaults above.
 # file_search_roots = ["C:/Users/you/projects"]
 
-# Extract searchable text from copied images locally with Windows OCR.
+# Read searchable text from copied images locally (Windows text recognition).
 # ocr_images = true
 
 # Offer a web search row when local matches are weak.

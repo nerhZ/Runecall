@@ -240,7 +240,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return output;
     }
 
-    // Full-screen OCR: capture the pointer monitor and extract its text.
+    // Text from Screen: select a region on screen and extract its text.
     if matches!(input.scope, Scope::All | Scope::System)
         && crate::screen_ocr::is_query(raw_query)
         && let Some(output) = early_builtin_output(input, BuiltinAction::ScreenOcr)
@@ -3357,22 +3357,13 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
         row: ResultRow::new(
             "builtin:screen-ocr",
             RowKind::Action,
-            "Screen OCR",
-            "Capture screen text - hides Runecall while capturing",
+            "Text from Screen",
+            "Select a region on screen and copy its text",
             Action::Builtin(BuiltinAction::ScreenOcr),
         ),
         action: BuiltinAction::ScreenOcr,
-        keywords: &[
-            "ocr",
-            "screen ocr",
-            "capture screen text",
-            "screen text",
-            "capture text",
-            "text from screen",
-            "scan screen",
-            "copy text from screen",
-        ],
-        alias: Some("OCR"),
+        keywords: crate::screen_ocr::KEYWORDS,
+        alias: Some("TXT"),
     });
     out.push(BuiltinCandidate {
         id: "builtin:color-picker".into(),
@@ -5132,7 +5123,8 @@ mod tests {
         assert_eq!(picker.rows[0].alias.as_deref(), Some("PICK"));
         let ocr = f.run("screen ocr", Scope::All);
         assert_eq!(ocr.rows[0].id, "builtin:screen-ocr");
-        assert_eq!(ocr.rows[0].alias.as_deref(), Some("OCR"));
+        assert_eq!(ocr.rows[0].alias.as_deref(), Some("TXT"));
+        assert_eq!(ocr.rows[0].title, "Text from Screen");
 
         f.aliases.insert("builtin:color-picker".into(), "pc".into());
         f.pinned.push("builtin:color-picker".into());

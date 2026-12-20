@@ -38,9 +38,9 @@ pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Str
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| "OCR image size overflow".to_owned())?;
+        .ok_or_else(|| "Image size overflow".to_owned())?;
     if width == 0 || height == 0 || rgba.len() != expected {
-        return Err("OCR image has invalid dimensions".to_owned());
+        return Err("Image has invalid dimensions".to_owned());
     }
     recognize_luma(width, height, luminance_from_rgba(rgba))
 }
@@ -48,16 +48,16 @@ pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Str
 fn recognize_luma(width: u32, height: u32, mut luma: Vec<u8>) -> Result<String, String> {
     let expected = (width as usize)
         .checked_mul(height as usize)
-        .ok_or_else(|| "OCR image size overflow".to_owned())?;
+        .ok_or_else(|| "Image size overflow".to_owned())?;
     if width == 0 || height == 0 || luma.len() != expected {
-        return Err("OCR image has invalid dimensions".to_owned());
+        return Err("Image has invalid dimensions".to_owned());
     }
 
     // OCR runs on background worker threads; MTA avoids requiring a message pump while waiting
     // on WinRT async operations.
     let _com = super::shortcut::ComGuard::init_mta();
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|err| format!("Windows OCR is unavailable: {err}"))?;
+        .map_err(|err| format!("Text recognition is unavailable: {err}"))?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096).max(1);
     normalise_luma(&mut luma);
     let plans = variant_plans(width, height, max_dim);
@@ -81,7 +81,7 @@ fn recognize_luma(width: u32, height: u32, mut luma: Vec<u8>) -> Result<String, 
     }
 
     let Some((_, text)) = best else {
-        return Err(last_error.unwrap_or_else(|| "OCR recognise: no result".to_owned()));
+        return Err(last_error.unwrap_or_else(|| "Text recognition produced no result".to_owned()));
     };
     let trimmed = text.trim();
     Ok(trimmed.chars().take(MAX_OCR_CHARS).collect())
@@ -89,36 +89,40 @@ fn recognize_luma(width: u32, height: u32, mut luma: Vec<u8>) -> Result<String, 
 
 fn recognize_prepared(engine: &OcrEngine, image: &PreparedImage) -> Result<String, String> {
     let png = luma_to_png(image)?;
-    let stream = InMemoryRandomAccessStream::new().map_err(|err| format!("OCR stream: {err}"))?;
-    let writer =
-        DataWriter::CreateDataWriter(&stream).map_err(|err| format!("OCR writer: {err}"))?;
+    let stream = InMemoryRandomAccessStream::new()
+        .map_err(|err| format!("Text recognition stream: {err}"))?;
+    let writer = DataWriter::CreateDataWriter(&stream)
+        .map_err(|err| format!("Text recognition writer: {err}"))?;
     writer
         .WriteBytes(&png)
-        .map_err(|err| format!("OCR write: {err}"))?;
+        .map_err(|err| format!("Text recognition write: {err}"))?;
     let _ = writer
         .StoreAsync()
-        .map_err(|err| format!("OCR store: {err}"))?
+        .map_err(|err| format!("Text recognition store: {err}"))?
         .get()
-        .map_err(|err| format!("OCR store: {err}"))?;
+        .map_err(|err| format!("Text recognition store: {err}"))?;
     let _ = writer
         .FlushAsync()
-        .map_err(|err| format!("OCR flush: {err}"))?
+        .map_err(|err| format!("Text recognition flush: {err}"))?
         .get()
-        .map_err(|err| format!("OCR flush: {err}"))?;
+        .map_err(|err| format!("Text recognition flush: {err}"))?;
     let _ = writer.DetachStream();
-    stream.Seek(0).map_err(|err| format!("OCR seek: {err}"))?;
+    stream
+        .Seek(0)
+        .map_err(|err| format!("Text recognition seek: {err}"))?;
 
     let decoder = BitmapDecoder::CreateAsync(&stream)
-        .map_err(|err| format!("OCR decode: {err}"))?
+        .map_err(|err| format!("Text recognition decode: {err}"))?
         .get()
-        .map_err(|err| format!("OCR decode: {err}"))?;
-    let transform = BitmapTransform::new().map_err(|err| format!("OCR transform: {err}"))?;
+        .map_err(|err| format!("Text recognition decode: {err}"))?;
+    let transform =
+        BitmapTransform::new().map_err(|err| format!("Text recognition transform: {err}"))?;
     transform
         .SetScaledWidth(image.width)
-        .map_err(|err| format!("OCR scale: {err}"))?;
+        .map_err(|err| format!("Text recognition scale: {err}"))?;
     transform
         .SetScaledHeight(image.height)
-        .map_err(|err| format!("OCR scale: {err}"))?;
+        .map_err(|err| format!("Text recognition scale: {err}"))?;
     let bitmap = decoder
         .GetSoftwareBitmapTransformedAsync(
             BitmapPixelFormat::Bgra8,
@@ -127,25 +131,27 @@ fn recognize_prepared(engine: &OcrEngine, image: &PreparedImage) -> Result<Strin
             ExifOrientationMode::RespectExifOrientation,
             ColorManagementMode::DoNotColorManage,
         )
-        .map_err(|err| format!("OCR bitmap: {err}"))?
+        .map_err(|err| format!("Text recognition bitmap: {err}"))?
         .get()
-        .map_err(|err| format!("OCR bitmap: {err}"))?;
+        .map_err(|err| format!("Text recognition bitmap: {err}"))?;
 
     let result = engine
         .RecognizeAsync(&bitmap)
-        .map_err(|err| format!("OCR recognise: {err}"))?
+        .map_err(|err| format!("Text recognition engine: {err}"))?
         .get()
-        .map_err(|err| format!("OCR recognise: {err}"))?;
+        .map_err(|err| format!("Text recognition engine: {err}"))?;
     ocr_result_text(&result)
 }
 
 fn ocr_result_text(result: &OcrResult) -> Result<String, String> {
-    let lines = result.Lines().map_err(|err| format!("OCR lines: {err}"))?;
+    let lines = result
+        .Lines()
+        .map_err(|err| format!("Text recognition lines: {err}"))?;
     let mut out = Vec::new();
     for line in lines {
         let text = line
             .Text()
-            .map_err(|err| format!("OCR line text: {err}"))?
+            .map_err(|err| format!("Text recognition line text: {err}"))?
             .to_string_lossy();
         let trimmed = text.trim();
         if !trimmed.is_empty() {

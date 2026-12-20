@@ -1,9 +1,74 @@
-//! Screen OCR keywords, result state, and selection geometry.
+//! Text from Screen keywords, result state, and selection geometry.
 
-/// Minimum width and height accepted for a screen OCR selection.
+/// Minimum width and height accepted for a Text from Screen selection.
 pub const MIN_SELECTION_SIZE: u32 = 4;
 
-/// State shown in the Screen OCR sub-view.
+/// Shared keyword table for exact and fuzzy discovery of the Text from Screen command.
+pub const KEYWORDS: &[&str] = &[
+    "ocr",
+    "screen ocr",
+    "capture screen text",
+    "capture screenshot text",
+    "screen text",
+    "screenshot text",
+    "screen to text",
+    "screenshot to text",
+    "scan screen",
+    "scan screen text",
+    "scan screenshot text",
+    "text from screen",
+    "text in screen",
+    "text on screen",
+    "text from screenshot",
+    "text in screenshot",
+    "text on screenshot",
+    "copy text from screen",
+    "copy text in screen",
+    "copy text on screen",
+    "copy text from screenshot",
+    "copy text in screenshot",
+    "copy text on screenshot",
+    "grab text from screen",
+    "grab text in screen",
+    "grab text on screen",
+    "grab text from screenshot",
+    "grab text in screenshot",
+    "grab text on screenshot",
+    "extract text from screen",
+    "extract text in screen",
+    "extract text on screen",
+    "extract text from screenshot",
+    "extract text in screenshot",
+    "extract text on screenshot",
+    "read text from screen",
+    "read text in screen",
+    "read text on screen",
+    "read text from screenshot",
+    "read text in screenshot",
+    "read text on screenshot",
+    "select text from screen",
+    "select text in screen",
+    "select text on screen",
+    "select text from screenshot",
+    "select text in screenshot",
+    "select text on screenshot",
+    "capture text from screen",
+    "capture text in screen",
+    "capture text on screen",
+    "capture text from screenshot",
+    "capture text in screenshot",
+    "capture text on screenshot",
+    "copy screen text",
+    "copy screenshot text",
+    "grab screen text",
+    "grab screenshot text",
+    "extract screen text",
+    "extract screenshot text",
+    "read screen text",
+    "read screenshot text",
+];
+
+/// State shown in the Text from Screen sub-view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScreenOcrOutcome {
     Running,
@@ -112,16 +177,49 @@ pub fn crop_bgra_to_rgba(
     Ok((selection.width, selection.height, rgba))
 }
 
-/// Recognise the supported screen OCR command keywords.
+/// Recognise the supported Text from Screen command keywords.
 pub fn is_query(raw: &str) -> bool {
     let collapsed = raw
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
+    if matches!(collapsed.as_str(), "ocr" | "screen ocr") {
+        return true;
+    }
+    let tokens: Vec<&str> = collapsed
+        .split_whitespace()
+        .filter(|token| !matches!(*token, "the" | "a" | "an"))
+        .collect();
+    match tokens.as_slice() {
+        [first, second] => {
+            (is_place(first) && *second == "text") || (*first == "scan" && is_place(second))
+        }
+        [first, second, third] => {
+            (is_verb(first) && *second == "text" && is_place(third))
+                || (is_verb(first) && is_place(second) && *third == "text")
+                || (is_place(first) && *second == "to" && *third == "text")
+                || (*first == "text" && is_prep(second) && is_place(third))
+        }
+        [first, second, third, fourth] => {
+            is_verb(first) && *second == "text" && is_prep(third) && is_place(fourth)
+        }
+        _ => false,
+    }
+}
+
+fn is_place(token: &str) -> bool {
+    matches!(token, "screen" | "screenshot" | "screenshots")
+}
+
+fn is_prep(token: &str) -> bool {
+    matches!(token, "from" | "in" | "on")
+}
+
+fn is_verb(token: &str) -> bool {
     matches!(
-        collapsed.as_str(),
-        "ocr" | "screen ocr" | "capture screen text"
+        token,
+        "copy" | "grab" | "extract" | "read" | "select" | "capture" | "scan"
     )
 }
 
@@ -130,23 +228,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognises_screen_ocr_keywords() {
+    fn recognises_text_from_screen_keywords() {
+        for keyword in KEYWORDS {
+            assert!(
+                is_query(keyword),
+                "shared keyword {keyword:?} must also be an exact query"
+            );
+        }
         for query in [
             "ocr",
             "OCR",
             "  screen   OCR ",
             "capture screen text",
             "Capture   Screen\tText",
+            "text from screen",
+            "text in screen",
+            "text on screen",
+            "text in screenshot",
+            "text from the screen",
+            "text in a screenshot",
+            "copy text from screen",
+            "copy text in screen",
+            "copy text on screen",
+            "copy the text in a screenshot",
+            "grab text in screenshot",
+            "extract text in screen",
+            "read text from screenshot",
+            "select text on screen",
+            "screenshot text",
+            "screenshot to text",
+            "screen text",
+            "scan screen",
         ] {
             assert!(
                 is_query(query),
-                "expected {query:?} to be a screen OCR query"
+                "expected {query:?} to be a Text from Screen query"
             );
         }
-        assert!(!is_query("ocr text"));
-        assert!(!is_query("screen capture"));
-        assert!(!is_query("capture text"));
-        assert!(!is_query(""));
+        for query in [
+            "ocr text",
+            "screen capture",
+            "capture text",
+            "text",
+            "extract text",
+            "image to text",
+            "text from file",
+            "text in files",
+            "pick colour",
+            "",
+        ] {
+            assert!(
+                !is_query(query),
+                "expected {query:?} not to hijack other searches"
+            );
+        }
     }
 
     #[test]

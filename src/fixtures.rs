@@ -237,7 +237,7 @@ pub fn demo_clips() -> Vec<ClipEntry> {
             64,
             NOW - 8 * 3600,
         )
-        .with_ocr_text(Some("Design review\nShip clipboard OCR".into()))
+        .with_ocr_text(Some("Design review\nCopy text from images".into()))
         .with_source_app(Some("Snipping Tool".into())),
         text(
             "clip-demo-6",
@@ -580,7 +580,7 @@ pub fn scene_files(state: &mut AppState) {
             size: 18_432,
             modified: Some("2026-03-12 09:30".into()),
             content: FilePreviewContent::Text {
-                text: "Quarterly report\n\nRevenue grew 18% with strong demand across all regions.\nNext release focuses on clipboard OCR, previews, and faster search."
+                text: "Quarterly report\n\nRevenue grew 18% with strong demand across all regions.\nNext release focuses on image text, previews, and faster search."
                     .into(),
                 truncated: false,
             },
@@ -786,7 +786,7 @@ pub fn scene_media_none(state: &mut AppState) {
 pub fn scene_screen_ocr(state: &mut AppState) {
     apply_demo(state);
     state.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Text(
-        "Quarterly roadmap\n\nShip clipboard OCR\nDesign review notes\nCapture text from the screen with Runecall"
+        "Quarterly roadmap\n\nCopy text from screenshots\nDesign review notes\nSelect text on screen with Runecall"
             .to_owned(),
     ));
     state.subview = Some(SubView::ScreenOcr);

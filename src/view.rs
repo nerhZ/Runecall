@@ -2182,7 +2182,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::MediaPlayPause) => ("P".into(), MINT),
             Some(BuiltinAction::MediaNext) => (">".into(), MINT),
             Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
-            Some(BuiltinAction::ScreenOcr) => ("OCR".into(), CYAN),
+            Some(BuiltinAction::ScreenOcr) => ("TXT".into(), CYAN),
             Some(BuiltinAction::ColorPicker) => ("●".into(), AMBER),
             Some(BuiltinAction::ColorPalette) => ("▦".into(), AMBER),
             Some(BuiltinAction::Quit) => ("x".into(), ROSE),
@@ -2412,7 +2412,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 if !ocr.trim().is_empty() {
                     pane = pane
                         .child(
-                            text("EXTRACTED TEXT")
+                            text("TEXT FROM IMAGE")
                                 .font(theme::style(9.0, 700.0))
                                 .color(theme::GREEN_SOFT),
                         )
@@ -2438,14 +2438,14 @@ fn clipboard_preview(s: &AppState) -> El {
                         );
                 } else {
                     pane = pane.child(
-                        text("No text detected in image")
+                        text("No text found in image")
                             .font(theme::style(10.5, 500.0))
                             .color(FAINT),
                     );
                 }
             } else if s.settings.ocr_images {
                 pane = pane.child(
-                    text("Extracting text…")
+                    text("Reading text...")
                         .font(theme::style(10.5, 500.0))
                         .color(FAINT),
                 );
@@ -2893,7 +2893,7 @@ fn screen_ocr_view(s: &AppState) -> El {
             (format!("{} chars", text.chars().count()), theme::GREEN_SOFT)
         }
         ScreenOcrOutcome::Empty => ("No text found".to_owned(), AMBER),
-        ScreenOcrOutcome::Error(_) => ("OCR failed".to_owned(), ROSE),
+        ScreenOcrOutcome::Error(_) => ("Couldn't read text".to_owned(), ROSE),
     };
     let status_badge = row()
         .key("screen-ocr-status")
@@ -2947,7 +2947,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         ),
         ScreenOcrOutcome::Error(error) => (
             format!(
-                "Could not extract screen text: {error}\n\nTry Retry to select another area, or press Esc to go back."
+                "Could not read text from the screen: {error}\n\nTry Retry to select another area, or press Esc to go back."
             ),
             false,
             "screen-ocr-error",
@@ -3010,7 +3010,7 @@ fn screen_ocr_view(s: &AppState) -> El {
             Some(status_badge),
         ))
         .child(
-            text("Captured the selected region with Windows OCR. Text is extracted locally.")
+            text("Text from the selected region is read locally on your PC.")
                 .font(theme::style(10.5, 460.0))
                 .color(FAINT),
         )
@@ -4417,8 +4417,8 @@ fn settings_general_tab(s: &AppState) -> El {
         ))
         .child(settings_toggle_row(
             "toggle-ocr-images",
-            "OCR clipboard images",
-            "Extract searchable text from copied screenshots locally with Windows OCR.",
+            "Text from copied images",
+            "Read text in copied screenshots and images locally so you can search it and copy it from the image preview.",
             s.settings.ocr_images,
             |s, _tx| s.toggle_ocr_images(),
         ))
@@ -4527,7 +4527,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("volume 30", "Volume"),
         ("output devices", "Audio devices"),
         ("now playing", "Media"),
-        ("screen ocr", "Screen OCR"),
+        ("screenshot text", "Text from Screen"),
         ("pick colour", "Eyedropper"),
         ("all colours", "Colour palette"),
         ("gen", "Generators"),

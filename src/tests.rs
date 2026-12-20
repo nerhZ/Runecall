@@ -1998,7 +1998,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
         !rt.state
             .panel_actions
             .contains(&crate::model::PanelAction::CopyOcrText),
-        "Copy Text should wait for extracted OCR text"
+        "Copy Text from Image should wait for extracted image text"
     );
     // Pending requests are not duplicated when the clipboard updates again.
     rt.update(|s, _| s.on_clipboard_changed());
@@ -2096,7 +2096,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
     };
     let ocr_text = "Navman\n2026/10/26 09:49:46 0 km/h";
 
-    // Copy Text from the Action Panel copies the OCR text only.
+    // Copy Text from Image in the Action Panel copies the extracted text only.
     let (mut rt, host) = runtime();
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
@@ -2126,8 +2126,15 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         .panel_actions
         .iter()
         .position(|action| *action == crate::model::PanelAction::CopyOcrText)
-        .expect("Copy Text action");
-    assert!(copy_text > copy_image, "Copy Text follows Copy Image");
+        .expect("Copy Text from Image action");
+    assert!(
+        copy_text > copy_image,
+        "Copy Text from Image follows Copy Image"
+    );
+    assert_eq!(
+        crate::model::PanelAction::CopyOcrText.label(),
+        "Copy Text from Image"
+    );
     assert_eq!(
         crate::model::PanelAction::CopyOcrText.shortcut_label(),
         Some("Ctrl+Shift+Enter")
@@ -2137,7 +2144,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
     assert_eq!(host.copied(), vec![ocr_text.to_owned()]);
     assert!(host.copied_images().is_empty());
     assert!(host.pasted().is_empty());
-    assert_eq!(host.huds().last().unwrap().0, "Copied extracted text");
+    assert_eq!(host.huds().last().unwrap().0, "Copied image text");
     assert!(!rt.state.visible);
     assert!(!rt.state.panel_open);
 
@@ -2167,11 +2174,49 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         assert_eq!(host.copied(), vec![ocr_text.to_owned()]);
         assert!(host.copied_images().is_empty());
         assert!(host.pasted().is_empty());
-        assert_eq!(host.huds().last().unwrap().0, "Copied extracted text");
+        assert_eq!(host.huds().last().unwrap().0, "Copied image text");
         assert!(!rt.state.visible);
     }
 
-    // Images without usable OCR text do not expose Copy Text.
+    // Natural-language Action Panel filters resolve to Copy Text from Image.
+    for filter in [
+        "copy text from image",
+        "copy text in image",
+        "text from image",
+        "text in image",
+        "screenshot text",
+    ] {
+        let (mut rt, _host) = runtime();
+        rt.update(|s, tx| {
+            s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
+            s.clipboard.replace_all(vec![
+                crate::model::ClipEntry::from_image(
+                    "clip-ocr".into(),
+                    "img-ocr.png".into(),
+                    535,
+                    149,
+                    s.now,
+                )
+                .with_ocr_text(Some(ocr_text.into())),
+            ]);
+            s.set_scope(Scope::Clipboard, tx);
+            s.set_query_text("");
+        });
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            s.open_panel(tx);
+            s.panel_filter = rune::TextEdit::new(filter);
+            s.on_panel_filter_changed(tx);
+        });
+        assert!(
+            rt.state
+                .panel_actions
+                .contains(&crate::model::PanelAction::CopyOcrText),
+            "filter {filter:?} should surface Copy Text from Image"
+        );
+    }
+
+    // Images without usable OCR text do not expose Copy Text from Image.
     for ocr in [None, Some("  \n ".to_owned())] {
         let (mut rt, host) = runtime();
         rt.update(|s, tx| {
@@ -5474,13 +5519,13 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     use crate::screen_ocr::ScreenOcrOutcome;
     let (mut rt, host) = runtime();
     paste(&mut rt, "ocr");
-    assert_eq!(rt.state.results[0].title, "Screen OCR");
+    assert_eq!(rt.state.results[0].title, "Text from Screen");
     assert_eq!(
         rt.state.results[0].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
     );
-    assert_eq!(rt.state.results[0].alias.as_deref(), Some("OCR"));
-    assert_eq!(rt.state.results[0].enter_hint(), "Capture");
+    assert_eq!(rt.state.results[0].alias.as_deref(), Some("TXT"));
+    assert_eq!(rt.state.results[0].enter_hint(), "Select");
 
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
@@ -5554,15 +5599,59 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
 #[test]
 fn screen_ocr_keywords_and_partial_discovery() {
     let (mut rt, host) = runtime();
-    for query in ["ocr", "screen ocr", "capture screen text"] {
+    for query in [
+        "ocr",
+        "screen ocr",
+        "capture screen text",
+        "text from screen",
+        "text in screen",
+        "text on screen",
+        "text in screenshot",
+        "text from the screenshot",
+        "copy text in screen",
+        "copy the text in a screenshot",
+        "grab text from screenshot",
+        "extract text in screen",
+        "read text on screen",
+        "select text from screenshot",
+        "screenshot text",
+        "screenshot to text",
+    ] {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
         assert_eq!(
             rt.state.results[0].action,
             crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr),
-            "query {query:?} should map to Screen OCR"
+            "query {query:?} should map to Text from Screen"
         );
-        assert_eq!(rt.state.results[0].title, "Screen OCR");
+        assert_eq!(rt.state.results[0].title, "Text from Screen");
+    }
+
+    // Natural-language partial queries also surface the command without exact pre-emption.
+    for partial in ["screenshot", "text in scr", "copy text in scr", "grab text"] {
+        rt.update(|s, _| s.set_query_text(partial));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state
+                .results
+                .iter()
+                .any(|row| row.title == "Text from Screen"
+                    && row.action
+                        == crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)),
+            "partial query {partial:?} should surface Text from Screen"
+        );
+    }
+
+    // Generic words stay fuzzy suggestions instead of taking over the result list.
+    for broad in ["text", "extract text", "image to text"] {
+        rt.update(|s, _| s.set_query_text(broad));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.results.iter().any(|row| {
+                row.title == "Text from Screen" && row.section == crate::model::Section::Top
+            }),
+            "broad query {broad:?} should not be an exact Text from Screen trigger"
+        );
     }
 
     rt.update(|s, _| {
@@ -5582,8 +5671,8 @@ fn screen_ocr_keywords_and_partial_discovery() {
         .state
         .results
         .iter()
-        .position(|row| row.title == "Screen OCR")
-        .expect("partial query should surface Screen OCR");
+        .position(|row| row.title == "Text from Screen")
+        .expect("partial query should surface Text from Screen");
     assert_eq!(
         rt.state.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
@@ -5644,7 +5733,7 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     rt.update(|s, tx| {
         s.finish_screen_ocr(
             second_generation,
-            Err("Windows OCR is unavailable: no language pack".into()),
+            Err("Text recognition is unavailable: no language pack".into()),
             tx,
         );
     });
@@ -5662,7 +5751,7 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     assert!(host.copied().is_empty());
 
     // Immediate host startup failure reopens with the error state too.
-    host.set_screen_ocr_error(Some("Screen OCR worker is unavailable"));
+    host.set_screen_ocr_error(Some("Text from Screen worker is unavailable"));
     tap_key(&mut rt, "screen-ocr-retry");
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
@@ -5698,8 +5787,8 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
         .state
         .results
         .iter()
-        .position(|row| row.title == "Screen OCR")
-        .expect("partial screen OCR query should surface the command");
+        .position(|row| row.title == "Text from Screen")
+        .expect("partial Text from Screen query should surface the command");
     for _ in 0..index {
         send(&mut rt, key(Key::Down));
     }

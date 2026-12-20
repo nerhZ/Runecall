@@ -2898,7 +2898,7 @@ impl AppState {
                     self.notice = Some(Notice::info("No image text to copy"));
                     return;
                 };
-                self.copy_with_hud(&text, "Copied extracted text", tx);
+                self.copy_with_hud(&text, "Copied image text", tx);
             }
         }
     }

@@ -1010,7 +1010,7 @@ impl UiHost for RealHost {
     fn run_screen_ocr(&self, generation: u64) -> Result<(), String> {
         self.screen_ocr_sender
             .send(generation)
-            .map_err(|_| "Screen OCR worker is unavailable".to_owned())
+            .map_err(|_| "Text from Screen worker is unavailable".to_owned())
     }
 
     fn pick_screen_color(&self, generation: u64) -> Result<(), String> {

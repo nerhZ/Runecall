@@ -683,7 +683,7 @@ impl Action {
             Action::Builtin(BuiltinAction::MediaPlayPause) => "Play/Pause",
             Action::Builtin(BuiltinAction::MediaNext) => "Next",
             Action::Builtin(BuiltinAction::MediaPrevious) => "Previous",
-            Action::Builtin(BuiltinAction::ScreenOcr) => "Capture",
+            Action::Builtin(BuiltinAction::ScreenOcr) => "Select",
             Action::Builtin(BuiltinAction::ColorPicker) => "Pick",
             Action::Builtin(BuiltinAction::ColorPalette) => "Browse",
             Action::Builtin(BuiltinAction::ReloadCatalog) => "Reload",
@@ -834,7 +834,7 @@ pub struct Settings {
     pub file_search: bool,
     /// Additional folders to index beyond the built-in Desktop, Documents, and Downloads folders.
     pub file_search_roots: Vec<String>,
-    /// Extract searchable text from clipboard images locally with Windows OCR. Enabled by default.
+    /// Extract searchable text from copied images locally. Enabled by default.
     pub ocr_images: bool,
     /// Offer a web-search fallback when local matches are weak.
     pub web_fallback: bool,
@@ -1666,7 +1666,7 @@ impl SubView {
             SubView::HiddenPinned => "Hidden & Pinned",
             SubView::EvalHistory => "Evaluation History",
             SubView::ScriptOutput => "Script Output",
-            SubView::ScreenOcr => "Screen OCR",
+            SubView::ScreenOcr => "Text from Screen",
             SubView::Notes => "Notes",
             SubView::ColorPalette => "Colours",
         }
@@ -1771,7 +1771,7 @@ impl PanelAction {
             PanelAction::KillProcess => "Kill Process…".to_owned(),
             PanelAction::DeleteClipboard => "Delete Clipboard Item".to_owned(),
             PanelAction::CopyImage => "Copy Image".to_owned(),
-            PanelAction::CopyOcrText => "Copy Text".to_owned(),
+            PanelAction::CopyOcrText => "Copy Text from Image".to_owned(),
             PanelAction::TimerReset => "Reset Timer".to_owned(),
             PanelAction::TimerCancel => "Cancel Timer".to_owned(),
             PanelAction::TimerCopyLabel => "Copy Label".to_owned(),
@@ -1843,7 +1843,9 @@ impl PanelAction {
             PanelAction::KillProcess => "kill terminate process close task",
             PanelAction::DeleteClipboard => "delete remove trash clipboard",
             PanelAction::CopyImage => "copy image screenshot",
-            PanelAction::CopyOcrText => "copy text ocr extracted image screenshot clipboard",
+            PanelAction::CopyOcrText => {
+                "copy text from image copy text in image text from image text in image text on image ocr extracted screenshot clipboard read extract"
+            }
             PanelAction::TimerReset => "reset restart timer stopwatch pomodoro",
             PanelAction::TimerCancel => "cancel delete remove timer countdown",
             PanelAction::TimerCopyLabel => "copy label name timer",

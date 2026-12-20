@@ -1,4 +1,4 @@
-//! Fullscreen Snipping Tool-style region selector for Screen OCR.
+//! Fullscreen Snipping Tool-style region selector for Text from Screen.
 //!
 //! Captures the entire virtual desktop once with GDI, shows a borderless topmost window with
 //! the frozen screenshot and crosshair cursor, dims everything outside the drag rectangle, and
@@ -499,7 +499,7 @@ pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         )
     };
     if width <= 0 || height <= 0 {
-        return Err("No active display was found for screen OCR".to_owned());
+        return Err("No active display was found for Text from Screen".to_owned());
     }
     let pixels = super::capture::capture_rect_bgra(left, top, width, height, MAX_SELECTION_PIXELS)
         .map_err(|err| format!("Could not capture the desktop: {err}"))?;
@@ -521,7 +521,7 @@ pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     };
 
     let class_name = wide("RunecallRegionSelector");
-    let title = wide("Runecall Screen OCR");
+    let title = wide("Runecall Text from Screen");
     let session_ptr = std::ptr::addr_of_mut!(session);
     // SAFETY: window class registration and creation happen on this thread, and every handle and
     // pointer stays valid through the message loop below.
