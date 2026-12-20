@@ -1,5 +1,10 @@
 # Runecall Changelog
 
+## 0.7.1
+
+- Keyboard navigation: Settings and every menu are now keyboard-first. Arrow keys and `Tab` move the orange focus highlight, `Enter` or `Space` activates the focused control, `Esc` goes back, and `Ctrl+Tab` / `Ctrl+Shift+Tab` cycles Settings tabs from anywhere. Hotkey recording, Eval fields, Library forms, Hidden & Pinned, Evaluation History, Script Output, and Text from Screen all keep focus on useful controls, and modals return focus to whatever opened them. Typing, `Backspace`, or `Delete` while focus is on a non-text sub-view control closes the sub-view and resumes search.
+- Warm Carbon theme: Runecall's background and neutral surfaces are now warm charcoal instead of green-tinted carbon, matching lymbery.dev (`#0E0D0C` background, `#ECEAE5` text, `#A6A29A` muted text, `#2C2A27` hairlines) while keeping the existing orange and green accents, layout, and typography. The tray icon and Linux app icon use the same warm neutrals.
+
 ## 0.7.0
 
 - Linux support: Runecall now runs natively on Linux with Hyprland, Sway, and X11 desktops, including app launching, window switching and snapping, clipboard history, Text from Screen, colour picking, audio, media, brightness, system actions, timers, notes, file search, and encrypted local storage. GNOME/KDE Plasma Wayland sessions have partial support for features that do not need compositor-specific protocols.
