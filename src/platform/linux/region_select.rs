@@ -76,7 +76,37 @@ pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
         return Ok(Some(decoded));
     }
 
-    Err("Screen capture requires `grim` + `slurp` (Wayland) or `maim` (X11)".to_owned())
+    if super::is_wayland() {
+        let missing: Vec<&str> = ["grim", "slurp"]
+            .into_iter()
+            .filter(|tool| !super::command_exists(tool))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "Text from Screen on Wayland requires `grim` and `slurp` (missing: {}). Text recognition also requires {}.",
+                missing
+                    .iter()
+                    .map(|tool| format!("`{tool}`"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                super::ocr::TESSERACT_INSTALL_HINT
+            ));
+        }
+        return Err(format!(
+            "Text from Screen on Wayland requires a wlroots compositor such as Hyprland or Sway with `grim` and `slurp`; on GNOME/KDE Wayland use clipboard-image OCR instead. Text recognition also requires {}.",
+            super::ocr::TESSERACT_INSTALL_HINT
+        ));
+    }
+    if super::is_native_x11() {
+        return Err(format!(
+            "Text from Screen on X11 requires `maim` for region capture. Text recognition also requires {}.",
+            super::ocr::TESSERACT_INSTALL_HINT
+        ));
+    }
+    Err(format!(
+        "Text from Screen requires `grim` + `slurp` (Wayland) or `maim` (X11) for region capture. Text recognition also requires {}.",
+        super::ocr::TESSERACT_INSTALL_HINT
+    ))
 }
 
 #[cfg(test)]

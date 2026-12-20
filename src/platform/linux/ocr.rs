@@ -8,12 +8,14 @@ use crate::platform::png_util::encode_png;
 
 pub const MAX_OCR_CHARS: usize = 16_000;
 
+/// Distro-neutral install hint shared by OCR and Text from Screen errors.
+pub const TESSERACT_INSTALL_HINT: &str = "`tesseract` with English language data (Arch: `tesseract` + `tesseract-data-eng`; Debian/Ubuntu: `tesseract-ocr` + `tesseract-ocr-eng`; Fedora: `tesseract` + `tesseract-langpack-eng`)";
+
 fn run_tesseract(png_bytes: &[u8]) -> Result<String, String> {
     if !super::command_exists("tesseract") {
-        return Err(
-            "Text recognition requires `tesseract` (install `tesseract` and `tesseract-data-eng`)"
-                .to_owned(),
-        );
+        return Err(format!(
+            "Text recognition requires {TESSERACT_INSTALL_HINT}"
+        ));
     }
     let mut child = Command::new("tesseract")
         .args(["stdin", "stdout", "--psm", "6"])
