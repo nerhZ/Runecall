@@ -4,11 +4,11 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -23,12 +23,13 @@ use crate::clipboard::ClipboardStore;
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::windows::clipboard::{self as win_clipboard, ClipboardWorker};
 use crate::platform::windows::{
-    audio, brightness, icons, input, media as win_media, shell, shortcut, system, uninstall,
-    windows as win_windows,
+    audio, brightness, icons, input, media as win_media, memory, shell, shortcut, system,
+    uninstall, windows as win_windows,
 };
 use crate::platform::{
-    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest,
-    IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
+    AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
+    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
+    UiHost, UninstallOutcome,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -43,6 +44,47 @@ impl Drop for ResetFlag {
 }
 
 const SCRIPT_OUTPUT_CAP: usize = 32 * 1024;
+
+fn spawn_clip_image_worker(
+    handle: AppHandle<AppState>,
+    latest_generation: Arc<AtomicU64>,
+    latest_preview: Arc<AtomicU64>,
+) -> mpsc::Sender<ClipImageRequest> {
+    let (tx, rx) = mpsc::channel::<ClipImageRequest>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-clipimage".to_owned())
+        .spawn(move || {
+            let is_current = |request: &ClipImageRequest| {
+                request.generation >= latest_generation.load(Ordering::Acquire)
+                    && (request.kind != ClipImageKind::Preview
+                        || request.sequence >= latest_preview.load(Ordering::Acquire))
+            };
+            while let Ok(request) = rx.recv() {
+                if !is_current(&request) {
+                    continue;
+                }
+                let max_side = request.kind.max_side();
+                let pixels = crate::secure_store::read_bytes(&request.path)
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| icons::decode_png_scaled(&bytes, max_side, max_side).ok())
+                    .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+                if !is_current(&request) {
+                    continue;
+                }
+                let generation = request.generation;
+                let clip_id = request.clip_id;
+                let kind = request.kind;
+                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_clip_image(generation, &clip_id, kind, pixels);
+                });
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start clipboard image worker: {err}");
+    }
+    tx
+}
 
 fn spawn_preview_worker(handle: AppHandle<AppState>) -> mpsc::Sender<FilePreviewRequest> {
     let (tx, rx) = mpsc::channel::<FilePreviewRequest>();
@@ -281,8 +323,9 @@ pub struct RealHost {
     scan_in_flight: Arc<AtomicBool>,
     icon_scan_in_flight: Arc<AtomicBool>,
     icon_pending: Arc<Mutex<Vec<IconRequest>>>,
-    clip_image_in_flight: Arc<Mutex<HashSet<String>>>,
-    clip_image_failed: Arc<Mutex<HashSet<String>>>,
+    clip_image_generation: Arc<AtomicU64>,
+    clip_image_preview_sequence: Arc<AtomicU64>,
+    clip_image_sender: mpsc::Sender<ClipImageRequest>,
     file_scan_schedule: Arc<Mutex<FileScanSchedule>>,
     file_index_lock: Arc<Mutex<()>>,
     file_watch_sender: mpsc::Sender<FileWatchRequest>,
@@ -298,6 +341,10 @@ pub struct RealHost {
     _commands_watcher: Option<CommandsWatcher>,
     hud: Option<OverlayHandle<crate::hud::HudState>>,
     hud_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// Sequence number of the currently visible HUD toast, or 0 when hidden.
+    hud_visible: Arc<AtomicU64>,
+    trim_seq: Arc<AtomicU64>,
+    ui_visible: Arc<AtomicBool>,
     /// Foreground HWND captured immediately before the overlay is shown.
     previous_foreground: AtomicIsize,
     main_shortcut_id: Mutex<Option<ShortcutId>>,
@@ -342,13 +389,21 @@ impl RealHost {
             clipboard_path,
             clipboard_denylist,
         );
-        let media_worker = match win_media::MediaWorker::spawn(handle.clone(), overlay_visible) {
-            Ok(worker) => Some(worker),
-            Err(err) => {
-                eprintln!("runecall: {err}");
-                None
-            }
-        };
+        let media_worker =
+            match win_media::MediaWorker::spawn(handle.clone(), Arc::clone(&overlay_visible)) {
+                Ok(worker) => Some(worker),
+                Err(err) => {
+                    eprintln!("runecall: {err}");
+                    None
+                }
+            };
+        let clip_image_generation = Arc::new(AtomicU64::new(0));
+        let clip_image_preview_sequence = Arc::new(AtomicU64::new(0));
+        let clip_image_sender = spawn_clip_image_worker(
+            handle.clone(),
+            Arc::clone(&clip_image_generation),
+            Arc::clone(&clip_image_preview_sequence),
+        );
         let ocr_sender = spawn_ocr_worker(handle.clone());
         let screen_ocr_sender = spawn_screen_ocr_worker(handle.clone());
         let color_picker_sender = spawn_color_picker_worker(handle.clone());
@@ -361,8 +416,9 @@ impl RealHost {
             scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_scan_in_flight: Arc::new(AtomicBool::new(false)),
             icon_pending: Arc::new(Mutex::new(Vec::new())),
-            clip_image_in_flight: Arc::new(Mutex::new(HashSet::new())),
-            clip_image_failed: Arc::new(Mutex::new(HashSet::new())),
+            clip_image_generation,
+            clip_image_preview_sequence,
+            clip_image_sender,
             file_scan_schedule: Arc::new(Mutex::new(FileScanSchedule::default())),
             file_index_lock,
             file_watch_sender,
@@ -378,6 +434,9 @@ impl RealHost {
             _commands_watcher: commands_watcher,
             hud,
             hud_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            hud_visible: Arc::new(AtomicU64::new(0)),
+            trim_seq: Arc::new(AtomicU64::new(0)),
+            ui_visible: overlay_visible,
             previous_foreground: AtomicIsize::new(0),
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
@@ -404,23 +463,37 @@ impl RealHost {
             s.seq = seq;
             s.reduced_motion = reduced_motion;
         });
+        self.hud_visible.store(seq, Ordering::Release);
         hud.show();
         let hud_for_thread = hud.clone();
         let seqs = Arc::clone(&self.hud_seq);
+        let hud_visible = Arc::clone(&self.hud_visible);
+        let ui_visible = Arc::clone(&self.ui_visible);
         let spawned = std::thread::Builder::new()
             .name("runecall-hud".to_owned())
             .spawn(move || {
                 std::thread::sleep(duration);
                 if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                    let _ =
+                        hud_visible.compare_exchange(seq, 0, Ordering::AcqRel, Ordering::Acquire);
                     let hud_for_hide = hud_for_thread.clone();
                     hud_for_thread.update(move |s: &mut crate::hud::HudState, _tx: &mut Tx| {
                         if s.seq == seq {
                             hud_for_hide.hide();
                         }
                     });
+                    std::thread::sleep(Duration::from_millis(400));
+                    if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq
+                        && !ui_visible.load(Ordering::Acquire)
+                    {
+                        memory::trim_after_hide();
+                    }
                 }
             });
         if spawned.is_err() {
+            let _ = self
+                .hud_visible
+                .compare_exchange(seq, 0, Ordering::AcqRel, Ordering::Acquire);
             hud.hide();
         }
     }
@@ -521,11 +594,31 @@ impl RealHost {
             eprintln!("runecall: could not start file indexer: {err}");
         }
     }
+
+    fn schedule_hidden_trim(&self) {
+        let seq = self.trim_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let seqs = Arc::clone(&self.trim_seq);
+        let hud_visible = Arc::clone(&self.hud_visible);
+        let _ = std::thread::Builder::new()
+            .name("runecall-trim".to_owned())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(1200));
+                if seqs.load(Ordering::Acquire) == seq && hud_visible.load(Ordering::Acquire) == 0 {
+                    memory::trim_after_hide();
+                }
+            });
+    }
 }
 
 impl UiHost for RealHost {
     fn set_visible(&self, visible: bool, tx: &mut Tx) {
         if visible {
+            self.trim_seq.fetch_add(1, Ordering::AcqRel);
+            if let Some(hud) = &self.hud {
+                hud.hide();
+                self.hud_visible.store(0, Ordering::Release);
+            }
             let previous = win_windows::foreground_window();
             let own_pid = std::process::id();
             if previous == 0 {
@@ -556,7 +649,12 @@ impl UiHost for RealHost {
             }
         } else {
             self.handle.hide();
+            self.schedule_hidden_trim();
         }
+    }
+
+    fn schedule_memory_trim(&self) {
+        self.schedule_hidden_trim();
     }
 
     fn set_reduced_motion(&self, reduced: bool) {
@@ -825,32 +923,35 @@ impl UiHost for RealHost {
                 let mut current = requests;
                 let own_pid = std::process::id();
                 loop {
-                    let mut seen = HashSet::new();
-                    for window in win_windows::list_windows(own_pid) {
-                        let Some(key) = window.icon_key.clone() else {
-                            continue;
-                        };
-                        if !seen.insert(key.clone()) {
-                            continue;
-                        }
-                        if let Some(path) = win_windows::process_image_path(window.pid) {
-                            current.push(IconRequest {
-                                key,
-                                source: path.to_string_lossy().into_owned(),
-                                shell_parse: false,
-                            });
+                    let mut window_sources: HashMap<String, String> = HashMap::new();
+                    if current.iter().any(|request| request.source.is_empty()) {
+                        for window in win_windows::list_windows(own_pid) {
+                            let Some(key) = window.icon_key.clone() else {
+                                continue;
+                            };
+                            if window_sources.contains_key(&key) {
+                                continue;
+                            }
+                            if let Some(path) = win_windows::process_image_path(window.pid) {
+                                window_sources.insert(key, path.to_string_lossy().into_owned());
+                            }
                         }
                     }
                     let mut batch: Vec<(String, Pixels)> = Vec::new();
                     for request in current {
-                        let png = match icons::cached_icon_png(
-                            &cache_dir,
-                            &request.source,
-                            request.shell_parse,
-                        ) {
-                            Ok(png) => png,
-                            Err(_) => continue,
+                        let source = if request.source.is_empty() {
+                            match window_sources.get(&request.key) {
+                                Some(source) => source.as_str(),
+                                None => continue,
+                            }
+                        } else {
+                            request.source.as_str()
                         };
+                        let png =
+                            match icons::cached_icon_png(&cache_dir, source, request.shell_parse) {
+                                Ok(png) => png,
+                                Err(_) => continue,
+                            };
                         if let Ok((width, height, rgba)) = icons::decode_png(&png) {
                             batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
                             // Publish in small batches so cold caches fill rows progressively.
@@ -883,67 +984,21 @@ impl UiHost for RealHost {
         }
     }
 
-    fn load_clipboard_image(&self, key: String, path: PathBuf) {
-        {
-            if self
-                .clip_image_failed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&key)
-            {
-                return;
-            }
-            let mut in_flight = self
-                .clip_image_in_flight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !in_flight.insert(key.clone()) {
-                return;
-            }
+    fn load_clipboard_image(&self, request: ClipImageRequest) {
+        self.clip_image_generation
+            .fetch_max(request.generation, Ordering::AcqRel);
+        if request.kind == ClipImageKind::Preview {
+            self.clip_image_preview_sequence
+                .fetch_max(request.sequence, Ordering::AcqRel);
         }
-        let handle = self.handle.clone();
-        let in_flight = Arc::clone(&self.clip_image_in_flight);
-        let failed = Arc::clone(&self.clip_image_failed);
-        let key_for_guard = key.clone();
-        let key_for_thread = key.clone();
-        let spawned = std::thread::Builder::new()
-            .name("runecall-clipimage".to_owned())
-            .spawn(move || {
-                struct RemoveKey(Arc<Mutex<HashSet<String>>>, String);
-                impl Drop for RemoveKey {
-                    fn drop(&mut self) {
-                        self.0
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&self.1);
-                    }
-                }
-                let _guard = RemoveKey(in_flight, key_for_guard.clone());
-                let Ok(Some(bytes)) = crate::secure_store::read_bytes(&path) else {
-                    failed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key_for_guard);
-                    return;
-                };
-                let Ok((width, height, rgba)) = icons::decode_png(&bytes) else {
-                    failed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(key_for_guard);
-                    return;
-                };
-                let pixels = Pixels::from_rgba(width, height, rgba);
-                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.finish_icon_batch(vec![(key_for_thread, pixels)]);
-                });
-            });
-        if spawned.is_err() {
-            self.clip_image_in_flight
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
+        if let Err(err) = self.clip_image_sender.send(request) {
+            eprintln!("runecall: clipboard image worker unavailable: {err}");
         }
+    }
+
+    fn cancel_clipboard_images(&self, generation: u64) {
+        self.clip_image_generation
+            .fetch_max(generation, Ordering::AcqRel);
     }
 
     fn run_ocr(&self, request: OcrRequest) {

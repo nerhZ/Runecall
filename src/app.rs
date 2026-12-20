@@ -3,7 +3,7 @@
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
 //! and headless runs use the exact same logic against recorded fakes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +18,9 @@ use crate::model::{
     ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
 };
 use crate::platform::{
-    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, FileWatchRequest,
-    IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
+    AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
+    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
+    UiHost, UninstallOutcome,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -349,8 +350,20 @@ pub struct AppState {
     pub commands_mtime: Option<std::time::SystemTime>,
     /// Extracted icon pixels keyed by app id or icon key. Monogram fallback is used on a miss.
     pub icons: HashMap<String, Pixels>,
-    /// Background-built file index (searched through `f ` / `file ` or direct paths).
-    pub files: Vec<FileEntry>,
+    icon_order: VecDeque<String>,
+    icon_pending: HashSet<String>,
+    /// Bounded 64 px thumbnails for clipboard image rows, loaded only while visible.
+    pub clip_thumbs: HashMap<String, Pixels>,
+    clip_thumb_order: VecDeque<String>,
+    /// Bounded preview for the selected clipboard image: `(clip_id, pixels)`.
+    pub clip_preview: Option<(String, Pixels)>,
+    clip_image_pending: HashSet<String>,
+    clip_image_failed: HashSet<String>,
+    clip_asset_generation: u64,
+    clip_preview_sequence: u64,
+    /// Background-built file index (searched through `f ` / `file ` or direct paths). Shared
+    /// with `SearchSnapshot` so typing never deep-clones the 20k-entry list.
+    pub files: Arc<Vec<FileEntry>>,
     pub files_loading: bool,
     pub file_issues: Vec<String>,
     pub file_index_generation: u64,
@@ -358,6 +371,10 @@ pub struct AppState {
     pub ocr_pending: HashSet<String>,
     /// Image IDs whose OCR request failed this session (retried after restart/toggle).
     pub ocr_failed: HashSet<String>,
+    /// Global shortcuts are registered once the event loop is running (the app starts
+    /// windowless, so `App::on_ready` does not run until the first summon).
+    pub(crate) shortcuts_ready: bool,
+    pub(crate) shortcut_attempts: u8,
     /// Latest bounded preview for the selected file/folder row.
     pub file_preview: Option<crate::file_preview::FilePreview>,
     pub file_preview_generation: u64,
@@ -572,7 +589,18 @@ impl AppState {
             local,
             commands_mtime: None,
             icons,
-            files: Vec::new(),
+            icon_order: VecDeque::new(),
+            icon_pending: HashSet::new(),
+            clip_thumbs: HashMap::new(),
+            clip_thumb_order: VecDeque::new(),
+            clip_preview: None,
+            clip_image_pending: HashSet::new(),
+            clip_image_failed: HashSet::new(),
+            clip_asset_generation: 0,
+            clip_preview_sequence: 0,
+            shortcuts_ready: false,
+            shortcut_attempts: 0,
+            files: Arc::new(Vec::new()),
             files_loading: false,
             file_issues: Vec::new(),
             file_index_generation: 0,
@@ -830,7 +858,7 @@ impl AppState {
             locale: self.locale.clone(),
             live_eval: self.live_eval.clone(),
             options: self.search_options(),
-            files: self.files.clone(),
+            files: Arc::clone(&self.files),
             timers: self.timers.clone(),
             notes: self.notes.clone(),
             brightness: self.brightness.clone(),
@@ -857,10 +885,27 @@ impl AppState {
         self.screen_ocr = None;
     }
 
+    fn release_render_caches(&mut self) {
+        self.icons.clear();
+        self.icon_order.clear();
+        self.icon_pending.clear();
+        self.clip_thumbs.clear();
+        self.clip_preview = None;
+        self.clip_image_pending.clear();
+        self.clip_image_failed.clear();
+        self.clip_thumb_order.clear();
+        self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+        self.host
+            .cancel_clipboard_images(self.clip_asset_generation);
+        self.search_snapshot = None;
+        self.snapshot_dirty = true;
+    }
+
     fn reset_transient_state(&mut self) {
         self.cancel_inflight_live_eval();
         self.cancel_capture_operations();
         self.reset_file_preview();
+        self.release_render_caches();
         self.lib_mode = LibAddMode::None;
         self.lib_name = TextEdit::new("");
         self.lib_target = TextEdit::new("");
@@ -906,14 +951,6 @@ impl AppState {
             }
         }
         self.windows = self.host.list_windows();
-        // Ensure newly opened windows get icons extracted if missing from cache.
-        if self.windows.iter().any(|w| {
-            w.icon_key
-                .as_ref()
-                .is_some_and(|key| !self.icons.contains_key(key))
-        }) {
-            self.request_icons();
-        }
         // Enforce retention on each summon; pinned entries are exempt.
         self.clipboard.set_pinned(&self.local.pinned);
         let before_prune = self.clipboard.len();
@@ -921,7 +958,6 @@ impl AppState {
         if self.clipboard.len() != before_prune {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
-        self.ensure_clip_images_loaded();
         self.ensure_clipboard_ocr();
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
@@ -1578,11 +1614,50 @@ impl AppState {
     }
 
     fn evict_clip_icon(&mut self, id: &str) {
-        self.icons.remove(&format!("clipimage:{id}"));
+        self.clip_thumbs.remove(id);
+        self.clip_thumb_order.retain(|existing| existing != id);
+        if self
+            .clip_preview
+            .as_ref()
+            .is_some_and(|(current, _)| current == id)
+        {
+            self.clip_preview = None;
+        }
+        for key in [format!("thumb:{id}"), format!("preview:{id}")] {
+            self.clip_image_pending.remove(&key);
+            self.clip_image_failed.remove(&key);
+        }
     }
 
     fn evict_all_clip_icons(&mut self) {
-        self.icons.retain(|key, _| !key.starts_with("clipimage:"));
+        self.clip_thumbs.clear();
+        self.clip_thumb_order.clear();
+        self.clip_preview = None;
+        self.clip_image_pending.clear();
+        self.clip_image_failed.clear();
+    }
+
+    fn prune_clip_icons(&mut self) {
+        let live: HashSet<String> = self
+            .clipboard
+            .read()
+            .entries
+            .iter()
+            .filter(|clip| clip.kind == crate::model::ClipKind::Image)
+            .map(|clip| clip.id.clone())
+            .collect();
+        self.clip_thumbs.retain(|id, _| live.contains(id));
+        self.clip_thumb_order.retain(|id| live.contains(id));
+        if self
+            .clip_preview
+            .as_ref()
+            .is_some_and(|(id, _)| !live.contains(id))
+        {
+            self.clip_preview = None;
+        }
+        let id_live = |key: &str| key.split_once(':').is_some_and(|(_, id)| live.contains(id));
+        self.clip_image_pending.retain(|key| id_live(key));
+        self.clip_image_failed.retain(|key| id_live(key));
     }
 
     // ---- Escape unwind chain -----------------------------------------------------------------
@@ -1732,7 +1807,7 @@ impl AppState {
             .collect()
     }
 
-    fn refresh_panel_actions(&mut self) {
+    pub(crate) fn refresh_panel_actions(&mut self) {
         let previous = if self.panel_open {
             self.panel_actions.get(self.panel_selected).copied()
         } else {
@@ -1747,6 +1822,8 @@ impl AppState {
             self.panel_selected = 0;
         }
         self.sync_file_preview();
+        self.sync_visible_icons();
+        self.sync_clip_assets();
     }
 
     fn sync_file_preview(&mut self) {
@@ -3488,7 +3565,12 @@ impl AppState {
                     cache_path,
                 })
             });
-            if !handled && crate::file_index::apply_path_changes(&mut self.files, &roots, &changed)
+            if !handled
+                && crate::file_index::apply_path_changes(
+                    Arc::make_mut(&mut self.files),
+                    &roots,
+                    &changed,
+                )
             {
                 self.save_file_index_cache();
             }
@@ -4288,6 +4370,7 @@ impl AppState {
         self.visible_signal.store(true, Ordering::Release);
         self.notice = Some(notice);
         self.host.set_visible(true, tx);
+        self.refresh_panel_actions();
     }
 
     fn reopen_with_error(&mut self, message: String, tx: &mut Tx) {
@@ -5264,6 +5347,7 @@ impl AppState {
                 self.recompute(false);
             } else {
                 self.rebuild_entries();
+                self.refresh_panel_actions();
             }
             tx.focus("query", false);
         }
@@ -5834,6 +5918,7 @@ impl AppState {
             self.focused_once = false;
             self.visible_signal.store(true, Ordering::Release);
             self.host.set_visible(true, tx);
+            self.refresh_panel_actions();
         }
     }
 
@@ -6269,7 +6354,7 @@ impl AppState {
                 push(id, window.title.clone(), pinned, hidden);
             }
         }
-        for file in &self.files {
+        for file in self.files.iter() {
             let id = file.id();
             let pinned = self.local.is_pinned(&id);
             let hidden = self.local.is_hidden(&id);
@@ -6645,14 +6730,6 @@ impl AppState {
             Ok(()) => {
                 self.notice = Some(Notice::success(format!("Killed {name}")));
                 self.windows = self.host.list_windows();
-                // Ensure newly opened windows get icons extracted if missing from cache.
-                if self.windows.iter().any(|w| {
-                    w.icon_key
-                        .as_ref()
-                        .is_some_and(|key| !self.icons.contains_key(key))
-                }) {
-                    self.request_icons();
-                }
                 self.invalidate_snapshot();
                 self.recompute(false);
                 tx.focus("query", false);
@@ -6685,7 +6762,6 @@ impl AppState {
         self.apps_loading = true;
         self.invalidate_snapshot();
         self.host.refresh_apps();
-        self.request_icons();
         self.start_file_index();
         self.notice = Some(Notice::success(if keep_last_good {
             "commands.toml has syntax errors - kept last-good commands"
@@ -6715,7 +6791,6 @@ impl AppState {
         if !keep_last_good {
             self.catalog.commands = result.commands;
             self.catalog.snippets = result.snippets;
-            self.request_icons();
         }
         self.invalidate_snapshot();
         let prev_id = self.previous_row_id();
@@ -6731,68 +6806,268 @@ impl AppState {
         self.catalog.apps_loaded = true;
         self.apps_loading = false;
         self.invalidate_snapshot();
-        self.request_icons();
         self.recompute(false);
     }
 
-    /// Queue icon extraction for apps and executable/script commands.
-    pub fn request_icons(&self) {
-        let mut requests: Vec<IconRequest> = Vec::new();
-        for app in &self.catalog.apps {
-            if let Some(app_id) = &app.packaged_id {
-                requests.push(IconRequest {
-                    key: app.id.clone(),
-                    source: format!("shell:AppsFolder\\{app_id}"),
-                    shell_parse: true,
-                });
-            } else if let Some(source) = &app.icon_key {
-                requests.push(IconRequest {
-                    key: app.id.clone(),
-                    source: source.clone(),
+    fn icon_request_for_row(&self, row: &crate::model::ResultRow) -> Option<IconRequest> {
+        use crate::model::RowKind;
+        match row.kind {
+            RowKind::Window => {
+                return row.icon_key.clone().map(|key| IconRequest {
+                    key,
+                    source: String::new(),
                     shell_parse: false,
                 });
             }
+            RowKind::App => {
+                let app = self.catalog.apps.iter().find(|app| app.id == row.id)?;
+                let key = row.icon_key.clone().unwrap_or_else(|| app.id.clone());
+                if let Some(app_id) = &app.packaged_id {
+                    return Some(IconRequest {
+                        key,
+                        source: format!("shell:AppsFolder\\{app_id}"),
+                        shell_parse: true,
+                    });
+                }
+                return app.icon_key.clone().map(|source| IconRequest {
+                    key,
+                    source,
+                    shell_parse: false,
+                });
+            }
+            RowKind::Command | RowKind::Quicklink => {
+                let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
+                let source = match &command.target {
+                    LaunchTarget::Shortcut(path) | LaunchTarget::App { path, .. } => {
+                        Some(path.to_string_lossy().into_owned())
+                    }
+                    _ => None,
+                }?;
+                return Some(IconRequest {
+                    key: row.icon_key.clone().unwrap_or_else(|| command.id.clone()),
+                    source,
+                    shell_parse: false,
+                });
+            }
+            _ => {}
         }
-        for command in &self.catalog.commands {
-            let source = match &command.target {
-                LaunchTarget::Shortcut(path) => Some(path.clone()),
-                LaunchTarget::App { path, .. } => Some(path.clone()),
-                _ => None,
-            };
-            if let Some(path) = source {
-                requests.push(IconRequest {
-                    key: command.id.clone(),
-                    source: path.to_string_lossy().into_owned(),
-                    shell_parse: false,
-                });
+        row.icon_key.clone().map(|key| IconRequest {
+            key,
+            source: String::new(),
+            shell_parse: false,
+        })
+    }
+
+    /// Request icons only for rows in the current results list, with a bounded pixel cache.
+    pub fn sync_visible_icons(&mut self) {
+        if !self.visible || self.subview.is_some() {
+            return;
+        }
+        let candidates: Vec<IconRequest> = self
+            .results
+            .iter()
+            .filter_map(|row| self.icon_request_for_row(row))
+            .collect();
+        let mut requests = Vec::new();
+        for request in candidates {
+            if self.icons.contains_key(&request.key) || self.icon_pending.contains(&request.key) {
+                continue;
             }
+            self.icon_pending.insert(request.key.clone());
+            requests.push(request);
         }
         if !requests.is_empty() {
             self.host.refresh_icons(requests);
         }
     }
 
-    /// Request off-thread PNG decoding for any clipboard image not yet in the pixel cache.
-    pub fn ensure_clip_images_loaded(&self) {
-        let Some(dir) = &self.paths.clipboard_images else {
-            return;
+    fn selected_clipboard_image_id(&self) -> Option<String> {
+        if self.subview.is_some() || self.scope != Scope::Clipboard {
+            return None;
+        }
+        let row = self.results.get(self.selected)?;
+        let Action::PasteClipboard { id, .. } = &row.action else {
+            return None;
         };
-        let pending: Vec<(String, String)> = self
+        let is_image = self
             .clipboard
             .read()
             .entries
             .iter()
-            .filter_map(|clip| {
-                let file = clip.image_file.clone()?;
-                if !crate::clipboard::is_safe_image_filename(&file) {
-                    return None;
-                }
-                let key = format!("clipimage:{}", clip.id);
-                (!self.icons.contains_key(&key)).then_some((key, file))
+            .any(|clip| clip.id == *id && clip.kind == crate::model::ClipKind::Image);
+        is_image.then(|| id.clone())
+    }
+
+    fn sync_clip_assets(&mut self) {
+        if !self.visible || self.subview.is_some() {
+            self.clip_preview = None;
+            let stale_previews: Vec<String> = self
+                .clip_image_pending
+                .iter()
+                .filter(|key| key.starts_with("preview:"))
+                .cloned()
+                .collect();
+            for key in stale_previews {
+                self.clip_image_pending.remove(&key);
+            }
+            return;
+        }
+        let Some(dir) = self.paths.clipboard_images.clone() else {
+            self.clip_preview = None;
+            return;
+        };
+        let target_preview = self.selected_clipboard_image_id();
+        if self
+            .clip_preview
+            .as_ref()
+            .is_some_and(|(current, _)| Some(current) != target_preview.as_ref())
+        {
+            self.clip_preview = None;
+        }
+        let stale_preview_pending: Vec<String> = self
+            .clip_image_pending
+            .iter()
+            .filter(|key| {
+                key.starts_with("preview:")
+                    && !target_preview
+                        .as_ref()
+                        .is_some_and(|id| *key == &format!("preview:{id}"))
             })
+            .cloned()
             .collect();
-        for (key, file) in pending {
-            self.host.load_clipboard_image(key, dir.join(file));
+        for key in stale_preview_pending {
+            self.clip_image_pending.remove(&key);
+        }
+        let mut thumb_targets: Vec<(String, String)> = Vec::new();
+        let mut preview_target: Option<(String, String)> = None;
+        {
+            let data = self.clipboard.read();
+            for row in &self.results {
+                let Action::PasteClipboard { id, .. } = &row.action else {
+                    continue;
+                };
+                let Some(clip) = data
+                    .entries
+                    .iter()
+                    .find(|clip| clip.id == *id && clip.kind == crate::model::ClipKind::Image)
+                else {
+                    continue;
+                };
+                let Some(file) = clip.image_file.as_deref() else {
+                    continue;
+                };
+                if !crate::clipboard::is_safe_image_filename(file) {
+                    continue;
+                }
+                thumb_targets.push((id.clone(), file.to_owned()));
+                if target_preview.as_ref() == Some(id) {
+                    preview_target = Some((id.clone(), file.to_owned()));
+                }
+            }
+        }
+        let generation = self.clip_asset_generation;
+        let mut requests = Vec::new();
+        for (id, file) in thumb_targets {
+            let pending_key = format!("thumb:{id}");
+            if self.clip_thumbs.contains_key(&id)
+                || self.clip_image_pending.contains(&pending_key)
+                || self.clip_image_failed.contains(&pending_key)
+            {
+                continue;
+            }
+            self.clip_image_pending.insert(pending_key);
+            requests.push(ClipImageRequest {
+                generation,
+                sequence: 0,
+                clip_id: id,
+                path: dir.join(file),
+                kind: ClipImageKind::Thumbnail,
+            });
+        }
+        if let Some((id, file)) = preview_target {
+            let pending_key = format!("preview:{id}");
+            let have_preview = self
+                .clip_preview
+                .as_ref()
+                .is_some_and(|(current, _)| current == &id);
+            if !have_preview
+                && !self.clip_image_pending.contains(&pending_key)
+                && !self.clip_image_failed.contains(&pending_key)
+            {
+                self.clip_image_pending.insert(pending_key);
+                self.clip_preview_sequence = self.clip_preview_sequence.wrapping_add(1);
+                requests.push(ClipImageRequest {
+                    generation,
+                    sequence: self.clip_preview_sequence.max(1),
+                    clip_id: id,
+                    path: dir.join(file),
+                    kind: ClipImageKind::Preview,
+                });
+            }
+        }
+        for request in requests {
+            self.host.load_clipboard_image(request);
+        }
+    }
+
+    fn clipboard_has_image(&self, id: &str) -> bool {
+        self.clipboard
+            .read()
+            .entries
+            .iter()
+            .any(|clip| clip.id == id && clip.kind == crate::model::ClipKind::Image)
+    }
+
+    /// Completion hook for a bounded clipboard thumbnail or preview decode.
+    pub fn finish_clip_image(
+        &mut self,
+        generation: u64,
+        clip_id: &str,
+        kind: ClipImageKind,
+        pixels: Option<Pixels>,
+    ) {
+        if generation != self.clip_asset_generation {
+            return;
+        }
+        let pending_key = match kind {
+            ClipImageKind::Thumbnail => format!("thumb:{clip_id}"),
+            ClipImageKind::Preview => format!("preview:{clip_id}"),
+        };
+        self.clip_image_pending.remove(&pending_key);
+        if !self.visible {
+            return;
+        }
+        let wanted = match kind {
+            ClipImageKind::Thumbnail => self.clipboard_has_image(clip_id),
+            ClipImageKind::Preview => {
+                self.selected_clipboard_image_id().as_deref() == Some(clip_id)
+            }
+        };
+        if !wanted {
+            return;
+        }
+        let Some(pixels) = pixels else {
+            self.clip_image_failed.insert(pending_key);
+            return;
+        };
+        match kind {
+            ClipImageKind::Thumbnail => {
+                const MAX_CACHED_CLIP_THUMBS: usize = 96;
+                if self.clip_thumbs.contains_key(clip_id) {
+                    self.clip_thumb_order.retain(|existing| existing != clip_id);
+                }
+                self.clip_thumbs.insert(clip_id.to_owned(), pixels);
+                self.clip_thumb_order.push_back(clip_id.to_owned());
+                while self.clip_thumbs.len() > MAX_CACHED_CLIP_THUMBS {
+                    let Some(oldest) = self.clip_thumb_order.pop_front() else {
+                        break;
+                    };
+                    self.clip_thumbs.remove(&oldest);
+                }
+            }
+            ClipImageKind::Preview => {
+                self.clip_preview = Some((clip_id.to_owned(), pixels));
+            }
         }
     }
 
@@ -6857,8 +7132,23 @@ impl AppState {
 
     /// Receive a batch of extracted icons from the native host worker.
     pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
+        const MAX_CACHED_ICONS: usize = 192;
+        if !self.visible {
+            return;
+        }
         for (key, pixels) in batch {
-            self.icons.insert(key, pixels);
+            self.icon_pending.remove(&key);
+            if self.icons.contains_key(&key) {
+                self.icon_order.retain(|existing| existing != &key);
+            }
+            self.icons.insert(key.clone(), pixels);
+            self.icon_order.push_back(key);
+        }
+        while self.icons.len() > MAX_CACHED_ICONS {
+            let Some(oldest) = self.icon_order.pop_front() else {
+                break;
+            };
+            self.icons.remove(&oldest);
         }
     }
 
@@ -6892,7 +7182,7 @@ impl AppState {
         self.file_issues.clear();
         let roots = self.effective_file_roots();
         if !self.settings.file_search || roots.is_empty() {
-            self.files.clear();
+            self.files = Arc::new(Vec::new());
             self.files_loading = false;
             if self.scope == Scope::Files {
                 self.scope = Scope::All;
@@ -6913,11 +7203,11 @@ impl AppState {
         if let Some(path) = self.paths.file_index.as_deref()
             && let Some(cached) = crate::file_index::load_cache(path, &roots)
         {
-            self.files = cached;
+            self.files = Arc::new(cached);
             cache_loaded = true;
         }
         if !cache_loaded && !self.files.is_empty() {
-            crate::file_index::retain_files_under_roots(&mut self.files, &roots);
+            crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
         }
         self.files_loading = true;
         self.host.refresh_files(FileScanRequest {
@@ -6948,7 +7238,7 @@ impl AppState {
         if generation != self.file_index_generation || !self.settings.file_search {
             return;
         }
-        self.files = files;
+        self.files = Arc::new(files);
         self.file_issues = issues;
         self.files_loading = false;
         #[cfg(test)]
@@ -6966,7 +7256,7 @@ impl AppState {
             return;
         }
         let prev_id = self.previous_row_id();
-        self.files = files;
+        self.files = Arc::new(files);
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -6998,7 +7288,7 @@ impl AppState {
             return;
         }
         // Headless/test hosts apply synchronously so state transitions stay deterministic.
-        if crate::file_index::apply_path_changes(&mut self.files, &roots, &paths) {
+        if crate::file_index::apply_path_changes(Arc::make_mut(&mut self.files), &roots, &paths) {
             self.save_file_index_cache();
             let prev_id = self.previous_row_id();
             self.invalidate_snapshot();
@@ -7038,7 +7328,7 @@ impl AppState {
 
     /// Called by the native worker after it persists the store (and cleans orphaned images).
     pub fn on_clipboard_changed(&mut self) {
-        self.ensure_clip_images_loaded();
+        self.prune_clip_icons();
         self.ensure_clipboard_ocr();
         self.reset_list_scroll();
         self.invalidate_snapshot();
@@ -7705,6 +7995,50 @@ fn scope_shortcut(ev: &KeyEvent, scopes: &[Scope]) -> Option<Scope> {
 /// `App::on_close` hook for OS-initiated window close.
 pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
     s.handle_window_closed();
+    s.host.schedule_memory_trim();
+}
+
+/// App poll hook used to register global shortcuts once the native event loop is running.
+pub fn poll_app(s: &mut AppState, _dt: f64, tx: &mut Tx) -> bool {
+    const MAX_NOT_RUNNING_ATTEMPTS: u8 = 100;
+    if s.shortcuts_ready {
+        return false;
+    }
+    let main_hk = s.settings.hotkey.clone();
+    let clip_hk = s.settings.clipboard_hotkey.clone();
+    let main_result = s.host.set_hotkey(HotkeyTarget::Main, &main_hk);
+    let clip_result =
+        (!clip_hk.is_empty()).then(|| s.host.set_hotkey(HotkeyTarget::Clipboard, &clip_hk));
+    let not_running = main_result
+        .as_ref()
+        .err()
+        .is_some_and(|err| err.contains("NotRunning"))
+        || clip_result
+            .as_ref()
+            .and_then(|result| result.as_ref().err())
+            .is_some_and(|err| err.contains("NotRunning"));
+    if not_running && s.shortcut_attempts < MAX_NOT_RUNNING_ATTEMPTS {
+        s.shortcut_attempts = s.shortcut_attempts.saturating_add(1);
+        tx.wake_after(std::time::Duration::from_millis(50));
+        return false;
+    }
+    let mut changed = false;
+    let mut add_warning = |s: &mut AppState, message: String| {
+        eprintln!("runecall: {message}");
+        s.startup_warning = Some(match s.startup_warning.take() {
+            Some(existing) => format!("{existing} - {message}"),
+            None => message,
+        });
+        changed = true;
+    };
+    if let Err(err) = main_result {
+        add_warning(s, format!("{err}. Open Settings to choose another hotkey."));
+    }
+    if let Some(Err(err)) = clip_result {
+        add_warning(s, format!("Clipboard hotkey: {err}."));
+    }
+    s.shortcuts_ready = true;
+    changed
 }
 
 /// App-level key fallback used when focus is not in the query field.

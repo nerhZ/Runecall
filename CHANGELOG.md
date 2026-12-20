@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Background memory: Runecall now starts without a window, releases its window, GPU resources, decoded clipboard previews, and icon caches while hidden, streams clipboard OCR decoding without a full-resolution buffer, and trims idle memory for a much smaller footprint between summons.
 - Screen OCR region selection: `ocr` now freezes the screen with a dimmed snipping overlay; drag a rectangle and release to extract text from just that area, with Esc or right-click to cancel.
 
 ## 0.5.1

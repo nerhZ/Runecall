@@ -30,8 +30,8 @@ pub fn recognize_file(path: &Path) -> Result<String, String> {
 }
 
 pub fn recognize_image_bytes(bytes: &[u8]) -> Result<String, String> {
-    let (width, height, rgba) = super::icons::decode_png(bytes)?;
-    recognize_rgba(width, height, &rgba)
+    let (width, height, luma) = super::icons::decode_png_luma(bytes)?;
+    recognize_luma(width, height, luma)
 }
 
 pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<String, String> {
@@ -42,6 +42,16 @@ pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Str
     if width == 0 || height == 0 || rgba.len() != expected {
         return Err("OCR image has invalid dimensions".to_owned());
     }
+    recognize_luma(width, height, luminance_from_rgba(rgba))
+}
+
+fn recognize_luma(width: u32, height: u32, mut luma: Vec<u8>) -> Result<String, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| "OCR image size overflow".to_owned())?;
+    if width == 0 || height == 0 || luma.len() != expected {
+        return Err("OCR image has invalid dimensions".to_owned());
+    }
 
     // OCR runs on background worker threads; MTA avoids requiring a message pump while waiting
     // on WinRT async operations.
@@ -49,12 +59,14 @@ pub(crate) fn recognize_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Str
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
         .map_err(|err| format!("Windows OCR is unavailable: {err}"))?;
     let max_dim = OcrEngine::MaxImageDimension().unwrap_or(4096).max(1);
-    let variants = prepare_variants(width, height, rgba, max_dim);
+    normalise_luma(&mut luma);
+    let plans = variant_plans(width, height, max_dim);
 
     let mut best: Option<(usize, String)> = None;
     let mut last_error: Option<String> = None;
-    for variant in &variants {
-        match recognize_prepared(&engine, variant) {
+    for plan in plans {
+        let variant = build_variant(&luma, width, height, plan);
+        match recognize_prepared(&engine, &variant) {
             Ok(text) => {
                 let score = text_quality(&text);
                 if best
@@ -150,10 +162,14 @@ struct PreparedImage {
     luma: Vec<u8>,
 }
 
-fn prepare_variants(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> Vec<PreparedImage> {
-    let mut luma = luminance_from_rgba(rgba);
-    normalise_luma(&mut luma);
+#[derive(Clone, Copy)]
+struct VariantPlan {
+    scaled_w: u32,
+    scaled_h: u32,
+    binary: bool,
+}
 
+fn variant_plans(width: u32, height: u32, max_dim: u32) -> Vec<VariantPlan> {
     let content_max = max_dim.saturating_sub(OCR_MARGIN.saturating_mul(2)).max(1);
     let longest_px = width.max(height).max(1);
     let longest = f64::from(longest_px);
@@ -166,7 +182,7 @@ fn prepare_variants(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> Vec<P
     } else {
         &[1.0]
     };
-    let mut variants = Vec::new();
+    let mut plans = Vec::new();
     let mut seen: Vec<(u32, u32)> = Vec::new();
     for &target_scale in scales {
         let scale = target_scale
@@ -178,14 +194,40 @@ fn prepare_variants(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> Vec<P
             continue;
         }
         seen.push((scaled_w, scaled_h));
-        let scaled = resize_luma(&luma, width, height, scaled_w, scaled_h);
-        variants.push(pad_luma(&scaled, scaled_w, scaled_h, OCR_MARGIN, 250));
+        plans.push(VariantPlan {
+            scaled_w,
+            scaled_h,
+            binary: false,
+        });
         if target_scale == 1.5 && longest_px <= SMALL_IMAGE_LONGEST {
-            let binary = binarize_otsu(&scaled);
-            variants.push(pad_luma(&binary, scaled_w, scaled_h, OCR_MARGIN, 255));
+            plans.push(VariantPlan {
+                scaled_w,
+                scaled_h,
+                binary: true,
+            });
         }
     }
-    variants
+    plans
+}
+
+fn build_variant(luma: &[u8], width: u32, height: u32, plan: VariantPlan) -> PreparedImage {
+    let scaled = resize_luma(luma, width, height, plan.scaled_w, plan.scaled_h);
+    if plan.binary {
+        let binary = binarize_otsu(&scaled);
+        pad_luma(&binary, plan.scaled_w, plan.scaled_h, OCR_MARGIN, 255)
+    } else {
+        pad_luma(&scaled, plan.scaled_w, plan.scaled_h, OCR_MARGIN, 250)
+    }
+}
+
+#[cfg(test)]
+fn prepare_variants(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> Vec<PreparedImage> {
+    let mut luma = luminance_from_rgba(rgba);
+    normalise_luma(&mut luma);
+    variant_plans(width, height, max_dim)
+        .into_iter()
+        .map(|plan| build_variant(&luma, width, height, plan))
+        .collect()
 }
 
 fn luma_to_png(image: &PreparedImage) -> Result<Vec<u8>, String> {
@@ -199,15 +241,8 @@ fn luma_to_png(image: &PreparedImage) -> Result<Vec<u8>, String> {
 fn luminance_from_rgba(rgba: &[u8]) -> Vec<u8> {
     let mut luma = Vec::with_capacity(rgba.len() / 4);
     for px in rgba.as_chunks::<4>().0 {
-        let alpha = u32::from(px[3]);
         // Composite transparency over white so transparent captures keep dark marks visible.
-        let blend =
-            |channel: u8| -> u32 { (u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255 };
-        let r = blend(px[0]) as f32;
-        let g = blend(px[1]) as f32;
-        let b = blend(px[2]) as f32;
-        let value = (0.2126 * r + 0.7152 * g + 0.0722 * b).round();
-        luma.push(value.clamp(0.0, 255.0) as u8);
+        luma.push(super::icons::composite_luma(px[0], px[1], px[2], px[3]));
     }
     luma
 }
@@ -374,6 +409,23 @@ mod tests {
     #[test]
     fn ocr_rejects_invalid_image_bytes_cleanly() {
         assert!(recognize_image_bytes(b"not an image").is_err());
+    }
+
+    #[test]
+    fn streaming_png_luma_matches_the_full_rgba_luminance_pipeline() {
+        let pixels = vec![
+            255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255, 20, 30, 40, 200, 250,
+            240, 230, 64, 0, 0, 0, 255, 127, 127, 127, 255,
+        ];
+        let png = super::super::icons::encode_png(4, 2, &pixels).unwrap();
+        let (width, height, luma) = super::super::icons::decode_png_luma(&png).unwrap();
+        let (full_width, full_height, rgba) = super::super::icons::decode_png(&png).unwrap();
+        assert_eq!((width, height), (full_width, full_height));
+        assert_eq!(
+            luma,
+            luminance_from_rgba(&rgba),
+            "streaming luminance must match decode_png plus luminance_from_rgba"
+        );
     }
 
     #[test]

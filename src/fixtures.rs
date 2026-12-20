@@ -334,9 +334,10 @@ pub fn apply_demo(state: &mut AppState) {
     state.palette_selected = 0;
     state.subview = None;
     state
-        .icons
-        .insert("clipimage:clip-demo-image".to_owned(), demo_image_pixels());
-    state.files.clear();
+        .clip_thumbs
+        .insert("clip-demo-image".to_owned(), demo_image_pixels());
+    state.clip_preview = None;
+    state.files = std::sync::Arc::new(Vec::new());
     state.files_loading = false;
     state.file_issues.clear();
     state.query = rune::TextEdit::new("");
@@ -484,6 +485,10 @@ pub fn scene_clipboard_image(state: &mut AppState) {
         state.selected = index;
     }
     state.refresh_overlays();
+    state
+        .clip_thumbs
+        .insert("clip-demo-image".to_owned(), demo_image_pixels());
+    state.clip_preview = Some(("clip-demo-image".to_owned(), demo_image_pixels()));
 }
 
 pub fn scene_action_panel(state: &mut AppState) {
@@ -560,7 +565,7 @@ pub fn scene_convert_timezone(state: &mut AppState) {
 
 pub fn scene_files(state: &mut AppState) {
     apply_demo(state);
-    state.files = demo_files();
+    state.files = std::sync::Arc::new(demo_files());
     state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
     state.set_query_text("f report");
     if let Some(path) = state.selected_row().and_then(|row| match &row.action {

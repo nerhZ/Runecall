@@ -10,8 +10,8 @@ use crate::audio::{AudioDevice, AudioFlow, AudioInfo};
 use crate::media::{MediaAction, MediaCommandAck, MediaInfo, MediaPlayback, MediaState};
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
-    AppUninstallRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest, OcrRequest,
-    ScriptRunRequest, UiHost, UninstallOutcome,
+    AppUninstallRequest, ClipImageRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest,
+    OcrRequest, ScriptRunRequest, UiHost, UninstallOutcome,
 };
 
 #[derive(Clone, Debug)]
@@ -137,7 +137,9 @@ struct FakeHostInner {
     folder_error: RefCell<Option<String>>,
     refresh_apps_calls: Cell<u32>,
     icon_requests: RefCell<Vec<crate::platform::IconRequest>>,
-    clip_image_requests: RefCell<Vec<(String, PathBuf)>>,
+    clip_image_requests: RefCell<Vec<ClipImageRequest>>,
+    clip_image_cancels: RefCell<Vec<u64>>,
+    memory_trim_requests: Cell<u32>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
     file_scan_requests: RefCell<Vec<FileScanRequest>>,
     ocr_requests: RefCell<Vec<OcrRequest>>,
@@ -376,8 +378,16 @@ impl FakeHost {
         self.inner.icon_requests.borrow().clone()
     }
 
-    pub fn clip_image_requests(&self) -> Vec<(String, PathBuf)> {
+    pub fn clip_image_requests(&self) -> Vec<ClipImageRequest> {
         self.inner.clip_image_requests.borrow().clone()
+    }
+
+    pub fn clip_image_cancels(&self) -> Vec<u64> {
+        self.inner.clip_image_cancels.borrow().clone()
+    }
+
+    pub fn memory_trim_requests(&self) -> u32 {
+        self.inner.memory_trim_requests.get()
     }
 
     pub fn file_scan_roots(&self) -> Vec<PathBuf> {
@@ -828,11 +838,18 @@ impl UiHost for FakeHost {
         self.inner.icon_requests.borrow_mut().extend(requests);
     }
 
-    fn load_clipboard_image(&self, key: String, path: PathBuf) {
+    fn load_clipboard_image(&self, request: ClipImageRequest) {
+        self.inner.clip_image_requests.borrow_mut().push(request);
+    }
+
+    fn cancel_clipboard_images(&self, generation: u64) {
+        self.inner.clip_image_cancels.borrow_mut().push(generation);
+    }
+
+    fn schedule_memory_trim(&self) {
         self.inner
-            .clip_image_requests
-            .borrow_mut()
-            .push((key, path));
+            .memory_trim_requests
+            .set(self.inner.memory_trim_requests.get() + 1);
     }
 
     fn refresh_files(&self, request: FileScanRequest) {

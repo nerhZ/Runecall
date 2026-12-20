@@ -1666,36 +1666,242 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
         .iter()
         .position(|r| r.id == "clip-demo-image")
         .unwrap();
-    rt.update(|s, _| s.selected = image_index);
+    rt.update(|s, _| {
+        s.selected = image_index;
+        s.clip_preview = Some((
+            "clip-demo-image".into(),
+            crate::fixtures::demo_image_pixels(),
+        ));
+    });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clip-image").is_some());
 }
 
 #[test]
-fn clipboard_image_entries_request_off_thread_decode() {
+fn clipboard_image_entries_request_bounded_assets_only_while_visible() {
     use crate::model::ClipEntry;
+    use crate::platform::ClipImageKind;
     let (mut rt, host) = runtime();
-    rt.update(|s, _| {
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        let now = s.now;
         s.clipboard.replace_all(vec![ClipEntry::from_image(
             "clip-new-image".into(),
             "img-abc.png".into(),
             32,
             24,
-            10,
+            now,
+        )]);
+        s.set_query_text("");
+        s.show(tx);
+        s.set_scope(Scope::Clipboard, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let requests: Vec<_> = host
+        .clip_image_requests()
+        .into_iter()
+        .filter(|request| request.clip_id == "clip-new-image")
+        .collect();
+    assert_eq!(requests.len(), 2, "one thumbnail and one preview");
+    let thumb = requests
+        .iter()
+        .find(|request| request.kind == ClipImageKind::Thumbnail)
+        .unwrap();
+    let preview = requests
+        .iter()
+        .find(|request| request.kind == ClipImageKind::Preview)
+        .unwrap();
+    assert!(thumb.path.ends_with("img-abc.png"));
+    assert!(preview.path.ends_with("img-abc.png"));
+    assert_eq!(thumb.generation, preview.generation);
+    let generation = thumb.generation;
+    let pixels = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
+    rt.update(|s, _| {
+        s.finish_clip_image(
+            generation,
+            "clip-new-image",
+            ClipImageKind::Thumbnail,
+            Some(pixels.clone()),
+        );
+    });
+    rt.update(|s, _| {
+        s.finish_clip_image(
+            generation,
+            "clip-new-image",
+            ClipImageKind::Preview,
+            Some(pixels),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.clip_thumbs.contains_key("clip-new-image"));
+    assert_eq!(
+        rt.state.clip_preview.as_ref().map(|(id, _)| id.as_str()),
+        Some("clip-new-image")
+    );
+    // Hiding releases both asset caches and invalidates in-flight completions.
+    rt.update(|s, tx| s.hide(tx));
+    assert!(rt.state.clip_thumbs.is_empty());
+    assert!(rt.state.clip_preview.is_none());
+    rt.update(|s, _| {
+        s.finish_clip_image(
+            generation,
+            "clip-new-image",
+            ClipImageKind::Preview,
+            Some(rune::Pixels::from_rgba(1, 1, vec![0, 255, 0, 255])),
+        );
+    });
+    assert!(rt.state.clip_preview.is_none());
+}
+
+#[test]
+fn hidden_state_skips_image_decodes_and_icon_cache_stays_bounded() {
+    use crate::model::ClipEntry;
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.hide(tx));
+    assert!(host.clip_image_requests().is_empty());
+    assert!(
+        !host.clip_image_cancels().is_empty(),
+        "hiding must invalidate queued clipboard image work"
+    );
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        let now = s.now;
+        s.clipboard.replace_all(vec![ClipEntry::from_image(
+            "clip-hidden-image".into(),
+            "img-hidden.png".into(),
+            64,
+            48,
+            now,
         )]);
         s.on_clipboard_changed();
     });
+    assert!(
+        host.clip_image_requests().is_empty(),
+        "hidden clipboard changes must not decode image pixels"
+    );
+
+    rt.update(|s, tx| s.show(tx));
+    let icon_count = host.icon_requests().len();
+    assert!(icon_count > 0, "visible rows request icons lazily");
+    rt.update(|s, _| {
+        let batch = (0..260)
+            .map(|i| {
+                (
+                    format!("test-icon-{i}"),
+                    rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
+                )
+            })
+            .collect();
+        s.finish_icon_batch(batch);
+    });
+    assert!(rt.state.icons.len() <= 192, "icon pixel cache is bounded");
+    rt.update(|s, tx| s.hide(tx));
+    assert!(rt.state.icons.is_empty(), "hiding clears decoded icons");
+    assert!(rt.state.clip_thumbs.is_empty());
+    assert!(rt.state.clip_preview.is_none());
+}
+
+#[test]
+fn poll_app_registers_both_hotkeys_independently_with_raw_chords() {
+    use crate::model::HotkeyTarget;
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.hotkey = "Alt+Space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(s.shortcuts_ready);
+    });
+    let updates = host.hotkey_updates();
+    assert!(updates.contains(&(HotkeyTarget::Main, "alt+space".into())));
+    assert!(updates.contains(&(HotkeyTarget::Clipboard, "ctrl+alt+j".into())));
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "not a chord".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        assert!(crate::app::poll_app(s, 0.0, tx));
+    });
+    assert!(
+        host.hotkey_updates()
+            .iter()
+            .any(|(target, chord)| *target == HotkeyTarget::Clipboard && chord == "ctrl+alt+j"),
+        "clipboard hotkey still registers when the main hotkey conflicts"
+    );
+    assert!(
+        rt.state
+            .startup_warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("not a chord"))
+    );
+}
+
+#[test]
+fn closing_a_subview_reloads_cleared_clipboard_preview_and_icons() {
+    use crate::platform::ClipImageKind;
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-image") {
+            s.selected = index;
+        }
+        s.refresh_panel_actions();
+    });
+    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    assert!(rt.state.clip_preview.is_none());
+    let requests = host.clip_image_requests();
+    let superseded = requests
+        .iter()
+        .rev()
+        .find(|request| {
+            request.kind == ClipImageKind::Preview && request.clip_id == "clip-demo-image"
+        })
+        .unwrap()
+        .clone();
+    // A failure for the now-superseded preview must not poison the clip while Settings is open.
+    rt.update(|s, _| {
+        s.finish_clip_image(
+            superseded.generation,
+            &superseded.clip_id,
+            ClipImageKind::Preview,
+            None,
+        );
+    });
+    let before = host.clip_image_requests().len();
+    rt.update(|s, tx| s.close_subview(tx));
     rt.frame(1.0 / 60.0);
     let requests = host.clip_image_requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, "clipimage:clip-new-image");
-    assert!(requests[0].1.ends_with("img-abc.png"));
-    // Delivering decoded pixels populates the cache the preview reads.
-    let pixels = rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]);
-    rt.update(|s, _| s.finish_icon_batch(vec![("clipimage:clip-new-image".into(), pixels)]));
+    assert!(
+        requests[before..].iter().any(|request| {
+            request.kind == ClipImageKind::Preview && request.clip_id == "clip-demo-image"
+        }),
+        "closing Settings must re-request the selected image preview after a superseded failure"
+    );
+}
+
+#[test]
+fn clipboard_image_scene_keeps_the_demo_preview_pixels() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| crate::fixtures::scene_clipboard_image(s));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.icons.contains_key("clipimage:clip-new-image"));
+    assert_eq!(
+        rt.state.clip_preview.as_ref().map(|(id, _)| id.as_str()),
+        Some("clip-demo-image")
+    );
+    assert!(rt.find("clip-image").is_some());
 }
 
 #[test]
@@ -2449,7 +2655,7 @@ fn converter_cards_copy_results_and_render_prominently() {
 fn file_search_prefix_opens_files_and_offers_file_actions() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.files = fixtures::demo_files();
+        s.files = Arc::new(fixtures::demo_files());
         s.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
         s.set_query_text("f final-report");
     });
@@ -2466,7 +2672,7 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
     // File action panel: Open in Terminal uses the containing folder.
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.files = fixtures::demo_files();
+        s.files = Arc::new(fixtures::demo_files());
         s.set_query_text("f final-report");
     });
     rt.frame(1.0 / 60.0);
@@ -2826,7 +3032,7 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
     assert!(!rt.state.files_loading);
     assert!(rt.state.results.is_empty());
     rt.update(|s, _| {
-        s.files = fixtures::demo_files();
+        s.files = Arc::new(fixtures::demo_files());
         s.invalidate_snapshot();
         s.recompute(true);
     });
@@ -2930,9 +3136,13 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
         s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
         let roots = s.effective_file_roots();
         crate::file_index::save_cache(&cache_path, &roots, &cached_files).unwrap();
-        s.files.clear();
+        s.files = Arc::new(Vec::new());
         s.start_file_index();
-        assert_eq!(s.files, cached_files, "cache loaded before scan completes");
+        assert_eq!(
+            s.files.as_ref(),
+            &cached_files,
+            "cache loaded before scan completes"
+        );
         assert!(s.files_loading, "background refresh still starts");
     });
     rt.frame(1.0 / 60.0);
@@ -2970,7 +3180,7 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
     rt.update(|s, _| {
         s.paths.file_index = Some(cache_path.clone());
         s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
-        s.files.clear();
+        s.files = Arc::new(Vec::new());
         s.start_file_index();
         let generation = s.file_index_generation;
         s.finish_file_index_for(generation, Vec::new(), Vec::new());
@@ -3126,6 +3336,10 @@ fn modal_outside_click_and_os_close_reset_state() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.visible);
     assert!(!rt.state.panel_open);
+    assert!(
+        host.memory_trim_requests() > 0,
+        "OS-initiated close schedules hidden memory cleanup"
+    );
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);

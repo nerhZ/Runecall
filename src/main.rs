@@ -90,13 +90,13 @@ fn main() {
         settings
     };
     let hotkey = settings.hotkey.clone();
-    let clipboard_hotkey = settings.clipboard_hotkey.clone();
     let clipboard_enabled = settings.clipboard_history;
     let initial_paused = !clipboard_enabled;
     let hotkey_label = config::hotkey_label(&hotkey);
 
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
+        poll: if headless { None } else { Some(app::poll_app) },
         scenes: fixtures::SCENES,
         ..AppSpec::new(
             "Runecall",
@@ -107,46 +107,14 @@ fn main() {
     };
     let mut app = App::new(spec)
         .window_options(window_options())
-        .keep_running()
+        .windowless()
+        .release_gpu_when_closed()
         .on_focus(|s: &mut AppState, focused: bool, tx: &mut Tx| s.on_window_focus(focused, tx))
         .on_reopen(|s: &mut AppState, _has_visible: bool, tx: &mut Tx| {
             s.show(tx);
             true
         })
         .on_close(app::on_window_closed);
-
-    let shortcut_probe = app.handle();
-    let main_hk = hotkey.clone();
-    let clip_hk = clipboard_hotkey.clone();
-    let mut shortcuts_registered = false;
-    app = app.on_ready(move |_| {
-        if shortcuts_registered {
-            return;
-        }
-        shortcuts_registered = true;
-        let main_hk = main_hk.clone();
-        let clip_hk = clip_hk.clone();
-        shortcut_probe.update(move |s: &mut AppState, _: &mut Tx| {
-            if let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Main, &main_hk) {
-                let message = format!("{err}. Open Settings to choose another hotkey.");
-                eprintln!("runecall: {message}");
-                s.startup_warning = Some(match s.startup_warning.take() {
-                    Some(existing) => format!("{existing} · {message}"),
-                    None => message,
-                });
-            }
-            if !clip_hk.is_empty()
-                && let Err(err) = s.host.set_hotkey(model::HotkeyTarget::Clipboard, &clip_hk)
-            {
-                let message = format!("Clipboard hotkey: {err}.");
-                eprintln!("runecall: {message}");
-                s.startup_warning = Some(match s.startup_warning.take() {
-                    Some(existing) => format!("{existing} · {message}"),
-                    None => message,
-                });
-            }
-        });
-    });
 
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()
@@ -165,19 +133,22 @@ fn main() {
     let hud_handle = if headless {
         None
     } else {
-        Some(app.overlay(
-            rune::OverlaySpec::new("Runecall HUD", hud::HUD_SIZE, hud::hud_view).options(
-                rune::OverlayOptions {
-                    placement: Some(hud::overlay_placement()),
-                    display: rune::DisplayTarget::UnderPointer,
-                    keys: rune::KeyPolicy::None,
-                    input: rune::OverlayInput::None,
-                    exclude_from_capture: true,
-                    ..Default::default()
-                },
+        Some(
+            app.overlay(
+                rune::OverlaySpec::new("Runecall HUD", hud::HUD_SIZE, hud::hud_view)
+                    .options(rune::OverlayOptions {
+                        placement: Some(hud::overlay_placement()),
+                        display: rune::DisplayTarget::UnderPointer,
+                        keys: rune::KeyPolicy::None,
+                        input: rune::OverlayInput::None,
+                        exclude_from_capture: true,
+                        ..Default::default()
+                    })
+                    .renderer(rune::RendererKind::Cpu)
+                    .release_gpu_when_hidden(),
+                hud::HudState::default(),
             ),
-            hud::HudState::default(),
-        ))
+        )
     };
 
     let me = app.handle();

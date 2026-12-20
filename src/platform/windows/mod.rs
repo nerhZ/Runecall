@@ -7,6 +7,7 @@ pub mod dpapi;
 pub mod icons;
 pub mod input;
 pub mod media;
+pub mod memory;
 pub mod ocr;
 pub mod overlay;
 pub mod policy_config;

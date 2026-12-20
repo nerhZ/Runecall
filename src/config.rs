@@ -608,7 +608,7 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     state.commands_mtime = loaded.mtime;
     state.invalidate_snapshot();
     if changed {
-        state.request_icons();
+        state.sync_visible_icons();
     }
 }
 

@@ -164,11 +164,44 @@ pub struct ScriptRunResult {
 
 /// One icon to resolve on the native icon worker. `shell_parse` asks the host to parse the
 /// source as a shell parsing name (for `shell:AppsFolder\<AUMID>`) instead of a file path.
+/// An empty `source` asks the host to resolve the key against the current window list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IconRequest {
     pub key: String,
     pub source: String,
     pub shell_parse: bool,
+}
+
+/// Maximum side length for clipboard list thumbnails.
+pub const CLIP_THUMB_MAX_SIDE: u32 = 64;
+/// Maximum side length for the selected clipboard image preview.
+pub const CLIP_PREVIEW_MAX_SIDE: u32 = 768;
+
+/// Which bounded clipboard image asset to decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipImageKind {
+    Thumbnail,
+    Preview,
+}
+
+impl ClipImageKind {
+    pub const fn max_side(self) -> u32 {
+        match self {
+            Self::Thumbnail => CLIP_THUMB_MAX_SIDE,
+            Self::Preview => CLIP_PREVIEW_MAX_SIDE,
+        }
+    }
+}
+
+/// One bounded clipboard image decode request. `generation` invalidates stale work after hide;
+/// `sequence` lets the worker skip superseded preview decodes while thumbnails keep loading.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipImageRequest {
+    pub generation: u64,
+    pub sequence: u64,
+    pub clip_id: String,
+    pub path: PathBuf,
+    pub kind: ClipImageKind,
 }
 
 /// Commands sent to the clipboard worker owned by the real host.
@@ -183,6 +216,8 @@ pub enum ClipboardCommand {
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
+    /// Schedule idle heap/working-set cleanup after the window has been hidden or closed.
+    fn schedule_memory_trim(&self) {}
     /// Keep host-owned overlay surfaces such as the HUD aligned with reduced-motion settings.
     fn set_reduced_motion(&self, _reduced: bool) {}
     /// Schedule the spring entrance once the first shown frame has committed.
@@ -250,8 +285,11 @@ pub trait UiHost {
     fn refresh_apps(&self);
     /// Resolve extracted icons off-thread; batches arrive via `AppState::finish_icon_batch`.
     fn refresh_icons(&self, requests: Vec<IconRequest>);
-    /// Decode a cached clipboard image PNG off-thread and deliver it under `clipimage:<id>`.
-    fn load_clipboard_image(&self, key: String, path: std::path::PathBuf);
+    /// Decode a bounded clipboard thumbnail or preview off-thread; completion calls
+    /// `AppState::finish_clip_image`.
+    fn load_clipboard_image(&self, request: ClipImageRequest);
+    /// Invalidate queued clipboard image work at or below `generation` (used on hide/reopen).
+    fn cancel_clipboard_images(&self, _generation: u64) {}
     /// Sync the live file watcher and scan roots off-thread; completion calls
     /// `AppState::finish_file_index_for`. An empty root list disables the watcher.
     fn refresh_files(&self, request: FileScanRequest);

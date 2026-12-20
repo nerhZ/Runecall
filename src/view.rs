@@ -1954,7 +1954,6 @@ fn clipboard_row_icon(s: &AppState, row_data: &ResultRow, clip: &ClipEntry, sele
 
 /// Rounded dark 24×24 thumbnail with cover-fit image pixels, or a neutral glyph placeholder.
 fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
-    let key = format!("clipimage:{}", clip.id);
     let mut frame = el()
         .key(format!("clip-thumb-{}", clip.id))
         .size(ICON_SIZE, ICON_SIZE)
@@ -1969,7 +1968,7 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
         .border(1.0, BORDER_SOFT)
         .padding(1.0)
         .center();
-    if let Some(pixels) = s.icons.get(&key) {
+    if let Some(pixels) = s.clip_thumbs.get(&clip.id) {
         frame = frame.child(
             el().size(ICON_SIZE - 2.0, ICON_SIZE - 2.0)
                 .radius(5.0)
@@ -2361,8 +2360,12 @@ fn clipboard_preview(s: &AppState) -> El {
                 (Some(w), Some(h)) => format!("{w} × {h} px"),
                 _ => "Image".to_owned(),
             };
-            let key = format!("clipimage:{}", clip.id);
-            let thumb = if let Some(pixels) = s.icons.get(&key) {
+            let preview_pixels = s
+                .clip_preview
+                .as_ref()
+                .filter(|(id, _)| id == &clip.id)
+                .map(|(_, pixels)| pixels);
+            let thumb = if let Some(pixels) = preview_pixels {
                 el().key("clip-image")
                     .w_full()
                     .grow(1.0)

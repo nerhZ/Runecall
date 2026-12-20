@@ -5,6 +5,7 @@ pub mod worker;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
@@ -100,7 +101,7 @@ pub struct SearchSnapshot {
     pub locale: crate::eval::LocaleFormat,
     pub live_eval: Option<crate::eval::EvaluationResult>,
     pub options: SearchOptions,
-    pub files: Vec<FileEntry>,
+    pub files: Arc<Vec<FileEntry>>,
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
@@ -4834,7 +4835,7 @@ mod tests {
             locale: f.locale.clone(),
             live_eval: None,
             options: f.options.clone(),
-            files: f.files.clone(),
+            files: Arc::new(f.files.clone()),
             timers: f.timers.clone(),
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
