@@ -20,6 +20,7 @@ use crate::model::{
     CommandEntry, FileEntry, LaunchTarget, ResultRow, RowKind, Scope, Section, SystemAction,
     WindowEntry,
 };
+use crate::system_status::SystemStatusInfo;
 use crate::timers::{TimerAction, TimerQuery, TimerState};
 use crate::usage::Usage;
 
@@ -77,6 +78,7 @@ pub struct SearchInput<'a> {
     pub timers: &'a TimerState,
     pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
+    pub system_status: &'a SystemStatusInfo,
     pub audio: &'a AudioState,
     pub media: &'a MediaState,
 }
@@ -105,6 +107,7 @@ pub struct SearchSnapshot {
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
+    pub system_status: SystemStatusInfo,
     pub audio: AudioState,
     pub media: MediaState,
 }
@@ -135,6 +138,7 @@ impl SearchSnapshot {
             timers: &self.timers,
             notes: &self.notes,
             brightness: &self.brightness,
+            system_status: &self.system_status,
             audio: &self.audio,
             media: &self.media,
         }
@@ -238,6 +242,17 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         && let Some(output) = brightness_query_output(input, raw_query)
     {
         return output;
+    }
+
+    // System status: battery, local drive list, uptime, and local IP cards.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(results) =
+            crate::system_status::evaluate(raw_query, raw_query, input.system_status, input.now)
+    {
+        return SearchOutput {
+            rows: results.into_iter().map(eval_row).collect(),
+            calc_error: None,
+        };
     }
 
     // Text from Screen: select a region on screen and extract its text.
@@ -451,10 +466,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         if let Some(eval_res) = crate::eval::evaluate(raw_query, &eval_ctx) {
             dynamic.push(eval_row(eval_res));
         } else if let Some(live) = input.live_eval
+            && let Some(live_intent) =
+                crate::eval::live::detect_intent(&live.raw_input, input.eval_config)
             && (live.raw_input.trim().eq_ignore_ascii_case(raw_query.trim())
-                || (crate::eval::live::detect_intent(&live.raw_input, input.eval_config).is_some()
-                    && crate::eval::live::detect_intent(&live.raw_input, input.eval_config)
-                        == crate::eval::live::detect_intent(raw_query, input.eval_config)))
+                || Some(live_intent)
+                    == crate::eval::live::detect_intent(raw_query, input.eval_config))
         {
             dynamic.push(eval_row(live.clone()));
         }
@@ -855,6 +871,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.scope == Scope::All
                 && builtin.id == "builtin:public-ip"
                 && input.live_eval.is_some()
+                && input.eval_config.enable_public_ip
                 && crate::eval::live::public_ip::parse_query(input.query.trim())
             {
                 continue;
@@ -867,7 +884,42 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 && matches!(needle, "note" | "notes" | "scratchpad");
             let exact_settings = builtin.action == BuiltinAction::OpenSettings
                 && needle.eq_ignore_ascii_case("settings");
-            let exact = exact_alias || exact_notes || exact_settings;
+            let needle_lower = needle.to_ascii_lowercase();
+            let exact_guide = builtin.action == BuiltinAction::OpenGuide
+                && matches!(
+                    needle_lower.as_str(),
+                    "help"
+                        | "?"
+                        | "guide"
+                        | "docs"
+                        | "documentation"
+                        | "manual"
+                        | "tutorial"
+                        | "shortcuts"
+                        | "keyboardshortcuts"
+                        | "howto"
+                        | "howdoi"
+                        | "faq"
+                        | "reference"
+                        | "tips"
+                );
+            let exact_hotkeys = builtin.action == BuiltinAction::OpenHotkeys
+                && matches!(
+                    needle_lower.as_str(),
+                    "hotkeys" | "globalhotkeys" | "keybindings" | "bindings"
+                );
+            let needle_no_apostrophes = needle_lower.replace(['\'', '\u{2019}'], "");
+            let exact_patch_notes = builtin.action == BuiltinAction::OpenPatchNotes
+                && matches!(
+                    needle_no_apostrophes.as_str(),
+                    "patchnotes" | "whatsnew" | "whatisnew" | "changelog" | "releasenotes"
+                );
+            let exact = exact_alias
+                || exact_notes
+                || exact_settings
+                || exact_guide
+                || exact_hotkeys
+                || exact_patch_notes;
             let matched = if needle.is_empty() {
                 Some(0.0)
             } else if exact {
@@ -3028,6 +3080,78 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             &["snap", "tile", "bottom", "half", "window", "manage", "sys"],
         ),
         system_builtin(
+            SystemAction::SnapTopLeft,
+            "Tile the active window to the top left quarter",
+            &[
+                "snap",
+                "tile",
+                "top",
+                "left",
+                "top left",
+                "corner",
+                "quarter",
+                "snap top left",
+                "top left quarter",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SnapTopRight,
+            "Tile the active window to the top right quarter",
+            &[
+                "snap",
+                "tile",
+                "top",
+                "right",
+                "top right",
+                "corner",
+                "quarter",
+                "snap top right",
+                "top right quarter",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SnapBottomLeft,
+            "Tile the active window to the bottom left quarter",
+            &[
+                "snap",
+                "tile",
+                "bottom",
+                "left",
+                "bottom left",
+                "corner",
+                "quarter",
+                "snap bottom left",
+                "bottom left quarter",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SnapBottomRight,
+            "Tile the active window to the bottom right quarter",
+            &[
+                "snap",
+                "tile",
+                "bottom",
+                "right",
+                "bottom right",
+                "corner",
+                "quarter",
+                "snap bottom right",
+                "bottom right quarter",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
             SystemAction::MaximizeWindow,
             "Maximise the active window",
             &[
@@ -3039,6 +3163,23 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "Centre and size the active window",
             &[
                 "center", "centre", "middle", "window", "manage", "snap", "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::ToggleAlwaysOnTop,
+            "Keep the active window above other windows",
+            &[
+                "always",
+                "on",
+                "top",
+                "always on top",
+                "alwaysontop",
+                "topmost",
+                "pin",
+                "float",
+                "window",
+                "manage",
+                "sys",
             ],
         ),
         system_builtin(
@@ -3136,6 +3277,85 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
             "preferences",
             "hidden",
             "pinned",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:hotkeys".into(),
+        row: ResultRow::new(
+            "builtin:hotkeys",
+            RowKind::Action,
+            "Open Hotkeys",
+            "Manage global hotkeys for Runecall, commands, quicklinks, and snippets",
+            Action::Builtin(BuiltinAction::OpenHotkeys),
+        ),
+        action: BuiltinAction::OpenHotkeys,
+        keywords: &[
+            "hotkeys",
+            "global hotkeys",
+            "globalhotkeys",
+            "keybindings",
+            "key bindings",
+            "bindings",
+            "shortcuts",
+            "keyboard shortcuts",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:guide".into(),
+        row: ResultRow::new(
+            "builtin:guide",
+            RowKind::Action,
+            "Open Guide",
+            "Keyboard shortcuts, commands, and how-to (Ctrl+/)",
+            Action::Builtin(BuiltinAction::OpenGuide),
+        ),
+        action: BuiltinAction::OpenGuide,
+        keywords: &[
+            "help",
+            "?",
+            "guide",
+            "docs",
+            "documentation",
+            "manual",
+            "tutorial",
+            "shortcuts",
+            "keyboard shortcuts",
+            "keyboardshortcuts",
+            "how to",
+            "howto",
+            "how do i",
+            "howdoi",
+            "faq",
+            "reference",
+            "tips",
+            "using runecall",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:patch-notes".into(),
+        row: ResultRow::new(
+            "builtin:patch-notes",
+            RowKind::Action,
+            "Open Patch Notes",
+            "What's new, release notes, and recent changes",
+            Action::Builtin(BuiltinAction::OpenPatchNotes),
+        ),
+        action: BuiltinAction::OpenPatchNotes,
+        keywords: &[
+            "patch notes",
+            "patchnotes",
+            "what's new",
+            "whats new",
+            "whatsnew",
+            "what is new",
+            "changelog",
+            "release notes",
+            "releasenotes",
+            "what's changed",
+            "updates",
         ],
         alias: None,
     });
@@ -3780,6 +4000,7 @@ mod tests {
             keywords: keywords.iter().map(|s| (*s).to_owned()).collect(),
             target,
             quicklink: None,
+            hotkey: String::new(),
         }
     }
 
@@ -3896,6 +4117,7 @@ mod tests {
         timers: crate::timers::TimerState,
         notes: crate::notes::NoteStore,
         brightness: BrightnessState,
+        system_status: SystemStatusInfo,
         audio: AudioState,
         media: MediaState,
     }
@@ -3925,6 +4147,7 @@ mod tests {
                     min: 0,
                     max: 100,
                 }),
+                system_status: crate::system_status::sample(),
                 audio: AudioState::Ready(AudioInfo {
                     outputs: vec![
                         AudioDevice {
@@ -3987,6 +4210,7 @@ mod tests {
                 timers: &self.timers,
                 notes: &self.notes,
                 brightness: &self.brightness,
+                system_status: &self.system_status,
                 audio: &self.audio,
                 media: &self.media,
             })
@@ -4723,6 +4947,7 @@ mod tests {
             timers: &f.timers,
             notes: &f.notes,
             brightness: &f.brightness,
+            system_status: &f.system_status,
             audio: &f.audio,
             media: &f.media,
         });
@@ -4864,6 +5089,7 @@ mod tests {
             timers: f.timers.clone(),
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
+            system_status: f.system_status.clone(),
             audio: f.audio.clone(),
             media: f.media.clone(),
         };
@@ -5340,5 +5566,168 @@ mod tests {
         let out = f.run("", Scope::System);
         assert_eq!(out.rows.len(), count);
         assert!(out.rows.iter().any(|row| row.id == "builtin:quit"));
+    }
+
+    #[test]
+    fn guide_and_hotkeys_queries_open_their_screens_above_apps() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Help"));
+        f.catalog.apps.push(app("Docs"));
+        for query in [
+            "help",
+            "Help",
+            "?",
+            "guide",
+            "docs",
+            "documentation",
+            "manual",
+            "tutorial",
+            "shortcuts",
+            "keyboard shortcuts",
+            "how to",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:guide",
+                "query {query:?} should open the Guide first"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenGuide)
+            );
+        }
+        for query in ["hotkeys", "global hotkeys", "keybindings", "bindings"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:hotkeys",
+                "query {query:?} should open Hotkeys first"
+            );
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenHotkeys)
+            );
+        }
+        // Similar prefix queries still surface the Guide as a normal built-in match.
+        let out = f.run("hel", Scope::All);
+        assert!(out.rows.iter().any(|row| row.id == "builtin:guide"));
+    }
+
+    #[test]
+    fn system_status_queries_render_instant_cards() {
+        let f = Fixture::default();
+        let battery = f.run("battery", Scope::All);
+        assert_eq!(battery.rows.len(), 1);
+        assert_eq!(battery.rows[0].kind, RowKind::Calculator);
+        assert_eq!(battery.rows[0].title, "82% · Charging");
+        assert_eq!(battery.rows[0].section, Section::Top);
+
+        let disks = f.run("disk", Scope::All);
+        assert_eq!(disks.rows.len(), 2, "disk lists every volume");
+        assert_eq!(disks.rows[0].title, "C: · 211 GB free of 500 GB");
+        assert_eq!(disks.rows[1].title, "D: · 400 GB free of 1000 GB");
+        assert!(disks.rows.iter().all(|row| row.kind == RowKind::Calculator));
+
+        let uptime = f.run("uptime", Scope::All);
+        assert_eq!(uptime.rows[0].title, "3d 4h 12m");
+        let local = f.run("local ip", Scope::All);
+        assert_eq!(local.rows[0].title, "192.168.1.42");
+        let system_scope = f.run("disk", Scope::System);
+        assert_eq!(system_scope.rows.len(), 2);
+    }
+
+    #[test]
+    fn window_builtins_include_corner_snaps_and_always_on_top() {
+        let f = Fixture::default();
+        for (query, expected) in [
+            ("snap top left", SystemAction::SnapTopLeft),
+            ("snap top right", SystemAction::SnapTopRight),
+            ("snap bottom left", SystemAction::SnapBottomLeft),
+            ("snap bottom right", SystemAction::SnapBottomRight),
+            ("always on top", SystemAction::ToggleAlwaysOnTop),
+        ] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows
+                    .iter()
+                    .any(|row| row.action == Action::Builtin(BuiltinAction::System(expected))),
+                "query {query:?} should surface {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dev_commands_evaluate_through_the_shared_engine() {
+        let f = Fixture::default();
+        let b64 = f.run("base64 hello", Scope::All);
+        assert_eq!(b64.rows[0].title, "aGVsbG8=");
+        let roman = f.run("1994 to roman", Scope::All);
+        assert_eq!(roman.rows[0].title, "MCMXCIV");
+        let unicode = f.run("unicode snowman", Scope::All);
+        assert_eq!(unicode.rows[0].title, "☃");
+        let json = f.run(r#"json {"a":1}"#, Scope::All);
+        assert_eq!(json.rows[0].title, r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn patch_notes_queries_open_the_changelog_above_apps() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Changelog"));
+        for query in [
+            "patch notes",
+            "Patch Notes",
+            "what's new",
+            "whats new",
+            "changelog",
+            "release notes",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:patch-notes",
+                "query {query:?} should open Patch Notes first"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenPatchNotes)
+            );
+        }
+        let partial = f.run("patch n", Scope::All);
+        assert!(
+            partial
+                .rows
+                .iter()
+                .any(|row| row.id == "builtin:patch-notes")
+        );
+    }
+
+    #[test]
+    fn state_time_lookups_and_clock_conversions_render_cards() {
+        let f = Fixture::default();
+        let phrase = f.run("what is the time in minnesota", Scope::All);
+        assert_eq!(phrase.rows[0].kind, RowKind::Calculator);
+        assert!(
+            phrase.rows[0].title.contains("CST"),
+            "{:?}",
+            phrase.rows[0].title
+        );
+        let california = f.run("time in california", Scope::All);
+        assert!(california.rows[0].title.contains("PST"));
+        let local_to_minn = f.run("3pm to minnesota", Scope::All);
+        assert!(local_to_minn.rows[0].title.contains("CST"));
+        let london_to_minn = f.run("3pm london to minnesota", Scope::All);
+        assert!(
+            london_to_minn.rows[0].title.contains("09:00"),
+            "{:?}",
+            london_to_minn.rows[0].title
+        );
+        assert!(london_to_minn.rows[0].title.contains("CST"));
+        let unknown = f.run("time in atlantis", Scope::All);
+        assert!(
+            unknown
+                .rows
+                .iter()
+                .all(|row| row.kind != RowKind::Calculator)
+        );
     }
 }

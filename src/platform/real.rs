@@ -356,6 +356,7 @@ pub struct RealHost {
     previous_foreground: AtomicIsize,
     main_shortcut_id: Mutex<Option<ShortcutId>>,
     clipboard_shortcut_id: Mutex<Option<ShortcutId>>,
+    entry_shortcut_ids: Mutex<HashMap<String, ShortcutId>>,
     #[cfg(target_os = "linux")]
     linux_hotkeys: native::hotkeys::HotkeyManager,
     #[cfg(target_os = "linux")]
@@ -451,6 +452,7 @@ impl RealHost {
             previous_foreground: AtomicIsize::new(0),
             main_shortcut_id: Mutex::new(None),
             clipboard_shortcut_id: Mutex::new(None),
+            entry_shortcut_ids: Mutex::new(HashMap::new()),
             #[cfg(target_os = "linux")]
             linux_hotkeys: native::hotkeys::HotkeyManager::default(),
             #[cfg(target_os = "linux")]
@@ -691,8 +693,8 @@ impl UiHost for RealHost {
         self.handle.quit();
     }
 
-    fn launch(&self, target: &LaunchTarget) -> Result<(), String> {
-        if !matches!(target, LaunchTarget::Script { .. }) {
+    fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
+        if restore_previous && !matches!(target, LaunchTarget::Script { .. }) {
             self.restore_for_launch();
         }
         shell::launch_target(target)
@@ -829,11 +831,23 @@ impl UiHost for RealHost {
         }
     }
 
-    fn paste_text(&self, _text: &str, cursor_left: usize) -> Result<(), String> {
+    fn paste_text(
+        &self,
+        _text: &str,
+        cursor_left: usize,
+        restore_previous: bool,
+    ) -> Result<(), String> {
         // The UI copies the text first through `copy_text` (with self-copy suppression), hides
-        // the overlay, then calls here. Restore and verify the captured foreground window before
-        // synthesizing Ctrl+V so we never paste into the wrong app.
-        input::paste_after_restore(self.previous_foreground(), cursor_left)
+        // the overlay, then calls here. Actions from the visible overlay restore and verify the
+        // captured foreground window before synthesizing Ctrl+V; hidden custom-hotkey actions
+        // paste into whatever window is currently foreground. Do not infer this from the shared
+        // visible flag, which the preceding hide has already cleared.
+        let target = if restore_previous {
+            self.previous_foreground()
+        } else {
+            win_windows::foreground_window()
+        };
+        input::paste_after_restore(target, cursor_left)
     }
 
     fn reveal_path(&self, path: &Path) -> Result<(), String> {
@@ -1289,6 +1303,10 @@ impl UiHost for RealHost {
         Ok(result)
     }
 
+    fn read_system_status(&self) -> crate::system_status::SystemStatusInfo {
+        system::read_system_status()
+    }
+
     fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String> {
         brightness::read()
     }
@@ -1384,25 +1402,14 @@ impl UiHost for RealHost {
     }
 
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
-        let slot = match target {
-            HotkeyTarget::Main => &self.main_shortcut_id,
-            HotkeyTarget::Clipboard => &self.clipboard_shortcut_id,
-        };
         let trimmed = chord.trim();
         if trimmed.is_empty() {
             if target == HotkeyTarget::Main {
                 return Err("Main hotkey cannot be empty".to_owned());
             }
-            if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = self.handle.unregister_shortcut(old_id);
-            }
             #[cfg(target_os = "linux")]
-            {
-                if let Some(old_id) = self.async_hotkeys.cancel(target) {
-                    let _ = self.handle.unregister_shortcut(old_id);
-                }
-                self.linux_hotkeys.clear(target);
-            }
+            self.linux_hotkeys.clear(target.clone());
+            self.clear_stored_hotkeys(&target);
             return Ok(());
         }
         let shortcut = trimmed
@@ -1415,13 +1422,8 @@ impl UiHost for RealHost {
         // Wayland GlobalShortcuts portal (which can block up to 2 minutes waiting for consent).
         #[cfg(target_os = "linux")]
         if native::is_hyprland() || native::is_sway() {
-            self.linux_hotkeys.bind(target, trimmed)?;
-            if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = self.handle.unregister_shortcut(old_id);
-            }
-            if let Some(old_id) = self.async_hotkeys.cancel(target) {
-                let _ = self.handle.unregister_shortcut(old_id);
-            }
+            self.linux_hotkeys.bind(target.clone(), trimmed)?;
+            self.clear_stored_hotkeys(&target);
             return Ok(());
         }
         // On other Wayland desktops (GNOME/KDE), register via portal on a background thread so
@@ -1429,25 +1431,34 @@ impl UiHost for RealHost {
         // clears unregister the real registration instead of leaking it.
         #[cfg(target_os = "linux")]
         if native::is_wayland() {
-            let generation = self.async_hotkeys.begin(target);
+            let generation = self.async_hotkeys.begin(target.clone());
             let tracker = Arc::clone(&self.async_hotkeys);
             let handle = self.handle.clone();
             let chord_owned = trimmed.to_owned();
+            let target_owned = target.clone();
             let spawned = std::thread::Builder::new()
                 .name("runecall-hotkey".to_owned())
                 .spawn(move || {
-                    let registered = match target {
+                    let registered = match &target_owned {
                         HotkeyTarget::Main => handle
                             .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
                                 s.toggle(tx)
                             }),
-                        HotkeyTarget::Clipboard => handle
-                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
-                                s.toggle_clipboard_scope(tx)
-                            }),
+                        HotkeyTarget::Clipboard => handle.register_shortcut(
+                            shortcut,
+                            |s: &mut AppState, tx: &mut Tx| s.toggle_clipboard_scope(tx),
+                        ),
+                        HotkeyTarget::Entry(id) => {
+                            let id = id.clone();
+                            handle.register_shortcut(
+                                shortcut,
+                                move |s: &mut AppState, tx: &mut Tx| s.run_entry_hotkey(&id, tx),
+                            )
+                        }
                     };
                     match registered {
-                        Ok(new_id) => match tracker.finish_success(target, generation, new_id) {
+                        Ok(new_id) => match tracker.finish_success(target_owned, generation, new_id)
+                        {
                             RegistrationOutcome::Applied { old_id } => {
                                 if let Some(old_id) = old_id {
                                     let _ = handle.unregister_shortcut(old_id);
@@ -1458,11 +1469,12 @@ impl UiHost for RealHost {
                             }
                         },
                         Err(err) => {
-                            if tracker.finish_failure(target, generation) {
+                            if tracker.finish_failure(target_owned.clone(), generation) {
                                 let label = crate::config::hotkey_label(&chord_owned);
-                                let subcmd = match target {
-                                    HotkeyTarget::Main => "toggle",
-                                    HotkeyTarget::Clipboard => "clipboard",
+                                let subcmd = match &target_owned {
+                                    HotkeyTarget::Main => "toggle".to_owned(),
+                                    HotkeyTarget::Clipboard => "clipboard".to_owned(),
+                                    HotkeyTarget::Entry(id) => format!("trigger '{id}'"),
                                 };
                                 let message = format!(
                                     "Global shortcut `{label}` unavailable ({err:?}) - bind `runecall {subcmd}` in your desktop settings"
@@ -1480,7 +1492,7 @@ impl UiHost for RealHost {
             }
             return Ok(());
         }
-        let registered = match target {
+        let registered = match &target {
             HotkeyTarget::Main => self
                 .handle
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| s.toggle(tx)),
@@ -1489,13 +1501,20 @@ impl UiHost for RealHost {
                 .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
                     s.toggle_clipboard_scope(tx)
                 }),
+            HotkeyTarget::Entry(id) => {
+                let id = id.clone();
+                self.handle
+                    .register_shortcut(shortcut, move |s: &mut AppState, tx: &mut Tx| {
+                        s.run_entry_hotkey(&id, tx)
+                    })
+            }
         };
         let new_id = match registered {
             Ok(id) => {
                 #[cfg(target_os = "linux")]
                 {
-                    self.linux_hotkeys.clear(target);
-                    if let Some(old_id) = self.async_hotkeys.cancel(target) {
+                    self.linux_hotkeys.clear(target.clone());
+                    if let Some(old_id) = self.async_hotkeys.cancel(target.clone()) {
                         let _ = self.handle.unregister_shortcut(old_id);
                     }
                 }
@@ -1503,25 +1522,63 @@ impl UiHost for RealHost {
             }
             #[cfg(target_os = "linux")]
             Err(rune::ShortcutError::PermissionDenied | rune::ShortcutError::Unsupported) => {
-                self.linux_hotkeys.bind(target, trimmed)?;
-                if let Some(old_id) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    let _ = self.handle.unregister_shortcut(old_id);
-                }
-                if let Some(old_id) = self.async_hotkeys.cancel(target) {
-                    let _ = self.handle.unregister_shortcut(old_id);
-                }
+                self.linux_hotkeys.bind(target.clone(), trimmed)?;
+                self.clear_stored_hotkeys(&target);
                 return Ok(());
             }
             Err(err) => return Err(format!("Could not register {trimmed}: {err:?}")),
         };
-        let old_id = slot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace(new_id);
+        let old_id = match &target {
+            HotkeyTarget::Main => self
+                .main_shortcut_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(new_id),
+            HotkeyTarget::Clipboard => self
+                .clipboard_shortcut_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(new_id),
+            HotkeyTarget::Entry(id) => self
+                .entry_shortcut_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), new_id),
+        };
         if let Some(old_id) = old_id {
             let _ = self.handle.unregister_shortcut(old_id);
         }
         Ok(())
+    }
+}
+
+impl RealHost {
+    /// Remove stored shortcut ids for `target` without touching compositor-native bindings.
+    fn clear_stored_hotkeys(&self, target: &HotkeyTarget) {
+        let old_id = match target {
+            HotkeyTarget::Main => self
+                .main_shortcut_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+            HotkeyTarget::Clipboard => self
+                .clipboard_shortcut_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take(),
+            HotkeyTarget::Entry(id) => self
+                .entry_shortcut_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id),
+        };
+        if let Some(old_id) = old_id {
+            let _ = self.handle.unregister_shortcut(old_id);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(old_id) = self.async_hotkeys.cancel(target.clone()) {
+            let _ = self.handle.unregister_shortcut(old_id);
+        }
     }
 }
 

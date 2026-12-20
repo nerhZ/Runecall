@@ -308,8 +308,13 @@ pub enum SystemAction {
     SnapRight,
     SnapTop,
     SnapBottom,
+    SnapTopLeft,
+    SnapTopRight,
+    SnapBottomLeft,
+    SnapBottomRight,
     MaximizeWindow,
     CenterWindow,
+    ToggleAlwaysOnTop,
     NextDisplay,
     PreviousDisplay,
 }
@@ -350,8 +355,13 @@ impl SystemAction {
             SystemAction::SnapRight => "Window: Right Half",
             SystemAction::SnapTop => "Window: Top Half",
             SystemAction::SnapBottom => "Window: Bottom Half",
+            SystemAction::SnapTopLeft => "Window: Top Left Quarter",
+            SystemAction::SnapTopRight => "Window: Top Right Quarter",
+            SystemAction::SnapBottomLeft => "Window: Bottom Left Quarter",
+            SystemAction::SnapBottomRight => "Window: Bottom Right Quarter",
             SystemAction::MaximizeWindow => "Window: Maximise",
             SystemAction::CenterWindow => "Window: Centre",
+            SystemAction::ToggleAlwaysOnTop => "Window: Always on Top",
             SystemAction::NextDisplay => "Window: Move to Next Display",
             SystemAction::PreviousDisplay => "Window: Move to Previous Display",
         }
@@ -364,8 +374,13 @@ impl SystemAction {
                 | SystemAction::SnapRight
                 | SystemAction::SnapTop
                 | SystemAction::SnapBottom
+                | SystemAction::SnapTopLeft
+                | SystemAction::SnapTopRight
+                | SystemAction::SnapBottomLeft
+                | SystemAction::SnapBottomRight
                 | SystemAction::MaximizeWindow
                 | SystemAction::CenterWindow
+                | SystemAction::ToggleAlwaysOnTop
                 | SystemAction::NextDisplay
                 | SystemAction::PreviousDisplay
         )
@@ -445,7 +460,8 @@ impl SystemAction {
             SystemAction::EmptyRecycleBin => "Empty",
             SystemAction::ToggleDarkMode
             | SystemAction::ToggleMute
-            | SystemAction::ToggleKeepAwake => "Toggle",
+            | SystemAction::ToggleKeepAwake
+            | SystemAction::ToggleAlwaysOnTop => "Toggle",
             SystemAction::FlushDns => "Flush",
             SystemAction::CopyLocalIp => "Copy",
             SystemAction::DisplaySettings
@@ -457,6 +473,10 @@ impl SystemAction {
             | SystemAction::SnapRight
             | SystemAction::SnapTop
             | SystemAction::SnapBottom
+            | SystemAction::SnapTopLeft
+            | SystemAction::SnapTopRight
+            | SystemAction::SnapBottomLeft
+            | SystemAction::SnapBottomRight
             | SystemAction::MaximizeWindow
             | SystemAction::CenterWindow
             | SystemAction::NextDisplay
@@ -564,6 +584,9 @@ pub enum BuiltinAction {
     OpenCommands,
     OpenConfigFolder,
     OpenSettings,
+    OpenHotkeys,
+    OpenGuide,
+    OpenPatchNotes,
     OpenNotes,
     PublicIp,
     Timer,
@@ -595,6 +618,9 @@ impl BuiltinAction {
             BuiltinAction::OpenCommands
                 | BuiltinAction::OpenConfigFolder
                 | BuiltinAction::OpenSettings
+                | BuiltinAction::OpenHotkeys
+                | BuiltinAction::OpenGuide
+                | BuiltinAction::OpenPatchNotes
                 | BuiltinAction::PublicIp
                 | BuiltinAction::Timer
                 | BuiltinAction::Stopwatch
@@ -705,6 +731,9 @@ impl Action {
             Action::RunCommand { .. } => "Run",
             Action::CompleteQuery { .. } => "Fill",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
+            Action::Builtin(BuiltinAction::OpenGuide) => "Read",
+            Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
+            Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::OpenNotes) => "Open",
             Action::Builtin(BuiltinAction::PublicIp) => "Look up",
@@ -978,6 +1007,7 @@ pub struct SnippetEntry {
     pub name: String,
     pub keyword: Option<String>,
     pub text: String,
+    pub hotkey: String,
 }
 
 /// User-configured app, script, URL, or quicklink.
@@ -989,6 +1019,7 @@ pub struct CommandEntry {
     pub keywords: Vec<String>,
     pub target: LaunchTarget,
     pub quicklink: Option<Quicklink>,
+    pub hotkey: String,
 }
 
 /// Everything searchable that is not derived from runtime state.
@@ -1650,10 +1681,25 @@ impl Modal {
 }
 
 /// Which global shortcut is being recorded or updated from Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HotkeyTarget {
     Main,
     Clipboard,
+    /// A user command, quicklink, or snippet from `commands.toml`.
+    Entry(String),
+}
+
+/// Stable Rune element key for a command/snippet hotkey row.
+pub fn entry_hotkey_key(id: &str) -> String {
+    let mut out = String::from("hotkey-entry-");
+    for ch in id.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('-');
+        }
+    }
+    out
 }
 
 /// Tabs inside the Settings sub-view.
@@ -1661,6 +1707,7 @@ pub enum HotkeyTarget {
 pub enum SettingsTab {
     #[default]
     General,
+    Hotkeys,
     Evaluation,
     Commands,
     Guide,
@@ -1669,8 +1716,9 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 6] = [
+    pub const ALL: [SettingsTab; 7] = [
         SettingsTab::General,
+        SettingsTab::Hotkeys,
         SettingsTab::Evaluation,
         SettingsTab::Commands,
         SettingsTab::Guide,
@@ -1681,6 +1729,7 @@ impl SettingsTab {
     pub const fn label(self) -> &'static str {
         match self {
             SettingsTab::General => "General",
+            SettingsTab::Hotkeys => "Hotkeys",
             SettingsTab::Evaluation => "Eval",
             SettingsTab::Commands => "Library",
             SettingsTab::Guide => "Guide",

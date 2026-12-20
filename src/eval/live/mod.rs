@@ -1,8 +1,14 @@
 //! Debounced, generation-cancelled async worker for keyless live evaluators
-//! (Weather via Open-Meteo & Travel Time via Nominatim + OSRM).
+//! (Weather via Open-Meteo, Travel Time via Nominatim + OSRM, Public IP via ipify,
+//! Sun via Open-Meteo, Air Quality/UV via Open-Meteo, Holidays via Nager.Date,
+//! and DNS via Google Public DNS).
 
+pub mod air_quality;
+pub mod dns;
+pub mod holidays;
 pub mod http;
 pub mod public_ip;
+pub mod sun;
 pub mod travel;
 pub mod weather;
 
@@ -24,9 +30,26 @@ const GEO_TTL: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveIntent {
-    Weather { city: String },
-    Travel { origin: String, destination: String },
+    Weather {
+        city: String,
+    },
+    Travel {
+        origin: String,
+        destination: String,
+    },
     PublicIp,
+    Sun {
+        city: String,
+        kind: sun::SunKind,
+    },
+    Air {
+        city: String,
+        kind: air_quality::AirKind,
+    },
+    Holiday(holidays::HolidayScope),
+    Dns {
+        query: dns::DnsQuery,
+    },
 }
 
 /// Detect whether a root-search query should trigger a debounced keyless live lookup.
@@ -51,6 +74,26 @@ pub fn detect_intent(query: &str, config: &EngineConfig) -> Option<LiveIntent> {
             destination,
         });
     }
+    if config.enable_sun
+        && let Some((kind, city)) = sun::parse_query(trimmed)
+    {
+        return Some(LiveIntent::Sun { city, kind });
+    }
+    if config.enable_air_quality
+        && let Some((kind, city)) = air_quality::parse_query(trimmed)
+    {
+        return Some(LiveIntent::Air { city, kind });
+    }
+    if config.enable_holidays
+        && let Some(scope) = holidays::parse_query(trimmed)
+    {
+        return Some(LiveIntent::Holiday(scope));
+    }
+    if config.enable_dns
+        && let Some(query) = dns::parse_query(trimmed)
+    {
+        return Some(LiveIntent::Dns { query });
+    }
     None
 }
 
@@ -71,6 +114,40 @@ pub fn loading_placeholder(query: &str, intent: &LiveIntent) -> EvaluationResult
             format!("Calculating route {origin} → {destination}…"),
         ),
         LiveIntent::PublicIp => (EvalModule::PublicIp, "Checking your public IP…".to_owned()),
+        LiveIntent::Sun { city, kind } => {
+            let what = kind.as_str();
+            let label = if city.is_empty() {
+                format!("Checking {what}…")
+            } else {
+                format!("Checking {what} in {city}…")
+            };
+            (EvalModule::Sun, label)
+        }
+        LiveIntent::Air { city, kind } => {
+            let module = match kind {
+                air_quality::AirKind::Aqi => EvalModule::AirQuality,
+                air_quality::AirKind::Uv => EvalModule::Uv,
+            };
+            let what = match kind {
+                air_quality::AirKind::Aqi => "air quality",
+                air_quality::AirKind::Uv => "UV index",
+            };
+            let label = if city.is_empty() {
+                format!("Checking {what}…")
+            } else {
+                format!("Checking {what} in {city}…")
+            };
+            (module, label)
+        }
+        LiveIntent::Holiday(_) => (EvalModule::Holiday, "Checking public holidays…".to_owned()),
+        LiveIntent::Dns { query } => (
+            EvalModule::Dns,
+            format!(
+                "Looking up {} ({})…",
+                query.host,
+                query.record_type.as_str()
+            ),
+        ),
     };
     EvaluationResult::new(
         module,
@@ -164,6 +241,31 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                 pending.locale.tag
             ),
             LiveIntent::PublicIp => "public-ip".to_owned(),
+            LiveIntent::Sun { city, kind } => format!(
+                "sun|{}|{}|{}|{}",
+                kind.as_str(),
+                city.trim().to_ascii_lowercase(),
+                pending.default_location.trim().to_ascii_lowercase(),
+                pending.locale.tag
+            ),
+            LiveIntent::Air { city, kind } => format!(
+                "air|{}|{}|{}|{}",
+                kind.as_str(),
+                city.trim().to_ascii_lowercase(),
+                pending.default_location.trim().to_ascii_lowercase(),
+                pending.locale.tag
+            ),
+            LiveIntent::Holiday(scope) => match scope {
+                holidays::HolidayScope::Local => {
+                    format!("holiday|local|{}", pending.locale.country_code)
+                }
+                holidays::HolidayScope::Country(country) => {
+                    format!("holiday|country|{}", country.trim().to_ascii_lowercase())
+                }
+            },
+            LiveIntent::Dns { query } => {
+                format!("dns|{}|{}", query.host, query.record_type.as_str())
+            }
         };
         let cache_ttl = if matches!(pending.intent, LiveIntent::PublicIp) {
             PUBLIC_IP_TTL
@@ -190,20 +292,7 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                 } else {
                     city.as_str()
                 };
-                let coords = if target_city.is_empty() {
-                    if let Some((at, cached_geo)) = &auto_geo
-                        && at.elapsed() < GEO_TTL
-                    {
-                        Ok(cached_geo.clone())
-                    } else {
-                        weather::fetch_auto_location().inspect(|geo| {
-                            auto_geo = Some((Instant::now(), geo.clone()));
-                        })
-                    }
-                } else {
-                    weather::geocode_city(target_city)
-                };
-                coords.and_then(|(label, lat, lon)| {
+                resolve_coords(target_city, &mut auto_geo).and_then(|(label, lat, lon)| {
                     weather::fetch_weather(&pending.query, &label, lat, lon, &pending.locale)
                 })
             }
@@ -212,6 +301,48 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                 destination,
             } => travel::fetch_travel_time(&pending.query, origin, destination, &pending.locale),
             LiveIntent::PublicIp => public_ip::fetch_public_ip(&pending.query),
+            LiveIntent::Sun { city, kind } => {
+                let target_city = if city.is_empty() {
+                    pending.default_location.trim()
+                } else {
+                    city.as_str()
+                };
+                resolve_coords(target_city, &mut auto_geo).and_then(|(label, lat, lon)| {
+                    sun::fetch_sun(&pending.query, &label, lat, lon, *kind)
+                })
+            }
+            LiveIntent::Air { city, kind } => {
+                let target_city = if city.is_empty() {
+                    pending.default_location.trim()
+                } else {
+                    city.as_str()
+                };
+                resolve_coords(target_city, &mut auto_geo).and_then(|(label, lat, lon)| {
+                    air_quality::fetch_air_quality(&pending.query, &label, lat, lon, *kind)
+                })
+            }
+            LiveIntent::Holiday(scope) => {
+                let country = match scope {
+                    holidays::HolidayScope::Local => {
+                        let code = pending.locale.country_code.trim();
+                        if code.is_empty() {
+                            Err(
+                                "Could not determine your country; try holidays in <country>"
+                                    .to_owned(),
+                            )
+                        } else {
+                            holidays::country_for_code(code)
+                                .ok_or_else(|| format!("No public holiday data for {code}"))
+                        }
+                    }
+                    holidays::HolidayScope::Country(name) => holidays::resolve_country(name)
+                        .ok_or_else(|| format!("Unknown country `{name}`; try holidays in Japan")),
+                };
+                country.and_then(|country| {
+                    holidays::fetch_next_holiday(&pending.query, country, holidays::today_local())
+                })
+            }
+            LiveIntent::Dns { query } => dns::fetch_dns(&pending.query, query),
         };
 
         // Drop stale results if user typed while curl was in flight.
@@ -226,6 +357,27 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
         handle.update(move |s: &mut AppState, tx: &mut Tx| {
             s.finish_live_eval(generation, q, result, tx);
         });
+    }
+}
+
+/// Resolve coordinates for a named city or the auto-located user position, caching GeoJS
+/// lookups for six hours.
+fn resolve_coords(
+    city: &str,
+    auto_geo: &mut Option<(Instant, (String, f64, f64))>,
+) -> Result<(String, f64, f64), String> {
+    let target = city.trim();
+    if target.is_empty() {
+        if let Some((at, cached_geo)) = auto_geo.as_ref()
+            && at.elapsed() < GEO_TTL
+        {
+            return Ok(cached_geo.clone());
+        }
+        let geo = weather::fetch_auto_location()?;
+        *auto_geo = Some((Instant::now(), geo.clone()));
+        Ok(geo)
+    } else {
+        weather::geocode_city(target)
     }
 }
 
@@ -267,5 +419,96 @@ mod tests {
         );
         assert_eq!(pending.generation, 4);
         assert!(!pending.force, "force for a different intent is dropped");
+    }
+
+    #[test]
+    fn detects_new_live_intents_toggles_and_loading_placeholders() {
+        let config = crate::eval::EngineConfig::default();
+        assert_eq!(
+            detect_intent("sunrise in Tokyo", &config),
+            Some(LiveIntent::Sun {
+                city: "Tokyo".to_owned(),
+                kind: sun::SunKind::Sunrise,
+            })
+        );
+        assert_eq!(
+            detect_intent("uv in Lisbon", &config),
+            Some(LiveIntent::Air {
+                city: "Lisbon".to_owned(),
+                kind: air_quality::AirKind::Uv,
+            })
+        );
+        assert_eq!(
+            detect_intent("next bank holiday", &config),
+            Some(LiveIntent::Holiday(holidays::HolidayScope::Local))
+        );
+        assert_eq!(
+            detect_intent("holidays in Japan", &config),
+            Some(LiveIntent::Holiday(holidays::HolidayScope::Country(
+                "Japan".to_owned()
+            )))
+        );
+        let query = dns::parse_query("mx example.com").unwrap();
+        assert_eq!(
+            detect_intent("mx example.com", &config),
+            Some(LiveIntent::Dns { query })
+        );
+
+        let mut disabled = config.clone();
+        disabled.enable_sun = false;
+        disabled.enable_air_quality = false;
+        disabled.enable_holidays = false;
+        disabled.enable_dns = false;
+        assert_eq!(detect_intent("sunrise", &disabled), None);
+        assert_eq!(detect_intent("aqi", &disabled), None);
+        assert_eq!(detect_intent("next bank holiday", &disabled), None);
+        assert_eq!(detect_intent("dns github.com", &disabled), None);
+
+        let sun_loading = loading_placeholder(
+            "sunrise in Tokyo",
+            &LiveIntent::Sun {
+                city: "Tokyo".to_owned(),
+                kind: sun::SunKind::Sunrise,
+            },
+        );
+        assert!(sun_loading.is_loading());
+        assert_eq!(sun_loading.module, crate::eval::EvalModule::Sun);
+        assert!(sun_loading.normalized_expression.contains("Tokyo"));
+
+        let aqi_loading = loading_placeholder(
+            "aqi",
+            &LiveIntent::Air {
+                city: String::new(),
+                kind: air_quality::AirKind::Aqi,
+            },
+        );
+        assert_eq!(aqi_loading.module, crate::eval::EvalModule::AirQuality);
+        assert!(aqi_loading.is_loading());
+
+        let uv_loading = loading_placeholder(
+            "uv in Lisbon",
+            &LiveIntent::Air {
+                city: "Lisbon".to_owned(),
+                kind: air_quality::AirKind::Uv,
+            },
+        );
+        assert_eq!(uv_loading.module, crate::eval::EvalModule::Uv);
+        assert!(uv_loading.normalized_expression.contains("Lisbon"));
+
+        let holiday_loading = loading_placeholder(
+            "holidays in Japan",
+            &LiveIntent::Holiday(holidays::HolidayScope::Country("Japan".to_owned())),
+        );
+        assert_eq!(holiday_loading.module, crate::eval::EvalModule::Holiday);
+        assert!(holiday_loading.is_loading());
+
+        let dns_loading = loading_placeholder(
+            "dns github.com",
+            &LiveIntent::Dns {
+                query: dns::parse_query("dns github.com").unwrap(),
+            },
+        );
+        assert_eq!(dns_loading.module, crate::eval::EvalModule::Dns);
+        assert!(dns_loading.normalized_expression.contains("github.com"));
     }
 }

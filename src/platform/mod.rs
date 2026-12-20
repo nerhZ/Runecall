@@ -263,7 +263,9 @@ pub trait UiHost {
     /// snap straight to entered (used by the headless in-memory host).
     fn queue_entrance(&self) -> bool;
     fn quit(&self);
-    fn launch(&self, target: &LaunchTarget) -> Result<(), String>;
+    /// Launch a target. `restore_previous` is true for actions started from the visible overlay;
+    /// false for hidden custom-hotkey triggers, which should keep the current foreground app.
+    fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String>;
     /// Search the web using the default browser's own search engine when possible.
     fn search_web(&self, query: &str) -> Result<(), String>;
     /// Launch elevated through the shell (`runas`).
@@ -293,9 +295,16 @@ pub trait UiHost {
     /// Move a file or folder to the Windows Recycle Bin.
     fn recycle_path(&self, path: &Path) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
-    /// Restore the foreground window captured before the overlay appeared, verify it, then
-    /// synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars.
-    fn paste_text(&self, text: &str, cursor_left: usize) -> Result<(), String>;
+    /// Synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars. When
+    /// `restore_previous` is true (action from the visible overlay), restore and verify the
+    /// foreground window captured before the overlay appeared; otherwise paste into the current
+    /// foreground window (hidden custom-hotkey trigger).
+    fn paste_text(
+        &self,
+        text: &str,
+        cursor_left: usize,
+        restore_previous: bool,
+    ) -> Result<(), String>;
     /// Show a file in Explorer (selecting it when possible).
     fn reveal_path(&self, path: &Path) -> Result<(), String>;
     /// Open a terminal rooted at `dir`.
@@ -371,6 +380,8 @@ pub trait UiHost {
     fn cancel_script(&self, run_id: u64);
     /// Execute a built-in Windows system action. Returns a short HUD confirmation string.
     fn run_system_action(&self, action: SystemAction) -> Result<String, String>;
+    /// Read battery, local drives, uptime, and local IP for system status cards.
+    fn read_system_status(&self) -> crate::system_status::SystemStatusInfo;
     /// Read the brightness (0 to 100 percent) of the display under the pointer.
     fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String>;
     /// Set the brightness (0 to 100 percent) of the display under the pointer.

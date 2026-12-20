@@ -4,6 +4,7 @@
 //! generation token per target ensures a stale worker result never replaces a newer binding:
 //! stale registrations are handed back to the caller for immediate unregistration.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use rune::ShortcutId;
@@ -34,14 +35,7 @@ impl Slot {
 
 #[derive(Default)]
 pub struct AsyncHotkeyTracker {
-    slots: Mutex<[Slot; 2]>,
-}
-
-fn slot_index(target: HotkeyTarget) -> usize {
-    match target {
-        HotkeyTarget::Main => 0,
-        HotkeyTarget::Clipboard => 1,
-    }
+    slots: Mutex<HashMap<HotkeyTarget, Slot>>,
 }
 
 impl AsyncHotkeyTracker {
@@ -49,13 +43,13 @@ impl AsyncHotkeyTracker {
     /// the new attempt succeeds.
     pub fn begin(&self, target: HotkeyTarget) -> u64 {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots[slot_index(target)].next_generation()
+        slots.entry(target).or_default().next_generation()
     }
 
     /// Cancel any pending attempt and return the active registration for unregistration.
     pub fn cancel(&self, target: HotkeyTarget) -> Option<ShortcutId> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut slots[slot_index(target)];
+        let slot = slots.entry(target).or_default();
         slot.next_generation();
         slot.active_id.take()
     }
@@ -68,7 +62,7 @@ impl AsyncHotkeyTracker {
         new_id: ShortcutId,
     ) -> RegistrationOutcome {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = &mut slots[slot_index(target)];
+        let slot = slots.entry(target).or_default();
         if slot.generation == generation {
             RegistrationOutcome::Applied {
                 old_id: slot.active_id.replace(new_id),
@@ -82,13 +76,15 @@ impl AsyncHotkeyTracker {
     /// attempt and should be surfaced to the user.
     pub fn finish_failure(&self, target: HotkeyTarget, generation: u64) -> bool {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots[slot_index(target)].generation == generation
+        slots
+            .get(&target)
+            .is_some_and(|slot| slot.generation == generation)
     }
 
     #[cfg(test)]
     fn active(&self, target: HotkeyTarget) -> Option<ShortcutId> {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots[slot_index(target)].active_id
+        slots.get(&target).and_then(|slot| slot.active_id)
     }
 }
 
@@ -167,5 +163,19 @@ mod tests {
         assert!(!tracker.finish_failure(HotkeyTarget::Main, rebind));
         assert!(tracker.finish_failure(HotkeyTarget::Main, newer));
         assert_eq!(tracker.active(HotkeyTarget::Main), Some(ShortcutId(7)));
+    }
+
+    #[test]
+    fn tracks_entry_targets_independently() {
+        let tracker = AsyncHotkeyTracker::default();
+        let entry = HotkeyTarget::Entry("cmd:deploy".to_owned());
+        let generation = tracker.begin(entry.clone());
+        assert_eq!(
+            tracker.finish_success(entry.clone(), generation, ShortcutId(9)),
+            RegistrationOutcome::Applied { old_id: None }
+        );
+        assert_eq!(tracker.active(entry.clone()), Some(ShortcutId(9)));
+        assert_eq!(tracker.active(HotkeyTarget::Main), None);
+        assert_eq!(tracker.cancel(entry), Some(ShortcutId(9)));
     }
 }

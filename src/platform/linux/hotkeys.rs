@@ -5,6 +5,7 @@
 //! unbinds any bindings it created when rebinding or exiting. Other Wayland desktops use the
 //! portal through the tracked background worker in `platform::real`.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde_json::Value;
@@ -200,15 +201,14 @@ impl ParsedChord {
 
 #[derive(Clone, Debug)]
 enum ActiveBinding {
-    HyprlandLua { slot: &'static str },
+    HyprlandLua { slot: String },
     HyprlandLegacy { spec: String },
     Sway { chord: String },
 }
 
 #[derive(Default)]
 struct ManagerState {
-    main: Option<(String, ActiveBinding)>,
-    clipboard: Option<(String, ActiveBinding)>,
+    bindings: HashMap<HotkeyTarget, (String, ActiveBinding)>,
 }
 
 /// Manages dynamic compositor hotkeys owned by this Runecall process.
@@ -220,11 +220,8 @@ pub struct HotkeyManager {
 impl Drop for HotkeyManager {
     fn drop(&mut self) {
         let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, binding)) = state.main.take() {
-            unbind_compositor(&binding);
-        }
-        if let Some((_, binding)) = state.clipboard.take() {
-            unbind_compositor(&binding);
+        for (_, binding) in state.bindings.drain() {
+            unbind_compositor(&binding.1);
         }
     }
 }
@@ -245,17 +242,25 @@ fn same_physical_chord(raw: &str, parsed: &ParsedChord) -> bool {
     })
 }
 
-fn target_slot(target: HotkeyTarget) -> &'static str {
+fn target_slot(target: &HotkeyTarget) -> String {
     match target {
-        HotkeyTarget::Main => "_runecall_main_bind",
-        HotkeyTarget::Clipboard => "_runecall_clip_bind",
+        HotkeyTarget::Main => "_runecall_main_bind".to_owned(),
+        HotkeyTarget::Clipboard => "_runecall_clip_bind".to_owned(),
+        HotkeyTarget::Entry(id) => {
+            // Stable safe Lua identifier for each configured entry.
+            let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+            format!("_runecall_entry_{hash:016x}")
+        }
     }
 }
 
-fn target_subcommand(target: HotkeyTarget) -> &'static str {
+fn target_subcommand(target: &HotkeyTarget) -> String {
     match target {
-        HotkeyTarget::Main => "toggle",
-        HotkeyTarget::Clipboard => "clipboard",
+        HotkeyTarget::Main => "toggle".to_owned(),
+        HotkeyTarget::Clipboard => "clipboard".to_owned(),
+        HotkeyTarget::Entry(id) => format!("trigger '{}'", id.replace('\'', "'\\''")),
     }
 }
 
@@ -269,7 +274,10 @@ fn is_runecall_owned_bind(entry: &Value) -> bool {
     }
     let arg = entry.get("arg").and_then(|v| v.as_str()).unwrap_or("");
     let lower = arg.to_ascii_lowercase();
-    lower.contains("runecall") && (lower.contains(" toggle") || lower.contains(" clipboard"))
+    lower.contains("runecall")
+        && (lower.contains(" toggle")
+            || lower.contains(" clipboard")
+            || lower.contains(" trigger "))
 }
 
 fn matches_hyprland_chord(entry: &Value, modmask: u32, key: &str) -> bool {
@@ -324,11 +332,7 @@ fn unbind_compositor(binding: &ActiveBinding) {
 impl HotkeyManager {
     pub fn clear(&self, target: HotkeyTarget) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = match target {
-            HotkeyTarget::Main => guard.main.take(),
-            HotkeyTarget::Clipboard => guard.clipboard.take(),
-        };
-        if let Some((_, binding)) = prev {
+        if let Some((_, binding)) = guard.bindings.remove(&target) {
             unbind_compositor(&binding);
         }
     }
@@ -339,32 +343,25 @@ impl HotkeyManager {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "runecall".to_owned());
-        let subcmd = target_subcommand(target);
+        let subcmd = target_subcommand(&target);
         let label = crate::config::hotkey_label(chord);
 
         if super::is_hyprland() {
             let modmask = parsed.hyprland_modmask();
             let hypr_key = parsed.hyprland_key();
 
-            let slot = target_slot(target);
+            let slot = target_slot(&target);
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let current_chord = match target {
-                HotkeyTarget::Main => guard.main.as_ref().map(|(c, _)| c.clone()),
-                HotkeyTarget::Clipboard => guard.clipboard.as_ref().map(|(c, _)| c.clone()),
-            };
-            if current_chord
-                .as_deref()
-                .is_some_and(|current| same_physical_chord(current, &parsed))
+            if let Some((current, _)) = guard.bindings.get(&target)
+                && same_physical_chord(current, &parsed)
             {
                 return Ok(());
             }
-            let other_chord = match target {
-                HotkeyTarget::Main => guard.clipboard.as_ref().map(|(c, _)| c.as_str()),
-                HotkeyTarget::Clipboard => guard.main.as_ref().map(|(c, _)| c.as_str()),
-            };
-            if other_chord.is_some_and(|other| same_physical_chord(other, &parsed)) {
+            if guard.bindings.iter().any(|(other, (current, _))| {
+                *other != target && same_physical_chord(current, &parsed)
+            }) {
                 return Err(format!(
-                    "{label} is already bound to Runecall's other hotkey"
+                    "{label} is already bound to another Runecall hotkey"
                 ));
             }
 
@@ -414,10 +411,7 @@ impl HotkeyManager {
             };
 
             let new_is_lua = matches!(&binding, ActiveBinding::HyprlandLua { .. });
-            let prev = match target {
-                HotkeyTarget::Main => guard.main.replace((chord.to_owned(), binding)),
-                HotkeyTarget::Clipboard => guard.clipboard.replace((chord.to_owned(), binding)),
-            };
+            let prev = guard.bindings.insert(target, (chord.to_owned(), binding));
             if let Some((_, old)) = prev {
                 // A replaced Lua binding was already unbound inside the Lua script above;
                 // unbinding its slot name again would remove the new binding.
@@ -432,19 +426,25 @@ impl HotkeyManager {
             let sway_chord = parsed.sway_chord();
             let shell_cmd = format!("'{}' {subcmd}", exe.replace('\'', "'\\''"));
             let cmd = format!("bindsym {sway_chord} exec {shell_cmd}");
+            {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.bindings.iter().any(|(other, (current, _))| {
+                    *other != target && same_physical_chord(current, &parsed)
+                }) {
+                    return Err(format!(
+                        "{label} is already bound to another Runecall hotkey"
+                    ));
+                }
+            }
             let out = super::run_output("swaymsg", &[&cmd])?;
             if !out.status.success() {
                 return Err(format!("Could not register {label} in Sway"));
             }
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = match target {
-                HotkeyTarget::Main => guard
-                    .main
-                    .replace((chord.to_owned(), ActiveBinding::Sway { chord: sway_chord })),
-                HotkeyTarget::Clipboard => guard
-                    .clipboard
-                    .replace((chord.to_owned(), ActiveBinding::Sway { chord: sway_chord })),
-            };
+            let prev = guard.bindings.insert(
+                target,
+                (chord.to_owned(), ActiveBinding::Sway { chord: sway_chord }),
+            );
             if let Some((_, old)) = prev {
                 unbind_compositor(&old);
             }

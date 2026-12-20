@@ -29,6 +29,7 @@ mod screen_ocr;
 mod search;
 mod secure_store;
 mod snippets;
+mod system_status;
 mod theme;
 mod timers;
 mod transforms;
@@ -86,11 +87,16 @@ fn main() {
     #[cfg(target_os = "linux")]
     let mut initial_ipc_command: Option<platform::linux::ipc::IpcCommand> = None;
     #[cfg(target_os = "linux")]
+    let cli_arg = {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        (!args.is_empty()).then(|| args.join(" "))
+    };
+    #[cfg(target_os = "linux")]
     if !headless
-        && let Some(arg) = std::env::args().nth(1)
+        && let Some(arg) = cli_arg
         && let Some(cmd) = platform::linux::ipc::IpcCommand::parse(&arg)
     {
-        if let Ok(reply) = platform::linux::ipc::send_command(cmd) {
+        if let Ok(reply) = platform::linux::ipc::send_command(&cmd) {
             if cmd == platform::linux::ipc::IpcCommand::State {
                 println!("{reply}");
             }
@@ -430,6 +436,9 @@ fn main() {
                             if !s.visible {
                                 s.show(tx);
                             }
+                        }
+                        platform::linux::ipc::IpcCommand::Trigger(id) => {
+                            s.run_entry_hotkey(&id, tx);
                         }
                         _ => s.show(tx),
                     });

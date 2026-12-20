@@ -2,17 +2,19 @@
 //!
 //! Single entry point (`evaluate`) routing root-search queries across deterministic local modules
 //! (Maths, Units/CSS/Print, Currency/Crypto, Dates/Time Zones, Colour/WCAG) and optional keyless
-//! async live resolvers (Weather, Travel Time).
+//! async live resolvers (Weather, Travel Time, Public IP, Sun, Air Quality/UV, Holidays, DNS).
 
 pub mod color;
 pub mod currency;
 pub mod datetime;
+pub mod dev;
 pub mod generators;
 pub mod history;
 pub mod live;
 pub mod locale;
 pub mod math;
 pub mod predict;
+pub mod timezone;
 pub mod token;
 pub mod units;
 
@@ -37,6 +39,13 @@ pub enum EvalModule {
     Weather,
     Travel,
     PublicIp,
+    Sun,
+    AirQuality,
+    Uv,
+    Holiday,
+    Dns,
+    System,
+    Dev,
 }
 
 impl EvalModule {
@@ -51,6 +60,13 @@ impl EvalModule {
             EvalModule::Weather => "Weather",
             EvalModule::Travel => "Travel Time",
             EvalModule::PublicIp => "Public IP",
+            EvalModule::Sun => "Sun",
+            EvalModule::AirQuality => "Air Quality",
+            EvalModule::Uv => "UV",
+            EvalModule::Holiday => "Holidays",
+            EvalModule::Dns => "DNS",
+            EvalModule::System => "System",
+            EvalModule::Dev => "Dev",
         }
     }
 
@@ -65,6 +81,13 @@ impl EvalModule {
             EvalModule::Weather => "☁",
             EvalModule::Travel => "⇢",
             EvalModule::PublicIp => "IP",
+            EvalModule::Sun => "☀",
+            EvalModule::AirQuality => "AQ",
+            EvalModule::Uv => "UV",
+            EvalModule::Holiday => "▦",
+            EvalModule::Dns => "DNS",
+            EvalModule::System => "SYS",
+            EvalModule::Dev => "DEV",
         }
     }
 }
@@ -87,6 +110,10 @@ pub struct EngineConfig {
     pub enable_weather: bool,
     pub enable_travel_time: bool,
     pub enable_public_ip: bool,
+    pub enable_sun: bool,
+    pub enable_air_quality: bool,
+    pub enable_holidays: bool,
+    pub enable_dns: bool,
     pub rem_base_px: f64,
     /// Empty = auto-detect from Windows user locale.
     pub locale: String,
@@ -107,6 +134,10 @@ impl Default for EngineConfig {
             enable_weather: true,
             enable_travel_time: true,
             enable_public_ip: true,
+            enable_sun: true,
+            enable_air_quality: true,
+            enable_holidays: true,
+            enable_dns: true,
             rem_base_px: 16.0,
             locale: String::new(),
             default_currency: String::new(),
@@ -382,6 +413,11 @@ pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
 
     // 4. Generator utilities (UUID, passwords, hashes, lorem, cron, IPv4 CIDR).
     if let Some(result) = generators::evaluate(trimmed, ctx) {
+        return Some(result);
+    }
+
+    // 4b. Developer one-liners (Base64, URL encoding, JWT, JSON, Unicode, Roman numerals).
+    if let Some(result) = dev::evaluate(trimmed) {
         return Some(result);
     }
 

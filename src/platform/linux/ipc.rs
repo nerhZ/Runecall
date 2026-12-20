@@ -34,7 +34,7 @@ pub fn socket_path() -> Option<PathBuf> {
 }
 
 /// Supported CLI/IPC control commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcCommand {
     Toggle,
     Open,
@@ -43,11 +43,21 @@ pub enum IpcCommand {
     Emoji,
     State,
     Quit,
+    Trigger(String),
 }
 
 impl IpcCommand {
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("trigger ") {
+            let id = trimmed[trimmed.len() - rest.len()..].trim();
+            if id.is_empty() {
+                return None;
+            }
+            return Some(Self::Trigger(id.to_owned()));
+        }
+        match lower.as_str() {
             "toggle" => Some(Self::Toggle),
             "open" | "show" => Some(Self::Open),
             "close" | "hide" => Some(Self::Close),
@@ -59,21 +69,22 @@ impl IpcCommand {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> String {
         match self {
-            Self::Toggle => "toggle",
-            Self::Open => "open",
-            Self::Close => "close",
-            Self::Clipboard => "clipboard",
-            Self::Emoji => "emoji",
-            Self::State => "state",
-            Self::Quit => "quit",
+            Self::Toggle => "toggle".to_owned(),
+            Self::Open => "open".to_owned(),
+            Self::Close => "close".to_owned(),
+            Self::Clipboard => "clipboard".to_owned(),
+            Self::Emoji => "emoji".to_owned(),
+            Self::State => "state".to_owned(),
+            Self::Quit => "quit".to_owned(),
+            Self::Trigger(id) => format!("trigger {id}"),
         }
     }
 }
 
 /// Send a command to an already-running daemon. Returns `Ok(response)` if a server answered.
-pub fn send_command(cmd: IpcCommand) -> Result<String, String> {
+pub fn send_command(cmd: &IpcCommand) -> Result<String, String> {
     let path = socket_path()
         .ok_or_else(|| "XDG_RUNTIME_DIR is not set; Runecall IPC is unavailable".to_owned())?;
     let mut stream =
@@ -189,6 +200,12 @@ fn spawn_server_at(
                         handle.quit();
                         "ok"
                     }
+                    IpcCommand::Trigger(id) => {
+                        handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                            s.run_entry_hotkey(&id, tx);
+                        });
+                        "ok"
+                    }
                 };
                 let mut writer = &stream;
                 let _ = writeln!(writer, "{reply}");
@@ -209,5 +226,16 @@ mod tests {
         assert_eq!(IpcCommand::parse("cb"), Some(IpcCommand::Clipboard));
         assert_eq!(IpcCommand::parse("emoji"), Some(IpcCommand::Emoji));
         assert_eq!(IpcCommand::parse("unknown"), None);
+        assert_eq!(
+            IpcCommand::parse("trigger cmd:open-github"),
+            Some(IpcCommand::Trigger("cmd:open-github".to_owned()))
+        );
+        assert_eq!(IpcCommand::parse("trigger "), None);
+        assert_eq!(
+            IpcCommand::parse("TRIGGER snippet:sign-off")
+                .unwrap()
+                .as_str(),
+            "trigger snippet:sign-off"
+        );
     }
 }

@@ -88,6 +88,16 @@ fn ctrl() -> Mods {
     }
 }
 
+fn shift_tab() -> KeyEvent {
+    with_mods(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    )
+}
+
 fn send(rt: &mut Runtime<AppState>, ev: KeyEvent) {
     rt.key(ev);
     rt.frame(1.0 / 60.0);
@@ -132,6 +142,7 @@ fn typing_filters_and_enter_launches_selected_app() {
 
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.launches().len(), 1);
+    assert_eq!(host.launch_restore_flags(), vec![true]);
     match &host.launches()[0] {
         LaunchTarget::Shortcut(path) => {
             assert!(path.to_string_lossy().ends_with("Visual Studio Code.lnk"))
@@ -260,6 +271,7 @@ fn add_repo_search_quicklink(rt: &mut Runtime<AppState>) {
                 pattern: "ghrepo {owner} {repo} {query}".into(),
                 url_template: "https://github.com/{owner}/{repo}/search?q={query}".into(),
             }),
+            hotkey: String::new(),
         });
         s.invalidate_snapshot();
     });
@@ -376,6 +388,7 @@ fn push_script_command(
                 pattern,
             },
             quicklink: None,
+            hotkey: String::new(),
         });
         s.invalidate_snapshot();
     });
@@ -2469,6 +2482,7 @@ fn snippet_paste_expands_placeholders_and_moves_cursor() {
             name: "Greeting".into(),
             keyword: Some(";hi".into()),
             text: "Hello {cursor}world on {date}".into(),
+            hotkey: String::new(),
         });
         s.invalidate_snapshot();
         s.set_query_text(";hi");
@@ -3275,16 +3289,19 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     assert!(rt.find("settings-button").is_some());
     assert!(rt.find("settings-view").is_some());
     assert!(rt.find("settings-tab-general").is_some());
+    assert!(rt.find("settings-tab-hotkeys").is_some());
     assert!(rt.find("settings-tab-library").is_some());
     assert!(rt.find("settings-tab-guide").is_some());
     assert!(rt.find("settings-tab-aliases").is_some());
     assert!(rt.find("settings-tab-diagnostics").is_some());
-    assert!(rt.find("hotkey-main").is_some());
-    assert!(rt.find("hotkey-clipboard").is_some());
+    assert!(rt.find("hotkey-main").is_none());
     assert!(rt.find("toggle-startup").is_some());
     assert!(rt.find("toggle-clipboard").is_some());
     assert!(rt.find("toggle-file-search").is_some());
     assert!(rt.find("settings-reload").is_some());
+    tap_key(&mut rt, "settings-tab-hotkeys");
+    assert!(rt.find("hotkey-main").is_some());
+    assert!(rt.find("hotkey-clipboard").is_some());
     tap_key(&mut rt, "settings-tab-library");
     assert!(rt.find("lib-add-root").is_some());
     if !crate::file_index::default_root_entries().is_empty() {
@@ -3311,7 +3328,7 @@ fn alt_s_toggles_settings_from_query_and_action_panel() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
@@ -3438,22 +3455,9 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
-    // Tab reaches the first toggle; Enter and Space toggle it and keep focus on the row.
-    let mut reached_toggle = false;
-    for _ in 0..8 {
-        send(&mut rt, key(Key::Tab));
-        if rt.presented_focus_key() == Some("toggle-startup") {
-            reached_toggle = true;
-            break;
-        }
-    }
-    assert!(
-        reached_toggle,
-        "Tab should reach toggle-startup, got {:?}",
-        rt.presented_focus_key()
-    );
+    // Enter toggles the first Settings control and keeps focus on the row.
     let before = host.startup_enabled();
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.startup_enabled(), !before);
@@ -3479,6 +3483,9 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     assert_eq!(rt.presented_focus_key(), Some("settings-reload"));
 
     // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
@@ -3519,6 +3526,7 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
         s.paths.commands = Some(dir.path().join("commands.toml"));
     });
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
@@ -3576,6 +3584,9 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
 fn settings_hotkey_keyboard_and_modal_focus_return() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
     // Enter starts recording on the query field; Esc cancels and returns focus.
@@ -3683,6 +3694,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
@@ -3719,7 +3731,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     paste(&mut rt, "cod");
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.state.query.text, "co");
@@ -3923,7 +3935,11 @@ fn script_output_keyboard_cancels_reruns_and_copies() {
     settle(&mut rt);
     assert_eq!(rt.presented_focus_key(), Some("script-rerun"));
 
-    // Tab reaches Copy Output; Enter copies and keeps the view open with focus on the button.
+    // Tab reaches Copy Output; Shift+Tab returns to Rerun; Enter copies and keeps the view open.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("script-copy-output"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("script-rerun"));
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("script-copy-output"));
     send(&mut rt, key(Key::Enter));
@@ -3967,6 +3983,10 @@ fn screen_ocr_buttons_are_keyboard_reachable() {
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied().len(), 2);
     assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-back"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
 
     // Right moves within the action group to Retry; Enter starts a fresh capture.
     send(&mut rt, key(Key::Right));
@@ -6996,7 +7016,11 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
         Modal::MissingDependencies(prompt) if prompt.copied && prompt.copy_error.is_none()
     ));
 
-    // Tab moves focus to Close, Left/Right switch buttons, and Enter closes the modal.
+    // Tab moves focus to Close, Shift+Tab reverses, Left/Right switch buttons, and Enter closes.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("dependency-copy"));
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
     send(&mut rt, key(Key::Left));
@@ -7755,6 +7779,7 @@ fn emoji_scope_alt_six_searches_and_pastes_selected_emoji() {
     assert!(!rt.state.visible);
     assert_eq!(host.copied(), vec![ch.clone()]);
     assert_eq!(host.pasted(), vec![(ch, 0)]);
+    assert_eq!(host.paste_restore_flags(), vec![true]);
 }
 
 #[test]
@@ -7845,7 +7870,7 @@ fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     tap_key(&mut rt, "settings-tab-eval");
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
     for _ in 0..12 {
@@ -8124,4 +8149,699 @@ fn forced_live_eval_refresh_rejects_older_generation_responses() {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "203.0.113.7");
+}
+
+#[test]
+fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
+    let (mut rt, _host) = runtime();
+
+    rt.update(|s, tx| {
+        s.set_query_text("sunrise in Tokyo");
+        s.maybe_schedule_live_eval();
+        assert!(
+            s.live_eval
+                .as_ref()
+                .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Sun })
+        );
+        let generation = s.live_eval_generation;
+        let result = crate::eval::live::sun::parse_sun(
+            "sunrise in Tokyo",
+            "Tokyo, JP",
+            r#"{"daily":{"sunrise":["2026-12-21T06:47"],"sunset":["2026-12-21T16:31"]}}"#,
+            crate::eval::live::sun::SunKind::Sunrise,
+        )
+        .unwrap();
+        s.finish_live_eval(generation, "sunrise in Tokyo".into(), Ok(result), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "06:47");
+    assert_eq!(
+        rt.state.results[0].subtitle,
+        "Tokyo, JP · sunrise · sunset 16:31"
+    );
+
+    rt.update(|s, tx| {
+        s.set_query_text("aqi in London");
+        s.maybe_schedule_live_eval();
+        assert!(s.live_eval.as_ref().is_some_and(|e| {
+            e.is_loading() && e.module == crate::eval::EvalModule::AirQuality
+        }));
+        let generation = s.live_eval_generation;
+        let result = crate::eval::live::air_quality::parse_air_quality(
+            "aqi in London",
+            "London, GB",
+            r#"{"current":{"us_aqi":33,"european_aqi":36,"pm2_5":8.3}}"#,
+            crate::eval::live::air_quality::AirKind::Aqi,
+        )
+        .unwrap();
+        s.finish_live_eval(generation, "aqi in London".into(), Ok(result), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "33 · Good");
+
+    rt.update(|s, tx| {
+        s.set_query_text("uv in Lisbon");
+        s.maybe_schedule_live_eval();
+        assert!(
+            s.live_eval
+                .as_ref()
+                .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Uv })
+        );
+        let generation = s.live_eval_generation;
+        let result = crate::eval::live::air_quality::parse_air_quality(
+            "uv in Lisbon",
+            "Lisbon, PT",
+            r#"{"current":{"uv_index":6.6,"us_aqi":40}}"#,
+            crate::eval::live::air_quality::AirKind::Uv,
+        )
+        .unwrap();
+        s.finish_live_eval(generation, "uv in Lisbon".into(), Ok(result), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "7 · High");
+
+    rt.update(|s, tx| {
+        s.set_query_text("holidays in Japan");
+        s.maybe_schedule_live_eval();
+        assert!(
+            s.live_eval.as_ref().is_some_and(|e| {
+                e.is_loading() && e.module == crate::eval::EvalModule::Holiday
+            })
+        );
+        let generation = s.live_eval_generation;
+        let country = crate::eval::live::holidays::country_for_code("JP").unwrap();
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let result = crate::eval::live::holidays::parse_next_holiday(
+            "holidays in Japan",
+            country,
+            r#"[{"date":"2027-01-01","name":"New Year's Day"}]"#,
+            today,
+        )
+        .unwrap();
+        s.finish_live_eval(generation, "holidays in Japan".into(), Ok(result), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "1 Jan 2027 · New Year's Day");
+
+    rt.update(|s, tx| {
+        s.set_query_text("dns github.com");
+        s.maybe_schedule_live_eval();
+        assert!(
+            s.live_eval
+                .as_ref()
+                .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Dns })
+        );
+        let generation = s.live_eval_generation;
+        let query = crate::eval::live::dns::parse_query("dns github.com").unwrap();
+        let result = crate::eval::live::dns::parse_response(
+            "dns github.com",
+            &query,
+            r#"{"Status":0,"Answer":[{"type":1,"data":"20.26.156.215"}]}"#,
+        )
+        .unwrap();
+        s.finish_live_eval(generation, "dns github.com".into(), Ok(result), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "20.26.156.215");
+
+    rt.update(|s, _| {
+        s.toggle_eval_flag("sun");
+        s.toggle_eval_flag("air_quality");
+        s.toggle_eval_flag("holidays");
+        s.toggle_eval_flag("dns");
+        assert!(!s.settings.evaluation.enable_sun);
+        assert!(!s.settings.evaluation.enable_air_quality);
+        assert!(!s.settings.evaluation.enable_holidays);
+        assert!(!s.settings.evaluation.enable_dns);
+    });
+    rt.update(|s, _| {
+        for query in ["sunrise", "aqi", "next bank holiday", "dns github.com"] {
+            s.set_query_text(query);
+            s.maybe_schedule_live_eval();
+            assert!(
+                s.live_eval.is_none(),
+                "{query} must not schedule a live lookup when disabled"
+            );
+        }
+    });
+}
+
+#[test]
+fn guide_and_hotkey_queries_open_their_settings_tabs() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "help");
+    assert_eq!(
+        rt.state.results[0].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::OpenGuide)
+    );
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "?");
+    assert_eq!(rt.state.results[0].id, "builtin:guide");
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "hotkeys");
+    assert_eq!(
+        rt.state.results[0].action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::OpenHotkeys)
+    );
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+    assert!(rt.find("hotkey-main").is_some());
+    assert!(rt.find("hotkey-clipboard").is_some());
+}
+
+#[test]
+fn hotkeys_tab_records_and_clears_entry_hotkeys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.commands = Some(dir.path().join("commands.toml"));
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:deploy".into(),
+            name: "Deploy".into(),
+            subtitle: "Ship it".into(),
+            keywords: vec!["deploy".into()],
+            target: LaunchTarget::Url("https://example.com".into()),
+            quicklink: None,
+            hotkey: String::new(),
+        });
+        s.invalidate_snapshot();
+    });
+    rt.update(|s, tx| s.open_hotkeys(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkey-entry-cmd-deploy-record").is_some());
+
+    rt.update(|_, tx| tx.focus("hotkey-entry-cmd-deploy-record", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("hotkey-entry-cmd-deploy-record")
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Entry("cmd:deploy".into()))
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("d".into()),
+            Mods {
+                ctrl: true,
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state.recording_hotkey, None,
+        "notice={:?}",
+        rt.state.notice
+    );
+    let deploy_hotkey = |rt: &Runtime<AppState>| {
+        rt.state
+            .catalog
+            .commands
+            .iter()
+            .find(|command| command.id == "cmd:deploy")
+            .unwrap()
+            .hotkey
+            .clone()
+    };
+    assert_eq!(deploy_hotkey(&rt), "ctrl+alt+d");
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("hotkey-entry-cmd-deploy-record")
+    );
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("cmd:deploy".into()) && chord == "ctrl+alt+d"
+    }));
+    let saved = std::fs::read_to_string(dir.path().join("commands.toml")).unwrap();
+    assert!(saved.contains("hotkey = \"ctrl+alt+d\""), "{saved}");
+
+    // Reject a chord already bound to the main hotkey.
+    send(&mut rt, key(Key::Enter));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text(" ".into()),
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(deploy_hotkey(&rt), "ctrl+alt+d");
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.tone == NoticeTone::Error)
+    );
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.recording_hotkey, None);
+
+    // Clear restores an unbound entry and persists the empty hotkey.
+    rt.update(|_, tx| tx.focus("hotkey-entry-cmd-deploy-clear", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(deploy_hotkey(&rt).is_empty());
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("hotkey-entry-cmd-deploy-record")
+    );
+    let saved = std::fs::read_to_string(dir.path().join("commands.toml")).unwrap();
+    assert!(!saved.contains("hotkey ="), "{saved}");
+}
+
+#[test]
+fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:open".into(),
+            name: "Open Example".into(),
+            subtitle: String::new(),
+            keywords: vec![],
+            target: LaunchTarget::Url("https://example.com".into()),
+            quicklink: None,
+            hotkey: "ctrl+alt+o".into(),
+        });
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:conflict".into(),
+            name: "Conflict".into(),
+            subtitle: String::new(),
+            keywords: vec![],
+            target: LaunchTarget::Url("https://example.org".into()),
+            quicklink: None,
+            hotkey: "ctrl+alt+o".into(),
+        });
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:gh".into(),
+            name: "GitHub Search".into(),
+            subtitle: String::new(),
+            keywords: vec!["gh".into()],
+            target: LaunchTarget::Url("https://github.com/search?q={query}".into()),
+            quicklink: Some(Quicklink {
+                pattern: "gh {query}".into(),
+                url_template: "https://github.com/search?q={query}".into(),
+            }),
+            hotkey: "ctrl+alt+g".into(),
+        });
+        s.catalog.snippets.push(crate::model::SnippetEntry {
+            id: "snippet:sig".into(),
+            name: "Sign off".into(),
+            keyword: None,
+            text: "Best,{cursor}".into(),
+            hotkey: "ctrl+alt+s".into(),
+        });
+        s.sync_entry_hotkeys();
+    });
+    let updates = host.hotkey_updates();
+    assert!(updates.iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("cmd:open".into()) && chord == "ctrl+alt+o"
+    }));
+    assert!(updates.iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("cmd:gh".into()) && chord == "ctrl+alt+g"
+    }));
+    assert!(updates.iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("snippet:sig".into()) && chord == "ctrl+alt+s"
+    }));
+    assert!(!updates.iter().any(|(target, _)| {
+        *target == crate::model::HotkeyTarget::Entry("cmd:conflict".into())
+    }));
+    assert!(
+        rt.state
+            .entry_hotkey_issues
+            .iter()
+            .any(|issue| issue.contains("Conflict") && issue.contains("already bound"))
+    );
+
+    // Triggering a command launches it while hidden.
+    rt.update(|s, tx| {
+        if s.visible {
+            s.hide(tx);
+        }
+        s.run_entry_hotkey("cmd:open", tx);
+    });
+    assert_eq!(
+        host.launches().last().cloned(),
+        Some(LaunchTarget::Url("https://example.com".into()))
+    );
+    assert_eq!(host.launch_restore_flags().last().copied(), Some(false));
+
+    // Triggering a snippet pastes expanded text.
+    rt.update(|s, tx| s.run_entry_hotkey("snippet:sig", tx));
+    assert_eq!(host.copied().last().cloned().as_deref(), Some("Best,"));
+    let pasted = host.pasted();
+    assert!(
+        pasted
+            .last()
+            .is_some_and(|(text, left)| text == "Best," && *left == 0)
+    );
+    assert_eq!(host.paste_restore_flags().last().copied(), Some(false));
+
+    // Triggering a parameterised quicklink opens the overlay prefilled for its argument.
+    rt.update(|s, tx| s.run_entry_hotkey("cmd:gh", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "gh ");
+}
+
+#[test]
+fn system_status_queries_render_and_refresh_from_the_host() {
+    let (mut rt, host) = runtime();
+    for (query, expected) in [
+        ("battery", "82% · Charging"),
+        ("disk", "C: · 211 GB free of 500 GB"),
+        ("uptime", "3d 4h 12m"),
+        ("local ip", "192.168.1.42"),
+    ] {
+        rt.update(|s, _| s.set_query_text(query));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.results[0].title, expected, "query {query}");
+    }
+    rt.update(|s, _| s.set_query_text("disk"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.results[1].title, "D: · 400 GB free of 1000 GB");
+
+    let mut status = crate::system_status::sample();
+    status.battery = crate::system_status::Field::Ready(None);
+    status.local_ip = crate::system_status::Field::Unavailable("No network adapter".into());
+    host.set_system_status(status);
+    rt.update(|s, _| s.refresh_system_status());
+    rt.update(|s, _| s.set_query_text("not a status query"));
+    rt.update(|s, _| s.set_query_text("battery"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "No battery detected");
+    rt.update(|s, _| s.set_query_text("not a status query"));
+    rt.update(|s, _| s.set_query_text("local ip"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Local IP unavailable");
+}
+
+#[test]
+fn settings_header_cycle_reaches_patch_notes_and_back() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+
+    for expected in [
+        crate::model::SettingsTab::Hotkeys,
+        crate::model::SettingsTab::Evaluation,
+        crate::model::SettingsTab::Commands,
+        crate::model::SettingsTab::Guide,
+        crate::model::SettingsTab::Aliases,
+        crate::model::SettingsTab::Diagnostics,
+    ] {
+        send(&mut rt, with_mods(Key::Tab, ctrl()));
+        assert_eq!(rt.state.settings_tab, expected);
+    }
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Diagnostics
+    );
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+
+    // Reverse cycling wraps through Back and Patch notes into Diagnostics.
+    let shift_ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    send(&mut rt, with_mods(Key::Tab, shift_ctrl));
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    send(&mut rt, with_mods(Key::Tab, shift_ctrl));
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+    send(&mut rt, with_mods(Key::Tab, shift_ctrl));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Diagnostics
+    );
+    assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
+
+    // Enter on Patch notes opens the modal and Esc returns focus to the button.
+    rt.update(|_, tx| tx.focus("settings-patch-notes", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+
+    // Enter on Back closes Settings and returns focus to the query.
+    rt.update(|_, tx| tx.focus("settings-back", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Plain Tab / Shift+Tab traverse the tab bar, Patch notes, Back, and content.
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    rt.update(|_, tx| tx.focus("settings-tab-general", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+}
+
+#[test]
+fn patch_notes_search_builtin_opens_and_closes_from_query() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "patch notes");
+    assert_eq!(rt.state.results[0].id, "builtin:patch-notes");
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn folder_tab_and_shift_tab_drill_in_and_go_to_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("file.txt"), "hello").unwrap();
+    let (mut rt, _host) = runtime();
+    let before = crate::path_browse::dir_query(dir.path());
+    let inside = crate::path_browse::dir_query(&sub);
+    rt.update(|s, _| s.set_query_text(&before));
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(
+        rt.state.results.first().map(|row| &row.action),
+        Some(crate::model::Action::BrowseFolder { .. })
+    ));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, inside);
+    assert!(
+        rt.state
+            .selected_row()
+            .is_some_and(|row| matches!(row.action, crate::model::Action::OpenFile { .. })),
+        "drilling in selects a file row, yet Shift+Tab should still go to the parent"
+    );
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.state.query.text, before);
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let empty_query = crate::path_browse::dir_query(&empty);
+    rt.update(|s, _| s.set_query_text(&empty_query));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.is_path_browsing());
+    send(&mut rt, shift_tab());
+    assert_eq!(rt.state.query.text, before);
+}
+
+#[test]
+fn eval_setting_changes_reconcile_live_cards() {
+    let (mut rt, _host) = runtime();
+    let parsed_sun = || {
+        crate::eval::live::sun::parse_sun(
+            "sunrise",
+            "Tokyo, JP",
+            r#"{"daily":{"sunrise":["2026-12-21T06:47"],"sunset":["2026-12-21T16:31"]}}"#,
+            crate::eval::live::sun::SunKind::Sunrise,
+        )
+        .unwrap()
+    };
+    rt.update(|s, tx| {
+        s.set_query_text("sunrise");
+        s.maybe_schedule_live_eval();
+        assert!(
+            s.live_eval
+                .as_ref()
+                .is_some_and(|e| e.is_loading() && e.module == crate::eval::EvalModule::Sun)
+        );
+        let generation = s.live_eval_generation;
+        s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "06:47");
+
+    // Disabling sun reconciles immediately, cancels in-flight generations, and drops the card.
+    rt.update(|s, tx| {
+        let stale_generation = s.live_eval_generation;
+        s.toggle_eval_flag("sun");
+        assert!(!s.settings.evaluation.enable_sun);
+        assert!(s.live_eval.is_none());
+        assert!(s.live_eval_intent.is_none());
+        s.finish_live_eval(stale_generation, "sunrise".into(), Ok(parsed_sun()), tx);
+        assert!(s.live_eval.is_none());
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.results.iter().all(|row| row.title != "06:47"));
+
+    // Search rendering also gates a stale live card when its source is disabled.
+    rt.update(|s, _| {
+        s.live_eval = Some(parsed_sun());
+        s.live_eval_intent = None;
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    assert!(rt.state.results.iter().all(|row| row.title != "06:47"));
+
+    // Re-enabling schedules a fresh lookup; changing default_location forces another one.
+    rt.update(|s, tx| {
+        s.toggle_eval_flag("sun");
+        assert!(s.settings.evaluation.enable_sun);
+        assert!(s.live_eval.as_ref().is_some_and(|e| e.is_loading()));
+        let generation = s.live_eval_generation;
+        s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "06:47");
+    let before_location_generation = rt.state.live_eval_generation;
+    rt.update(|s, _| {
+        s.eval_location_draft = rune::TextEdit::new("London");
+        s.apply_eval_settings();
+        assert_eq!(s.settings.evaluation.default_location, "London");
+        assert!(s.live_eval_generation > before_location_generation);
+        assert!(s.live_eval.as_ref().is_some_and(|e| e.is_loading()));
+    });
+}
+
+#[test]
+fn saving_library_entries_preserves_existing_hotkeys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("commands.toml");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.commands = Some(path.clone());
+        s.catalog
+            .commands
+            .retain(|c| c.id != "cmd:deploy" && c.id != "cmd:search");
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:deploy".into(),
+            name: "Deploy".into(),
+            subtitle: "Old".into(),
+            keywords: vec!["deploy".into()],
+            target: LaunchTarget::Url("https://example.com".into()),
+            quicklink: None,
+            hotkey: "ctrl+alt+d".into(),
+        });
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:search".into(),
+            name: "Search".into(),
+            subtitle: "Old".into(),
+            keywords: vec!["search".into()],
+            target: LaunchTarget::Url("https://example.com".into()),
+            quicklink: None,
+            hotkey: "ctrl+alt+f".into(),
+        });
+        s.catalog.snippets.retain(|sn| sn.id != "snippet:signoff");
+        s.catalog.snippets.push(crate::model::SnippetEntry {
+            id: "snippet:signoff".into(),
+            name: "Signoff".into(),
+            keyword: None,
+            text: "Old".into(),
+            hotkey: "ctrl+alt+s".into(),
+        });
+        s.sync_entry_hotkeys();
+    });
+
+    rt.update(|s, tx| {
+        s.lib_mode = crate::app::LibAddMode::Command;
+        s.lib_name = rune::TextEdit::new("Deploy");
+        s.lib_target = rune::TextEdit::new("https://example.org");
+        s.lib_extra = rune::TextEdit::new("New subtitle");
+        s.submit_library_form(tx);
+        let command = s
+            .catalog
+            .commands
+            .iter()
+            .find(|c| c.id == "cmd:deploy")
+            .unwrap();
+        assert_eq!(command.subtitle, "New subtitle");
+        assert_eq!(command.hotkey, "ctrl+alt+d");
+
+        s.lib_mode = crate::app::LibAddMode::Quicklink;
+        s.lib_name = rune::TextEdit::new("Search");
+        s.lib_target = rune::TextEdit::new("https://example.org/?q={query}");
+        s.lib_extra = rune::TextEdit::new("sr {query}");
+        s.submit_library_form(tx);
+        let command = s
+            .catalog
+            .commands
+            .iter()
+            .find(|c| c.id == "cmd:search")
+            .unwrap();
+        assert!(command.quicklink.is_some());
+        assert_eq!(command.hotkey, "ctrl+alt+f");
+
+        s.lib_mode = crate::app::LibAddMode::Snippet;
+        s.lib_name = rune::TextEdit::new("Signoff");
+        s.lib_target = rune::TextEdit::new("New text{cursor}");
+        s.lib_extra = rune::TextEdit::new("sig");
+        s.submit_library_form(tx);
+        let snippet = s
+            .catalog
+            .snippets
+            .iter()
+            .find(|sn| sn.id == "snippet:signoff")
+            .unwrap();
+        assert_eq!(snippet.text, "New text{cursor}");
+        assert_eq!(snippet.hotkey, "ctrl+alt+s");
+    });
+
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("hotkey = \"ctrl+alt+d\""), "{saved}");
+    assert!(saved.contains("hotkey = \"ctrl+alt+f\""), "{saved}");
+    assert!(saved.contains("hotkey = \"ctrl+alt+s\""), "{saved}");
 }

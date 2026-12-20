@@ -97,6 +97,7 @@ struct FakeHostInner {
     entrance_requests: Cell<u32>,
     quit_requested: Cell<bool>,
     launches: RefCell<Vec<LaunchTarget>>,
+    launch_restore_flags: RefCell<Vec<bool>>,
     admin_launches: RefCell<Vec<LaunchTarget>>,
     uninstall_requests: RefCell<Vec<AppUninstallRequest>>,
     uninstall_error: RefCell<Option<String>>,
@@ -112,6 +113,7 @@ struct FakeHostInner {
     file_error: RefCell<Option<String>>,
     copied: RefCell<Vec<String>>,
     pasted: RefCell<Vec<(String, usize)>>,
+    paste_restore_flags: RefCell<Vec<bool>>,
     focused_windows: RefCell<Vec<isize>>,
     killed_pids: RefCell<Vec<u32>>,
     revealed_paths: RefCell<Vec<String>>,
@@ -153,6 +155,7 @@ struct FakeHostInner {
     missing_tools_for_error: RefCell<Vec<String>>,
     file_preview_requests: RefCell<Vec<FilePreviewRequest>>,
     system_actions: RefCell<Vec<SystemAction>>,
+    system_status: RefCell<Option<crate::system_status::SystemStatusInfo>>,
     brightness: RefCell<Option<crate::brightness::BrightnessInfo>>,
     brightness_error: RefCell<Option<String>>,
     brightness_sets: RefCell<Vec<u8>>,
@@ -274,6 +277,10 @@ impl FakeHost {
         self.inner.launches.borrow().clone()
     }
 
+    pub fn launch_restore_flags(&self) -> Vec<bool> {
+        self.inner.launch_restore_flags.borrow().clone()
+    }
+
     pub fn admin_launches(&self) -> Vec<LaunchTarget> {
         self.inner.admin_launches.borrow().clone()
     }
@@ -316,6 +323,10 @@ impl FakeHost {
 
     pub fn pasted(&self) -> Vec<(String, usize)> {
         self.inner.pasted.borrow().clone()
+    }
+
+    pub fn paste_restore_flags(&self) -> Vec<bool> {
+        self.inner.paste_restore_flags.borrow().clone()
     }
 
     pub fn focused_windows(&self) -> Vec<isize> {
@@ -566,6 +577,10 @@ impl FakeHost {
     pub fn hotkey_updates(&self) -> Vec<(HotkeyTarget, String)> {
         self.inner.hotkeys.borrow().clone()
     }
+
+    pub fn set_system_status(&self, status: crate::system_status::SystemStatusInfo) {
+        *self.inner.system_status.borrow_mut() = Some(status);
+    }
 }
 
 impl UiHost for FakeHost {
@@ -587,11 +602,15 @@ impl UiHost for FakeHost {
         self.inner.quit_requested.set(true);
     }
 
-    fn launch(&self, target: &LaunchTarget) -> Result<(), String> {
+    fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
         if let Some(message) = self.inner.launch_error.borrow().as_ref() {
             return Err(message.clone());
         }
         self.inner.launches.borrow_mut().push(target.clone());
+        self.inner
+            .launch_restore_flags
+            .borrow_mut()
+            .push(restore_previous);
         Ok(())
     }
 
@@ -600,7 +619,7 @@ impl UiHost for FakeHost {
             "https://duckduckgo.com/?q={}",
             crate::search::url::encode_component(query)
         );
-        self.launch(&LaunchTarget::Url(url))
+        self.launch(&LaunchTarget::Url(url), true)
     }
 
     fn launch_admin(&self, target: &LaunchTarget) -> Result<(), String> {
@@ -738,7 +757,12 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
-    fn paste_text(&self, text: &str, cursor_left: usize) -> Result<(), String> {
+    fn paste_text(
+        &self,
+        text: &str,
+        cursor_left: usize,
+        restore_previous: bool,
+    ) -> Result<(), String> {
         if let Some(message) = self.inner.paste_error.borrow().as_ref() {
             return Err(message.clone());
         }
@@ -746,6 +770,10 @@ impl UiHost for FakeHost {
             .pasted
             .borrow_mut()
             .push((text.to_owned(), cursor_left));
+        self.inner
+            .paste_restore_flags
+            .borrow_mut()
+            .push(restore_previous);
         Ok(())
     }
 
@@ -955,6 +983,14 @@ impl UiHost for FakeHost {
         } else {
             Ok(format!("Ran {}", action.title()))
         }
+    }
+
+    fn read_system_status(&self) -> crate::system_status::SystemStatusInfo {
+        self.inner
+            .system_status
+            .borrow()
+            .clone()
+            .unwrap_or_else(crate::system_status::sample)
     }
 
     fn read_brightness(&self) -> Result<crate::brightness::BrightnessInfo, String> {

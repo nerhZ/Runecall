@@ -107,6 +107,25 @@ pub enum LibAddMode {
     FileRoot,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsHeaderStop {
+    Tab(SettingsTab),
+    PatchNotes,
+    Back,
+}
+
+const SETTINGS_HEADER_STOPS: [SettingsHeaderStop; 9] = [
+    SettingsHeaderStop::Tab(SettingsTab::General),
+    SettingsHeaderStop::Tab(SettingsTab::Hotkeys),
+    SettingsHeaderStop::Tab(SettingsTab::Evaluation),
+    SettingsHeaderStop::Tab(SettingsTab::Commands),
+    SettingsHeaderStop::Tab(SettingsTab::Guide),
+    SettingsHeaderStop::Tab(SettingsTab::Aliases),
+    SettingsHeaderStop::Tab(SettingsTab::Diagnostics),
+    SettingsHeaderStop::PatchNotes,
+    SettingsHeaderStop::Back,
+];
+
 /// One layer of the Escape unwind chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscLayer {
@@ -279,12 +298,16 @@ pub struct AppState {
     _timer_service: Option<crate::timers::TimerService>,
     pub brightness: crate::brightness::BrightnessState,
     brightness_query_active: bool,
+    pub system_status: crate::system_status::SystemStatusInfo,
+    system_status_query_active: bool,
     pub audio: crate::audio::AudioState,
     audio_query_active: bool,
     pub media: crate::media::MediaState,
     media_query_active: bool,
     pub settings_tab: SettingsTab,
     pub recording_hotkey: Option<HotkeyTarget>,
+    registered_entry_hotkeys: HashMap<String, String>,
+    pub entry_hotkey_issues: Vec<String>,
     pub lib_mode: LibAddMode,
     pub lib_name: TextEdit,
     pub lib_target: TextEdit,
@@ -523,12 +546,16 @@ impl AppState {
             _timer_service: timer_service,
             brightness: crate::brightness::BrightnessState::Unknown,
             brightness_query_active: false,
+            system_status: crate::system_status::SystemStatusInfo::default(),
+            system_status_query_active: false,
             audio: crate::audio::AudioState::Unknown,
             audio_query_active: false,
             media: crate::media::MediaState::Unknown,
             media_query_active: false,
             settings_tab: SettingsTab::General,
             recording_hotkey: None,
+            registered_entry_hotkeys: HashMap::new(),
+            entry_hotkey_issues: Vec::new(),
             lib_mode: LibAddMode::None,
             lib_name: TextEdit::new(""),
             lib_target: TextEdit::new(""),
@@ -862,6 +889,7 @@ impl AppState {
             timers: self.timers.clone(),
             notes: self.notes.clone(),
             brightness: self.brightness.clone(),
+            system_status: self.system_status.clone(),
             audio: self.audio.clone(),
             media: self.media.clone(),
         });
@@ -1109,6 +1137,7 @@ impl AppState {
             return;
         }
         self.refresh_brightness_for_query();
+        self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
         self.invalidate_snapshot();
@@ -1121,6 +1150,7 @@ impl AppState {
 
     fn recompute_sync(&mut self, reset_selection: bool) {
         self.refresh_brightness_for_query();
+        self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
         self.search_generation = self.search_generation.wrapping_add(1);
@@ -2471,8 +2501,9 @@ impl AppState {
                 if let Action::CopyCalculator { value, .. } = &row.action {
                     let value = value.clone();
                     self.record_eval_row(&row);
+                    let restore_previous = self.visible;
                     self.hide(tx);
-                    match self.host.paste_text(&value, 0) {
+                    match self.host.paste_text(&value, 0, restore_previous) {
                         Ok(()) => self.host.show_hud("Pasted", &value),
                         Err(err) => {
                             let _ = self.host.copy_text(&value);
@@ -2511,8 +2542,9 @@ impl AppState {
                 self.panel_open = false;
                 if let Some((url, _)) = row.eval.as_ref().and_then(|e| e.external_url()) {
                     let url = url.to_owned();
+                    let restore_previous = self.visible;
                     self.hide(tx);
-                    if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                    if let Err(err) = self.host.launch(&LaunchTarget::Url(url), restore_previous) {
                         self.reopen_with_error(format!("Could not open link: {err}"), tx);
                     }
                 }
@@ -3054,8 +3086,9 @@ impl AppState {
                 self.record_eval_row(&row);
                 match self.settings.evaluation.ctrl_enter_action {
                     crate::eval::EvalCtrlEnter::Paste => {
+                        let restore_previous = self.visible;
                         self.hide(tx);
-                        match self.host.paste_text(&value, 0) {
+                        match self.host.paste_text(&value, 0, restore_previous) {
                             Ok(()) => self.host.show_hud("Pasted", &value),
                             Err(err) => {
                                 let _ = self.host.copy_text(&value);
@@ -3087,8 +3120,9 @@ impl AppState {
                 ) {
                     self.start_script_command(name, target, tx);
                 } else {
+                    let restore_previous = self.visible;
                     self.hide(tx);
-                    if let Err(err) = self.host.launch(&target) {
+                    if let Err(err) = self.host.launch(&target, restore_previous) {
                         let missing_shortcut = match &target {
                             LaunchTarget::Shortcut(path)
                                 if self.host.shortcut_target_missing(path) =>
@@ -3154,8 +3188,11 @@ impl AppState {
                         && value.trim().is_empty()
                     {
                         let url = url.to_owned();
+                        let restore_previous = self.visible;
                         self.hide(tx);
-                        if let Err(err) = self.host.launch(&LaunchTarget::Url(url)) {
+                        if let Err(err) =
+                            self.host.launch(&LaunchTarget::Url(url), restore_previous)
+                        {
                             self.reopen_with_error(format!("Could not open link: {err}"), tx);
                         }
                         return;
@@ -3181,8 +3218,9 @@ impl AppState {
                 self.record_usage(&row_id);
                 match self.host.copy_text(&ch) {
                     Ok(()) => {
+                        let restore_previous = self.visible;
                         self.hide(tx);
-                        match self.host.paste_text(&ch, 0) {
+                        match self.host.paste_text(&ch, 0, restore_previous) {
                             Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
                             Err(err) => self.host.show_hud("Copied - couldn't paste here", &err),
                         }
@@ -3199,8 +3237,12 @@ impl AppState {
                 let (expanded, cursor_left) = self.expand_snippet(&text);
                 match self.host.copy_text(&expanded) {
                     Ok(()) => {
+                        let restore_previous = self.visible;
                         self.hide(tx);
-                        match self.host.paste_text(&expanded, cursor_left) {
+                        match self
+                            .host
+                            .paste_text(&expanded, cursor_left, restore_previous)
+                        {
                             Ok(()) => self
                                 .host
                                 .show_hud("Pasted snippet", preview_line(&expanded, 60).as_str()),
@@ -3239,6 +3281,7 @@ impl AppState {
             }
             Action::RunCommand { command } => {
                 self.record_usage(&row_id);
+                let restore_previous = self.visible;
                 self.hide(tx);
                 let target = LaunchTarget::Script {
                     program: "cmd.exe".into(),
@@ -3247,7 +3290,7 @@ impl AppState {
                     output: ScriptOutputMode::Silent,
                     pattern: None,
                 };
-                if let Err(err) = self.host.launch(&target) {
+                if let Err(err) = self.host.launch(&target, restore_previous) {
                     self.reopen_with_error(format!("Could not run command: {err}"), tx);
                 }
             }
@@ -3268,7 +3311,7 @@ impl AppState {
         self.host.path_is_dir(&parsed.path).then_some(parsed.path)
     }
 
-    fn is_path_browsing(&self) -> bool {
+    pub fn is_path_browsing(&self) -> bool {
         self.path_browse_dir().is_some()
     }
 
@@ -3946,6 +3989,7 @@ impl AppState {
                 }
             }
             ScriptOutputMode::Silent => {
+                let restore_previous = self.visible;
                 self.hide(tx);
                 let target = LaunchTarget::Script {
                     program,
@@ -3954,7 +3998,7 @@ impl AppState {
                     output,
                     pattern: None,
                 };
-                if let Err(err) = self.host.launch(&target) {
+                if let Err(err) = self.host.launch(&target, restore_previous) {
                     self.reopen_with_error(format!("Could not launch: {err}"), tx);
                 }
             }
@@ -4178,8 +4222,9 @@ impl AppState {
                 self.clipboard.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
+                let restore_previous = self.visible;
                 self.hide(tx);
-                match self.host.paste_text(text, cursor_left) {
+                match self.host.paste_text(text, cursor_left, restore_previous) {
                     Ok(()) => self
                         .host
                         .show_hud("Pasted", preview_line(text, 60).as_str()),
@@ -4267,8 +4312,9 @@ impl AppState {
                 self.clipboard.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
+                let restore_previous = self.visible;
                 self.hide(tx);
-                match self.host.paste_text("", 0) {
+                match self.host.paste_text("", 0, restore_previous) {
                     Ok(()) => {
                         self.host.show_hud(
                             &Self::files_hud_label(files, false),
@@ -4341,8 +4387,9 @@ impl AppState {
                 self.clipboard.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
+                let restore_previous = self.visible;
                 self.hide(tx);
-                match self.host.paste_text("", 0) {
+                match self.host.paste_text("", 0, restore_previous) {
                     Ok(()) => self.host.show_hud("Pasted", "Image"),
                     Err(err) => self
                         .host
@@ -4408,6 +4455,9 @@ impl AppState {
                 }
             }
             BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
+            BuiltinAction::OpenHotkeys => self.open_hotkeys(tx),
+            BuiltinAction::OpenGuide => self.open_guide(tx),
+            BuiltinAction::OpenPatchNotes => self.open_patch_notes(tx),
             BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
             BuiltinAction::PublicIp => self.apply_query_prefix("my ip", tx),
             BuiltinAction::Timer => self.apply_query_prefix("timer ", tx),
@@ -4515,27 +4565,51 @@ impl AppState {
         self.reset_settings_scroll();
     }
 
-    /// Ctrl+Tab / Ctrl+Shift+Tab from anywhere in Settings: switch tabs and focus the first
-    /// interactive control in the new tab.
+    /// Ctrl+Tab / Ctrl+Shift+Tab from anywhere in Settings: cycle tabs, then the Patch notes
+    /// and Back header actions, wrapping back to General. Tabs focus their first control; header
+    /// actions focus the button itself until Enter/Space activates them.
     pub fn cycle_settings_tab(&mut self, backwards: bool, tx: &mut Tx) {
-        let tabs = SettingsTab::ALL;
-        let pos = tabs
-            .iter()
-            .position(|tab| *tab == self.settings_tab)
-            .unwrap_or(0);
-        let next = if backwards {
-            (pos + tabs.len() - 1) % tabs.len()
-        } else {
-            (pos + 1) % tabs.len()
+        let focused = tx.focused().map(str::to_owned);
+        let current = match focused.as_deref() {
+            Some("settings-patch-notes") => SETTINGS_HEADER_STOPS
+                .iter()
+                .position(|stop| *stop == SettingsHeaderStop::PatchNotes)
+                .unwrap_or(0),
+            Some("settings-back") => SETTINGS_HEADER_STOPS
+                .iter()
+                .position(|stop| *stop == SettingsHeaderStop::Back)
+                .unwrap_or(0),
+            _ => SETTINGS_HEADER_STOPS
+                .iter()
+                .position(|stop| *stop == SettingsHeaderStop::Tab(self.settings_tab))
+                .unwrap_or(0),
         };
-        self.set_settings_tab(tabs[next]);
-        let key = self.settings_initial_focus_key();
-        tx.focus_when_shown(key, true);
+        let next = if backwards {
+            (current + SETTINGS_HEADER_STOPS.len() - 1) % SETTINGS_HEADER_STOPS.len()
+        } else {
+            (current + 1) % SETTINGS_HEADER_STOPS.len()
+        };
+        self.recording_hotkey = None;
+        self.notice = None;
+        match SETTINGS_HEADER_STOPS[next] {
+            SettingsHeaderStop::Tab(tab) => {
+                self.set_settings_tab(tab);
+                let key = self.settings_initial_focus_key();
+                tx.focus_when_shown(key, true);
+            }
+            SettingsHeaderStop::PatchNotes => {
+                tx.focus("settings-patch-notes", true);
+            }
+            SettingsHeaderStop::Back => {
+                tx.focus("settings-back", true);
+            }
+        }
     }
 
     pub(crate) fn settings_initial_focus_key(&self) -> String {
         match self.settings_tab {
-            SettingsTab::General => "hotkey-main-record".to_owned(),
+            SettingsTab::General => "toggle-startup".to_owned(),
+            SettingsTab::Hotkeys => "hotkey-main-record".to_owned(),
             SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
             SettingsTab::Guide => "guide-alias-cb".to_owned(),
@@ -4556,24 +4630,72 @@ impl AppState {
         }
     }
 
-    /// Down from the Settings tab bar enters the active tab's first control. Rune's tab
-    /// focus group otherwise uses Up/Down to rove between tabs.
+    /// Header keyboard navigation: Down from the tab bar enters the active tab content, while
+    /// Tab / Shift+Tab traverse the tab bar, Patch notes, and Back deterministically.
     pub fn handle_settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.subview != Some(SubView::Settings) || self.modal.is_open() {
             return false;
         }
-        if ev.key != Key::Down || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+        if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
             return false;
         }
-        if tx
-            .focused()
-            .is_some_and(|key| key.starts_with("settings-tab-"))
-        {
-            let key = self.settings_initial_focus_key();
-            tx.focus(key, true);
+        let focused = tx.focused().map(str::to_owned);
+        if ev.key == Key::Down && !ev.mods.shift {
+            if focused
+                .as_deref()
+                .is_some_and(|key| key.starts_with("settings-tab-"))
+            {
+                let key = self.settings_initial_focus_key();
+                tx.focus(key, true);
+                return true;
+            }
+            return false;
+        }
+        if ev.key != Key::Tab {
+            return false;
+        }
+        let Some(key) = focused.as_deref() else {
+            return false;
+        };
+        let active_tab_key = format!("settings-tab-{}", self.settings_tab.label().to_lowercase());
+        if key.starts_with("settings-tab-") {
+            tx.focus(
+                if ev.mods.shift {
+                    "settings-back"
+                } else {
+                    "settings-patch-notes"
+                },
+                true,
+            );
             return true;
         }
-        false
+        match key {
+            "settings-patch-notes" => {
+                tx.focus(
+                    if ev.mods.shift {
+                        active_tab_key
+                    } else {
+                        "settings-back".to_owned()
+                    },
+                    true,
+                );
+                true
+            }
+            "settings-back" => {
+                if ev.mods.shift {
+                    tx.focus("settings-patch-notes", true);
+                } else {
+                    let key = self.settings_initial_focus_key();
+                    tx.focus(key, true);
+                }
+                true
+            }
+            _ if ev.mods.shift && key == self.settings_initial_focus_key() => {
+                tx.focus("settings-back", true);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn hidden_pinned_initial_focus_key(&self) -> &'static str {
@@ -4601,7 +4723,7 @@ impl AppState {
         })
     }
 
-    fn restore_hotkey_focus(&self, target: HotkeyTarget, tx: &mut Tx) {
+    fn restore_hotkey_focus(&self, target: &HotkeyTarget, tx: &mut Tx) {
         if self.subview == Some(SubView::Settings) && self.modal == Modal::None {
             tx.focus(hotkey_record_key(target), true);
         }
@@ -4621,68 +4743,180 @@ impl AppState {
         let target = self.recording_hotkey.take();
         self.notice = None;
         if let Some(target) = target {
-            self.restore_hotkey_focus(target, tx);
+            self.restore_hotkey_focus(&target, tx);
         }
     }
 
+    #[cfg(test)]
     pub fn clear_clipboard_hotkey(&mut self, tx: &mut Tx) {
+        self.clear_recorded_hotkey(HotkeyTarget::Clipboard, tx);
+    }
+
+    pub fn clear_recorded_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
         self.recording_hotkey = None;
-        if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
-            self.notice = Some(Notice::error(err));
-            self.restore_hotkey_focus(HotkeyTarget::Clipboard, tx);
-            return;
+        match &target {
+            HotkeyTarget::Main => {
+                self.notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
+                self.restore_hotkey_focus(&target, tx);
+                return;
+            }
+            HotkeyTarget::Clipboard => {
+                if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
+                    self.notice = Some(Notice::error(err));
+                    self.restore_hotkey_focus(&target, tx);
+                    return;
+                }
+                self.settings.clipboard_hotkey.clear();
+                if let Some(err) = self.persist_settings() {
+                    self.notice = Some(Notice::error(err));
+                } else {
+                    self.notice = Some(Notice::info("Clipboard hotkey disabled"));
+                }
+            }
+            HotkeyTarget::Entry(id) => {
+                let id = id.clone();
+                if let Err(err) = self.host.set_hotkey(target.clone(), "") {
+                    self.notice = Some(Notice::error(err));
+                    self.restore_hotkey_focus(&target, tx);
+                    return;
+                }
+                self.registered_entry_hotkeys.remove(&id);
+                let name = self.update_entry_hotkey_value(&id, "");
+                match self.persist_library_catalog() {
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Ok(()) => {
+                        self.notice = Some(Notice::info(match name {
+                            Some(name) => format!("Hotkey cleared for {name}"),
+                            None => "Hotkey cleared".to_owned(),
+                        }));
+                    }
+                }
+            }
         }
-        self.settings.clipboard_hotkey.clear();
-        if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
-        } else {
-            self.notice = Some(Notice::info("Clipboard hotkey disabled"));
+        self.restore_hotkey_focus(&target, tx);
+    }
+
+    fn current_hotkey_for(&self, target: &HotkeyTarget) -> String {
+        match target {
+            HotkeyTarget::Main => self.settings.hotkey.clone(),
+            HotkeyTarget::Clipboard => self.settings.clipboard_hotkey.clone(),
+            HotkeyTarget::Entry(id) => self
+                .catalog
+                .commands
+                .iter()
+                .find(|c| &c.id == id)
+                .map(|c| c.hotkey.clone())
+                .or_else(|| {
+                    self.catalog
+                        .snippets
+                        .iter()
+                        .find(|s| &s.id == id)
+                        .map(|s| s.hotkey.clone())
+                })
+                .unwrap_or_default(),
         }
-        self.restore_hotkey_focus(HotkeyTarget::Clipboard, tx);
+    }
+
+    fn update_entry_hotkey_value(&mut self, id: &str, hotkey: &str) -> Option<String> {
+        if let Some(command) = self.catalog.commands.iter_mut().find(|c| c.id == id) {
+            command.hotkey = hotkey.to_owned();
+            return Some(command.name.clone());
+        }
+        if let Some(snippet) = self.catalog.snippets.iter_mut().find(|s| s.id == id) {
+            snippet.hotkey = hotkey.to_owned();
+            return Some(snippet.name.clone());
+        }
+        None
+    }
+
+    fn hotkey_conflict(&self, target: &HotkeyTarget, chord: &str) -> Option<String> {
+        let matches = |existing: &str| {
+            !existing.trim().is_empty() && existing.trim().eq_ignore_ascii_case(chord.trim())
+        };
+        if *target != HotkeyTarget::Main && matches(&self.settings.hotkey) {
+            return Some("Already bound to Toggle Runecall".to_owned());
+        }
+        if *target != HotkeyTarget::Clipboard && matches(&self.settings.clipboard_hotkey) {
+            return Some("Already bound to Clipboard History".to_owned());
+        }
+        for command in &self.catalog.commands {
+            let same_target = matches!(target, HotkeyTarget::Entry(id) if id == &command.id);
+            if !same_target && matches(&command.hotkey) {
+                return Some(format!("Already bound to {}", command.name));
+            }
+        }
+        for snippet in &self.catalog.snippets {
+            let same_target = matches!(target, HotkeyTarget::Entry(id) if id == &snippet.id);
+            if !same_target && matches(&snippet.hotkey) {
+                return Some(format!("Already bound to {}", snippet.name));
+            }
+        }
+        None
     }
 
     fn apply_recorded_hotkey(&mut self, target: HotkeyTarget, chord: &str, tx: &mut Tx) {
-        let current = match target {
-            HotkeyTarget::Main => self.settings.hotkey.as_str(),
-            HotkeyTarget::Clipboard => self.settings.clipboard_hotkey.as_str(),
-        };
+        let current = self.current_hotkey_for(&target);
         if current.eq_ignore_ascii_case(chord) {
             self.recording_hotkey = None;
             self.notice = None;
-            self.restore_hotkey_focus(target, tx);
+            self.restore_hotkey_focus(&target, tx);
             return;
         }
-        if let Err(err) = self.host.set_hotkey(target, chord) {
+        if let Some(conflict) = self.hotkey_conflict(&target, chord) {
+            self.notice = Some(Notice::error(format!(
+                "{conflict} - try another combination"
+            )));
+            return;
+        }
+        if let Err(err) = self.host.set_hotkey(target.clone(), chord) {
             self.notice = Some(Notice::error(format!("{err} - try another combination")));
             return;
         }
         self.recording_hotkey = None;
         let label = crate::config::hotkey_label(chord);
-        match target {
+        match &target {
             HotkeyTarget::Main => {
                 self.settings.hotkey = chord.to_owned();
                 self.hotkey = label.clone();
+                if let Some(err) = self.persist_settings() {
+                    self.notice = Some(Notice::error(err));
+                } else {
+                    self.notice = Some(Notice::success(format!(
+                        "Runecall hotkey updated to {label} (active now)"
+                    )));
+                }
             }
             HotkeyTarget::Clipboard => {
                 self.settings.clipboard_hotkey = chord.to_owned();
+                if let Some(err) = self.persist_settings() {
+                    self.notice = Some(Notice::error(err));
+                } else {
+                    self.notice = Some(Notice::success(format!(
+                        "Clipboard History hotkey updated to {label} (active now)"
+                    )));
+                }
+            }
+            HotkeyTarget::Entry(id) => {
+                let id = id.clone();
+                self.registered_entry_hotkeys
+                    .insert(id.clone(), chord.to_owned());
+                let name = self.update_entry_hotkey_value(&id, chord);
+                match self.persist_library_catalog() {
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Ok(()) => {
+                        self.notice = Some(Notice::success(match name {
+                            Some(name) => format!("{name} hotkey updated to {label} (active now)"),
+                            None => format!("Hotkey updated to {label} (active now)"),
+                        }));
+                    }
+                }
             }
         }
-        if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
-        } else {
-            let name = match target {
-                HotkeyTarget::Main => "Runecall",
-                HotkeyTarget::Clipboard => "Clipboard History",
-            };
-            self.notice = Some(Notice::success(format!(
-                "{name} hotkey updated to {label} (active now)"
-            )));
-        }
-        self.restore_hotkey_focus(target, tx);
+        self.restore_hotkey_focus(&target, tx);
     }
 
     fn handle_hotkey_record_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(target) = self.recording_hotkey else {
+        let Some(target) = self.recording_hotkey.clone() else {
             return false;
         };
         if ev.key == Key::Escape {
@@ -4701,6 +4935,191 @@ impl AppState {
         true
     }
 
+    /// Reconcile custom command/snippet hotkeys from `commands.toml` with the host.
+    pub fn sync_entry_hotkeys(&mut self) {
+        let mut desired: Vec<(String, String, String)> = Vec::new();
+        for command in &self.catalog.commands {
+            if !command.hotkey.trim().is_empty() {
+                desired.push((
+                    command.id.clone(),
+                    command.hotkey.trim().to_owned(),
+                    command.name.clone(),
+                ));
+            }
+        }
+        for snippet in &self.catalog.snippets {
+            if !snippet.hotkey.trim().is_empty() {
+                desired.push((
+                    snippet.id.clone(),
+                    snippet.hotkey.trim().to_owned(),
+                    snippet.name.clone(),
+                ));
+            }
+        }
+        let norm = |chord: &str| chord.trim().to_ascii_lowercase();
+        let mut owners: HashMap<String, String> = HashMap::new();
+        if !self.settings.hotkey.trim().is_empty() {
+            owners.insert(norm(&self.settings.hotkey), "Toggle Runecall".to_owned());
+        }
+        if !self.settings.clipboard_hotkey.trim().is_empty() {
+            owners.insert(
+                norm(&self.settings.clipboard_hotkey),
+                "Clipboard History".to_owned(),
+            );
+        }
+        let mut issues = Vec::new();
+        let mut valid: HashMap<String, String> = HashMap::new();
+        for (id, chord, name) in desired {
+            let valid_chord = chord
+                .parse::<rune::Shortcut>()
+                .ok()
+                .is_some_and(|shortcut| shortcut.require_modifier().is_ok());
+            if !valid_chord {
+                issues.push(format!("Hotkey for {name}: invalid shortcut `{chord}`"));
+                continue;
+            }
+            let key = norm(&chord);
+            if let Some(owner) = owners.get(&key) {
+                issues.push(format!(
+                    "Hotkey {} for {name} is already bound to {owner}",
+                    crate::config::hotkey_label(&chord)
+                ));
+                continue;
+            }
+            owners.insert(key, name);
+            valid.insert(id, chord);
+        }
+        let stale: Vec<String> = self
+            .registered_entry_hotkeys
+            .keys()
+            .filter(|id| !valid.contains_key(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            let _ = self.host.set_hotkey(HotkeyTarget::Entry(id.clone()), "");
+            self.registered_entry_hotkeys.remove(&id);
+        }
+        for (id, chord) in valid {
+            if self
+                .registered_entry_hotkeys
+                .get(&id)
+                .is_some_and(|old| old.eq_ignore_ascii_case(&chord))
+            {
+                continue;
+            }
+            match self
+                .host
+                .set_hotkey(HotkeyTarget::Entry(id.clone()), &chord)
+            {
+                Ok(()) => {
+                    self.registered_entry_hotkeys.insert(id, chord);
+                }
+                Err(err) => issues.push(format!("Hotkey for {id}: {err}")),
+            }
+        }
+        self.entry_hotkey_issues = issues;
+    }
+
+    fn latest_clipboard_text(&self) -> String {
+        self.clipboard
+            .read()
+            .entries
+            .iter()
+            .find(|clip| !clip.text.trim().is_empty() && clip.kind != crate::model::ClipKind::Image)
+            .map(|clip| clip.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Run a command, quicklink, or snippet bound to a custom global hotkey.
+    pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
+        if let Some(command) = self
+            .catalog
+            .commands
+            .iter()
+            .find(|command| command.id == entry_id)
+            .cloned()
+        {
+            if let Some(pattern_str) = command_invocation_pattern(&command)
+                && let Ok(pattern) = crate::quicklink::parse_pattern(pattern_str)
+                && pattern.has_arguments()
+            {
+                if !self.visible {
+                    self.show(tx);
+                }
+                let starter = format!("{} ", pattern.keyword);
+                self.apply_query_prefix(&starter, tx);
+                return;
+            }
+            let target = if let Some(link) = &command.quicklink {
+                let pattern = crate::quicklink::parse_pattern(&link.pattern).ok();
+                let clipboard = self.latest_clipboard_text();
+                let expanded = crate::quicklink::expand_template(&link.url_template, |name| {
+                    if name == "clipboard" {
+                        Some(clipboard.clone())
+                    } else {
+                        pattern
+                            .as_ref()
+                            .and_then(|pattern| {
+                                pattern
+                                    .placeholders
+                                    .iter()
+                                    .position(|placeholder| placeholder == name)
+                            })
+                            .map(|_| String::new())
+                    }
+                })
+                .unwrap_or_else(|_| link.url_template.clone());
+                if matches!(command.target, LaunchTarget::App { .. }) {
+                    LaunchTarget::App {
+                        path: PathBuf::from(expanded),
+                        args: Vec::new(),
+                    }
+                } else {
+                    LaunchTarget::Url(expanded)
+                }
+            } else {
+                command.target.clone()
+            };
+            if !self.visible
+                && matches!(
+                    target,
+                    LaunchTarget::Script {
+                        output: ScriptOutputMode::Panel,
+                        ..
+                    }
+                )
+            {
+                self.show(tx);
+            }
+            self.run_action(
+                command.id.clone(),
+                Action::Launch {
+                    name: command.name.clone(),
+                    target,
+                },
+                tx,
+            );
+            return;
+        }
+        if let Some(snippet) = self
+            .catalog
+            .snippets
+            .iter()
+            .find(|snippet| snippet.id == entry_id)
+            .cloned()
+        {
+            self.run_action(
+                snippet.id.clone(),
+                Action::PasteSnippet {
+                    id: snippet.id,
+                    name: snippet.name,
+                    text: snippet.text,
+                },
+                tx,
+            );
+        }
+    }
+
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
         if self.subview == Some(SubView::Settings) {
             self.close_subview(tx);
@@ -4712,6 +5131,11 @@ impl AppState {
 
     pub fn open_guide(&mut self, tx: &mut Tx) {
         self.settings_tab = SettingsTab::Guide;
+        self.open_subview(SubView::Settings, tx);
+    }
+
+    pub fn open_hotkeys(&mut self, tx: &mut Tx) {
+        self.settings_tab = SettingsTab::Hotkeys;
         self.open_subview(SubView::Settings, tx);
     }
 
@@ -4916,6 +5340,10 @@ impl AppState {
             "weather" => eval.enable_weather = !eval.enable_weather,
             "travel" => eval.enable_travel_time = !eval.enable_travel_time,
             "public_ip" => eval.enable_public_ip = !eval.enable_public_ip,
+            "sun" => eval.enable_sun = !eval.enable_sun,
+            "air_quality" => eval.enable_air_quality = !eval.enable_air_quality,
+            "holidays" => eval.enable_holidays = !eval.enable_holidays,
+            "dns" => eval.enable_dns = !eval.enable_dns,
             "ctrl_enter" => {
                 eval.ctrl_enter_action = match eval.ctrl_enter_action {
                     crate::eval::EvalCtrlEnter::Paste => crate::eval::EvalCtrlEnter::PutInSearchBar,
@@ -4930,6 +5358,9 @@ impl AppState {
                 "Could not save evaluation settings: {err}"
             )));
         }
+        // Reconcile any loaded or in-flight live card immediately: disabling a source clears it
+        // and cancels its generation; enabling one starts a fresh lookup for the current query.
+        self.maybe_schedule_live_eval();
         self.invalidate_snapshot();
         self.recompute(false);
     }
@@ -4954,6 +5385,9 @@ impl AppState {
         self.settings.evaluation.locale = self.eval_locale_draft.text.trim().to_owned();
         self.settings.evaluation.default_time_zone = self.eval_tz_draft.text.trim().to_owned();
         self.settings.evaluation.default_location = self.eval_location_draft.text.trim().to_owned();
+        let live_inputs_changed = before_eval.default_location
+            != self.settings.evaluation.default_location
+            || before_eval.locale != self.settings.evaluation.locale;
         self.locale = crate::eval::LocaleFormat::resolve(
             &self.settings.evaluation.locale,
             &self.settings.evaluation.default_currency,
@@ -4965,6 +5399,12 @@ impl AppState {
                 "Could not save evaluation settings: {err}"
             )));
             return;
+        }
+        if live_inputs_changed {
+            // Force a fresh lookup so cards that depend on default_location or locale update.
+            self.schedule_live_eval(true);
+        } else {
+            self.maybe_schedule_live_eval();
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -5019,6 +5459,7 @@ impl AppState {
         };
         crate::config::save_commands_file(&path, &self.catalog.commands, &self.catalog.snippets)?;
         self.commands_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.sync_entry_hotkeys();
         self.invalidate_snapshot();
         self.recompute(false);
         Ok(())
@@ -5045,6 +5486,13 @@ impl AppState {
                     }
                 };
                 let id = format!("cmd:{}", crate::catalog::slugify(&name));
+                let hotkey = self
+                    .catalog
+                    .commands
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.hotkey.clone())
+                    .unwrap_or_default();
                 self.catalog.commands.retain(|c| c.id != id);
                 self.catalog.commands.push(crate::model::CommandEntry {
                     id,
@@ -5053,6 +5501,7 @@ impl AppState {
                     keywords: vec![name.to_ascii_lowercase()],
                     target: launch,
                     quicklink: None,
+                    hotkey,
                 });
                 match self.persist_library_catalog() {
                     Ok(()) => {
@@ -5085,6 +5534,13 @@ impl AppState {
                     }
                 };
                 let id = format!("cmd:{}", crate::catalog::slugify(&name));
+                let hotkey = self
+                    .catalog
+                    .commands
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.hotkey.clone())
+                    .unwrap_or_default();
                 self.catalog.commands.retain(|c| c.id != id);
                 self.catalog.commands.push(crate::model::CommandEntry {
                     id,
@@ -5099,6 +5555,7 @@ impl AppState {
                     ],
                     target: launch,
                     quicklink: Some(quicklink),
+                    hotkey,
                 });
                 match self.persist_library_catalog() {
                     Ok(()) => {
@@ -5114,12 +5571,20 @@ impl AppState {
                     return;
                 }
                 let id = format!("snippet:{}", crate::catalog::slugify(&name));
+                let hotkey = self
+                    .catalog
+                    .snippets
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.hotkey.clone())
+                    .unwrap_or_default();
                 self.catalog.snippets.retain(|s| s.id != id);
                 self.catalog.snippets.push(crate::model::SnippetEntry {
                     id,
                     name: name.clone(),
                     keyword: (!extra.is_empty()).then_some(extra),
                     text: target,
+                    hotkey,
                 });
                 match self.persist_library_catalog() {
                     Ok(()) => {
@@ -5755,6 +6220,22 @@ impl AppState {
     }
 
     // ---- Display brightness ----------------------------------------------------------------
+
+    fn refresh_system_status_for_query(&mut self) {
+        let active = matches!(self.scope, Scope::All | Scope::System)
+            && crate::system_status::parse_query(&self.query.text).is_some();
+        if active && !self.system_status_query_active {
+            self.system_status = self.host.read_system_status();
+        }
+        self.system_status_query_active = active;
+    }
+
+    /// Re-read the system status snapshot (used by tests and the Refresh action).
+    #[cfg(test)]
+    pub fn refresh_system_status(&mut self) {
+        self.system_status = self.host.read_system_status();
+        self.invalidate_snapshot();
+    }
 
     fn refresh_brightness_for_query(&mut self) {
         let active = matches!(self.scope, Scope::All | Scope::System)
@@ -7151,6 +7632,9 @@ impl AppState {
         }
         self.catalog.issues = result.issues;
         self.commands_mtime = result.mtime;
+        if self.shortcuts_ready {
+            self.sync_entry_hotkeys();
+        }
         self.apps_loading = true;
         self.invalidate_snapshot();
         self.host.refresh_apps();
@@ -7185,6 +7669,9 @@ impl AppState {
         if !keep_last_good {
             self.catalog.commands = result.commands;
             self.catalog.snippets = result.snippets;
+        }
+        if self.shortcuts_ready {
+            self.sync_entry_hotkeys();
         }
         self.invalidate_snapshot();
         let prev_id = self.previous_row_id();
@@ -7726,6 +8213,7 @@ impl AppState {
             out.push(warning.clone());
         }
         out.extend(self.config_issues.iter().cloned());
+        out.extend(self.entry_hotkey_issues.iter().cloned());
         out.extend(self.file_issues.iter().cloned());
         out.extend(self.catalog.all_issues().cloned());
         out
@@ -7926,16 +8414,17 @@ impl AppState {
                 _ => {}
             }
         }
-        if ev.key == Key::Tab
-            && !ev.mods.ctrl
-            && !ev.mods.cmd
-            && !ev.mods.alt
-            && !ev.mods.shift
-            && let Some(Action::BrowseFolder { path }) =
+        if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+            if ev.mods.shift {
+                if self.is_path_browsing() && self.browse_parent_folder(tx) {
+                    return true;
+                }
+            } else if let Some(Action::BrowseFolder { path }) =
                 self.selected_row().map(|row| row.action.clone())
-        {
-            self.browse_folder(&path, tx);
-            return true;
+            {
+                self.browse_folder(&path, tx);
+                return true;
+            }
         }
         if ev.key == Key::Tab
             && !ev.mods.ctrl
@@ -8441,6 +8930,10 @@ pub fn poll_app(s: &mut AppState, _dt: f64, tx: &mut Tx) -> bool {
         add_warning(s, format!("Clipboard hotkey: {err}."));
     }
     s.shortcuts_ready = true;
+    s.sync_entry_hotkeys();
+    if !s.entry_hotkey_issues.is_empty() {
+        changed = true;
+    }
     changed
 }
 
@@ -8519,9 +9012,12 @@ fn plain_text_key(ev: &KeyEvent) -> Option<String> {
     Some(text)
 }
 
-fn hotkey_record_key(target: HotkeyTarget) -> &'static str {
+fn hotkey_record_key(target: &HotkeyTarget) -> String {
     match target {
-        HotkeyTarget::Main => "hotkey-main-record",
-        HotkeyTarget::Clipboard => "hotkey-clipboard-record",
+        HotkeyTarget::Main => "hotkey-main-record".to_owned(),
+        HotkeyTarget::Clipboard => "hotkey-clipboard-record".to_owned(),
+        HotkeyTarget::Entry(id) => {
+            format!("{}-record", crate::model::entry_hotkey_key(id))
+        }
     }
 }

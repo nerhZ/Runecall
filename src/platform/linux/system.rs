@@ -72,6 +72,174 @@ fn local_ip_address() -> Result<String, String> {
     Err("Could not determine local IP address".to_owned())
 }
 
+/// Read a bounded snapshot of battery, local drives, uptime, and local IP.
+pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
+    use crate::system_status::{Field, SystemStatusInfo};
+
+    let battery = read_battery();
+    let disks = read_disks();
+    let uptime_secs = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|raw| raw.split_whitespace().next()?.parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)
+        .map(|secs| secs as u64)
+        .map_or_else(
+            || Field::Unavailable("Could not read /proc/uptime".to_owned()),
+            Field::Ready,
+        );
+    let local_ip = match local_ip_address() {
+        Ok(ip) => Field::Ready(ip),
+        Err(err) => Field::Unavailable(err),
+    };
+    SystemStatusInfo {
+        battery,
+        disks,
+        uptime_secs,
+        local_ip,
+    }
+}
+
+fn read_battery() -> crate::system_status::Field<Option<crate::system_status::BatteryInfo>> {
+    use crate::system_status::{BatteryInfo, BatteryState, Field};
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return Field::Ready(None);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_battery = std::fs::read_to_string(path.join("type"))
+            .map(|kind| kind.trim().eq_ignore_ascii_case("Battery"))
+            .unwrap_or(false)
+            || entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("BAT");
+        if !is_battery {
+            continue;
+        }
+        let percent = std::fs::read_to_string(path.join("capacity"))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u8>().ok())
+            .map(|value| value.min(100));
+        let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+        let state = match status.trim().to_ascii_lowercase().as_str() {
+            "charging" => BatteryState::Charging,
+            "discharging" => BatteryState::Discharging,
+            "full" => BatteryState::Full,
+            "not charging" => BatteryState::NotCharging,
+            _ => BatteryState::Unknown,
+        };
+        let minutes_remaining = battery_minutes(&path, state);
+        return Field::Ready(Some(BatteryInfo {
+            percent,
+            state,
+            minutes_remaining,
+        }));
+    }
+    Field::Ready(None)
+}
+
+fn battery_minutes(
+    path: &std::path::Path,
+    state: crate::system_status::BatteryState,
+) -> Option<u32> {
+    use crate::system_status::BatteryState;
+    if !matches!(state, BatteryState::Charging | BatteryState::Discharging) {
+        return None;
+    }
+    let read = |name: &str| -> Option<f64> {
+        std::fs::read_to_string(path.join(name))
+            .ok()?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    let (now, rate) = if let (Some(now), Some(rate)) = (read("energy_now"), read("power_now")) {
+        (now, rate)
+    } else if let (Some(now), Some(rate)) = (read("charge_now"), read("current_now")) {
+        (now, rate)
+    } else {
+        return None;
+    };
+    let minutes = ((now / rate) * 60.0).round();
+    (minutes > 0.0).then_some((minutes as u32).min(60 * 24 * 30))
+}
+
+fn read_disks() -> crate::system_status::Field<Vec<crate::system_status::DiskInfo>> {
+    use crate::system_status::Field;
+    let Ok(output) = super::run_output("df", &["-PkT"]) else {
+        return Field::Unavailable("Could not run df to list local drives".to_owned());
+    };
+    if !output.status.success() {
+        return Field::Unavailable("Could not list local drives".to_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let disks = parse_df_output(&text);
+    if disks.is_empty() {
+        Field::Unavailable("No readable local drives were found".to_owned())
+    } else {
+        Field::Ready(disks)
+    }
+}
+
+fn parse_df_output(output: &str) -> Vec<crate::system_status::DiskInfo> {
+    use crate::system_status::DiskInfo;
+    const REAL_FS: &[&str] = &[
+        "ext2", "ext3", "ext4", "btrfs", "xfs", "vfat", "exfat", "ntfs", "ntfs3", "f2fs", "zfs",
+        "jfs", "reiserfs", "fuseblk", "hfsplus", "apfs", "ufs",
+    ];
+    let mut disks = Vec::new();
+    for line in output.lines().skip(1) {
+        let mut parts = line.split_whitespace();
+        let Some(filesystem) = parts.next() else {
+            continue;
+        };
+        let Some(fstype) = parts.next() else {
+            continue;
+        };
+        if !REAL_FS.contains(&fstype) {
+            continue;
+        }
+        let Some(blocks) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(_used) = parts.next() else { continue };
+        let Some(avail) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(_capacity) = parts.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = parts.collect();
+        if rest.is_empty() {
+            continue;
+        }
+        let mount = rest.join(" ");
+        let total_bytes = blocks.saturating_mul(1024);
+        let free_bytes = avail.saturating_mul(1024);
+        if total_bytes == 0 {
+            continue;
+        }
+        let name = filesystem
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty() && *s != filesystem)
+            .unwrap_or("")
+            .to_owned();
+        disks.push(DiskInfo {
+            name,
+            mount,
+            total_bytes,
+            free_bytes,
+        });
+        if disks.len() >= 16 {
+            break;
+        }
+    }
+    disks
+}
+
 fn empty_trash() -> Result<String, String> {
     if super::command_exists("gio") {
         let out = super::run_output("gio", &["trash", "--empty"])?;
@@ -263,8 +431,13 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         | SystemAction::SnapRight
         | SystemAction::SnapTop
         | SystemAction::SnapBottom
+        | SystemAction::SnapTopLeft
+        | SystemAction::SnapTopRight
+        | SystemAction::SnapBottomLeft
+        | SystemAction::SnapBottomRight
         | SystemAction::MaximizeWindow
         | SystemAction::CenterWindow
+        | SystemAction::ToggleAlwaysOnTop
         | SystemAction::NextDisplay
         | SystemAction::PreviousDisplay => Err("Handled directly by host".to_owned()),
     }

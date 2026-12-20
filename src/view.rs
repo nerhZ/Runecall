@@ -2163,6 +2163,9 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenCommands) => ("{ }".into(), IRIS_SOFT),
             Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
             Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
+            Some(BuiltinAction::OpenHotkeys) => ("HK".into(), AMBER),
+            Some(BuiltinAction::OpenGuide) => ("?".into(), CYAN),
+            Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), IRIS_SOFT),
             Some(BuiltinAction::OpenNotes) => ("N".into(), CYAN),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), VIOLET),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::GREEN_SOFT),
@@ -2186,8 +2189,13 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                     crate::model::SystemAction::SnapRight => "◨",
                     crate::model::SystemAction::SnapTop => "⬒",
                     crate::model::SystemAction::SnapBottom => "⬓",
+                    crate::model::SystemAction::SnapTopLeft => "◰",
+                    crate::model::SystemAction::SnapTopRight => "◳",
+                    crate::model::SystemAction::SnapBottomLeft => "◱",
+                    crate::model::SystemAction::SnapBottomRight => "◲",
                     crate::model::SystemAction::MaximizeWindow => "□",
                     crate::model::SystemAction::CenterWindow => "▣",
+                    crate::model::SystemAction::ToggleAlwaysOnTop => "⇧",
                     crate::model::SystemAction::NextDisplay => "⇥",
                     crate::model::SystemAction::PreviousDisplay => "⇤",
                     _ => "⚙",
@@ -3372,7 +3380,7 @@ fn notes_view(s: &AppState) -> El {
                     )
                     .child(el().grow(1.0))
                     .child(
-                        text("Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
+                        text("Tab / Shift+Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
                             .font(theme::style(9.0, 500.0))
                             .color(FAINT),
                     ),
@@ -4025,6 +4033,7 @@ fn settings_view(s: &AppState) -> El {
 
     let content = match s.settings_tab {
         crate::model::SettingsTab::General => settings_general_tab(s),
+        crate::model::SettingsTab::Hotkeys => settings_hotkeys_tab(s),
         crate::model::SettingsTab::Evaluation => settings_evaluation_tab(s),
         crate::model::SettingsTab::Commands => settings_library_tab(s),
         crate::model::SettingsTab::Guide => settings_guide_tab(s),
@@ -4089,31 +4098,35 @@ fn settings_view(s: &AppState) -> El {
 
 fn settings_hotkey_row(
     s: &AppState,
-    key: &'static str,
+    key: impl Into<String>,
     target: crate::model::HotkeyTarget,
-    label: &'static str,
-    subtitle: &'static str,
+    label: &str,
+    subtitle: &str,
     current_chord: &str,
     allow_clear: bool,
 ) -> El {
-    let recording = s.recording_hotkey == Some(target);
+    let key = key.into();
+    let record_key = format!("{key}-record");
+    let clear_key = format!("{key}-clear");
+    let recording = s.recording_hotkey.as_ref() == Some(&target);
     let display = if recording {
         "Press shortcut…".to_owned()
     } else if current_chord.is_empty() {
-        "Off".to_owned()
+        "Not set".to_owned()
     } else {
         crate::config::hotkey_label(current_chord)
     };
     let mut controls = row().gap(6.0).center_y();
     if allow_clear && !current_chord.is_empty() && !recording {
-        controls = controls.child(
-            small_button(format!("{key}-clear"), "Clear", false)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.clear_clipboard_hotkey(tx)),
-        );
+        let clear_target = target.clone();
+        controls = controls.child(small_button(clear_key, "Clear", false).on_press(
+            move |s: &mut AppState, tx: &mut Tx| s.clear_recorded_hotkey(clear_target.clone(), tx),
+        ));
     }
+    let record_target = target.clone();
     controls = controls.child(
         row()
-            .key(format!("{key}-record"))
+            .key(record_key)
             .role("button")
             .label(if recording {
                 format!("Cancel recording {label} hotkey")
@@ -4145,10 +4158,10 @@ fn settings_hotkey_row(
             })
             .focus_border(theme::alpha(theme::ORANGE, 0.78))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if s.recording_hotkey == Some(target) {
+                if s.recording_hotkey.as_ref() == Some(&record_target) {
                     s.cancel_recording_hotkey(tx);
                 } else {
-                    s.start_recording_hotkey(target, tx);
+                    s.start_recording_hotkey(record_target.clone(), tx);
                 }
             })
             .child(
@@ -4188,9 +4201,13 @@ fn settings_hotkey_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(label).font(theme::style(12.5, 560.0)).color(INK))
                 .child(
-                    text(subtitle)
+                    text(label.to_owned())
+                        .font(theme::style(12.5, 560.0))
+                        .color(INK),
+                )
+                .child(
+                    text(subtitle.to_owned())
                         .font(theme::style(10.5, 450.0))
                         .color(MUTED)
                         .wrap(),
@@ -4301,6 +4318,34 @@ fn settings_evaluation_tab(s: &AppState) -> El {
             e.enable_public_ip,
             |s, _| s.toggle_eval_flag("public_ip"),
         ))
+        .child(settings_toggle_row(
+            "eval-opt-sun",
+            "Sunrise, sunset & golden hour (Open-Meteo)",
+            "Keyless daylight times; bare `sunrise`, `sunset` and `golden hour` use your location",
+            e.enable_sun,
+            |s, _| s.toggle_eval_flag("sun"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-air",
+            "Air quality & UV (Open-Meteo)",
+            "Keyless AQI and UV index; bare `aqi` and `uv` use your location",
+            e.enable_air_quality,
+            |s, _| s.toggle_eval_flag("air_quality"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-holidays",
+            "Public holidays (Nager.Date)",
+            "Keyless next bank holiday and `holidays in <country>` lookups",
+            e.enable_holidays,
+            |s, _| s.toggle_eval_flag("holidays"),
+        ))
+        .child(settings_toggle_row(
+            "eval-opt-dns",
+            "DNS lookup (Google DoH)",
+            "Keyless `dns <domain>` and `mx <domain>` record lookups",
+            e.enable_dns,
+            |s, _| s.toggle_eval_flag("dns"),
+        ))
         .child(
             row()
                 .w_full()
@@ -4369,7 +4414,7 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                 ))
                 .child(settings_eval_field(
                     "eval-location",
-                    "Default weather city",
+                    "Default location",
                     "Auto (IP geolocation)",
                     &s.eval_location_draft,
                     |s| &mut s.eval_location_draft,
@@ -4401,6 +4446,73 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                     },
                 )),
         )
+}
+
+fn settings_hotkeys_tab(s: &AppState) -> El {
+    let mut out = col()
+        .key("settings-hotkeys")
+        .w_full()
+        .gap(5.0)
+        .child(section_label("Global hotkeys"))
+        .child(settings_hotkey_row(
+            s,
+            "hotkey-main",
+            crate::model::HotkeyTarget::Main,
+            "Toggle Runecall",
+            "Global shortcut to summon or hide the launcher.",
+            &s.settings.hotkey,
+            false,
+        ))
+        .child(settings_hotkey_row(
+            s,
+            "hotkey-clipboard",
+            crate::model::HotkeyTarget::Clipboard,
+            "Clipboard History",
+            "Optional shortcut that opens straight into clipboard history.",
+            &s.settings.clipboard_hotkey,
+            true,
+        ))
+        .child(section_label("Commands, quicklinks & snippets"));
+    if s.catalog.commands.is_empty() && s.catalog.snippets.is_empty() {
+        out = out.child(
+            text(
+                "No commands, quicklinks, or snippets yet. Add one in Library to assign a hotkey.",
+            )
+            .font(theme::style(11.5, 480.0))
+            .color(MUTED)
+            .wrap(),
+        );
+    }
+    for command in &s.catalog.commands {
+        let kind = if command.quicklink.is_some() {
+            "Quicklink"
+        } else {
+            "Command"
+        };
+        let target = crate::model::HotkeyTarget::Entry(command.id.clone());
+        out = out.child(settings_hotkey_row(
+            s,
+            crate::model::entry_hotkey_key(&command.id),
+            target,
+            &command.name,
+            &format!("{kind} · saved in commands.toml"),
+            &command.hotkey,
+            true,
+        ));
+    }
+    for snippet in &s.catalog.snippets {
+        let target = crate::model::HotkeyTarget::Entry(snippet.id.clone());
+        out = out.child(settings_hotkey_row(
+            s,
+            crate::model::entry_hotkey_key(&snippet.id),
+            target,
+            &snippet.name,
+            "Snippet · saved in commands.toml",
+            &snippet.hotkey,
+            true,
+        ));
+    }
+    out
 }
 
 fn settings_general_tab(s: &AppState) -> El {
@@ -4443,25 +4555,6 @@ fn settings_general_tab(s: &AppState) -> El {
     col()
         .w_full()
         .gap(3.0)
-        .child(section_label("Hotkeys (Enter to rebind)"))
-        .child(settings_hotkey_row(
-            s,
-            "hotkey-main",
-            crate::model::HotkeyTarget::Main,
-            "Toggle Runecall",
-            "Global shortcut to summon or hide the launcher.",
-            &s.settings.hotkey,
-            false,
-        ))
-        .child(settings_hotkey_row(
-            s,
-            "hotkey-clipboard",
-            crate::model::HotkeyTarget::Clipboard,
-            "Clipboard History",
-            "Optional shortcut that opens straight into clipboard history.",
-            &s.settings.clipboard_hotkey,
-            true,
-        ))
         .child(section_label("Toggles"))
         .child(settings_toggle_row(
             "toggle-startup",
@@ -4562,7 +4655,10 @@ fn settings_guide_tab(s: &AppState) -> El {
     } else {
         hotkey
     };
-    let scope_keys = format!("Tab / Alt+1-{}", s.available_scopes().len().max(1));
+    let scope_keys = format!(
+        "Tab / Shift+Tab / Alt+1-{}",
+        s.available_scopes().len().max(1)
+    );
     let left_keys = col()
         .grow(1.0)
         .min_w(0.0)
@@ -4580,10 +4676,16 @@ fn settings_guide_tab(s: &AppState) -> El {
         .min_w(0.0)
         .gap(4.0)
         .child(guide_key_row(&scope_keys, "Switch scope"))
-        .child(guide_key_row("Tab / Arrows", "Switch dialogue buttons"))
+        .child(guide_key_row(
+            "Tab / Shift+Tab",
+            "Switch controls & dialogue buttons",
+        ))
         .child(guide_key_row("↑↓ / ←→", "Move between controls"))
         .child(guide_key_row("Enter / Space", "Toggle or activate"))
-        .child(guide_key_row("Ctrl+Tab", "Switch Settings tabs"))
+        .child(guide_key_row(
+            "Ctrl+Tab / Ctrl+Shift+Tab",
+            "Cycle Settings tabs & actions",
+        ))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
             "Parent / Back / Forward path",
@@ -5744,7 +5846,11 @@ fn footer(s: &AppState) -> El {
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓", "Select"))
                 .child(footer_hint("Enter", "Toggle / Activate"))
-                .child(footer_hint("Ctrl+Tab", "Tabs"));
+                .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Focus"))
+                .child(footer_hint_choices(
+                    &["Ctrl+Tab", "Ctrl+Shift+Tab"],
+                    "Tabs & actions",
+                ));
         } else if s.subview == Some(SubView::ScriptOutput) {
             let running = s
                 .script_view
@@ -5755,7 +5861,7 @@ fn footer(s: &AppState) -> El {
                     "Esc",
                     if running { "Cancel & close" } else { "Back" },
                 ))
-                .child(footer_hint("Tab", "Select"))
+                .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Select"))
                 .child(footer_hint("Enter", "Activate"));
         } else if s.subview == Some(SubView::ScreenOcr) {
             hints = hints.child(footer_hint("Esc", "Back"));
@@ -5767,22 +5873,22 @@ fn footer(s: &AppState) -> El {
                     hints = hints
                         .child(footer_hint("Enter", "Copy & close"))
                         .child(footer_hint("Ctrl+Enter", "Copy & keep open"))
-                        .child(footer_hint("Tab", "Actions"));
+                        .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Actions"));
                 } else {
                     hints = hints
-                        .child(footer_hint("Tab", "Select"))
+                        .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Select"))
                         .child(footer_hint("Enter", "Activate"))
                         .child(footer_hint("Ctrl+Enter", "Copy & keep open"));
                 }
             } else {
                 hints = hints
-                    .child(footer_hint("Tab", "Actions"))
+                    .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Actions"))
                     .child(footer_hint("Enter", "Activate"));
             }
         } else if s.subview == Some(SubView::Notes) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
-                .child(footer_hint("Tab", "Focus"))
+                .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Focus"))
                 .child(footer_hint("Ctrl+N", "New"))
                 .child(footer_hint("Ctrl+Del", "Delete"))
                 .child(footer_hint("Alt+Up/Down", "Switch"))
@@ -5841,17 +5947,26 @@ fn footer(s: &AppState) -> El {
             hints = hints.child(footer_hint("Ctrl+Space", "Select"));
         }
         let esc = esc_label(s);
-        let tab_label = if s.invocation_context().is_some() {
-            "Args"
-        } else if s
-            .selected_row()
-            .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }))
-        {
-            "Open"
+        if s.is_path_browsing() {
+            let folder_selected = s
+                .selected_row()
+                .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }));
+            if folder_selected {
+                hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Open / Parent"));
+            } else {
+                hints = hints
+                    .child(footer_hint("Tab", "Scope"))
+                    .child(footer_hint("Shift+Tab", "Parent"));
+            }
         } else {
-            "Scope"
-        };
-        hints = hints.child(footer_hint("Tab", tab_label)).child(
+            let tab_label = if s.invocation_context().is_some() {
+                "Args"
+            } else {
+                "Scope"
+            };
+            hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], tab_label));
+        }
+        hints = hints.child(
             el().key(format!("footer-esc-{esc}"))
                 .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Esc", esc)),
@@ -6362,7 +6477,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
     if has_command {
         footer_bar = footer_bar
             .child(footer_hint_choices(&["Enter", "Ctrl+C"], "Copy command"))
-            .child(footer_hint("Tab", "Move"))
+            .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Move"))
             .child(footer_hint("Esc", "Close"));
     } else {
         footer_bar = footer_bar.child(footer_hint_choices(&["Enter", "Esc"], "Close"));

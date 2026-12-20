@@ -581,6 +581,10 @@ pub fn compute_snap_rect(
         SystemAction::SnapRight => Some((wx + hw, wy, ww - hw, wh)),
         SystemAction::SnapTop => Some((wx, wy, ww, hh)),
         SystemAction::SnapBottom => Some((wx, wy + hh, ww, wh - hh)),
+        SystemAction::SnapTopLeft => Some((wx, wy, hw, hh)),
+        SystemAction::SnapTopRight => Some((wx + hw, wy, ww - hw, hh)),
+        SystemAction::SnapBottomLeft => Some((wx, wy + hh, hw, wh - hh)),
+        SystemAction::SnapBottomRight => Some((wx + hw, wy + hh, ww - hw, wh - hh)),
         SystemAction::CenterWindow => {
             let cw = (ww * 2 / 3).max(400).min(ww);
             let ch = (wh * 2 / 3).max(300).min(wh);
@@ -685,6 +689,9 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
                 dispatch(&["movewindow", "mon:-1"])?;
                 Ok("Moved to Previous Display".to_owned())
             }
+            SystemAction::ToggleAlwaysOnTop => {
+                Err("Always on Top is not supported on Hyprland".to_owned())
+            }
             _ => Err("Not a window snap action".to_owned()),
         };
     }
@@ -703,6 +710,9 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
                 SystemAction::PreviousDisplay => {
                     format!("[con_id={hwnd_raw}] move container to output left")
                 }
+                SystemAction::ToggleAlwaysOnTop => {
+                    return Err("Always on Top is not supported on Sway".to_owned());
+                }
                 _ => return Err("Not a window snap action".to_owned()),
             }
         };
@@ -720,6 +730,17 @@ pub fn snap_window(hwnd_raw: isize, action: SystemAction) -> Result<String, Stri
     if super::is_native_x11() && super::command_exists("wmctrl") {
         let workarea = active_monitor_geometry();
         let id = format!("0x{:x}", hwnd_raw as usize);
+        if action == SystemAction::ToggleAlwaysOnTop {
+            let out = Command::new("wmctrl")
+                .args(["-ir", &id, "-b", "toggle,above"])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|err| format!("wmctrl failed: {err}"))?;
+            if out.status.success() {
+                return Ok("Toggled Always on Top".to_owned());
+            }
+            return Err("wmctrl could not toggle Always on Top".to_owned());
+        }
         if let Some((tx, ty, tw, th)) = compute_snap_rect(workarea, action) {
             let mvarg = format!("0,{tx},{ty},{tw},{th}");
             let status = Command::new("wmctrl")
@@ -791,6 +812,22 @@ mod tests {
         assert_eq!(
             compute_snap_rect(wa, SystemAction::SnapRight),
             Some((-1720, 942, 1720, 1398))
+        );
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapTopLeft),
+            Some((-3440, 942, 1720, 699))
+        );
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapTopRight),
+            Some((-1720, 942, 1720, 699))
+        );
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapBottomLeft),
+            Some((-3440, 1641, 1720, 699))
+        );
+        assert_eq!(
+            compute_snap_rect(wa, SystemAction::SnapBottomRight),
+            Some((-1720, 1641, 1720, 699))
         );
 
         let wmctrl = "0  * DG: 3440x1440  VP: 0,0  WA: 0,32 3440x1408  Workspace 1\n";

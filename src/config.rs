@@ -134,7 +134,8 @@ auto_update = true
 #[cfg(not(target_os = "linux"))]
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 # Save this file, then choose "Reload commands & apps" (or reopen the overlay).
-# Each command needs a unique-feeling `name` and one `action`:
+# Each command needs a unique-feeling `name` and one `action`; optional `hotkey = "ctrl+alt+g"`
+# binds a global shortcut to any command, quicklink, or snippet (also editable in Settings -> Hotkeys).
 #   { type = "url", url = "https://example.com" }
 #   { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
 #   { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "C:/scripts/build.ps1"], cwd = "C:/dev/project" }
@@ -184,7 +185,8 @@ pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 #[cfg(target_os = "linux")]
 pub const DEFAULT_COMMANDS_TEMPLATE: &str = r#"# Runecall custom launchers.
 # Save this file, then choose "Reload commands & apps" (or reopen the overlay).
-# Each command needs a unique-feeling `name` and one `action`:
+# Each command needs a unique-feeling `name` and one `action`; optional `hotkey = "ctrl+alt+g"`
+# binds a global shortcut to any command, quicklink, or snippet (also editable in Settings -> Hotkeys).
 #   { type = "url", url = "https://example.com" }
 #   { type = "app", path = "/usr/bin/kitty", args = [] }
 #   { type = "script", program = "sh", args = ["/home/you/scripts/build.sh"], cwd = "/home/you/Projects/app" }
@@ -534,7 +536,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -553,6 +555,10 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         eval.enable_weather,
         eval.enable_travel_time,
         eval.enable_public_ip,
+        eval.enable_sun,
+        eval.enable_air_quality,
+        eval.enable_holidays,
+        eval.enable_dns,
         rem_base_px,
         toml_string(&eval.locale),
         toml_string(&eval.default_currency),
@@ -583,6 +589,9 @@ pub fn save_commands_file(
         }
         if !cmd.keywords.is_empty() {
             out.push_str(&format!("keywords = [{}]\n", list(&cmd.keywords)));
+        }
+        if !cmd.hotkey.is_empty() {
+            out.push_str(&format!("hotkey = {}\n", ts(&cmd.hotkey)));
         }
         if let Some(ql) = &cmd.quicklink {
             out.push_str(&format!(
@@ -648,6 +657,9 @@ pub fn save_commands_file(
         out.push_str(&format!("name = {}\n", ts(&sn.name)));
         if let Some(kw) = &sn.keyword {
             out.push_str(&format!("keyword = {}\n", ts(kw)));
+        }
+        if !sn.hotkey.is_empty() {
+            out.push_str(&format!("hotkey = {}\n", ts(&sn.hotkey)));
         }
         out.push_str(&format!("text = {}\n", ts(&sn.text)));
     }
@@ -732,6 +744,9 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     }
     state.catalog.issues = loaded.issues;
     state.commands_mtime = loaded.mtime;
+    if state.shortcuts_ready {
+        state.sync_entry_hotkeys();
+    }
     state.invalidate_snapshot();
     if changed {
         state.sync_visible_icons();
@@ -904,7 +919,23 @@ struct RawSnippet {
     name: String,
     #[serde(default)]
     keyword: Option<String>,
+    #[serde(default)]
+    hotkey: Option<String>,
     text: String,
+}
+
+fn validate_entry_hotkey(raw: Option<String>) -> Result<String, String> {
+    let trimmed = raw.unwrap_or_default().trim().to_owned();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let shortcut = trimmed
+        .parse::<rune::Shortcut>()
+        .map_err(|err| format!("invalid hotkey `{trimmed}`: {err}"))?;
+    shortcut
+        .require_modifier()
+        .map_err(|err| format!("invalid hotkey `{trimmed}`: {err}"))?;
+    Ok(trimmed)
 }
 
 fn validate_snippet(raw: RawSnippet) -> Result<crate::model::SnippetEntry, String> {
@@ -922,11 +953,13 @@ fn validate_snippet(raw: RawSnippet) -> Result<crate::model::SnippetEntry, Strin
         .keyword
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty());
+    let hotkey = validate_entry_hotkey(raw.hotkey)?;
     Ok(crate::model::SnippetEntry {
         id: format!("snippet:{}", slugify(&name)),
         name,
         keyword,
         text: raw.text,
+        hotkey,
     })
 }
 
@@ -938,6 +971,8 @@ struct RawCommand {
     subtitle: Option<String>,
     #[serde(default)]
     keywords: Vec<String>,
+    #[serde(default)]
+    hotkey: Option<String>,
     action: RawAction,
 }
 
@@ -1109,8 +1144,10 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         name: raw_name,
         subtitle,
         keywords,
+        hotkey,
         action,
     } = raw;
+    let hotkey = validate_entry_hotkey(hotkey)?;
     let RawAction {
         kind,
         url,
@@ -1347,6 +1384,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         keywords,
         target,
         quicklink,
+        hotkey,
     })
 }
 
@@ -2137,13 +2175,23 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
-            evaluation: crate::eval::EngineConfig::default(),
+            evaluation: crate::eval::EngineConfig {
+                enable_sun: false,
+                enable_air_quality: false,
+                enable_holidays: false,
+                enable_dns: false,
+                ..Default::default()
+            },
         };
         save_settings(&path, &settings).unwrap();
         let mut issues = Vec::new();
         let loaded = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(loaded, settings);
+        assert!(!loaded.evaluation.enable_sun);
+        assert!(!loaded.evaluation.enable_air_quality);
+        assert!(!loaded.evaluation.enable_holidays);
+        assert!(!loaded.evaluation.enable_dns);
     }
 
     #[test]
@@ -2217,5 +2265,59 @@ action = { type = "quicklink", pattern = "go {name}", url = "C:/safe/../{name}" 
         let reloaded = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(reloaded.evaluation.rem_base_px, 16.0);
+    }
+
+    #[test]
+    fn command_and_snippet_hotkeys_validate_and_roundtrip() {
+        let raw = r#"
+[[commands]]
+name = "Deploy"
+hotkey = "ctrl+alt+d"
+action = { type = "url", url = "https://example.com" }
+
+[[commands]]
+name = "Bad hotkey"
+hotkey = "ctrl+alt+"
+action = { type = "url", url = "https://example.com" }
+
+[[snippets]]
+name = "Sign off"
+keyword = ";sig"
+hotkey = "ctrl+alt+s"
+text = "Best"
+
+[[snippets]]
+name = "Bare key"
+hotkey = "k"
+text = "nope"
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.commands.len(), 1, "{:?}", parsed.issues);
+        assert_eq!(parsed.commands[0].hotkey, "ctrl+alt+d");
+        assert_eq!(parsed.snippets.len(), 1, "{:?}", parsed.issues);
+        assert_eq!(parsed.snippets[0].hotkey, "ctrl+alt+s");
+        assert!(
+            parsed
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Bad hotkey") && issue.contains("invalid hotkey"))
+        );
+        assert!(
+            parsed
+                .issues
+                .iter()
+                .any(|issue| issue.contains("Bare key") && issue.contains("invalid hotkey"))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("hotkey = \"ctrl+alt+d\""));
+        assert!(saved.contains("hotkey = \"ctrl+alt+s\""));
+        let reloaded = parse_commands(&saved);
+        assert_eq!(reloaded.commands[0].hotkey, "ctrl+alt+d");
+        assert_eq!(reloaded.snippets[0].hotkey, "ctrl+alt+s");
+        assert!(reloaded.issues.is_empty(), "{:?}", reloaded.issues);
     }
 }

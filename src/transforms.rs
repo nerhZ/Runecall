@@ -27,6 +27,14 @@ pub enum TextTransform {
     JwtDecode,
     Sha256,
     Md5,
+    HtmlEncode,
+    HtmlDecode,
+    Slugify,
+    ReverseLines,
+    NumberLines,
+    RemoveBlankLines,
+    ExtractUrls,
+    ExtractEmails,
 }
 
 impl TextTransform {
@@ -51,6 +59,14 @@ impl TextTransform {
             TextTransform::JwtDecode => "Decode JWT Header + Payload",
             TextTransform::Sha256 => "Copy SHA-256 Hash",
             TextTransform::Md5 => "Copy MD5 Hash",
+            TextTransform::HtmlEncode => "HTML Entity Encode",
+            TextTransform::HtmlDecode => "HTML Entity Decode",
+            TextTransform::Slugify => "Copy as slug-case",
+            TextTransform::ReverseLines => "Reverse Lines",
+            TextTransform::NumberLines => "Number Lines",
+            TextTransform::RemoveBlankLines => "Remove Blank Lines",
+            TextTransform::ExtractUrls => "Extract URLs",
+            TextTransform::ExtractEmails => "Extract Emails",
         }
     }
 
@@ -75,6 +91,14 @@ impl TextTransform {
             TextTransform::JwtDecode => "Copied decoded JWT",
             TextTransform::Sha256 => "Copied SHA-256",
             TextTransform::Md5 => "Copied MD5",
+            TextTransform::HtmlEncode => "Copied HTML-encoded",
+            TextTransform::HtmlDecode => "Copied HTML-decoded",
+            TextTransform::Slugify => "Copied slug",
+            TextTransform::ReverseLines => "Copied reversed lines",
+            TextTransform::NumberLines => "Copied numbered lines",
+            TextTransform::RemoveBlankLines => "Copied without blank lines",
+            TextTransform::ExtractUrls => "Copied extracted URLs",
+            TextTransform::ExtractEmails => "Copied extracted emails",
         }
     }
 
@@ -131,6 +155,30 @@ impl TextTransform {
         }
         out.push(TextTransform::Sha256);
         out.push(TextTransform::Md5);
+        out.push(TextTransform::HtmlEncode);
+        if text.contains('&') {
+            let decoded = html_decode(text);
+            if decoded != text {
+                out.push(TextTransform::HtmlDecode);
+            }
+        }
+        let slug = slugify_text(text);
+        if !slug.is_empty() && slug != text {
+            out.push(TextTransform::Slugify);
+        }
+        if lines.len() >= 2 {
+            out.push(TextTransform::ReverseLines);
+            out.push(TextTransform::NumberLines);
+            if lines.iter().any(|line| line.trim().is_empty()) {
+                out.push(TextTransform::RemoveBlankLines);
+            }
+        }
+        if !extract_urls(text).is_empty() {
+            out.push(TextTransform::ExtractUrls);
+        }
+        if !extract_emails(text).is_empty() {
+            out.push(TextTransform::ExtractEmails);
+        }
         out
     }
 
@@ -199,8 +247,186 @@ impl TextTransform {
             TextTransform::JwtDecode => decode_jwt(text),
             TextTransform::Sha256 => Ok(hex_lower(&Sha256::digest(text.as_bytes()))),
             TextTransform::Md5 => Ok(hex_lower(&Md5::digest(text.as_bytes()))),
+            TextTransform::HtmlEncode => Ok(html_encode(text)),
+            TextTransform::HtmlDecode => Ok(html_decode(text)),
+            TextTransform::Slugify => Ok(slugify_text(text)),
+            TextTransform::ReverseLines => {
+                let lines: Vec<&str> = text.lines().collect();
+                Ok(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
+            }
+            TextTransform::NumberLines => {
+                let mut out = String::new();
+                for (index, line) in text.lines().enumerate() {
+                    if index > 0 {
+                        out.push('\n');
+                    }
+                    out.push_str(&format!("{}. {line}", index + 1));
+                }
+                Ok(out)
+            }
+            TextTransform::RemoveBlankLines => Ok(text
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")),
+            TextTransform::ExtractUrls => Ok(extract_urls(text).join("\n")),
+            TextTransform::ExtractEmails => Ok(extract_emails(text).join("\n")),
         }
     }
+}
+
+fn html_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn html_decode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let Some(semi) = after.find(';') else {
+            out.push_str(after);
+            return out;
+        };
+        let entity = &after[1..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{00A0}'),
+            other if other.starts_with("#x") || other.starts_with("#X") => {
+                u32::from_str_radix(&other[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            other if other.starts_with('#') => {
+                other[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        match decoded {
+            Some(ch) => out.push(ch),
+            None => {
+                out.push_str(&after[..=semi]);
+            }
+        }
+        rest = &after[semi + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn fold_slug_char(ch: char) -> Option<char> {
+    Some(match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'æ' => 'a',
+        'ç' | 'ć' | 'č' => 'c',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ī' => 'i',
+        'ñ' | 'ń' => 'n',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ß' => 's',
+        _ => return None,
+    })
+}
+
+fn slugify_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut pending_dash = false;
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        let mapped = fold_slug_char(ch).unwrap_or(ch);
+        if mapped.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                out.push('-');
+            }
+            pending_dash = false;
+            out.push(mapped);
+        } else if !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+    out
+}
+
+fn trim_token_punctuation(token: &str) -> &str {
+    token.trim_matches(|ch: char| {
+        matches!(
+            ch,
+            '.' | ','
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | '"'
+                | '\''
+        )
+    })
+}
+
+fn extract_urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in text.split_whitespace() {
+        let candidate = trim_token_punctuation(token);
+        let lower = candidate.to_ascii_lowercase();
+        let is_url = lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("www.");
+        if is_url && !out.iter().any(|seen: &String| seen == candidate) {
+            out.push(candidate.to_owned());
+        }
+    }
+    out
+}
+
+fn extract_emails(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in text.split_whitespace() {
+        let candidate = trim_token_punctuation(token);
+        let Some((local, domain)) = candidate.split_once('@') else {
+            continue;
+        };
+        if local.is_empty() || domain.contains('@') || !domain.contains('.') {
+            continue;
+        }
+        let valid_local = local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'));
+        let valid_domain = domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        }) && domain
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
+        if valid_local && valid_domain && !out.iter().any(|seen: &String| seen == candidate) {
+            out.push(candidate.to_owned());
+        }
+    }
+    out
 }
 
 fn join_case(words: &[String], pascal: bool) -> String {
@@ -259,7 +485,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_jwt(text: &str) -> Result<String, String> {
+pub(crate) fn decode_jwt(text: &str) -> Result<String, String> {
     let trimmed = text.trim();
     let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() != 3 || parts[0].is_empty() || parts[1].is_empty() {
@@ -381,7 +607,7 @@ fn title_case(text: &str) -> String {
     out
 }
 
-fn url_decode(text: &str) -> Option<String> {
+pub(crate) fn url_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -420,7 +646,7 @@ fn hex_val(byte: u8) -> Option<u8> {
 
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk[0]);
@@ -454,7 +680,7 @@ fn b64_val(byte: u8) -> Option<u32> {
     }
 }
 
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
     if !bytes.len().is_multiple_of(4) {
         return None;
@@ -653,5 +879,69 @@ mod tests {
             TextTransform::Md5.apply("hello").unwrap(),
             "5d41402abc4b2a76b9719d911017c592"
         );
+    }
+
+    #[test]
+    fn html_slug_line_and_extract_transforms_work() {
+        let raw = "<a & \"b\"> 'quoted'";
+        let encoded = TextTransform::HtmlEncode.apply(raw).unwrap();
+        assert_eq!(encoded, "&lt;a &amp; &quot;b&quot;&gt; &#39;quoted&#39;");
+        assert_eq!(TextTransform::HtmlDecode.apply(&encoded).unwrap(), raw);
+        assert_eq!(
+            TextTransform::HtmlDecode
+                .apply("&#x1F600; &amp; &unknown;")
+                .unwrap(),
+            "😀 & &unknown;"
+        );
+
+        assert_eq!(
+            TextTransform::Slugify.apply("Crème Brûlée!").unwrap(),
+            "creme-brulee"
+        );
+        assert_eq!(
+            TextTransform::Slugify.apply("  Hello, World  ").unwrap(),
+            "hello-world"
+        );
+
+        assert_eq!(
+            TextTransform::ReverseLines
+                .apply("one\ntwo\nthree")
+                .unwrap(),
+            "three\ntwo\none"
+        );
+        assert_eq!(
+            TextTransform::NumberLines.apply("one\ntwo").unwrap(),
+            "1. one\n2. two"
+        );
+        assert_eq!(
+            TextTransform::RemoveBlankLines
+                .apply("one\n\n  \ntwo")
+                .unwrap(),
+            "one\ntwo"
+        );
+        assert_eq!(
+            TextTransform::ExtractUrls
+                .apply("Visit https://example.com/a?b=1, then www.test.org.")
+                .unwrap(),
+            "https://example.com/a?b=1\nwww.test.org"
+        );
+        assert_eq!(
+            TextTransform::ExtractEmails
+                .apply("mail a@b.com, or (c.d+e@sub.example.co.uk).")
+                .unwrap(),
+            "a@b.com\nc.d+e@sub.example.co.uk"
+        );
+
+        let available =
+            TextTransform::available_for("one\n\ntwo https://example.com a@b.com &amp;");
+        assert!(available.contains(&TextTransform::HtmlDecode));
+        assert!(available.contains(&TextTransform::ReverseLines));
+        assert!(available.contains(&TextTransform::NumberLines));
+        assert!(available.contains(&TextTransform::RemoveBlankLines));
+        assert!(available.contains(&TextTransform::ExtractUrls));
+        assert!(available.contains(&TextTransform::ExtractEmails));
+        assert!(!TextTransform::available_for("plain text").contains(&TextTransform::ExtractUrls));
+        assert!(!TextTransform::available_for("hello").contains(&TextTransform::Slugify));
+        assert!(!TextTransform::available_for("hello").contains(&TextTransform::HtmlDecode));
     }
 }

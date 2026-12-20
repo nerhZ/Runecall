@@ -24,11 +24,14 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Maths:** `52% of 900`, `20% off 80`, `square root of 625`, `3.14159 to nearest hundredth`, `255 to hex`, trig (`sin`, `cot`, `asin`, `sinh`…)
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
-  - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in JFK`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
+  - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in Minnesota`, `what is the time in London`, `3pm to minnesota`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colours & WCAG contrast:** `#ff6363`, `purple`, `yellow green` / `yellowgreen`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`; run `show colours` or `all colours` to browse every CSS named colour with swatches, arrow-key selection, and Enter or click to copy hex
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR maths (`192.168.1.10/24`)
+  - **Developer one-liners:** `base64 hello`, `base64 decode aGVsbG8=`, `urlencode ...`, `jwt <token>`, `json {"a":1}`, `unicode U+1F600` / `unicode snowman`, and `1994 to roman` / `roman MCMXCIV`
   - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather in Tokyo`, `drive from Bristol to Bath`, `my ip`
+  - **Sunrise, air quality, holidays & DNS (no API keys):** `sunrise`, `sunset in Tokyo`, `golden hour`, `aqi` / `air quality in London`, `uv in Lisbon`, `next bank holiday`, `holidays in Japan`, `dns github.com`, `mx example.com`, and `aaaa`, `cname`, `ns`, `txt`, `srv`, `caa`, `soa` record lookups via Open-Meteo, Nager.Date and Google Public DNS
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
+- **System status** - `battery`, `disk` / `free space` (a list of every local drive with free, total, and used percentage), `uptime`, and `local ip` show instant cards.
 - **Display brightness** - Type `bright` or `brightness` to see the current level, then use `brightness 50`, `brightness up`, `brightness down`, or Action Panel controls (+10%, -10%, 100%, 50%). Unsupported external or virtual displays show a clear message with an **Open Display Settings** action.
 - **Audio devices & volume** - `output devices` and `input devices` list active endpoints and switch the default on Enter; `volume` / `volume 30` / `volume up` / `volume down` / `volume mute` control the default output, with Action Panel controls for +/-10%, mute, 100%, 50%, and jumping straight to the device lists.
 - **Now Playing & media controls** - `now playing` shows the active media session (Windows SMTC or Linux MPRIS) with live title, artist, album, app, and playback state; Enter toggles play/pause, and the Action Panel adds **Next Track**, **Previous Track**, and **Copy Track Info**. Explicit commands use `media play`, `media pause`, `media next`, and `media previous` (unambiguous phrases such as `play/pause`, `next track`, and `skip previous` also work); bare `pause` stays the clipboard-history toggle.
@@ -42,11 +45,14 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Automatic file search** - Desktop, Documents, and Downloads are indexed automatically in the background, with an on-disk cache for instant startup and live incremental updates as files are created, renamed, or removed. Search with `f ` or `file ` (type bare `f` for a hint); images, documents, and code rank ahead of generated blobs, and every indexed file stays searchable. Add extra folders or toggle indexing in Settings.
 - **Lightweight while hidden** - Runecall starts without a window, releases its window, graphics resources, and decoded image and icon caches when hidden, and trims idle memory so it stays out of the way in the background.
 - **Automatic updates** - On by default for installed builds. Checks GitHub Releases in the background on launch (or from Settings), downloads and verifies the platform asset, installs it, relaunches, and after relaunch reports the version it updated to. Windows uses the NSIS installer; Linux uses the release `.tar.gz` when installed under your home directory.
-- **Patch notes on update** - The first time you open Runecall after an update, a concise What's new dialogue shows the latest changes. Reopen current and past notes anytime from **Patch notes** in Settings.
+- **Patch notes on update** - The first time you open Runecall after an update, a concise What's new dialogue shows the latest changes. Reopen current and past notes from **Patch notes** in Settings, or type `patch notes` / `what's new` / `changelog` / `release notes` in search.
 - **Path browsing, previews & file manager** - Type an explicit path like `~/Downloads` (Windows `C:\` and `C:/dev` work too) to browse folders directly without using the background index. Enter/Tab drills into folders, Alt+Up goes to the parent, Alt+Left/Right walks path history, and selecting files or folders shows a bounded preview (text, images, folder counts) beside the Action Panel. Ctrl+Space multi-selects rows for batch copy/cut/move/recycle; copy files inside Runecall and paste them into another folder with Ctrl+Shift+V (or **Paste Files Here**), create folders/files inline with Ctrl+Shift+N / Ctrl+Alt+N, rename, move, or move to the Bin (Recycle Bin on Windows).
-- **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom, Maximise, Centre, Next/Previous Display).
+- **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom halves, Top Left/Right and Bottom Left/Right quarters, Maximise, Centre, Next/Previous Display, and Always on Top on Windows and X11).
 - **Aliases, snippets & quicklinks** - Short built-in section prefixes (`app `, `win `, `cb `, `cmd `, `sys `, `f `) plus custom aliases, reusable text snippets, emoji picker (`em `), and multi-argument quicklinks with inline Tab-navigable argument pills.
 - **Script commands** - Run shell scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.
+- **Custom global hotkeys** - Assign a global shortcut to any command, quicklink, or snippet from **Settings -> Hotkeys** (also `hotkey = "..."` on entries in `commands.toml`), alongside Toggle Runecall and Clipboard History. Duplicate or unavailable chords are rejected with a clear message, and type `hotkeys` to jump straight to the tab.
+- **Discoverable Help & Guide** - Type `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, or `how to` to open the in-app Guide above other results.
+- **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
 
 ## Quick Start
@@ -162,9 +168,9 @@ runecall quit       # Stop the running daemon
 | `Space` | Toggle or activate the focused Settings, sub-view, or dialogue control |
 | `Esc` | Go back one step, close a modal or sub-view, clear query, or hide |
 | `Alt+S` / `Ctrl+,` | Open Settings |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch Settings tabs from anywhere in Settings |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle Settings tabs, then **Patch notes** and **Back**, from anywhere in Settings |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Cycle controls in Settings, sub-views, and dialogues; switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder while browsing a path |
+| `Tab` / `Shift+Tab` | Cycle controls in Settings, sub-views, and dialogues; switch between **All**, **Windows**, **Clipboard**, **System**, **Commands**, **Emoji**, **Files**, and **Notes** (`Alt+1-8`); move between quicklink/script arguments when one is active; drill into a highlighted folder / go to the parent folder while browsing a path |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `Alt+Up` / `Alt+Down` | Jump to the previous / next result section (for example Runecall Commands -> Search & Run -> Clipboard), wrapping at the ends; outside path browsing |
 | `Alt+Left` / `Alt+Right` | Go back / forward through path history |
@@ -187,11 +193,17 @@ Try typing any of these directly into Runecall:
 | `10ft in m` | `3.048 m` (with `Swap Units` in the Action Panel) |
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
+| `time in minnesota` / `what is the time in london` | Current time for a city, US state, Canadian province, or country |
+| `3pm to minnesota` | Convert a local time to another location's timezone (`3pm london to minnesota` works too) |
 | `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
 | `brightness` / `brightness 50` | Show or set the display under the pointer; `brightness up` / `brightness down` adjust by 10% |
 | `volume` / `volume 30` | Show or set the default output volume; `volume up` / `volume down` / `volume mute` / `volume unmute` also work |
 | `output devices` / `input devices` | List active playback or recording endpoints; Enter or **Set as Default** switches the default device |
 | `now playing` | Show the active media session; Enter toggles play/pause and the Action Panel offers Next/Previous/Copy Info |
+| `sunrise` / `sunset in Tokyo` / `golden hour in Lisbon` | Local or city sunrise and sunset times plus morning and evening golden hour windows |
+| `aqi` / `uv in Lisbon` | Current US AQI with category, PM2.5 and EU AQI, or UV index with severity category |
+| `next bank holiday` / `holidays in Japan` | Next public holiday for your locale country, or the next public holiday in a named country |
+| `dns github.com` / `mx example.com` | Keyless DNS A or MX lookup (`dns aaaa`, `dns txt …`, `ns example.com`, etc.) |
 | `media play` / `media pause` / `media next` / `media previous` | Control the active media app (`play/pause`, `next track`, and `skip previous` also work; bare `pause` still pauses clipboard history) |
 | `text from screen` / `text in screenshot` / `copy text in screen` (also `screenshot text`, `screenshot to text`, `ocr`) | Drag a rectangular snip on the frozen screen and read its visible text into a copyable **Text from Screen** view |
 | `eyedropper` / `pick colour` / `pick a colour` | Pick a pixel from the desktop and open it as a `#rrggbb` colour card (`pick color`, `pick a color`, `color picker`, `colour picker`, `color pick`, and `colour pick` also work) |
@@ -199,6 +211,10 @@ Try typing any of these directly into Runecall:
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |
 | `uuid` / `password 24` | Copy a fresh UUID or strong random password (Regenerate in the Action Panel) |
 | `hash sha256 hello` / `192.168.1.10/24` | Hash text or inspect an IPv4 CIDR block |
+| `base64 hello` / `jwt <token>` / `unicode snowman` / `roman MCMXCIV` | Developer one-liners for Base64, URL, JWT, JSON, Unicode, and Roman numerals |
+| `battery` / `disk` / `uptime` / `local ip` | System status cards; `disk` lists every local drive with free and total space |
+| `snap top left` / `always on top` | Tile the active window to a corner quarter, or toggle topmost |
+| `help` / `?` / `guide` / `hotkeys` / `patch notes` | Open the Guide, the Hotkeys Settings tab, or the Patch notes modal directly |
 | `my` / `my ip` | Typing `my` surfaces **My IP** above clipboard; Enter starts the keyless live public IP lookup |
 | `em rocket` | Emoji & symbol picker |
 | `f report` | Search indexed files across Desktop, Documents, Downloads, and extra folders |

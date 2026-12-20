@@ -154,8 +154,13 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         | SystemAction::SnapRight
         | SystemAction::SnapTop
         | SystemAction::SnapBottom
+        | SystemAction::SnapTopLeft
+        | SystemAction::SnapTopRight
+        | SystemAction::SnapBottomLeft
+        | SystemAction::SnapBottomRight
         | SystemAction::MaximizeWindow
         | SystemAction::CenterWindow
+        | SystemAction::ToggleAlwaysOnTop
         | SystemAction::NextDisplay
         | SystemAction::PreviousDisplay => {
             Err("Window snap actions must run through RealHost::snap_window".to_owned())
@@ -367,6 +372,141 @@ fn local_ipv4() -> Result<String, String> {
         .local_addr()
         .map_err(|err| format!("Could not read local address: {err}"))?;
     Ok(addr.ip().to_string())
+}
+
+/// Read a bounded snapshot of battery, local drives, uptime, and local IP.
+pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
+    use crate::system_status::{BatteryInfo, BatteryState, DiskInfo, Field, SystemStatusInfo};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
+    };
+    use windows_sys::Win32::System::Power::GetSystemPowerStatus;
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+
+    let battery = {
+        // SAFETY: SYSTEM_POWER_STATUS is a plain output struct owned by this function.
+        let mut status: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS =
+            unsafe { std::mem::zeroed() };
+        // SAFETY: passes a valid pointer to a stack-local output struct.
+        if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+            Field::Unavailable("Windows could not read battery status".to_owned())
+        } else if status.BatteryFlag == 128 || status.BatteryFlag == 255 {
+            Field::Ready(None)
+        } else {
+            let percent = (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent);
+            let charging = status.BatteryFlag & 8 != 0;
+            let ac_online = status.ACLineStatus == 1;
+            let state = if charging {
+                BatteryState::Charging
+            } else if ac_online {
+                if percent == Some(100) {
+                    BatteryState::Full
+                } else {
+                    BatteryState::NotCharging
+                }
+            } else if status.ACLineStatus == 0 {
+                BatteryState::Discharging
+            } else {
+                BatteryState::Unknown
+            };
+            let minutes_remaining = (status.BatteryLifeTime != u32::MAX
+                && status.BatteryLifeTime > 0)
+                .then_some((status.BatteryLifeTime / 60).max(1));
+            Field::Ready(Some(BatteryInfo {
+                percent,
+                state,
+                minutes_remaining,
+            }))
+        }
+    };
+
+    let disks = {
+        let mut disks = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let mount = format!("{}:", letter as char);
+            let root = wide(&format!("{mount}\\"));
+            // SAFETY: `root` is a NUL-terminated UTF-16 string.
+            let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+            if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
+                continue;
+            }
+            let mut free_available = 0u64;
+            let mut total = 0u64;
+            let mut total_free = 0u64;
+            // SAFETY: all pointers are valid stack locals and the root path is NUL-terminated.
+            if unsafe {
+                GetDiskFreeSpaceExW(
+                    root.as_ptr(),
+                    &mut free_available,
+                    &mut total,
+                    &mut total_free,
+                )
+            } == 0
+                || total == 0
+            {
+                continue;
+            }
+            let mut label_buf = [0u16; 128];
+            // SAFETY: buffer and length are valid; optional output pointers are null.
+            let label_len = unsafe {
+                GetVolumeInformationW(
+                    root.as_ptr(),
+                    label_buf.as_mut_ptr(),
+                    label_buf.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            let name = if label_len == 0 {
+                if kind == DRIVE_REMOVABLE {
+                    "Removable Disk".to_owned()
+                } else {
+                    "Local Disk".to_owned()
+                }
+            } else {
+                let len = label_buf
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(label_buf.len());
+                String::from_utf16_lossy(&label_buf[..len])
+                    .trim()
+                    .to_owned()
+            };
+            disks.push(DiskInfo {
+                name,
+                mount,
+                total_bytes: total,
+                free_bytes: free_available,
+            });
+            if disks.len() >= 16 {
+                break;
+            }
+        }
+        if disks.is_empty() {
+            Field::Unavailable("No readable local drives were found".to_owned())
+        } else {
+            Field::Ready(disks)
+        }
+    };
+
+    // SAFETY: GetTickCount64 takes no arguments and returns milliseconds since boot.
+    let uptime_secs = Field::Ready(unsafe { GetTickCount64() } / 1000);
+    let local_ip = match local_ipv4() {
+        Ok(ip) => Field::Ready(ip),
+        Err(err) => Field::Unavailable(err),
+    };
+    SystemStatusInfo {
+        battery,
+        disks,
+        uptime_secs,
+        local_ip,
+    }
 }
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

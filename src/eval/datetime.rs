@@ -120,7 +120,7 @@ fn parse_zone(raw: &str) -> Option<Zone> {
         "honolulu" | "hnl" => "Pacific/Honolulu",
         "cairo" | "cai" => "Africa/Cairo",
         "johannesburg" | "jnb" | "capetown" | "cpt" => "Africa/Johannesburg",
-        _ => "",
+        other => crate::eval::timezone::resolve_location(other).unwrap_or(""),
     };
     let name = if alias.is_empty() { raw.trim() } else { alias };
     name.parse::<Tz>().ok().map(Zone::Named)
@@ -187,6 +187,38 @@ fn split_ci<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
     let lower = input.to_ascii_lowercase();
     let pos = lower.find(needle)?;
     Some((input[..pos].trim(), input[pos + needle.len()..].trim()))
+}
+
+fn normalize_time_query(input: &str) -> String {
+    let apostrophes = input.replace(['\u{2019}', '\u{2018}'], "'");
+    let compact = apostrophes.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = compact.to_ascii_lowercase();
+    for prefix in [
+        "what is the time at ",
+        "what is the local time in ",
+        "what is the current time in ",
+        "what's the local time in ",
+        "what's the current time in ",
+        "what time is it right now in ",
+        "what time is it in ",
+        "what time is it at ",
+        "what is the time in ",
+        "what's the time in ",
+        "whats the time in ",
+        "what is time in ",
+        "current local time in ",
+        "current time in ",
+        "local time in ",
+        "time at ",
+    ] {
+        if lower.starts_with(prefix) {
+            let location = compact[prefix.len()..].trim().trim_end_matches('?').trim();
+            if !location.is_empty() {
+                return format!("time in {location}");
+            }
+        }
+    }
+    compact
 }
 
 fn parse_duration_secs(s: &str) -> Option<(i64, String)> {
@@ -298,7 +330,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         Some(tz) => now_utc.with_timezone(&tz).fixed_offset(),
         None => now_utc.with_timezone(&Local).fixed_offset(),
     };
-    let lower = input.trim().to_ascii_lowercase();
+    let canonical = normalize_time_query(input);
+    let lower = canonical.to_ascii_lowercase();
 
     // 1. Immediate keywords: `now`, `today`, `tomorrow`, `yesterday`, `time`.
     match lower.as_str() {
@@ -487,8 +520,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 Vec::new(),
             ));
         }
-        // Direct city/airport lookup: `time in tokyo`, `time in São Paulo`, `time in JFK`.
-        let orig_city = input[8..].trim();
+        // Direct city/airport/region lookup: `time in tokyo`, `time in São Paulo`, `time in Minnesota`.
+        let orig_city = canonical[8..].trim();
         if let Some(zone) = parse_zone(orig_city) {
             let target = zone_now(now_utc, zone);
             let label = zone_label(&target, zone, orig_city);
@@ -603,8 +636,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         }
     }
 
-    // 10. Time zone conversions: `5pm ldn in sf`, `14:30 utc to jst`, `9:30 am est to utc`.
-    try_tz_convert(input, now_utc)
+    // 10. Time zone conversions: `5pm ldn in sf`, `3pm to minnesota`, `14:30 utc to jst`.
+    try_tz_convert(input, now_utc, ctx)
 }
 
 fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<EvaluationResult> {
@@ -778,14 +811,20 @@ fn count_weekdays_in_year(year: i32) -> Option<u32> {
     Some(count)
 }
 
-fn try_tz_convert(input: &str, now_utc: DateTime<Utc>) -> Option<EvaluationResult> {
+fn try_tz_convert(
+    input: &str,
+    now_utc: DateTime<Utc>,
+    ctx: &EngineContext<'_>,
+) -> Option<EvaluationResult> {
     let (lhs, to_str) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
-    // Split `lhs` into clock + source zone (supports `5pm ldn`, `9:30 am est`, `14:30 São Paulo`).
+    let to_zone = parse_zone(to_str)?;
+    // Split `lhs` into clock + optional source zone (supports `5pm ldn`, `9:30 am est`,
+    // `14:30 São Paulo`, and local-origin clocks such as `3pm` / `3 pm`).
     let tokens: Vec<&str> = lhs.split_whitespace().collect();
-    if tokens.len() < 2 {
+    if tokens.is_empty() {
         return None;
     }
-    let (clock_str, from_str) = if tokens.len() >= 3
+    let (clock_str, from_str) = if tokens.len() >= 2
         && (tokens[1].eq_ignore_ascii_case("am") || tokens[1].eq_ignore_ascii_case("pm"))
     {
         (
@@ -796,17 +835,35 @@ fn try_tz_convert(input: &str, now_utc: DateTime<Utc>) -> Option<EvaluationResul
         (tokens[0].to_owned(), tokens[1..].join(" "))
     };
     let clock = parse_clock(&clock_str)?;
-    let from_zone = parse_zone(&from_str)?;
-    let to_zone = parse_zone(to_str)?;
-
-    let today = match from_zone {
-        Zone::Fixed(offset, _) => now_utc.with_timezone(&offset).date_naive(),
-        Zone::Named(tz) => now_utc.with_timezone(&tz).date_naive(),
+    let from_zone = if from_str.trim().is_empty() {
+        None
+    } else {
+        Some(parse_zone(&from_str)?)
     };
-    let naive = NaiveDateTime::new(today, clock);
+
     let source_dt = match from_zone {
-        Zone::Fixed(offset, _) => offset.from_local_datetime(&naive).single()?,
-        Zone::Named(tz) => tz.from_local_datetime(&naive).earliest()?.fixed_offset(),
+        Some(Zone::Fixed(offset, _)) => {
+            let today = now_utc.with_timezone(&offset).date_naive();
+            let naive = NaiveDateTime::new(today, clock);
+            offset.from_local_datetime(&naive).single()?.fixed_offset()
+        }
+        Some(Zone::Named(tz)) => {
+            let today = now_utc.with_timezone(&tz).date_naive();
+            let naive = NaiveDateTime::new(today, clock);
+            tz.from_local_datetime(&naive).earliest()?.fixed_offset()
+        }
+        None => match ctx.default_tz() {
+            Some(tz) => {
+                let today = now_utc.with_timezone(&tz).date_naive();
+                let naive = NaiveDateTime::new(today, clock);
+                tz.from_local_datetime(&naive).earliest()?.fixed_offset()
+            }
+            None => {
+                let today = now_utc.with_timezone(&Local).date_naive();
+                let naive = NaiveDateTime::new(today, clock);
+                Local.from_local_datetime(&naive).earliest()?.fixed_offset()
+            }
+        },
     };
     let target_dt = match to_zone {
         Zone::Fixed(offset, _) => source_dt.with_timezone(&offset),
@@ -815,7 +872,13 @@ fn try_tz_convert(input: &str, now_utc: DateTime<Utc>) -> Option<EvaluationResul
     let label = zone_label(&target_dt, to_zone, to_str);
     let out = format!("{} {label}", target_dt.format("%H:%M · %a %d %b"));
     let copy = format!("{} {label}", target_dt.format("%Y-%m-%d %H:%M"));
-    let swap = format!("{clock_str} {to_str} in {from_str}");
+    let mut actions = Vec::new();
+    if !from_str.trim().is_empty() {
+        let swap = format!("{clock_str} {to_str} in {from_str}");
+        actions.push(ResultAction::SwapUnits {
+            swapped_query: swap,
+        });
+    }
     Some(EvaluationResult::new(
         EvalModule::DateTime,
         input,
@@ -823,9 +886,7 @@ fn try_tz_convert(input: &str, now_utc: DateTime<Utc>) -> Option<EvaluationResul
         out,
         copy,
         None,
-        vec![ResultAction::SwapUnits {
-            swapped_query: swap,
-        }],
+        actions,
     ))
 }
 
@@ -835,7 +896,10 @@ mod tests {
     use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
 
     fn run(q: &str) -> String {
-        let cfg = EngineConfig::default();
+        run_with(q, EngineConfig::default())
+    }
+
+    fn run_with(q: &str, cfg: EngineConfig) -> String {
         let rates = CurrencyRates::default();
         let locale = LocaleFormat::for_tag("en-GB");
         let ctx = EngineContext {
@@ -872,5 +936,77 @@ mod tests {
         assert_eq!(run("145 mins to timespan"), "2h 25m");
         assert!(run("55h in workdays").contains("6.875 workdays"));
         assert!(run("workhours in 2026").contains("2,088 work hours"));
+    }
+
+    #[test]
+    fn resolves_states_regions_countries_and_natural_time_phrases() {
+        assert!(run("time in minnesota").contains("06:00"));
+        assert!(run("time in minnesota").contains("CST"));
+        assert!(run("what is the time in minnesota").contains("06:00"));
+        assert!(run("what's the time in london").contains("12:00"));
+        assert!(run("what time is it in tokyo").contains("21:00"));
+        assert!(run("what is the local time in minnesota").contains("06:00"));
+        assert!(run("current time in california").contains("04:00"));
+        assert!(run("time in california").contains("PST"));
+        assert!(run("time in ontario").contains("EST"));
+        assert!(run("time in japan").contains("JST"));
+        assert!(run("time at minnesota").contains("CST"));
+        assert!(run("time diff minnesota").contains("h"));
+
+        let utc_cfg = EngineConfig {
+            default_time_zone: "UTC".to_owned(),
+            ..Default::default()
+        };
+        for query in [
+            "3pm to minnesota",
+            "3 pm to minnesota",
+            "15:00 to minnesota",
+            "3pm in minnesota",
+            "3pm to minnesota?",
+        ] {
+            let out = run_with(query, utc_cfg.clone());
+            assert!(out.contains("09:00"), "{query}: {out}");
+            assert!(out.contains("CST"), "{query}: {out}");
+        }
+        let london_source = EngineConfig {
+            default_time_zone: "Europe/London".to_owned(),
+            ..Default::default()
+        };
+        assert!(run_with("3pm to minnesota", london_source).contains("09:00"));
+        assert!(run("3pm london to minnesota").contains("09:00"));
+
+        // Summer DST: Chicago is UTC-5, London is UTC+1.
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let summer = EngineContext {
+            config: &utc_cfg,
+            now_unix: 1_782_907_200, // 2026-07-01 12:00:00 UTC
+            currency: &rates,
+            locale: &locale,
+        };
+        let summer_minn = evaluate("time in minnesota", &summer).unwrap();
+        assert!(
+            summer_minn.formatted_output.contains("07:00"),
+            "{:?}",
+            summer_minn.formatted_output
+        );
+        assert!(summer_minn.formatted_output.contains("CDT"));
+        let summer_conv = evaluate("3pm to minnesota", &summer).unwrap();
+        assert!(
+            summer_conv.formatted_output.contains("10:00"),
+            "{:?}",
+            summer_conv.formatted_output
+        );
+        assert!(summer_conv.formatted_output.contains("CDT"));
+
+        let unknown = EngineContext {
+            config: &utc_cfg,
+            now_unix: 1_767_268_800,
+            currency: &rates,
+            locale: &locale,
+        };
+        assert!(evaluate("time in atlantis", &unknown).is_none());
+        assert!(evaluate("what is the time in atlantis", &unknown).is_none());
+        assert!(evaluate("3pm to atlantis", &unknown).is_none());
     }
 }

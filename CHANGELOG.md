@@ -1,5 +1,22 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Keyboard-first header actions: `Ctrl+Tab` / `Ctrl+Shift+Tab` and plain `Tab` / `Shift+Tab` now reach the Settings **Patch notes** and **Back** buttons as well as every tab; `patch notes`, `what's new`, `changelog`, and `release notes` also open Patch notes directly from search.
+- Clearer reverse shortcuts: footer hints advertise both directions wherever `Tab` or `Ctrl+Tab` is shown (`Tab / Shift+Tab`, `Ctrl+Tab / Ctrl+Shift+Tab`), and `Shift+Tab` now goes to the parent folder while browsing a path.
+- Time conversion to regions and natural-language lookups: `time in minnesota`, `what is the time in london`, `what time is it in tokyo`, and `current time in california` now resolve US states, Canadian provinces, UK nations, major countries, and extra cities; `3pm to minnesota` / `3pm london to minnesota` convert clocks with local or explicit source zones and DST-aware output.
+- Custom global hotkeys: assign shortcuts to any command, quicklink, or snippet with `hotkey = "..."` in `commands.toml` or the new **Settings -> Hotkeys** tab, alongside Toggle Runecall and Clipboard History. Invalid or duplicate chords are rejected with clear messages, and `hotkeys` / `key bindings` opens the tab directly; hidden hotkey launches and pastes target the active window, and editing an existing library entry preserves its assigned hotkey.
+- System status cards: `battery`, `disk` / `free space` (a list of every local drive with free, total, and used percentage), `uptime`, and `local ip` show instant System cards.
+- Window corners and Always on Top: `snap top left` / `top right` / `bottom left` / `bottom right` tile the active window to quarter-screen corners, and `always on top` toggles topmost on Windows and X11 (Hyprland/Sway report it as unsupported).
+- Developer one-liners: `base64`, `base64 decode` / `unbase64`, `urlencode` / `urldecode`, `jwt`, `json` / `json minify`, `unicode` (code points and common names), and Roman numeral conversions now evaluate directly in the search bar.
+- Clipboard transforms: the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, extract URLs, and extract emails when relevant.
+- Guide discovery: `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, `keyboard shortcuts`, and `how to` put **Open Guide** first; the Settings tabs now include a dedicated **Hotkeys** tab.
+- Sunrise, sunset and golden hour: type `sunrise`, `sunset in Tokyo`, or `golden hour in Lisbon` for keyless daylight times and morning/evening golden hour windows from Open-Meteo.
+- Air quality and UV: type `aqi`, `air quality in London`, or `uv in Lisbon` for the current US AQI with category, PM2.5 and EU AQI, or UV index with severity category.
+- Public holidays: type `next bank holiday` for your locale country's next public holiday or `holidays in Japan` for any of 204 supported countries, with relative countdowns via Nager.Date.
+- DNS lookup: type `dns github.com` or `mx example.com` (plus `aaaa`, `cname`, `ns`, `txt`, `srv`, `caa`, `soa`) for keyless DNS records via Google Public DNS.
+- Settings -> Eval adds switches for Sunrise/sunset, Air quality & UV, Public holidays, and DNS lookup; the default location field now also covers bare sun and air-quality queries, disabling a source clears loaded cards immediately, and changing default location or locale refreshes location-based cards. Bare `base64 decode` / `base64 encode` command words wait for input instead of encoding themselves.
+
 ## 0.7.1
 
 - Keyboard navigation: Settings and every menu are now keyboard-first. Arrow keys and `Tab` move the orange focus highlight, `Enter` or `Space` activates the focused control, `Esc` goes back, and `Ctrl+Tab` / `Ctrl+Shift+Tab` cycles Settings tabs from anywhere. Hotkey recording, Eval fields, Library forms, Hidden & Pinned, Evaluation History, Script Output, and Text from Screen all keep focus on useful controls, and modals return focus to whatever opened them. Typing, `Backspace`, or `Delete` while focus is on a non-text sub-view control closes the sub-view and resumes search.

@@ -451,7 +451,73 @@ pub fn kill_process(pid: u32) -> Result<(), String> {
     }
 }
 
-/// Snap, maximise, centre, or move `hwnd` to another display using monitor work areas.
+/// Compute a window layout rectangle within a monitor work area, plus its HUD confirmation.
+pub fn compute_snap_layout(
+    work_left: i32,
+    work_top: i32,
+    full_w: i32,
+    full_h: i32,
+    action: crate::model::SystemAction,
+) -> Option<(i32, i32, i32, i32, &'static str)> {
+    use crate::model::SystemAction;
+    let half_w = full_w / 2;
+    let half_h = full_h / 2;
+    let rem_w = full_w - half_w;
+    let rem_h = full_h - half_h;
+    match action {
+        SystemAction::SnapLeft => Some((work_left, work_top, half_w, full_h, "Snapped left")),
+        SystemAction::SnapRight => {
+            Some((work_left + half_w, work_top, rem_w, full_h, "Snapped right"))
+        }
+        SystemAction::SnapTop => Some((work_left, work_top, full_w, half_h, "Snapped top")),
+        SystemAction::SnapBottom => Some((
+            work_left,
+            work_top + half_h,
+            full_w,
+            rem_h,
+            "Snapped bottom",
+        )),
+        SystemAction::SnapTopLeft => {
+            Some((work_left, work_top, half_w, half_h, "Snapped top left"))
+        }
+        SystemAction::SnapTopRight => Some((
+            work_left + half_w,
+            work_top,
+            rem_w,
+            half_h,
+            "Snapped top right",
+        )),
+        SystemAction::SnapBottomLeft => Some((
+            work_left,
+            work_top + half_h,
+            half_w,
+            rem_h,
+            "Snapped bottom left",
+        )),
+        SystemAction::SnapBottomRight => Some((
+            work_left + half_w,
+            work_top + half_h,
+            rem_w,
+            rem_h,
+            "Snapped bottom right",
+        )),
+        SystemAction::CenterWindow => {
+            let cw = (full_w * 3) / 4;
+            let ch = (full_h * 3) / 4;
+            Some((
+                work_left + (full_w - cw) / 2,
+                work_top + (full_h - ch) / 2,
+                cw,
+                ch,
+                "Centred window",
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Snap, maximise, centre, toggle topmost, or move `hwnd` to another display using monitor work
+/// areas.
 pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Result<String, String> {
     use crate::model::SystemAction;
     use windows_sys::Win32::Foundation::RECT;
@@ -460,7 +526,8 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
         MonitorFromWindow,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SW_MAXIMIZE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SW_MAXIMIZE, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     };
 
     if hwnd_raw == 0 {
@@ -498,6 +565,36 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
             ShowWindowAsync(hwnd, SW_MAXIMIZE);
             let _ = SetForegroundWindow(hwnd);
             return Ok("Maximised window".to_owned());
+        }
+
+        if action == SystemAction::ToggleAlwaysOnTop {
+            const WS_EX_TOPMOST: isize = 0x0000_0008;
+            // SAFETY: queries the extended style of a validated window handle.
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let is_topmost = ex_style & WS_EX_TOPMOST != 0;
+            let insert_after = if is_topmost {
+                HWND_NOTOPMOST
+            } else {
+                HWND_TOPMOST
+            };
+            // SAFETY: hwnd is validated; NOMOVE/NOSIZE/NOACTIVATE preserves geometry and focus.
+            let ok = SetWindowPos(
+                hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            if ok == 0 {
+                return Err("Could not change Always on Top for this window".to_owned());
+            }
+            return Ok(if is_topmost {
+                "Always on Top off".to_owned()
+            } else {
+                "Always on Top on".to_owned()
+            });
         }
 
         if matches!(
@@ -564,35 +661,10 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
         let w = info.rcWork;
         let full_w = w.right - w.left;
         let full_h = w.bottom - w.top;
-        let (x, y, width, height, label) = match action {
-            SystemAction::SnapLeft => (w.left, w.top, full_w / 2, full_h, "Snapped left"),
-            SystemAction::SnapRight => (
-                w.left + full_w / 2,
-                w.top,
-                full_w - full_w / 2,
-                full_h,
-                "Snapped right",
-            ),
-            SystemAction::SnapTop => (w.left, w.top, full_w, full_h / 2, "Snapped top"),
-            SystemAction::SnapBottom => (
-                w.left,
-                w.top + full_h / 2,
-                full_w,
-                full_h - full_h / 2,
-                "Snapped bottom",
-            ),
-            SystemAction::CenterWindow => {
-                let cw = (full_w * 3) / 4;
-                let ch = (full_h * 3) / 4;
-                (
-                    w.left + (full_w - cw) / 2,
-                    w.top + (full_h - ch) / 2,
-                    cw,
-                    ch,
-                    "Centred window",
-                )
-            }
-            _ => return Err("Unsupported window action".to_owned()),
+        let Some((x, y, width, height, label)) =
+            compute_snap_layout(w.left, w.top, full_w, full_h, action)
+        else {
+            return Err("Unsupported window action".to_owned());
         };
         if SetWindowPos(
             hwnd,
@@ -706,6 +778,39 @@ mod tests {
                 window.hwnd, window.app, window.minimized, window.title
             );
         }
+    }
+
+    #[test]
+    fn snap_layout_covers_corners_and_centring() {
+        let top_left =
+            compute_snap_layout(0, 0, 1921, 1041, crate::model::SystemAction::SnapTopLeft).unwrap();
+        assert_eq!(top_left, (0, 0, 960, 520, "Snapped top left"));
+        let bottom_right = compute_snap_layout(
+            0,
+            0,
+            1921,
+            1041,
+            crate::model::SystemAction::SnapBottomRight,
+        )
+        .unwrap();
+        assert_eq!(bottom_right, (960, 520, 961, 521, "Snapped bottom right"));
+        let top_right =
+            compute_snap_layout(10, 20, 1921, 1041, crate::model::SystemAction::SnapTopRight)
+                .unwrap();
+        assert_eq!(top_right, (970, 20, 961, 520, "Snapped top right"));
+        let bottom_left = compute_snap_layout(
+            10,
+            20,
+            1921,
+            1041,
+            crate::model::SystemAction::SnapBottomLeft,
+        )
+        .unwrap();
+        assert_eq!(bottom_left, (10, 540, 960, 521, "Snapped bottom left"));
+        let centred =
+            compute_snap_layout(0, 0, 1000, 800, crate::model::SystemAction::CenterWindow).unwrap();
+        assert_eq!(centred, (125, 100, 750, 600, "Centred window"));
+        assert!(compute_snap_layout(0, 0, 1000, 800, crate::model::SystemAction::Sleep).is_none());
     }
 
     #[test]

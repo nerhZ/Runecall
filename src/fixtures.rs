@@ -35,6 +35,7 @@ pub fn demo_catalog() -> Catalog {
             keywords: keywords.iter().map(|k| (*k).to_owned()).collect(),
             target,
             quicklink: None,
+            hotkey: String::new(),
         };
     let mut noisy = app("Uninstall Helper", "Uninstall Helper.lnk", &["uninstall"]);
     noisy.tier = crate::model::AppTier::Noise;
@@ -118,12 +119,14 @@ pub fn demo_catalog() -> Catalog {
                 name: "Today's date".into(),
                 keyword: Some(";date".into()),
                 text: "{date}".into(),
+                hotkey: String::new(),
             },
             SnippetEntry {
                 id: "snippet:email-sign-off".into(),
                 name: "Email sign-off".into(),
                 keyword: Some(";sig".into()),
                 text: "Best,\nAlex{cursor}".into(),
+                hotkey: String::new(),
             },
             SnippetEntry {
                 id: "snippet:meeting-notes".into(),
@@ -131,6 +134,7 @@ pub fn demo_catalog() -> Catalog {
                 keyword: Some(";notes".into()),
                 text: "## Meeting notes - {date}\n\nAttendees:\n- \n\nAction items:\n- {cursor}"
                     .into(),
+                hotkey: String::new(),
             },
         ],
         issues: Vec::new(),
