@@ -268,6 +268,17 @@ pub fn decode_png_luma(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((width, height, luma))
 }
 
+/// Read only the PNG header dimensions without decoding pixel data.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    let decoder = png::Decoder::new(Cursor::new(bytes));
+    let reader = decoder
+        .read_info()
+        .map_err(|err| format!("PNG decode: {err}"))?;
+    let header = reader.info();
+    Ok((header.width, header.height))
+}
+
 /// Decode an RGBA, RGB, indexed, or greyscale PNG into bounded RGBA8 pixels.
 pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
@@ -340,6 +351,13 @@ pub fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_header_dimensions_match_encoded_image() {
+        let png = encode_png(3, 2, &[0u8; 3 * 2 * 4]).unwrap();
+        assert_eq!(png_dimensions(&png).unwrap(), (3, 2));
+        assert!(png_dimensions(b"not a png").is_err());
+    }
 
     #[test]
     fn png_roundtrip_preserves_rgba() {

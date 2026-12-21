@@ -1,5 +1,9 @@
 # Runecall Changelog
 
+## Unreleased
+
+- GNOME/KDE Plasma Wayland capture: **Text from Screen** now opens the desktop's native `xdg-desktop-portal` interactive screenshot dialog and runs local OCR on the capture (including large multi-monitor images), and **Pick Colour** uses the portal's interactive colour picker. Superseded or hidden captures close their desktop dialog, the just-created portal screenshot is removed from Pictures after reading, and KDE's dialog offers full screen, current screen, or active window. No extra capture helpers are needed on GNOME/KDE beyond `tesseract` for OCR; window switching/snapping, foreground focus restore, and clipboard source-app filtering remain unavailable on those desktops. Prebuilt Linux installs now include the libdbus runtime library.
+
 ## 0.8.0
 
 - Near-command hints: incomplete eval commands such as `time in`, `weather in`, `dns`, and `base64 decode`, partial arguments while typing (`time in mi`), mid-conversion queries with dynamic sides (`45 yen in`, `10 km to`, `#ff6363 to`, `3pm to`, `255 to`, `3.14159 to nearest`, `2 power`, `52% of`, `1994 to ro`, and natural-language time phrases), plus close spellings such as `tiem in` and `weathr`, now show a selected `ALMOST` Top Result hint while keeping the web search fallback below; Enter fills the command template or preserves the typed prefix and trailing whitespace, and typo hints only use safe vowel/whitespace/repeated-letter omissions or adjacent swaps when no strong local match exists.

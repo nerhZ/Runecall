@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use crate::platform::RegionCapture;
 use crate::screen_ocr::{ScreenSelection, crop_bgra_to_rgba, normalize_drag, selection_from_drag};
 
 const MAX_SELECTION_PIXELS: u64 = 40_000_000;
@@ -488,7 +489,7 @@ unsafe extern "system" fn selector_wndproc(
 ///
 /// Returns `Ok(None)` when the user presses Escape, right-clicks, or closes the overlay. Tiny
 /// drags are ignored so the user can try again without leaving the selector.
-pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+pub fn select_screen_region() -> Result<Option<RegionCapture>, String> {
     // SAFETY: virtual-screen metrics are read-only queries.
     let (left, top, width, height) = unsafe {
         (
@@ -676,5 +677,9 @@ pub fn select_screen_region() -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     };
     let (selected_width, selected_height, rgba) =
         crop_bgra_to_rgba(&session.pixels, width as u32, height as u32, selection)?;
-    Ok(Some((selected_width, selected_height, rgba)))
+    Ok(Some(RegionCapture::Rgba {
+        width: selected_width,
+        height: selected_height,
+        rgba,
+    }))
 }

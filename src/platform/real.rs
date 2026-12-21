@@ -29,9 +29,9 @@ use crate::platform::linux as native;
 use crate::platform::windows as native;
 
 use crate::platform::{
-    AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
-    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
-    UiHost, UninstallOutcome,
+    AppUninstallRequest, CaptureCancel, ClipImageKind, ClipImageRequest, ClipboardCommand,
+    FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, RegionCapture,
+    ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -43,6 +43,26 @@ use native::{
 };
 
 struct ResetFlag(Arc<AtomicBool>);
+
+#[derive(Clone, Copy)]
+struct CaptureRequest {
+    generation: u64,
+    epoch: u64,
+}
+
+fn ocr_screen_capture(
+    selection: Result<Option<RegionCapture>, String>,
+) -> Result<Option<String>, String> {
+    selection.and_then(|selection| match selection {
+        Some(RegionCapture::Rgba {
+            width,
+            height,
+            rgba,
+        }) => native::ocr::recognize_rgba(width, height, &rgba).map(Some),
+        Some(RegionCapture::Png(bytes)) => native::ocr::recognize_image_bytes(&bytes).map(Some),
+        None => Ok(None),
+    })
+}
 
 impl Drop for ResetFlag {
     fn drop(&mut self) {
@@ -116,18 +136,31 @@ fn spawn_preview_worker(handle: AppHandle<AppState>) -> mpsc::Sender<FilePreview
     tx
 }
 
-fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
-    let (tx, rx) = mpsc::channel::<u64>();
+fn spawn_color_picker_worker(
+    handle: AppHandle<AppState>,
+    capture_cancel: CaptureCancel,
+) -> mpsc::Sender<CaptureRequest> {
+    let (tx, rx) = mpsc::channel::<CaptureRequest>();
     let spawned = std::thread::Builder::new()
         .name("runecall-color-picker".to_owned())
         .spawn(move || {
-            while let Ok(mut generation) = rx.recv() {
+            while let Ok(mut request) = rx.recv() {
                 // Let the Rune window finish hiding before capturing the desktop.
                 std::thread::sleep(Duration::from_millis(150));
                 // Superseded picks queued while hiding must not each show a picker window.
                 while let Ok(next) = rx.try_recv() {
-                    generation = next;
+                    request = next;
                 }
+                let generation = request.generation;
+                if capture_cancel.epoch() != request.epoch {
+                    handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                        s.finish_color_pick(generation, Ok(None), tx);
+                    });
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                let result = native::colors::pick_color(&capture_cancel, request.epoch);
+                #[cfg(not(target_os = "linux"))]
                 let result = native::colors::pick_color();
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_color_pick(generation, result, tx);
@@ -140,26 +173,34 @@ fn spawn_color_picker_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
     tx
 }
 
-fn spawn_screen_ocr_worker(handle: AppHandle<AppState>) -> mpsc::Sender<u64> {
-    let (tx, rx) = mpsc::channel::<u64>();
+fn spawn_screen_ocr_worker(
+    handle: AppHandle<AppState>,
+    capture_cancel: CaptureCancel,
+) -> mpsc::Sender<CaptureRequest> {
+    let (tx, rx) = mpsc::channel::<CaptureRequest>();
     let spawned = std::thread::Builder::new()
         .name("runecall-screen-ocr".to_owned())
         .spawn(move || {
-            while let Ok(mut generation) = rx.recv() {
+            while let Ok(mut request) = rx.recv() {
                 // Let the Rune window finish hiding before capturing the desktop.
                 std::thread::sleep(Duration::from_millis(150));
                 // Superseded captures queued while hiding must not run stale OCR passes.
                 while let Ok(next) = rx.try_recv() {
-                    generation = next;
+                    request = next;
                 }
-                let result = native::region_select::select_screen_region().and_then(|selection| {
-                    match selection {
-                        Some((width, height, rgba)) => {
-                            native::ocr::recognize_rgba(width, height, &rgba).map(Some)
-                        }
-                        None => Ok(None),
-                    }
-                });
+                let generation = request.generation;
+                if capture_cancel.epoch() != request.epoch {
+                    handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                        s.finish_screen_ocr(generation, Ok(None), tx);
+                    });
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                let capture =
+                    native::region_select::select_screen_region(&capture_cancel, request.epoch);
+                #[cfg(not(target_os = "linux"))]
+                let capture = native::region_select::select_screen_region();
+                let result = ocr_screen_capture(capture);
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_screen_ocr(generation, result, tx);
                 });
@@ -342,8 +383,9 @@ pub struct RealHost {
     tray_slot: TraySlot,
     file_watcher: Mutex<Option<FileWatcher>>,
     ocr_sender: mpsc::Sender<OcrRequest>,
-    screen_ocr_sender: mpsc::Sender<u64>,
-    color_picker_sender: mpsc::Sender<u64>,
+    screen_ocr_sender: mpsc::Sender<CaptureRequest>,
+    color_picker_sender: mpsc::Sender<CaptureRequest>,
+    capture_cancel: CaptureCancel,
     preview_sender: mpsc::Sender<FilePreviewRequest>,
     _commands_watcher: Option<CommandsWatcher>,
     hud: Option<OverlayHandle<crate::hud::HudState>>,
@@ -417,8 +459,9 @@ impl RealHost {
             Arc::clone(&clip_image_preview_sequence),
         );
         let ocr_sender = spawn_ocr_worker(handle.clone());
-        let screen_ocr_sender = spawn_screen_ocr_worker(handle.clone());
-        let color_picker_sender = spawn_color_picker_worker(handle.clone());
+        let capture_cancel = CaptureCancel::default();
+        let screen_ocr_sender = spawn_screen_ocr_worker(handle.clone(), capture_cancel.clone());
+        let color_picker_sender = spawn_color_picker_worker(handle.clone(), capture_cancel.clone());
         let preview_sender = spawn_preview_worker(handle.clone());
         let file_index_lock = Arc::new(Mutex::new(()));
         let file_watch_sender =
@@ -442,6 +485,7 @@ impl RealHost {
             ocr_sender,
             screen_ocr_sender,
             color_picker_sender,
+            capture_cancel,
             preview_sender,
             _commands_watcher: commands_watcher,
             hud,
@@ -630,6 +674,7 @@ impl RealHost {
 
 impl UiHost for RealHost {
     fn set_visible(&self, visible: bool, tx: &mut Tx) {
+        self.capture_cancel.cancel();
         if visible {
             self.trim_seq.fetch_add(1, Ordering::AcqRel);
             if let Some(hud) = &self.hud {
@@ -1038,14 +1083,24 @@ impl UiHost for RealHost {
     }
 
     fn run_screen_ocr(&self, generation: u64) -> Result<(), String> {
+        self.capture_cancel.cancel();
+        let request = CaptureRequest {
+            generation,
+            epoch: self.capture_cancel.epoch(),
+        };
         self.screen_ocr_sender
-            .send(generation)
+            .send(request)
             .map_err(|_| "Text from Screen worker is unavailable".to_owned())
     }
 
     fn pick_screen_color(&self, generation: u64) -> Result<(), String> {
+        self.capture_cancel.cancel();
+        let request = CaptureRequest {
+            generation,
+            epoch: self.capture_cancel.epoch(),
+        };
         self.color_picker_sender
-            .send(generation)
+            .send(request)
             .map_err(|_| "Colour picker worker is unavailable".to_owned())
     }
 

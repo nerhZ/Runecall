@@ -62,7 +62,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Windows:** Windows 10 or 11 (x64/ARM64). Building from source needs stable Rust with the MSVC toolchain.
 - **Linux:** Hyprland, Sway, or X11 for full feature parity; GNOME/KDE Plasma Wayland has partial support. Building from source needs stable Rust (edition 2024).
   - **Full parity:** Hyprland, Sway, and X11 (with `wmctrl`/`xdotool`). Snapped windows are placed as floating windows.
-  - **Partial Wayland (GNOME/KDE Plasma):** app launching, evaluation, clipboard history, clipboard-image OCR, audio, media, and system actions work. **Text from Screen**, colour picking, window switching/snapping, foreground focus restore, and clipboard source-app filtering need a compositor-specific backend and are unavailable without one.
+  - **Partial Wayland (GNOME/KDE Plasma):** app launching, evaluation, clipboard history, clipboard-image OCR, audio, media, system actions, Text from Screen, and colour picking work. Text from Screen and colour picking use the desktop's own `xdg-desktop-portal` dialogs. Window switching/snapping, foreground focus restore, and clipboard source-app filtering need a compositor-specific backend and are unavailable without one.
   - Desktop launcher files live in `packaging/linux/`.
 
 #### Linux dependencies
@@ -76,7 +76,7 @@ Cargo downloads and compiles all Rust crates automatically, but system build lib
 sudo pacman -S wayland libxkbcommon fontconfig dbus pkgconf
 
 # Shared runtime helpers
-sudo pacman -S tesseract tesseract-data-eng libpulse wireplumber playerctl \
+sudo pacman -S dbus tesseract tesseract-data-eng libpulse wireplumber playerctl \
   brightnessctl ddcutil librsvg imagemagick glib2 curl libsecret
 
 # Wayland-only helpers (install hyprpicker too on Hyprland)
@@ -93,7 +93,7 @@ sudo pacman -S xclip maim xcolor grabc wmctrl xdotool
 sudo apt install libwayland-dev libxkbcommon-dev libfontconfig1-dev libdbus-1-dev pkg-config
 
 # Shared runtime helpers
-sudo apt install tesseract-ocr tesseract-ocr-eng pulseaudio-utils wireplumber \
+sudo apt install libdbus-1-3 tesseract-ocr tesseract-ocr-eng pulseaudio-utils wireplumber \
   playerctl brightnessctl ddcutil librsvg2-bin imagemagick libglib2.0-bin curl libsecret-tools
 
 # Wayland-only helpers (install hyprpicker if packaged on Hyprland)
@@ -110,7 +110,7 @@ sudo apt install xclip maim wmctrl xdotool
 sudo dnf install wayland-devel libxkbcommon-devel fontconfig-devel dbus-devel pkgconf-pkg-config
 
 # Shared runtime helpers
-sudo dnf install tesseract tesseract-langpack-eng pulseaudio-utils wireplumber \
+sudo dnf install dbus-libs tesseract tesseract-langpack-eng pulseaudio-utils wireplumber \
   playerctl brightnessctl ddcutil librsvg2-tools ImageMagick glib2 curl libsecret
 
 # Wayland-only helpers (install hyprpicker if packaged on Hyprland)
@@ -123,8 +123,8 @@ sudo dnf install xclip maim wmctrl xdotool
 | Feature | Wayland | X11 |
 |---|---|---|
 | Clipboard history & copy | `wl-clipboard` (`wl-copy`/`wl-paste`) | `xclip` (or `xsel`) |
-| Text from Screen (OCR) | `grim` + `slurp` + `tesseract` (+ language data); optional `hyprpicker` for screen freeze | `maim` + `tesseract` (+ language data) |
-| Colour picker / eyedropper | `hyprpicker` (Hyprland) or `grim` + `slurp` | `xcolor` (or `grabc`) |
+| Text from Screen (OCR) | Hyprland/Sway: `grim` + `slurp` + `tesseract` (+ language data); GNOME/KDE: desktop portal + `tesseract`; optional `hyprpicker` for screen freeze | `maim` + `tesseract` (+ language data) |
+| Colour picker / eyedropper | Hyprland: `hyprpicker` or `grim` + `slurp`; Sway: `grim` + `slurp`; GNOME/KDE: desktop portal | `xcolor` (or `grabc`) |
 | Auto-paste | `wtype` (or `ydotool` / `hyprctl`) | `xdotool` |
 | Window switching & snapping | `hyprctl` (Hyprland) / `swaymsg` (Sway) | `wmctrl` / `xdotool` |
 | Audio devices & volume | `pactl` (full) or `wpctl` fallback | `pactl` (full) or `wpctl` fallback |
@@ -134,7 +134,7 @@ sudo dnf install xclip maim wmctrl xdotool
 | Encryption at rest | `secret-tool` (`0600` keyfile fallback) | `secret-tool` (`0600` keyfile fallback) |
 | Live eval, trash & keep awake | `curl`, `gio` (or `trash-put`), `systemd-inhibit` | `curl`, `gio` (or `trash-put`), `systemd-inhibit` |
 
-Text from Screen and colour picking need a wlroots-style capture stack (`grim` + `slurp`, or `hyprpicker` on Hyprland); on GNOME/KDE Wayland use clipboard-image OCR instead, which only needs `tesseract` and its language data. Linux auto-updates require `curl` and a user-owned install from the release `.tar.gz`.
+Text from Screen and colour picking use a wlroots-style capture stack (`grim` + `slurp`, or `hyprpicker` on Hyprland) on Hyprland/Sway, the desktop's own `xdg-desktop-portal` capture and colour-picker dialogs on GNOME/KDE Wayland, and `maim`/`xcolor` on X11. OCR needs `tesseract` and its language data on every Linux desktop. The prebuilt binary also needs the libdbus runtime library (`dbus` on Arch, `libdbus-1-3` on Debian/Ubuntu, `dbus-libs` on Fedora); the installer includes it. Linux auto-updates require `curl` and a user-owned install from the release `.tar.gz`.
 
 **Install a release build:**
 - **Windows:** download `Runecall_<version>_x64-setup.exe` (or `arm64`) from GitHub Releases and run it.

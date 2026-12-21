@@ -151,6 +151,38 @@ pub struct OcrRequest {
     pub path: PathBuf,
 }
 
+/// A captured screen region for Text from Screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegionCapture {
+    /// Decoded RGBA pixels from a native selection overlay.
+    Rgba {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    /// Original PNG bytes from the XDG Desktop Portal.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Png(Vec<u8>),
+}
+
+/// Generation-based cancellation signal shared with background capture workers.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureCancel {
+    epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl CaptureCancel {
+    /// Invalidate the current capture generation.
+    pub fn cancel(&self) {
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Read the current capture generation.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Background file-preview request. `generation` lets the app discard stale previews.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilePreviewRequest {

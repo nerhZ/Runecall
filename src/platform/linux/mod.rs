@@ -3,7 +3,8 @@
 //! All modules in this directory are pure safe Rust (`#![deny(unsafe_code)]`) and shell out to
 //! standard desktop utilities (`wl-clipboard`, `hyprctl`/`swaymsg`/`wmctrl`, `pactl`/`wpctl`,
 //! `playerctl`, `brightnessctl`, `grim`/`slurp`/`hyprpicker`, `tesseract`, `wtype`/`ydotool`,
-//! `systemd-inhibit`, `xdg-open`, `gio`/`trash-put`).
+//! `systemd-inhibit`, `xdg-open`, `gio`/`trash-put`). GNOME/KDE Wayland capture and colour
+//! picking use the XDG Desktop Portal over D-Bus.
 
 pub mod audio;
 pub mod brightness;
@@ -17,6 +18,7 @@ pub mod ipc;
 pub mod media;
 pub mod memory;
 pub mod ocr;
+pub mod portal;
 pub mod region_select;
 pub mod secret;
 pub mod shell;

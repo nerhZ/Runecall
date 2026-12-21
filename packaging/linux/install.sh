@@ -195,7 +195,7 @@ install_deps_pacman() {
   [[ $SOURCE_MODE -eq 1 ]] && build_pkgs=(wayland libxkbcommon fontconfig dbus pkgconf)
 
   opt_pkgs+=(
-    tesseract tesseract-data-eng libpulse wireplumber playerctl brightnessctl
+    dbus tesseract tesseract-data-eng libpulse wireplumber playerctl brightnessctl
     ddcutil librsvg imagemagick glib2 curl libsecret
   )
   if [[ $WITH_WAYLAND -eq 1 ]]; then
@@ -231,7 +231,7 @@ install_deps_apt() {
   [[ $SOURCE_MODE -eq 1 ]] && build_pkgs=(libwayland-dev libxkbcommon-dev libfontconfig1-dev libdbus-1-dev pkg-config)
 
   opt_pkgs+=(
-    tesseract-ocr tesseract-ocr-eng pulseaudio-utils wireplumber playerctl
+    libdbus-1-3 tesseract-ocr tesseract-ocr-eng pulseaudio-utils wireplumber playerctl
     brightnessctl ddcutil librsvg2-bin imagemagick libglib2.0-bin curl
     libsecret-tools
   )
@@ -272,7 +272,7 @@ install_deps_dnf() {
   [[ $SOURCE_MODE -eq 1 ]] && build_pkgs=(wayland-devel libxkbcommon-devel fontconfig-devel dbus-devel pkgconf-pkg-config)
 
   opt_pkgs+=(
-    tesseract tesseract-langpack-eng pulseaudio-utils wireplumber playerctl
+    dbus-libs tesseract tesseract-langpack-eng pulseaudio-utils wireplumber playerctl
     brightnessctl ddcutil librsvg2-tools ImageMagick glib2 curl libsecret
   )
   if [[ $WITH_WAYLAND -eq 1 ]]; then
@@ -311,8 +311,9 @@ install_deps() {
     cat >&2 <<'EOF'
 warning: could not detect a supported package manager (pacman, apt-get, dnf).
 Please install these dependencies manually:
-  Build:   wayland, libxkbcommon, fontconfig, dbus, pkg-config headers (source builds only)
-  Runtime: tesseract (+ eng data), pactl/wpctl, playerctl, brightnessctl, ddcutil,
+  Build:   wayland, libxkbcommon, fontconfig, dbus headers, pkg-config (source builds only)
+  Runtime: dbus runtime library (dbus / libdbus-1-3 / dbus-libs), tesseract (+ eng data),
+           pactl/wpctl, playerctl, brightnessctl, ddcutil,
            rsvg-convert, imagemagick, gio/glib, curl, secret-tool
   Wayland: wl-clipboard, grim, slurp, hyprpicker (Hyprland), wtype
   X11:     xclip (or xsel), maim, xcolor (or grabc), wmctrl, xdotool

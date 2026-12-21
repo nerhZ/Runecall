@@ -1,7 +1,14 @@
-//! Linux screen colour picker using `hyprpicker` (with optional transform preload shim)
-//! and `grim` + `slurp -p` fallback.
+//! Linux screen colour picker using `hyprpicker` (with optional transform preload shim),
+//! `grim` + `slurp -p` fallback on Hyprland/Sway, and the XDG Desktop Portal on GNOME/KDE.
 
 use std::process::{Command, Stdio};
+
+use crate::platform::CaptureCancel;
+
+/// Format 8-bit RGB channels as a lowercase `#rrggbb` hex colour.
+pub fn rgb_to_hex(red: u8, green: u8, blue: u8) -> String {
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
 
 /// Normalise `slurp -p` output (`"x,y"` or `"x,y wxh"`) into valid `grim -g` geometry.
 pub fn normalize_slurp_point(raw: &str) -> Option<String> {
@@ -18,13 +25,7 @@ pub fn normalize_slurp_point(raw: &str) -> Option<String> {
     Some(format!("{trimmed} 1x1"))
 }
 
-pub fn pick_color() -> Result<Option<String>, String> {
-    if super::is_wayland() && !(super::is_hyprland() || super::is_sway()) {
-        return Err(
-            "Colour picker on Wayland requires Hyprland or Sway; GNOME/KDE Wayland is not supported"
-                .to_owned(),
-        );
-    }
+pub fn pick_color(cancel: &CaptureCancel, epoch: u64) -> Result<Option<String>, String> {
     if super::is_hyprland() && super::command_exists("hyprpicker") {
         let mut cmd = Command::new("hyprpicker");
         cmd.args(["-n", "-f", "hex"])
@@ -47,7 +48,11 @@ pub fn pick_color() -> Result<Option<String>, String> {
         return Ok(None);
     }
 
-    if super::is_wayland() && super::command_exists("grim") && super::command_exists("slurp") {
+    if super::is_wayland()
+        && (super::is_hyprland() || super::is_sway())
+        && super::command_exists("grim")
+        && super::command_exists("slurp")
+    {
         let slurp = super::run_output("slurp", &["-p"])?;
         if !slurp.status.success() {
             return Ok(None);
@@ -61,12 +66,15 @@ pub fn pick_color() -> Result<Option<String>, String> {
         }
         let (w, h, rgba) = crate::platform::png_util::decode_png(&grim.stdout)?;
         if w > 0 && h > 0 && rgba.len() >= 4 {
-            return Ok(Some(format!(
-                "#{:02x}{:02x}{:02x}",
-                rgba[0], rgba[1], rgba[2]
-            )));
+            return Ok(Some(rgb_to_hex(rgba[0], rgba[1], rgba[2])));
         }
         return Ok(None);
+    }
+
+    if super::is_wayland() && !(super::is_hyprland() || super::is_sway()) {
+        return super::portal::pick_color(cancel, epoch)
+            .map(|picked| picked.map(|(red, green, blue)| rgb_to_hex(red, green, blue)))
+            .map_err(|err| format!("Colour picker portal failed: {err}"));
     }
 
     if super::is_native_x11() {
@@ -97,12 +105,21 @@ pub fn pick_color() -> Result<Option<String>, String> {
         }
     }
 
-    Err("Colour picker requires `hyprpicker`, `grim` + `slurp` (Wayland), or `xcolor`/`grabc` (X11)".to_owned())
+    Err(
+        "Colour picker requires `hyprpicker`, `grim` + `slurp` (Hyprland/Sway), or `xcolor`/`grabc` (X11)"
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_rgb_as_lowercase_hex() {
+        assert_eq!(rgb_to_hex(0, 0, 0), "#000000");
+        assert_eq!(rgb_to_hex(255, 128, 16), "#ff8010");
+    }
 
     #[test]
     fn normalizes_slurp_point_for_grim() {

@@ -238,14 +238,14 @@ pub fn error_tools_for_session(message: &str, session: SessionKind) -> Vec<&'sta
 pub fn missing_screen_ocr_tools() -> Vec<&'static str> {
     let mut missing = Vec::new();
     if super::is_wayland() {
-        if !(super::is_hyprland() || super::is_sway()) {
-            return Vec::new();
-        }
-        for tool in ["grim", "slurp"] {
-            if !super::command_exists(tool) {
-                missing.push(tool);
+        if super::is_hyprland() || super::is_sway() {
+            for tool in ["grim", "slurp"] {
+                if !super::command_exists(tool) {
+                    missing.push(tool);
+                }
             }
         }
+        // Other Wayland desktops (GNOME/KDE) capture through the XDG Desktop Portal.
     } else if super::is_native_x11() {
         if !super::command_exists("maim") {
             missing.push("maim");
@@ -263,6 +263,7 @@ pub fn missing_screen_ocr_tools() -> Vec<&'static str> {
 pub fn missing_color_picker_tools() -> Vec<&'static str> {
     if super::is_wayland() {
         if !(super::is_hyprland() || super::is_sway()) {
+            // GNOME/KDE Wayland uses the XDG Desktop Portal colour picker.
             return Vec::new();
         }
         let has_hyprpicker = super::is_hyprland() && super::command_exists("hyprpicker");
@@ -400,18 +401,52 @@ mod tests {
         );
         assert_eq!(
             error_tools_for_session(
-                "Colour picker requires `hyprpicker`, `grim` + `slurp` (Wayland), or `xcolor`/`grabc` (X11)",
+                "Text from Screen on Wayland requires `grim` and `slurp` on Hyprland/Sway. Text recognition also requires `tesseract`",
+                SessionKind::WaylandHyprland,
+            ),
+            vec!["grim", "slurp"]
+        );
+        assert_eq!(
+            error_tools_for_session(
+                "Text from Screen on Wayland requires `grim` and `slurp` on Hyprland/Sway. Text recognition also requires `tesseract`",
                 SessionKind::WaylandOther,
             ),
             Vec::<&str>::new()
         );
         assert_eq!(
             error_tools_for_session(
-                "Text from Screen on Wayland requires a wlroots compositor such as Hyprland or Sway with `grim` and `slurp`; on GNOME/KDE Wayland use clipboard-image OCR instead. Text recognition also requires `tesseract`",
+                "Colour picker requires `hyprpicker`, `grim` + `slurp` (Hyprland/Sway), or `xcolor`/`grabc` (X11)",
+                SessionKind::WaylandHyprland,
+            ),
+            vec!["hyprpicker", "grim", "slurp"]
+        );
+        assert_eq!(
+            error_tools_for_session(
+                "Colour picker requires `hyprpicker`, `grim` + `slurp` (Hyprland/Sway), or `xcolor`/`grabc` (X11)",
                 SessionKind::WaylandOther,
             ),
             Vec::<&str>::new()
         );
+        for session in [
+            SessionKind::WaylandHyprland,
+            SessionKind::WaylandWlroots,
+            SessionKind::WaylandOther,
+        ] {
+            assert_eq!(
+                error_tools_for_session(
+                    "Colour picker portal failed: The name org.freedesktop.portal.Desktop was not provided",
+                    session,
+                ),
+                Vec::<&str>::new()
+            );
+            assert_eq!(
+                error_tools_for_session(
+                    "Text from Screen portal capture failed: Timed out waiting for the desktop portal",
+                    session,
+                ),
+                Vec::<&str>::new()
+            );
+        }
         assert_eq!(
             error_tools_for_session("Media command failed: no players", SessionKind::X11),
             Vec::<&str>::new()
