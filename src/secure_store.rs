@@ -5,7 +5,7 @@
 //! re-encrypted on the next save.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 pub const MAGIC: &[u8] = b"RNCDPAPI1";
@@ -57,9 +57,35 @@ pub fn write_encrypted(path: &Path, plaintext: &[u8]) -> Result<(), String> {
     crate::config::write_atomic_bytes(path, &encrypted)
 }
 
+/// Whether an existing file still needs legacy plaintext migration. Reads only the magic
+/// header so startup checks do not load every encrypted data file and image into memory.
+pub fn needs_plaintext_migration(path: &Path) -> Result<bool, String> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+    };
+    let mut header = [0u8; MAGIC.len()];
+    let mut filled = 0;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(format!("Could not read {}: {err}", path.display())),
+        }
+    }
+    let is_empty = filled == 0;
+    let is_encrypted = filled == MAGIC.len() && header == MAGIC;
+    Ok(!(is_empty || is_encrypted))
+}
+
 /// Encrypt an existing legacy plaintext file in place. Missing or already-encrypted files are
 /// left alone. The raw bytes are preserved so parse errors still surface through normal loaders.
 pub fn migrate_file_if_plaintext(path: &Path) -> Result<bool, String> {
+    if !needs_plaintext_migration(path)? {
+        return Ok(false);
+    }
     let data = match fs::read(path) {
         Ok(data) => data,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -126,6 +152,18 @@ mod tests {
             !migrate_file_if_plaintext(&path).unwrap(),
             "already encrypted files are left alone"
         );
+        assert!(!needs_plaintext_migration(&path).unwrap());
         assert!(!migrate_file_if_plaintext(&dir.path().join("missing.json")).unwrap());
+
+        // Short plaintext files still migrate; empty files are left untouched.
+        let short = dir.path().join("short.json");
+        fs::write(&short, b"abc").unwrap();
+        assert!(needs_plaintext_migration(&short).unwrap());
+        assert!(migrate_file_if_plaintext(&short).unwrap());
+        assert!(is_encrypted(&fs::read(&short).unwrap()));
+        let empty = dir.path().join("empty.json");
+        fs::write(&empty, b"").unwrap();
+        assert!(!needs_plaintext_migration(&empty).unwrap());
+        assert!(!migrate_file_if_plaintext(&empty).unwrap());
     }
 }

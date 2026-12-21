@@ -167,14 +167,28 @@ fn worker_loop(
 ) {
     let mut last: Option<MediaState> = None;
     deliver_snapshot(&handle, &mut last, &cache, read_media_state());
-    let mut hidden_ticks = 0u32;
     loop {
-        match rx.recv_timeout(POLL_INTERVAL) {
-            Ok(MediaWorkerRequest::Refresh) => {
-                deliver_snapshot(&handle, &mut last, &cache, read_media_state());
-                hidden_ticks = 0;
+        let request = if visible.load(Ordering::Acquire) {
+            match rx.recv_timeout(POLL_INTERVAL) {
+                Ok(request) => request,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    deliver_snapshot(&handle, &mut last, &cache, read_media_state());
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Ok(MediaWorkerRequest::Command(action)) => {
+        } else {
+            // Hidden: no periodic polls. `set_visible(true)` sends `Refresh` to wake us.
+            match rx.recv() {
+                Ok(request) => request,
+                Err(_) => break,
+            }
+        };
+        match request {
+            MediaWorkerRequest::Refresh => {
+                deliver_snapshot(&handle, &mut last, &cache, read_media_state());
+            }
+            MediaWorkerRequest::Command(action) => {
                 let target_player = last
                     .as_ref()
                     .and_then(|s| s.ready())
@@ -191,20 +205,6 @@ fn worker_loop(
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_media_command(action, result, state, tx);
                 });
-                hidden_ticks = 0;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if visible.load(Ordering::Acquire) {
-                    deliver_snapshot(&handle, &mut last, &cache, read_media_state());
-                    hidden_ticks = 0;
-                } else {
-                    hidden_ticks += 1;
-                    if hidden_ticks >= 5 {
-                        hidden_ticks = 0;
-                        deliver_snapshot(&handle, &mut last, &cache, read_media_state());
-                    }
-                }
             }
         }
     }

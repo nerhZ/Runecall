@@ -230,6 +230,7 @@ impl Drop for AppState {
         {
             let _ = self.timers.save_file(path, self.now);
         }
+        self.host.flush_file_index_cache();
     }
 }
 
@@ -490,7 +491,7 @@ impl AppState {
                 .map(|note| note.body.clone())
                 .unwrap_or_default(),
         );
-        Self {
+        let state = Self {
             host,
             clipboard,
             paused_signal,
@@ -652,6 +653,15 @@ impl AppState {
             update_installing: false,
             freeze_clock: false,
             now: now_unix(),
+        };
+        state.sync_timer_worker();
+        state
+    }
+
+    /// Keep the timer worker parked while no timer is running and notes are clean.
+    fn sync_timer_worker(&self) {
+        if let Some(service) = &self._timer_service {
+            service.set_active(self.timers.has_running() || self.notes_dirty);
         }
     }
 
@@ -1022,6 +1032,7 @@ impl AppState {
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
+        self.host.flush_file_index_cache();
         self.reset_transient_state();
         self.visible = false;
         self.entered = false;
@@ -1044,6 +1055,8 @@ impl AppState {
         self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.panel_actions.clear();
+        self.windows.clear();
         self.host.set_visible(false, tx);
     }
 
@@ -1098,6 +1111,7 @@ impl AppState {
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
+        self.host.flush_file_index_cache();
         self.reset_transient_state();
         self.visible = false;
         self.entered = false;
@@ -1117,6 +1131,8 @@ impl AppState {
         self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.panel_actions.clear();
+        self.windows.clear();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.visible_signal.store(false, Ordering::Release);
@@ -6144,6 +6160,7 @@ impl AppState {
                 let _ = tx;
             }
         }
+        self.sync_timer_worker();
     }
 
     pub fn run_timer_action(&mut self, action: crate::timers::TimerAction, tx: &mut Tx) {
@@ -6208,6 +6225,7 @@ impl AppState {
         if !changed {
             return;
         }
+        self.sync_timer_worker();
         self.persist_timers();
         if let Some(message) = started {
             self.hide(tx);
@@ -6876,6 +6894,7 @@ impl AppState {
             }
             self.notes_dirty = true;
             self.notes_save_delay = 1;
+            self.sync_timer_worker();
             self.invalidate_snapshot();
         }
     }
@@ -6887,16 +6906,19 @@ impl AppState {
         }
         if !self.notes_writable {
             self.notes_dirty = false;
+            self.sync_timer_worker();
             return true;
         }
         let Some(path) = self.paths.notes.clone() else {
             self.notes_dirty = false;
+            self.sync_timer_worker();
             return true;
         };
         match self.notes.save_file(&path) {
             Ok(()) => {
                 self.notes_dirty = false;
                 self.notes_save_delay = 0;
+                self.sync_timer_worker();
                 true
             }
             Err(err) => {
@@ -6904,6 +6926,7 @@ impl AppState {
                 self.notes_dirty = true;
                 self.notes_save_delay = 5;
                 self.notice = Some(Notice::error(format!("Could not save notes: {err}")));
+                self.sync_timer_worker();
                 false
             }
         }
@@ -7096,6 +7119,7 @@ impl AppState {
                 self.flush_notes();
             }
         }
+        self.sync_timer_worker();
     }
 
     /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).

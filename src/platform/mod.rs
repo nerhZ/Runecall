@@ -375,6 +375,8 @@ pub trait UiHost {
     /// deliver the updated file list via `AppState::finish_file_watch_for`. Returns `true` when
     /// the host accepted the async work; `false` lets headless/test hosts apply synchronously.
     fn apply_file_watch(&self, request: FileWatchRequest) -> bool;
+    /// Flush any debounced file-index cache writes (best effort).
+    fn flush_file_index_cache(&self) {}
     /// Extract text from a stored clipboard image off-thread; completion calls
     /// `AppState::finish_clipboard_ocr`.
     fn run_ocr(&self, request: OcrRequest);

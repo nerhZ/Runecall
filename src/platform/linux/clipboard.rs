@@ -376,9 +376,7 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
     if !store.is_persist_enabled() {
         return;
     }
-    if let Ok(bytes) = std::fs::read(path)
-        && !crate::secure_store::is_encrypted(&bytes)
-    {
+    if crate::secure_store::needs_plaintext_migration(path).unwrap_or(false) {
         let entries = store.read().entries.clone();
         if let Err(err) = save_file(path, &entries) {
             eprintln!("runecall: clipboard migration: {err}");
@@ -394,8 +392,8 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
             continue;
         }
         let image_path = images_dir.join(file);
-        if let Ok(bytes) = std::fs::read(&image_path)
-            && !crate::secure_store::is_encrypted(&bytes)
+        if crate::secure_store::needs_plaintext_migration(&image_path).unwrap_or(false)
+            && let Ok(bytes) = std::fs::read(&image_path)
             && let Err(err) = crate::secure_store::write_encrypted(&image_path, &bytes)
         {
             eprintln!("runecall: clipboard image migration: {err}");

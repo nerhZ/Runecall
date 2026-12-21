@@ -1,9 +1,14 @@
 //! Background timers, stopwatch, and Pomodoro state.
 //!
 //! The UI owns a [`TimerState`] snapshot; a lightweight real-host worker ticks it once per
-//! second. State is persisted to DPAPI-encrypted `timers.json`.
+//! second while a timer is running or notes are pending, and sleeps without waking otherwise.
+//! State is persisted to DPAPI-encrypted `timers.json`.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -632,22 +637,45 @@ pub fn format_short_words(seconds: u64) -> String {
     }
 }
 
+enum TimerSignal {
+    Wake,
+    Stop,
+}
+
 /// One-second background pulse for live countdown rows, completion notifications, and the
-/// debounced notes save. Tests drive `AppState::on_background_tick` or `advance_timers` directly.
+/// debounced notes save. The worker sleeps without waking while no timer is running and notes
+/// are clean; `AppState` wakes it through [`TimerService::set_active`] when work appears. Tests
+/// drive `AppState::on_background_tick` or `advance_timers` directly.
 pub struct TimerService {
-    stop: std::sync::mpsc::Sender<()>,
+    signal: Sender<TimerSignal>,
+    active: Arc<AtomicBool>,
 }
 
 impl TimerService {
     pub fn spawn(handle: rune::AppHandle<crate::app::AppState>) -> Result<Self, String> {
-        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<TimerSignal>();
+        let active = Arc::new(AtomicBool::new(false));
+        let worker_active = Arc::clone(&active);
         std::thread::Builder::new()
             .name("runecall-timers".to_owned())
             .spawn(move || {
                 loop {
-                    match stop_rx.recv_timeout(std::time::Duration::from_secs(1)) {
-                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    let signal = if worker_active.load(Ordering::Acquire) {
+                        match rx.recv_timeout(Duration::from_secs(1)) {
+                            Ok(signal) => Some(signal),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(signal) => Some(signal),
+                            Err(_) => break,
+                        }
+                    };
+                    match signal {
+                        Some(TimerSignal::Stop) => break,
+                        Some(TimerSignal::Wake) => {}
+                        None => {
                             handle.update(|state: &mut crate::app::AppState, tx: &mut rune::Tx| {
                                 state.on_background_tick(tx);
                             });
@@ -656,13 +684,22 @@ impl TimerService {
                 }
             })
             .map_err(|err| format!("could not start timer worker: {err}"))?;
-        Ok(Self { stop: stop_tx })
+        Ok(Self { signal: tx, active })
+    }
+
+    /// Tell the worker whether it needs to pulse once per second. Wakes a parked worker when
+    /// work appears and lets an active worker park promptly once everything is idle.
+    pub fn set_active(&self, active: bool) {
+        let was_active = self.active.swap(active, Ordering::AcqRel);
+        if was_active != active {
+            let _ = self.signal.send(TimerSignal::Wake);
+        }
     }
 }
 
 impl Drop for TimerService {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
+        let _ = self.signal.send(TimerSignal::Stop);
     }
 }
 

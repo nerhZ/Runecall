@@ -21,7 +21,6 @@ use crate::app::AppState;
 use crate::media::{MediaAction, MediaInfo, MediaPlayback, MediaState, state_from_snapshot};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const HIDDEN_POLL_TICKS: u32 = 5;
 
 fn request_manager() -> Result<GlobalSystemMediaTransportControlsSessionManager, String> {
     GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
@@ -197,19 +196,38 @@ fn worker_loop(
         &cache,
         state_from_snapshot(snapshot_inner()),
     );
-    let mut hidden_ticks = 0u32;
     loop {
-        match rx.recv_timeout(POLL_INTERVAL) {
-            Ok(MediaWorkerRequest::Refresh) => {
+        let request = if visible.load(Ordering::Acquire) {
+            match rx.recv_timeout(POLL_INTERVAL) {
+                Ok(request) => request,
+                Err(RecvTimeoutError::Timeout) => {
+                    deliver_snapshot(
+                        &handle,
+                        &mut last,
+                        &cache,
+                        state_from_snapshot(snapshot_inner()),
+                    );
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            // Hidden: no periodic polls. `set_visible(true)` sends `Refresh` to wake us.
+            match rx.recv() {
+                Ok(request) => request,
+                Err(_) => break,
+            }
+        };
+        match request {
+            MediaWorkerRequest::Refresh => {
                 deliver_snapshot(
                     &handle,
                     &mut last,
                     &cache,
                     state_from_snapshot(snapshot_inner()),
                 );
-                hidden_ticks = 0;
             }
-            Ok(MediaWorkerRequest::Command(action)) => {
+            MediaWorkerRequest::Command(action) => {
                 let result = command_inner(action);
                 let state = state_from_snapshot(snapshot_inner());
                 *cache.lock().unwrap_or_else(|err| err.into_inner()) = Some(state.clone());
@@ -218,31 +236,7 @@ fn worker_loop(
                 handle.update(move |s: &mut AppState, tx: &mut Tx| {
                     s.finish_media_command(action, result, state, tx);
                 });
-                hidden_ticks = 0;
             }
-            Err(RecvTimeoutError::Timeout) => {
-                if visible.load(Ordering::Acquire) {
-                    hidden_ticks = 0;
-                    deliver_snapshot(
-                        &handle,
-                        &mut last,
-                        &cache,
-                        state_from_snapshot(snapshot_inner()),
-                    );
-                } else {
-                    hidden_ticks = hidden_ticks.wrapping_add(1);
-                    if hidden_ticks >= HIDDEN_POLL_TICKS {
-                        hidden_ticks = 0;
-                        deliver_snapshot(
-                            &handle,
-                            &mut last,
-                            &cache,
-                            state_from_snapshot(snapshot_inner()),
-                        );
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }

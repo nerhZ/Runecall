@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{
     Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Shortcut,
@@ -20,7 +20,7 @@ use rune::{
 use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
-use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
+use crate::model::{FileEntry, HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 #[cfg(target_os = "linux")]
 use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
 #[cfg(target_os = "linux")]
@@ -273,31 +273,116 @@ fn read_capped(mut reader: impl Read) -> (String, bool) {
     (String::from_utf8_lossy(&kept).into_owned(), truncated)
 }
 
+const FILE_INDEX_SAVE_DEBOUNCE: Duration = Duration::from_secs(15);
+
+struct CachedFileIndex {
+    generation: u64,
+    roots: Vec<PathBuf>,
+    cache_path: PathBuf,
+    files: Vec<FileEntry>,
+    dirty: bool,
+    last_change: Instant,
+}
+
+type FileIndexCacheSlot = Arc<Mutex<Option<CachedFileIndex>>>;
+
+enum FileWatchMessage {
+    Apply(FileWatchRequest),
+    Flush,
+}
+
+fn file_index_flush_delay(cache: &FileIndexCacheSlot) -> Option<Duration> {
+    let slot = cache.lock().unwrap_or_else(|err| err.into_inner());
+    let state = slot.as_ref()?;
+    if !state.dirty {
+        return None;
+    }
+    Some(FILE_INDEX_SAVE_DEBOUNCE.saturating_sub(state.last_change.elapsed()))
+}
+
+fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
+    let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+    let mut slot = cache.lock().unwrap_or_else(|err| err.into_inner());
+    let Some(state) = slot.as_mut() else {
+        return;
+    };
+    if !state.dirty {
+        return;
+    }
+    match crate::file_index::save_cache(&state.cache_path, &state.roots, &state.files) {
+        Ok(()) => state.dirty = false,
+        Err(err) => {
+            // Retry after another debounce window instead of spinning on every loop.
+            state.last_change = Instant::now();
+            eprintln!("runecall: file index cache: {err}");
+        }
+    }
+}
+
 fn spawn_file_watch_worker(
     handle: AppHandle<AppState>,
     index_lock: Arc<Mutex<()>>,
-) -> mpsc::Sender<FileWatchRequest> {
-    let (tx, rx) = mpsc::channel::<FileWatchRequest>();
+    cache: FileIndexCacheSlot,
+) -> mpsc::Sender<FileWatchMessage> {
+    let (tx, rx) = mpsc::channel::<FileWatchMessage>();
     let spawned = std::thread::Builder::new()
         .name("runecall-files-watch".to_owned())
         .spawn(move || {
-            while let Ok(mut request) = rx.recv() {
-                // Coalesce queued mutation batches for the same index generation/roots.
-                while let Ok(next) = rx.try_recv() {
-                    if next.generation == request.generation
-                        && next.cache_path == request.cache_path
-                        && next.roots == request.roots
-                    {
-                        for path in next.changed {
-                            if !request.changed.contains(&path) {
-                                request.changed.push(path);
+            loop {
+                let message = match file_index_flush_delay(&cache) {
+                    Some(delay) if delay.is_zero() => {
+                        flush_file_index_cache(&cache, &index_lock);
+                        continue;
+                    }
+                    Some(delay) => match rx.recv_timeout(delay) {
+                        Ok(message) => message,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            flush_file_index_cache(&cache, &index_lock);
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            flush_file_index_cache(&cache, &index_lock);
+                            break;
+                        }
+                    },
+                    None => match rx.recv() {
+                        Ok(message) => message,
+                        Err(_) => {
+                            flush_file_index_cache(&cache, &index_lock);
+                            break;
+                        }
+                    },
+                };
+                match message {
+                    FileWatchMessage::Flush => flush_file_index_cache(&cache, &index_lock),
+                    FileWatchMessage::Apply(mut request) => {
+                        // Coalesce queued mutation batches for the same index generation/roots.
+                        let mut flush_requested = false;
+                        while let Ok(next) = rx.try_recv() {
+                            match next {
+                                FileWatchMessage::Flush => flush_requested = true,
+                                FileWatchMessage::Apply(next) => {
+                                    if next.generation == request.generation
+                                        && next.cache_path == request.cache_path
+                                        && next.roots == request.roots
+                                    {
+                                        for path in next.changed {
+                                            if !request.changed.contains(&path) {
+                                                request.changed.push(path);
+                                            }
+                                        }
+                                    } else {
+                                        request = next;
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        request = next;
+                        apply_file_watch_request(&handle, &index_lock, &cache, request);
+                        if flush_requested {
+                            flush_file_index_cache(&cache, &index_lock);
+                        }
                     }
                 }
-                apply_file_watch_request(&handle, &index_lock, request);
             }
         });
     if let Err(err) = spawned {
@@ -306,9 +391,66 @@ fn spawn_file_watch_worker(
     tx
 }
 
+enum FileWatchOutcome {
+    Updated(Vec<FileEntry>),
+    Unchanged,
+    MissingCache,
+    Stale,
+}
+
+fn apply_file_watch_to_cache(
+    cache: &FileIndexCacheSlot,
+    index_lock: &Mutex<()>,
+    generation: u64,
+    roots: &[PathBuf],
+    changed: &[PathBuf],
+    cache_path: &Path,
+) -> FileWatchOutcome {
+    let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+    let mut slot = cache.lock().unwrap_or_else(|err| err.into_inner());
+    if slot
+        .as_ref()
+        .is_some_and(|state| generation < state.generation)
+    {
+        return FileWatchOutcome::Stale;
+    }
+    let mut state = match slot.take() {
+        Some(existing)
+            if existing.generation == generation
+                && existing.roots == roots
+                && existing.cache_path == cache_path =>
+        {
+            existing
+        }
+        _ => {
+            let Some(files) = crate::file_index::load_cache(cache_path, roots) else {
+                return FileWatchOutcome::MissingCache;
+            };
+            CachedFileIndex {
+                generation,
+                roots: roots.to_vec(),
+                cache_path: cache_path.to_path_buf(),
+                files,
+                dirty: false,
+                last_change: Instant::now(),
+            }
+        }
+    };
+    if !crate::file_index::apply_path_changes(&mut state.files, roots, changed) {
+        *slot = Some(state);
+        return FileWatchOutcome::Unchanged;
+    }
+    state.dirty = true;
+    state.last_change = Instant::now();
+    let files = state.files.clone();
+    *slot = Some(state);
+    FileWatchOutcome::Updated(files)
+}
+
 fn apply_file_watch_request(
     handle: &AppHandle<AppState>,
     index_lock: &Mutex<()>,
+    cache: &FileIndexCacheSlot,
     request: FileWatchRequest,
 ) {
     let FileWatchRequest {
@@ -317,30 +459,23 @@ fn apply_file_watch_request(
         changed,
         cache_path,
     } = request;
-    let updated = {
-        let index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-        let Some(mut files) = crate::file_index::load_cache(&cache_path, &roots) else {
+    match apply_file_watch_to_cache(cache, index_lock, generation, &roots, &changed, &cache_path) {
+        FileWatchOutcome::Updated(files) => {
+            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                s.finish_file_watch_for(generation, files);
+            });
+        }
+        FileWatchOutcome::MissingCache => {
             // The initial cache write may not have landed yet (or the cache is unreadable);
             // ask the UI thread for a fresh scan instead of dropping the update.
-            drop(index_guard);
             handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                 if generation == s.file_index_generation {
                     s.on_file_watch_rescan();
                 }
             });
-            return;
-        };
-        if !crate::file_index::apply_path_changes(&mut files, &roots, &changed) {
-            return;
         }
-        if let Err(err) = crate::file_index::save_cache(&cache_path, &roots, &files) {
-            eprintln!("runecall: file index cache: {err}");
-        }
-        files
-    };
-    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-        s.finish_file_watch_for(generation, updated);
-    });
+        FileWatchOutcome::Unchanged | FileWatchOutcome::Stale => {}
+    }
 }
 
 #[derive(Default)]
@@ -376,7 +511,8 @@ pub struct RealHost {
     clip_image_sender: mpsc::Sender<ClipImageRequest>,
     file_scan_schedule: Arc<Mutex<FileScanSchedule>>,
     file_index_lock: Arc<Mutex<()>>,
-    file_watch_sender: mpsc::Sender<FileWatchRequest>,
+    file_index_cache: FileIndexCacheSlot,
+    file_watch_sender: mpsc::Sender<FileWatchMessage>,
     script_children: Arc<Mutex<HashMap<u64, ScriptChildSlot>>>,
     icon_cache_dir: PathBuf,
     clipboard_worker: ClipboardWorker,
@@ -464,8 +600,12 @@ impl RealHost {
         let color_picker_sender = spawn_color_picker_worker(handle.clone(), capture_cancel.clone());
         let preview_sender = spawn_preview_worker(handle.clone());
         let file_index_lock = Arc::new(Mutex::new(()));
-        let file_watch_sender =
-            spawn_file_watch_worker(handle.clone(), Arc::clone(&file_index_lock));
+        let file_index_cache: FileIndexCacheSlot = Arc::new(Mutex::new(None));
+        let file_watch_sender = spawn_file_watch_worker(
+            handle.clone(),
+            Arc::clone(&file_index_lock),
+            Arc::clone(&file_index_cache),
+        );
         Self {
             handle,
             scan_in_flight: Arc::new(AtomicBool::new(false)),
@@ -476,6 +616,7 @@ impl RealHost {
             clip_image_sender,
             file_scan_schedule: Arc::new(Mutex::new(FileScanSchedule::default())),
             file_index_lock,
+            file_index_cache,
             file_watch_sender,
             script_children: Arc::new(Mutex::new(HashMap::new())),
             icon_cache_dir,
@@ -543,11 +684,13 @@ impl RealHost {
                             hud_for_hide.hide();
                         }
                     });
-                    std::thread::sleep(Duration::from_millis(400));
-                    if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq
-                        && !ui_visible.load(Ordering::Acquire)
-                    {
-                        memory::trim_after_hide();
+                    if cfg!(windows) {
+                        std::thread::sleep(Duration::from_millis(400));
+                        if seqs.load(std::sync::atomic::Ordering::SeqCst) == seq
+                            && !ui_visible.load(Ordering::Acquire)
+                        {
+                            memory::trim_after_hide();
+                        }
                     }
                 }
             });
@@ -594,6 +737,7 @@ impl RealHost {
         let handle = self.handle.clone();
         let schedule = Arc::clone(&self.file_scan_schedule);
         let index_lock = Arc::clone(&self.file_index_lock);
+        let cache_slot = Arc::clone(&self.file_index_cache);
         let spawned = std::thread::Builder::new()
             .name("runecall-files".to_owned())
             .spawn(move || {
@@ -621,13 +765,28 @@ impl RealHost {
                         );
                         if !cancel.load(Ordering::Acquire)
                             && let Some(cache_path) = &request.cache_path
-                            && let Err(err) = crate::file_index::save_cache(
+                        {
+                            let save_result = crate::file_index::save_cache(
                                 cache_path,
                                 &request.roots,
                                 &scan.files,
-                            )
-                        {
-                            eprintln!("runecall: file index cache: {err}");
+                            );
+                            let dirty = match save_result {
+                                Ok(()) => false,
+                                Err(err) => {
+                                    eprintln!("runecall: file index cache: {err}");
+                                    true
+                                }
+                            };
+                            let mut slot = cache_slot.lock().unwrap_or_else(|err| err.into_inner());
+                            *slot = Some(CachedFileIndex {
+                                generation: request.generation,
+                                roots: request.roots.clone(),
+                                cache_path: cache_path.clone(),
+                                files: scan.files.clone(),
+                                dirty,
+                                last_change: Instant::now(),
+                            });
                         }
                         scan
                     };
@@ -657,6 +816,10 @@ impl RealHost {
     }
 
     fn schedule_hidden_trim(&self) {
+        // Working-set trimming is Windows-only; Linux's trim_after_hide is a no-op.
+        if !cfg!(windows) {
+            return;
+        }
         let seq = self.trim_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let seqs = Arc::clone(&self.trim_seq);
         let hud_visible = Arc::clone(&self.hud_visible);
@@ -735,6 +898,7 @@ impl UiHost for RealHost {
     }
 
     fn quit(&self) {
+        self.flush_file_index_cache();
         self.handle.quit();
     }
 
@@ -1148,6 +1312,11 @@ impl UiHost for RealHost {
         self.sync_file_watcher(&request.roots);
         if request.roots.is_empty() {
             // A generation bump in the app already discards any in-flight result.
+            let mut slot = self
+                .file_index_cache
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            *slot = None;
             let mut schedule = self
                 .file_scan_schedule
                 .lock()
@@ -1183,7 +1352,13 @@ impl UiHost for RealHost {
     }
 
     fn apply_file_watch(&self, request: FileWatchRequest) -> bool {
-        self.file_watch_sender.send(request).is_ok()
+        self.file_watch_sender
+            .send(FileWatchMessage::Apply(request))
+            .is_ok()
+    }
+
+    fn flush_file_index_cache(&self) {
+        let _ = self.file_watch_sender.send(FileWatchMessage::Flush);
     }
 
     fn run_script(&self, request: ScriptRunRequest) -> Result<(), String> {
@@ -1683,5 +1858,76 @@ mod tests {
                 .unwrap_or_else(|err| err.into_inner())
                 .in_flight
         );
+    }
+
+    #[test]
+    fn file_watch_cache_reuses_memory_and_debounces_disk_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let keep = root.join("keep.txt");
+        std::fs::write(&keep, "x").unwrap();
+        let roots = vec![root.clone()];
+        let files = vec![FileEntry::from_path(keep.clone())];
+        let cache_path = dir.path().join("file-index.json");
+        crate::file_index::save_cache(&cache_path, &roots, &files).unwrap();
+        let cache: FileIndexCacheSlot = Arc::new(Mutex::new(None));
+        let lock = Mutex::new(());
+
+        let created = root.join("new.txt");
+        std::fs::write(&created, "y").unwrap();
+        let outcome = apply_file_watch_to_cache(
+            &cache,
+            &lock,
+            1,
+            &roots,
+            std::slice::from_ref(&created),
+            &cache_path,
+        );
+        assert!(matches!(outcome, FileWatchOutcome::Updated(ref files) if files.len() == 2));
+        assert!(
+            cache
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+
+        // Corrupt the disk cache: a same-generation update must reuse memory, not reload disk.
+        std::fs::write(&cache_path, b"corrupt").unwrap();
+        std::fs::remove_file(&keep).unwrap();
+        let outcome = apply_file_watch_to_cache(
+            &cache,
+            &lock,
+            1,
+            &roots,
+            std::slice::from_ref(&keep),
+            &cache_path,
+        );
+        assert!(matches!(outcome, FileWatchOutcome::Updated(ref files) if files.len() == 1));
+        assert!(file_index_flush_delay(&cache).is_some());
+        flush_file_index_cache(&cache, &lock);
+        assert!(
+            !cache
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+        let saved = crate::file_index::load_cache(&cache_path, &roots).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name, "new.txt");
+
+        let stale = apply_file_watch_to_cache(
+            &cache,
+            &lock,
+            0,
+            &roots,
+            std::slice::from_ref(&created),
+            &cache_path,
+        );
+        assert!(matches!(stale, FileWatchOutcome::Stale));
     }
 }

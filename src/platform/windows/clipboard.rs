@@ -50,6 +50,7 @@ const CF_DIBV5: u32 = 17;
 const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(800);
 const OPEN_RETRIES: u32 = 6;
 const RETRY_DELAY: Duration = Duration::from_millis(18);
 /// Upper bound on clipboard bytes we are willing to read for text.
@@ -1033,9 +1034,7 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
     if !store.is_persist_enabled() {
         return;
     }
-    if let Ok(bytes) = std::fs::read(path)
-        && !crate::secure_store::is_encrypted(&bytes)
-    {
+    if crate::secure_store::needs_plaintext_migration(path).unwrap_or(false) {
         let entries = store.read().entries.clone();
         if let Err(err) = save_file(path, &entries) {
             eprintln!("runecall: clipboard migration: {err}");
@@ -1051,8 +1050,8 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
             continue;
         }
         let image_path = images_dir.join(file);
-        if let Ok(bytes) = std::fs::read(&image_path)
-            && !crate::secure_store::is_encrypted(&bytes)
+        if crate::secure_store::needs_plaintext_migration(&image_path).unwrap_or(false)
+            && let Ok(bytes) = std::fs::read(&image_path)
             && let Err(err) = crate::secure_store::write_encrypted(&image_path, &bytes)
         {
             eprintln!("runecall: clipboard image migration: {err}");
@@ -1118,7 +1117,7 @@ fn worker_loop(
     self_copies: SharedSelfCopies,
     store: Arc<ClipboardStore>,
     paused: Arc<AtomicBool>,
-    _overlay_visible: Arc<AtomicBool>,
+    overlay_visible: Arc<AtomicBool>,
     path: Option<PathBuf>,
     denylist: Vec<String>,
 ) {
@@ -1128,7 +1127,12 @@ fn worker_loop(
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
 
     loop {
-        let wait = POLL_INTERVAL.saturating_sub(last_poll.elapsed());
+        let poll_interval = if overlay_visible.load(Ordering::Acquire) {
+            POLL_INTERVAL
+        } else {
+            HIDDEN_POLL_INTERVAL
+        };
+        let wait = poll_interval.saturating_sub(last_poll.elapsed());
         match receiver.recv_timeout(wait) {
             Ok(command) => handle_command(command, &store, &mut last_seq, &path),
             Err(RecvTimeoutError::Timeout) => {}
@@ -1143,7 +1147,7 @@ fn worker_loop(
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
         }
-        if last_poll.elapsed() >= POLL_INTERVAL {
+        if last_poll.elapsed() >= poll_interval {
             last_poll = Instant::now();
             poll_clipboard(
                 &store,
