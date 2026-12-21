@@ -12,6 +12,12 @@ pub fn parse_query(input: &str) -> Option<String> {
     let lower = trimmed.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
+        "weather in" | "weather for" | "forecast in" | "forecast for"
+    ) {
+        return None;
+    }
+    if matches!(
+        lower.as_str(),
         "wea"
             | "weat"
             | "weath"
@@ -29,6 +35,7 @@ pub fn parse_query(input: &str) -> Option<String> {
         "weather in ",
         "forecast in ",
         "weather for ",
+        "forecast for ",
         "weather ",
         "forecast ",
     ] {
@@ -232,6 +239,14 @@ mod tests {
         assert_eq!(parse_query("fore"), Some(String::new()));
         assert_eq!(parse_query("for"), None);
         assert_eq!(parse_query("weather in London"), Some("London".to_owned()));
+        assert_eq!(
+            parse_query("forecast for London"),
+            Some("London".to_owned())
+        );
+        assert_eq!(parse_query("weather in"), None);
+        assert_eq!(parse_query("weather for"), None);
+        assert_eq!(parse_query("forecast in"), None);
+        assert_eq!(parse_query("forecast for"), None);
         assert_eq!(parse_query("notepad"), None);
 
         let loc = LocaleFormat::for_tag("en-GB");

@@ -9,6 +9,7 @@ pub mod currency;
 pub mod datetime;
 pub mod dev;
 pub mod generators;
+mod grammar;
 pub mod history;
 pub mod live;
 pub mod locale;
@@ -383,6 +384,76 @@ impl<'a> EngineContext<'a> {
     }
 }
 
+/// A near-command hint for an evaluation form that is still waiting for one or more arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EvalHint {
+    pub module: EvalModule,
+    /// Stable hint key used for row identity while the user types dynamic arguments.
+    pub key: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    /// Base prefix (with trailing space) inserted when accepting an empty argument position.
+    pub fill: String,
+}
+
+/// A conversion query split at an `in` or `to` connector into its typed parts and base prefix.
+pub(crate) struct IncompleteConversion<'a> {
+    pub left: &'a str,
+    pub right: &'a str,
+    pub connector: &'static str,
+    /// Original text through the connector without the trailing space, e.g. `45 yen in`.
+    pub prefix: String,
+    /// Prefix to insert when accepting, e.g. `45 yen in `.
+    pub fill: String,
+}
+
+/// Split a mid-typing conversion at ` in ` / ` to `, including a trailing connector without a
+/// following space (`45 yen in`, `3pm to`).
+pub(crate) fn split_incomplete_conversion(input: &str) -> Option<IncompleteConversion<'_>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for needle in [" in ", " to "] {
+        if let Some(pos) = lower.find(needle) {
+            let left = trimmed[..pos].trim();
+            if left.is_empty() {
+                continue;
+            }
+            let right = trimmed[pos + needle.len()..].trim();
+            let prefix = trimmed[..pos + needle.len()].trim_end().to_owned();
+            let fill = format!("{prefix} ");
+            return Some(IncompleteConversion {
+                left,
+                right,
+                connector: needle.trim(),
+                prefix,
+                fill,
+            });
+        }
+    }
+    for suffix in [" in", " to"] {
+        if lower.ends_with(suffix) {
+            let cut = trimmed.len().checked_sub(suffix.len())?;
+            let left = trimmed[..cut].trim();
+            if left.is_empty() {
+                continue;
+            }
+            let prefix = trimmed.to_owned();
+            let fill = format!("{trimmed} ");
+            return Some(IncompleteConversion {
+                left,
+                right: "",
+                connector: suffix.trim(),
+                prefix,
+                fill,
+            });
+        }
+    }
+    None
+}
+
 /// Single synchronous entry point for root-search evaluation.
 ///
 /// Runs deterministic local evaluators in priority order so higher-specificity syntax (colours,
@@ -432,6 +503,35 @@ pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     }
 
     None
+}
+
+/// Detect a mid-typing evaluation command and return a near-command hint.
+///
+/// Called only after `evaluate` and live intent detection returned no result, so real evaluation
+/// cards always win. Each module checks its own syntax so ordinary prose falls through to search.
+pub fn incomplete_hint(query: &str, ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || trimmed.starts_with('=') {
+        return None;
+    }
+    if ctx.config.enable_color_conversion
+        && let Some(hint) = color::incomplete(trimmed, ctx)
+    {
+        return Some(hint);
+    }
+    if let Some(hint) = datetime::incomplete(trimmed, ctx) {
+        return Some(hint);
+    }
+    if let Some(hint) = currency::incomplete(trimmed, ctx) {
+        return Some(hint);
+    }
+    if let Some(hint) = units::incomplete(trimmed, ctx) {
+        return Some(hint);
+    }
+    if let Some(hint) = math::incomplete(trimmed, ctx) {
+        return Some(hint);
+    }
+    dev::incomplete(trimmed)
 }
 
 /// Explicit calculator mode for queries starting with `=`.

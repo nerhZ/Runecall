@@ -1,6 +1,7 @@
 //! Developer one-liners: Base64, URL encoding, JWT, JSON, Unicode, and Roman numerals.
 
-use crate::eval::{EvalModule, EvaluationResult};
+use crate::eval::grammar::ConversionSpec;
+use crate::eval::{EvalHint, EvalModule, EvaluationResult};
 
 pub fn evaluate(input: &str) -> Option<EvaluationResult> {
     let trimmed = input.trim();
@@ -69,6 +70,62 @@ fn dev_error(raw_input: &str, expression: &str, message: impl Into<String>) -> E
         Vec::new(),
     )
     .without_history()
+}
+
+const ROMAN_TO_ROMAN_SUFFIXES: &[&str] = &[" to roman numerals", " to roman numeral", " to roman"];
+const ROMAN_TO_NUMBER_SUFFIXES: &[&str] = &[" to number", " to decimal"];
+
+fn roman_number_target_prefix(raw: &str) -> bool {
+    let typed = raw.to_ascii_lowercase();
+    ROMAN_TO_ROMAN_SUFFIXES
+        .iter()
+        .filter_map(|suffix| suffix.strip_prefix(" to "))
+        .any(|target| target.starts_with(&typed))
+}
+
+fn roman_number_left(left: &str) -> bool {
+    left.parse::<u32>()
+        .ok()
+        .is_some_and(|number| (1..=3999).contains(&number))
+}
+
+fn roman_value_target_prefix(raw: &str) -> bool {
+    let typed = raw.to_ascii_lowercase();
+    ROMAN_TO_NUMBER_SUFFIXES
+        .iter()
+        .filter_map(|suffix| suffix.strip_prefix(" to "))
+        .any(|target| target.starts_with(&typed))
+}
+
+fn roman_value_left(left: &str) -> bool {
+    from_roman(left).is_some()
+}
+
+const ROMAN_FROM_NUMBER_HINT: ConversionSpec = ConversionSpec {
+    module: EvalModule::Dev,
+    key: "dev-roman",
+    placeholder: "roman",
+    subtitle: "Convert to Roman numerals",
+    to_only: true,
+    left_valid: roman_number_left,
+    target_prefix: roman_number_target_prefix,
+};
+
+const ROMAN_TO_NUMBER_HINT: ConversionSpec = ConversionSpec {
+    module: EvalModule::Dev,
+    key: "dev-roman",
+    placeholder: "number",
+    subtitle: "Convert Roman numeral to number",
+    to_only: true,
+    left_valid: roman_value_left,
+    target_prefix: roman_value_target_prefix,
+};
+
+/// Hint while a suffix-based Roman numeral conversion is still waiting for its target.
+pub fn incomplete(input: &str) -> Option<EvalHint> {
+    ROMAN_FROM_NUMBER_HINT
+        .hint(input)
+        .or_else(|| ROMAN_TO_NUMBER_HINT.hint(input))
 }
 
 fn base64(input: &str) -> Option<EvaluationResult> {
@@ -158,6 +215,13 @@ fn jwt(input: &str, token: &str) -> EvaluationResult {
 }
 
 fn json(input: &str) -> Option<EvaluationResult> {
+    // Bare command words are incomplete and must not fall through to the `json ` pretty-printer.
+    if ["json", "json minify", "json min"]
+        .iter()
+        .any(|bare| input.eq_ignore_ascii_case(bare))
+    {
+        return None;
+    }
     if let Some(rest) =
         strip_prefix_ci(input, "json minify ").or_else(|| strip_prefix_ci(input, "json min "))
     {
@@ -301,7 +365,7 @@ fn roman(input: &str) -> Option<EvaluationResult> {
         }
         return Some(roman_decode(input, query));
     }
-    for suffix in [" to roman numerals", " to roman numeral", " to roman"] {
+    for suffix in ROMAN_TO_ROMAN_SUFFIXES {
         if let Some(lhs) = strip_suffix_ci(input, suffix) {
             if lhs.is_empty() {
                 return None;
@@ -309,13 +373,13 @@ fn roman(input: &str) -> Option<EvaluationResult> {
             return Some(roman_from_query(input, lhs));
         }
     }
-    if let Some(lhs) =
-        strip_suffix_ci(input, " to number").or_else(|| strip_suffix_ci(input, " to decimal"))
-    {
-        if lhs.is_empty() || !lhs.chars().all(|c| "MDCLXVIivxlcdm".contains(c)) {
-            return None;
+    for suffix in ROMAN_TO_NUMBER_SUFFIXES {
+        if let Some(lhs) = strip_suffix_ci(input, suffix) {
+            if lhs.is_empty() || !lhs.chars().all(|c| "MDCLXVIivxlcdm".contains(c)) {
+                return None;
+            }
+            return Some(roman_decode(input, lhs));
         }
-        return Some(roman_decode(input, lhs));
     }
     None
 }
@@ -473,6 +537,9 @@ mod tests {
             "{\n  \"a\": 1,\n  \"b\": [\n    2,\n    3\n  ]\n}"
         );
         assert_eq!(output(r#"json minify { "a" : 1 }"#), r#"{"a":1}"#);
+        assert!(evaluate("json").is_none());
+        assert!(evaluate("json minify").is_none());
+        assert!(evaluate("json min").is_none());
         assert!(
             evaluate("json {bad")
                 .unwrap()
@@ -521,5 +588,23 @@ mod tests {
                 .contains("valid Roman")
         );
         assert_eq!(output("roman 42"), "XLII");
+    }
+
+    #[test]
+    fn hints_incomplete_roman_suffix_conversions() {
+        let hint = incomplete("1994 to ro").unwrap();
+        assert_eq!(hint.module, EvalModule::Dev);
+        assert_eq!(hint.title, "1994 to roman");
+        assert_eq!(hint.fill, "1994 to ");
+        assert_eq!(
+            incomplete("MCMXCIV to n").unwrap().title,
+            "MCMXCIV to number"
+        );
+        assert!(incomplete("1994 to").is_none());
+        assert!(incomplete("10 km to m").is_none());
+        assert!(incomplete("go to r").is_none());
+        assert!(incomplete("how to ro").is_none());
+        assert!(incomplete("did to n").is_none());
+        assert!(incomplete("dim to n").is_none());
     }
 }

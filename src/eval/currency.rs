@@ -11,7 +11,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction, VisualMetadata};
+use crate::eval::grammar::{ConversionSpec, alias_matches, alias_prefix_matches};
+use crate::eval::{
+    EngineContext, EvalHint, EvalModule, EvaluationResult, ResultAction, VisualMetadata,
+};
 
 pub const CACHE_TTL_SECS: u64 = 86_400;
 const FIAT_API_URL: &str = "https://open.er-api.com/v6/latest/USD";
@@ -215,55 +218,63 @@ pub fn is_crypto(code: &str) -> bool {
     )
 }
 
+const CURRENCY_UNITS: &[(&str, f64, &str)] = &[
+    ("USD", 1.0, "usd|dollar|dollars"),
+    ("USD", 0.01, "cent|cents|us cent|us cents"),
+    ("EUR", 1.0, "eur|euro|euros"),
+    ("EUR", 0.01, "euro cent|euro cents|eur cent|eur cents"),
+    ("GBP", 1.0, "gbp|pound|pounds|quid"),
+    ("GBP", 0.01, "pence|penny|p"),
+    ("JPY", 1.0, "jpy|yen"),
+    ("CAD", 1.0, "cad"),
+    ("AUD", 1.0, "aud"),
+    ("NZD", 1.0, "nzd"),
+    ("CHF", 1.0, "chf"),
+    ("CNY", 1.0, "cny|rmb|yuan"),
+    ("HKD", 1.0, "hkd"),
+    ("SGD", 1.0, "sgd"),
+    ("KRW", 1.0, "krw"),
+    ("INR", 1.0, "inr|rupee|rupees"),
+    ("MXN", 1.0, "mxn"),
+    ("BRL", 1.0, "brl"),
+    ("SEK", 1.0, "sek"),
+    ("NOK", 1.0, "nok"),
+    ("DKK", 1.0, "dkk"),
+    ("PLN", 1.0, "pln"),
+    ("CZK", 1.0, "czk"),
+    ("TRY", 1.0, "try"),
+    ("ZAR", 1.0, "zar"),
+    ("AED", 1.0, "aed"),
+    ("THB", 1.0, "thb"),
+    ("TWD", 1.0, "twd"),
+    // Crypto
+    ("BTC", 1.0, "btc|bitcoin|bitcoins"),
+    ("BTC", 1e-8, "sat|sats|satoshi|satoshis"),
+    ("ETH", 1.0, "eth|ethereum|ether"),
+    ("SOL", 1.0, "sol|solana"),
+    ("LTC", 1.0, "ltc|litecoin"),
+    ("DOGE", 1.0, "doge|dogecoin"),
+    ("XRP", 1.0, "xrp|ripple"),
+    ("ADA", 1.0, "ada|cardano"),
+    ("BNB", 1.0, "bnb"),
+    ("AVAX", 1.0, "avax"),
+    ("DOT", 1.0, "dot|polkadot"),
+    ("LINK", 1.0, "link|chainlink"),
+    ("USDT", 1.0, "usdt|tether"),
+    ("USDC", 1.0, "usdc"),
+];
+
 /// Maps a currency token or minor unit to `(ISO code, unit multiplier)`.
 fn currency_unit(token: &str) -> Option<(&'static str, f64)> {
     let lower = token.trim().to_ascii_lowercase();
-    Some(match lower.as_str() {
-        "usd" | "$" | "dollar" | "dollars" => ("USD", 1.0),
-        "cent" | "cents" | "us cent" | "us cents" => ("USD", 0.01),
-        "eur" | "€" | "euro" | "euros" => ("EUR", 1.0),
-        "euro cent" | "euro cents" | "eur cent" | "eur cents" => ("EUR", 0.01),
-        "gbp" | "£" | "pound" | "pounds" | "quid" => ("GBP", 1.0),
-        "pence" | "penny" | "p" => ("GBP", 0.01),
-        "jpy" | "¥" | "yen" => ("JPY", 1.0),
-        "cad" => ("CAD", 1.0),
-        "aud" => ("AUD", 1.0),
-        "nzd" => ("NZD", 1.0),
-        "chf" => ("CHF", 1.0),
-        "cny" | "rmb" | "yuan" => ("CNY", 1.0),
-        "hkd" => ("HKD", 1.0),
-        "sgd" => ("SGD", 1.0),
-        "krw" => ("KRW", 1.0),
-        "inr" | "₹" | "rupee" | "rupees" => ("INR", 1.0),
-        "mxn" => ("MXN", 1.0),
-        "brl" => ("BRL", 1.0),
-        "sek" => ("SEK", 1.0),
-        "nok" => ("NOK", 1.0),
-        "dkk" => ("DKK", 1.0),
-        "pln" => ("PLN", 1.0),
-        "czk" => ("CZK", 1.0),
-        "try" => ("TRY", 1.0),
-        "zar" => ("ZAR", 1.0),
-        "aed" => ("AED", 1.0),
-        "thb" => ("THB", 1.0),
-        "twd" => ("TWD", 1.0),
-        // Crypto
-        "btc" | "bitcoin" | "bitcoins" => ("BTC", 1.0),
-        "sat" | "sats" | "satoshi" | "satoshis" => ("BTC", 1e-8),
-        "eth" | "ethereum" | "ether" => ("ETH", 1.0),
-        "sol" | "solana" => ("SOL", 1.0),
-        "ltc" | "litecoin" => ("LTC", 1.0),
-        "doge" | "dogecoin" => ("DOGE", 1.0),
-        "xrp" | "ripple" => ("XRP", 1.0),
-        "ada" | "cardano" => ("ADA", 1.0),
-        "bnb" => ("BNB", 1.0),
-        "avax" => ("AVAX", 1.0),
-        "dot" | "polkadot" => ("DOT", 1.0),
-        "link" | "chainlink" => ("LINK", 1.0),
-        "usdt" | "tether" => ("USDT", 1.0),
-        "usdc" => ("USDC", 1.0),
-        _ => return None,
-    })
+    if let Some((code, rest)) = symbol_prefix(&lower)
+        && rest.is_empty()
+    {
+        return Some((code, 1.0));
+    }
+    CURRENCY_UNITS
+        .iter()
+        .find_map(|(code, mult, group)| alias_matches(group, &lower).then_some((*code, *mult)))
 }
 
 fn symbol_prefix(s: &str) -> Option<(&'static str, &str)> {
@@ -487,6 +498,42 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     ))
 }
 
+fn currency_target_prefix(raw: &str) -> bool {
+    if raw.chars().count() > 24 {
+        return false;
+    }
+    let lower = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if lower.is_empty() || currency_unit(&lower).is_some() {
+        return true;
+    }
+    CURRENCY_UNITS
+        .iter()
+        .any(|(_, _, group)| alias_prefix_matches(group, &lower))
+}
+
+fn currency_left_valid(left: &str) -> bool {
+    parse_lhs(left).is_some()
+}
+
+const CURRENCY_CONVERSION: ConversionSpec = ConversionSpec {
+    module: EvalModule::Currency,
+    key: "currency",
+    placeholder: "<currency>",
+    subtitle: "Add a target currency, e.g. GBP or USD",
+    to_only: false,
+    left_valid: currency_left_valid,
+    target_prefix: currency_target_prefix,
+};
+
+/// Hint while a currency conversion is waiting for its target currency (for example `45 yen in`).
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    CURRENCY_CONVERSION.hint(input)
+}
+
 fn static_currency_code(code: &str) -> Option<&'static str> {
     Some(match code {
         "USD" => "USD",
@@ -521,6 +568,7 @@ fn static_currency_code(code: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::grammar::aliases;
     use crate::eval::{EngineConfig, LocaleFormat};
 
     fn run(q: &str, loc: &str) -> String {
@@ -546,6 +594,53 @@ mod tests {
         // Implicit conversion to Windows locale currency (en-GB -> GBP).
         assert!(run("40 usd", "en-GB").starts_with("31.60 GBP"));
         assert!(run("$100", "en-GB").starts_with("79.00 GBP"));
+    }
+
+    #[test]
+    fn hints_incomplete_currency_conversions() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        for (code, mult, group) in CURRENCY_UNITS {
+            for alias in aliases(group) {
+                assert_eq!(currency_unit(alias), Some((*code, *mult)), "{alias}");
+                assert!(currency_target_prefix(alias), "{alias}");
+            }
+        }
+        let yen = incomplete("45 yen in", &ctx).unwrap();
+        assert_eq!(yen.module, EvalModule::Currency);
+        assert_eq!(yen.title, "45 yen in <currency>");
+        assert_eq!(yen.fill, "45 yen in ");
+        assert_eq!(
+            incomplete("45 yen to", &ctx).unwrap().title,
+            "45 yen to <currency>"
+        );
+        assert_eq!(
+            incomplete("45 yen in gb", &ctx).unwrap().title,
+            "45 yen in <currency>"
+        );
+        assert_eq!(
+            incomplete("45 yen in te", &ctx).unwrap().title,
+            "45 yen in <currency>"
+        );
+        assert_eq!(
+            incomplete("45 yen in pol", &ctx).unwrap().title,
+            "45 yen in <currency>"
+        );
+        assert_eq!(
+            incomplete("8 dollars/hour in", &ctx).unwrap().title,
+            "8 dollars/hour in <currency>"
+        );
+        assert!(incomplete("hello in", &ctx).is_none());
+        assert!(incomplete("45 yen in extra words", &ctx).is_none());
+        assert!(incomplete("45 yen in london", &ctx).is_none());
+        assert!(incomplete("time in", &ctx).is_none());
     }
 
     #[test]

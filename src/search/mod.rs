@@ -993,7 +993,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     });
 
     // Pre-emptive autocomplete suggestions for partial evaluation engine keywords (`wea` -> `weather`),
-    // AND related options directly underneath an active default eval card (`wea` -> card + `weather in <city>`).
+    // exact argument-taking keywords (`time in`), typo-near spellings, and related options directly
+    // underneath an active default eval card (`wea` -> card + `weather in <city>`).
+    let mut hints: Vec<ResultRow> = Vec::new();
     if input.scope == Scope::All && alias_kind.is_none() && !raw_query.is_empty() {
         if let Some(active_eval) = dynamic.first().and_then(|r| r.eval.as_deref()) {
             let related = crate::eval::predict::related_for(active_eval, input.eval_config);
@@ -1011,8 +1013,17 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 );
             }
         } else if dynamic.is_empty() {
-            let (preds, prefer_top) = crate::eval::predict::suggest(raw_query, &eval_ctx);
-            if !preds.is_empty() {
+            let suggestions = crate::eval::predict::suggest_detailed(raw_query, &eval_ctx);
+            let typo_origin = suggestions.typo;
+            let prefer_top = suggestions.prefer_top;
+            let preds = suggestions.predictions;
+            // A typo hint must not steal selection from a strong real local match. Clipboard
+            // matches stay last as usual, so they do not suppress command hints.
+            let has_strong_local = candidates
+                .iter()
+                .any(|c| c.row.section != Section::Clipboard && c.score >= 38.0);
+            let mut added_prediction = false;
+            if !preds.is_empty() && !(typo_origin && has_strong_local) {
                 let q_lower = raw_query.to_ascii_lowercase();
                 let has_strong_app = q_lower.len() < 3
                     && candidates.iter().any(|c| {
@@ -1026,9 +1037,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         Section::Commands
                     };
                     // Zero-arg date/time prefixes (`tod`, `tom`, `yes`) render directly as a live
-                    // eval card when promoted to Top, followed by related options below.
+                    // eval card when promoted to Top, followed by related options below. Typo
+                    // hints stay as suggestions so near spellings are not silently rewritten.
                     if section == Section::Top
                         && idx == 0
+                        && !typo_origin
                         && matches!(pred.fill.as_str(), "today" | "tomorrow" | "yesterday")
                         && let Some(mut eval_res) = crate::eval::evaluate(&pred.fill, &eval_ctx)
                     {
@@ -1037,6 +1050,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         let related =
                             crate::eval::predict::related_for(&eval_res, input.eval_config);
                         dynamic.push(eval_row(eval_res));
+                        added_prediction = true;
                         for rel in related {
                             dynamic.push(
                                 ResultRow::new(
@@ -1053,17 +1067,28 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         continue;
                     }
                     let id = format!("eval-predict:{}", pred.fill);
+                    let argument_started = pred.fill.ends_with(' ')
+                        && raw_query.len() > pred.fill.len()
+                        && raw_query.is_char_boundary(pred.fill.len())
+                        && raw_query[..pred.fill.len()].eq_ignore_ascii_case(&pred.fill);
+                    let query = if argument_started {
+                        input.query.to_owned()
+                    } else {
+                        pred.fill.clone()
+                    };
                     let row = ResultRow::new(
                         id.clone(),
                         RowKind::Action,
                         pred.title,
                         pred.subtitle,
-                        Action::CompleteQuery { query: pred.fill },
+                        Action::CompleteQuery { query },
                     )
                     .in_section(section)
-                    .with_alias(Some(pred.module.badge().to_owned()));
+                    .with_alias(Some(pred.module.badge().to_owned()))
+                    .with_almost(true);
+                    added_prediction = true;
                     if section == Section::Top {
-                        dynamic.push(row);
+                        hints.push(row);
                     } else {
                         candidates.push(Candidate {
                             row,
@@ -1085,12 +1110,38 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     });
                 }
             }
+            if !added_prediction
+                && let Some(hint) = crate::eval::incomplete_hint(raw_query, &eval_ctx)
+            {
+                let base = hint.fill.trim_end();
+                let argument_started = raw_query.len() > base.len()
+                    && raw_query.is_char_boundary(base.len())
+                    && raw_query[..base.len()].eq_ignore_ascii_case(base);
+                let query = if argument_started {
+                    input.query.to_owned()
+                } else {
+                    hint.fill.clone()
+                };
+                hints.push(
+                    ResultRow::new(
+                        format!("eval-hint:{}", hint.key),
+                        RowKind::Action,
+                        hint.title,
+                        hint.subtitle,
+                        Action::CompleteQuery { query },
+                    )
+                    .in_section(Section::Top)
+                    .with_alias(Some(hint.module.badge().to_owned()))
+                    .with_almost(true),
+                );
+            }
         }
     }
 
     // When a query resembles a conversion that fails and there are no local matches, surface the
     // conversion error instead of turning it into a web search fallback.
     if dynamic.is_empty()
+        && hints.is_empty()
         && candidates.is_empty()
         && let Some(err) = calc_error
     {
@@ -1108,9 +1159,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     {
         let query = raw_query.to_owned();
         if input.options.web_fallback {
-            let subtitle = if candidates.is_empty() {
+            let subtitle = if candidates.is_empty() && hints.is_empty() {
                 "No local matches · Search with browser default"
-            } else if weak {
+            } else if weak && hints.is_empty() {
                 "No strong local match · Search with browser default"
             } else {
                 "Search with browser default"
@@ -1144,7 +1195,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let remaining = input
         .max_rows
-        .saturating_sub(dynamic.len() + fallback_rows.len());
+        .saturating_sub(hints.len() + dynamic.len() + fallback_rows.len());
     let mut non_clipboard_candidates = Vec::new();
     let mut clipboard_candidates = Vec::new();
     for candidate in candidates.into_iter().take(remaining) {
@@ -1154,7 +1205,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             non_clipboard_candidates.push(candidate.row);
         }
     }
-    let mut rows: Vec<ResultRow> = dynamic;
+    let mut rows: Vec<ResultRow> = hints;
+    rows.extend(dynamic);
     rows.extend(non_clipboard_candidates);
     rows.extend(fallback_rows);
     rows.extend(clipboard_candidates);
@@ -4746,6 +4798,317 @@ mod tests {
         let out = f.run("quit", Scope::All);
         assert_eq!(out.rows[0].title, "Quit Runecall");
         assert!(out.rows[0].action.destructive());
+    }
+
+    #[test]
+    fn near_command_hints_show_almost_badge_and_keep_web_fallback() {
+        let f = Fixture::default();
+        let out = f.run("time in", Scope::All);
+        assert_eq!(out.rows[0].id, "eval-predict:time in ");
+        assert_eq!(out.rows[0].section, Section::Top);
+        assert!(out.rows[0].almost);
+        assert!(matches!(
+            &out.rows[0].action,
+            Action::CompleteQuery { query } if query == "time in "
+        ));
+        let web_pos = out
+            .rows
+            .iter()
+            .position(|row| matches!(row.action, Action::SearchWeb { .. }))
+            .expect("web fallback should stay visible below the near command");
+        assert!(web_pos > 0);
+        assert_eq!(out.rows[web_pos].section, Section::Fallbacks);
+        assert_eq!(out.rows[web_pos].subtitle, "Search with browser default");
+
+        // The hint stays visible while typing an unfinished argument and preserves the typed text.
+        let partial = f.run("time in mi", Scope::All);
+        assert_eq!(partial.rows[0].id, "eval-predict:time in ");
+        assert!(partial.rows[0].almost);
+        assert!(matches!(
+            &partial.rows[0].action,
+            Action::CompleteQuery { query } if query == "time in mi"
+        ));
+        assert!(
+            partial
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+        let trailing = f.run("time in zzz ", Scope::All);
+        assert_eq!(trailing.rows[0].id, "eval-predict:time in ");
+        assert!(matches!(
+            &trailing.rows[0].action,
+            Action::CompleteQuery { query } if query == "time in zzz "
+        ));
+
+        // Other exact incomplete hints stay available once their evaluator stops erroring.
+        let weather = f.run("weather in", Scope::All);
+        assert_eq!(weather.rows[0].id, "eval-predict:weather in ");
+        assert!(weather.rows[0].almost);
+        assert!(
+            weather
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+        let json_minify = f.run("json minify", Scope::All);
+        assert_eq!(json_minify.rows[0].id, "eval-predict:json minify ");
+        assert!(json_minify.rows[0].almost);
+        assert!(
+            json_minify
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+        let long_exact = f.run("percentage difference between", Scope::All);
+        assert_eq!(
+            long_exact.rows[0].id,
+            "eval-predict:percentage difference between "
+        );
+        assert!(long_exact.rows[0].almost);
+        let long_partial = f.run("what is the time in san franc", Scope::All);
+        assert_eq!(long_partial.rows[0].id, "eval-predict:what is the time in ");
+        assert!(long_partial.rows[0].almost);
+
+        let typo = f.run("tiem in", Scope::All);
+        assert_eq!(typo.rows[0].id, "eval-predict:time in ");
+        assert!(typo.rows[0].almost);
+        assert!(
+            typo.rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+
+        // Ordinary words do not get typo-hinted, and real candidates outrank typo suggestions.
+        for query in [
+            "contract", "desk", "unset", "todays", "tie in", "aq in", "url code",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows.iter().all(|row| !row.almost),
+                "{query} must not produce an ALMOST typo hint"
+            );
+        }
+        let mut app_match = Fixture::default();
+        app_match.catalog.apps.push(app("Weatherly"));
+        let out = app_match.run("weathr", Scope::All);
+        assert!(out.rows.iter().all(|row| !row.almost));
+        assert!(
+            out.rows
+                .iter()
+                .any(|row| row.title == "Weatherly" && row.section == Section::Applications)
+        );
+
+        // A typo of a zero-arg keyword stays an ALMOST suggestion instead of becoming a full card.
+        let toady = f.run("toady", Scope::All);
+        assert!(toady.rows.iter().all(|row| row.kind != RowKind::Calculator));
+        assert!(toady.rows.iter().any(|row| row.almost));
+
+        let decode = f.run("base64 decode", Scope::All);
+        assert_eq!(decode.rows[0].id, "eval-predict:base64 decode ");
+        assert!(decode.rows[0].almost);
+        assert!(
+            decode
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+
+        let mut off = Fixture::default();
+        off.eval_config.enable_dns = false;
+        let dns = off.run("dns", Scope::All);
+        assert!(
+            dns.rows
+                .iter()
+                .all(|row| !row.id.starts_with("eval-predict:"))
+        );
+        assert!(
+            dns.rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+    }
+
+    #[test]
+    fn mid_command_incomplete_eval_hints_keep_web_fallback() {
+        let f = Fixture::default();
+        for (query, id, title) in [
+            ("45 yen in", "eval-hint:currency", "45 yen in <currency>"),
+            ("45 yen to", "eval-hint:currency", "45 yen to <currency>"),
+            ("10 km to", "eval-hint:unit-target", "10 km to <unit>"),
+            (
+                "2 inches in px at",
+                "eval-hint:unit-resolution",
+                "2 inches in px at <ppi> ppi",
+            ),
+            (
+                "2rem in px at",
+                "eval-hint:unit-css-base",
+                "2rem in px at <px base>",
+            ),
+            (
+                "2rem in px at 18p",
+                "eval-hint:unit-css-base",
+                "2rem in px at <px base>",
+            ),
+            (
+                "10 mm to poi at 72 ppi",
+                "eval-hint:unit-resolution",
+                "10 mm to poi at <ppi> ppi",
+            ),
+            (
+                "10 km to nautical mi",
+                "eval-hint:unit-target",
+                "10 km to <unit>",
+            ),
+            ("45 yen in te", "eval-hint:currency", "45 yen in <currency>"),
+            (
+                "45 yen in pol",
+                "eval-hint:currency",
+                "45 yen in <currency>",
+            ),
+            (
+                "#ff6363 to",
+                "eval-hint:color-format",
+                "#ff6363 to <format>",
+            ),
+            ("3pm to", "eval-hint:datetime-timezone", "3pm to <timezone>"),
+            (
+                "3pm to Europe/Lo",
+                "eval-hint:datetime-timezone",
+                "3pm to <timezone>",
+            ),
+            (
+                "3pm to America/New",
+                "eval-hint:datetime-timezone",
+                "3pm to <timezone>",
+            ),
+            ("now to", "eval-hint:datetime-epoch", "now to <format>"),
+            (
+                "what is the local time in",
+                "eval-hint:datetime-location",
+                "what is the local time in <location>",
+            ),
+            ("255 to", "eval-hint:math-base", "255 to <base>"),
+            (
+                "3.14159 to nearest",
+                "eval-hint:math-rounding",
+                "3.14159 to nearest <precision>",
+            ),
+            ("2 power", "eval-hint:math-power", "2 power <exponent>"),
+            ("52% of", "eval-hint:math-percentage", "52% of <value>"),
+            ("1994 to ro", "eval-hint:dev-roman", "1994 to roman"),
+            (
+                "forecast for",
+                "eval-predict:forecast for ",
+                "forecast for <city>",
+            ),
+            (
+                "weather for",
+                "eval-predict:weather for ",
+                "weather for <city>",
+            ),
+            (
+                "route from London",
+                "eval-predict:route from ",
+                "route from <a> to <b>",
+            ),
+            (
+                "holiday in",
+                "eval-predict:holiday in ",
+                "holiday in <country>",
+            ),
+        ] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(out.rows[0].id, id, "query {query}");
+            assert!(out.rows[0].almost, "query {query}");
+            assert_eq!(out.rows[0].section, Section::Top, "query {query}");
+            assert_eq!(out.rows[0].title, title, "query {query}");
+            assert!(
+                out.rows
+                    .iter()
+                    .any(|row| matches!(row.action, Action::SearchWeb { .. })),
+                "query {query} should keep web fallback"
+            );
+        }
+
+        let currency = f.run("45 yen in gb", Scope::All);
+        assert_eq!(currency.rows[0].id, "eval-hint:currency");
+        assert!(currency.rows[0].almost);
+        assert!(matches!(
+            &currency.rows[0].action,
+            Action::CompleteQuery { query } if query == "45 yen in gb"
+        ));
+        assert!(
+            currency
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+
+        for query in [
+            "45 yen in gbp",
+            "10 km to mi",
+            "#ff6363 to rgb",
+            "3pm to minnesota",
+            "255 to hex",
+            "3.14159 to nearest hundredth",
+            "MCMXCIV to number",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(out.rows[0].kind, RowKind::Calculator, "query {query}");
+            assert!(!out.rows[0].almost, "query {query}");
+        }
+        let spaced = f.run("what  is the local time in mi", Scope::All);
+        assert_eq!(spaced.rows[0].id, "eval-hint:datetime-location");
+        assert!(matches!(
+            &spaced.rows[0].action,
+            Action::CompleteQuery { query } if query == "what  is the local time in mi"
+        ));
+        assert_eq!(
+            spaced.rows[0].title,
+            "what  is the local time in <location>"
+        );
+        for query in [
+            "hello in",
+            "45 yen in extra words",
+            "10 km to x y",
+            "go to r",
+            "how to ro",
+            "did to n",
+            "dim to n",
+            "20% off sale",
+            "50% of people",
+            "2 power rangers",
+            "2 to the power of love",
+            "52% of a",
+            "20% off a",
+            "2 power x",
+            "gold to silver",
+            "red to green",
+            "green to blue",
+            "black to white",
+            "gold to go",
+            "red to london",
+            "3pm to 5pm",
+            "3pm to 5",
+            "3pm to home",
+            "3pm in home",
+            "14:30 in londonn",
+            "3pm to europe/lo",
+            "3pm to europe/london",
+            "3pm to america/new_york",
+            "45 yen in london",
+            "10 km to london",
+            "10 km to x y",
+            "2rem in px at banana",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows.iter().all(|row| !row.almost),
+                "query {query} must not produce an ALMOST hint"
+            );
+        }
     }
 
     #[test]

@@ -791,6 +791,8 @@ pub struct ResultRow {
     pub icon_key: Option<String>,
     /// Structured payload for rows produced by the unified evaluation engine.
     pub eval: Option<Box<crate::eval::EvaluationResult>>,
+    /// True for near-command suggestions that should show the ALMOST badge.
+    pub almost: bool,
 }
 
 impl ResultRow {
@@ -815,11 +817,17 @@ impl ResultRow {
             app: None,
             icon_key: None,
             eval: None,
+            almost: false,
         }
     }
 
     pub fn with_eval(mut self, eval: crate::eval::EvaluationResult) -> Self {
         self.eval = Some(Box::new(eval));
+        self
+    }
+
+    pub fn with_almost(mut self, almost: bool) -> Self {
+        self.almost = almost;
         self
     }
 

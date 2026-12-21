@@ -6,9 +6,77 @@
 
 use std::fmt;
 
-use crate::eval::{EngineContext, EvalModule, EvaluationResult};
+use crate::eval::grammar::{ConversionSpec, alias_matches, alias_prefix_matches};
+use crate::eval::{EngineContext, EvalHint, EvalModule, EvaluationResult};
 
 const MAX_DEPTH: u32 = 48;
+
+const BASE_TARGETS: &[(&str, u32, &str, &str)] = &[
+    ("hex|hexadecimal", 16, "0x", "hex"),
+    ("bin|binary", 2, "0b", "binary"),
+    ("oct|octal", 8, "0o", "octal"),
+    ("dec|decimal", 10, "", "decimal"),
+];
+
+#[derive(Clone, Copy)]
+enum RoundingStep {
+    Places(usize),
+    Multiple { step: f64, max_dp: usize },
+}
+
+const ROUNDING_STEPS: &[(&str, RoundingStep)] = &[
+    ("whole|integer|unit|one|1", RoundingStep::Places(0)),
+    ("tenth|tenths|0.1", RoundingStep::Places(1)),
+    ("hundredth|hundredths|0.01", RoundingStep::Places(2)),
+    ("thousandth|thousandths|0.001", RoundingStep::Places(3)),
+    ("ten-thousandth|0.0001", RoundingStep::Places(4)),
+    (
+        "ten|tens|10",
+        RoundingStep::Multiple {
+            step: 10.0,
+            max_dp: 0,
+        },
+    ),
+    (
+        "hundred|hundreds|100",
+        RoundingStep::Multiple {
+            step: 100.0,
+            max_dp: 0,
+        },
+    ),
+    (
+        "thousand|thousands|1000",
+        RoundingStep::Multiple {
+            step: 1000.0,
+            max_dp: 0,
+        },
+    ),
+];
+
+const ROUNDING_TARGET_WORDS: &str = "decimal|decimal place|decimal places";
+const ROUNDING_SEPARATORS: &[&str] = &[" to nearest ", " rounded to ", " round to "];
+const POWER_SEPARATORS: &[&str] = &[
+    " to the power of ",
+    " to the power ",
+    " raised to ",
+    " power ",
+];
+const PERCENT_OF: &str = "% of ";
+const PERCENT_OFF: &str = "% off ";
+const PERCENT_ON: &str = "% on ";
+const IS_WHAT_PCT_OF: &str = " is what % of ";
+const IS_WHAT_PERCENT_OF: &str = " is what percent of ";
+const PERCENTAGE_HINTS: &[(&str, &str, &str)] = &[
+    (PERCENT_OF, "<value>", "Add a value, e.g. 900"),
+    (PERCENT_OFF, "<price>", "Add a price, e.g. 80"),
+    (PERCENT_ON, "<value>", "Add a value, e.g. 80"),
+    (IS_WHAT_PCT_OF, "<value>", "Add the whole value, e.g. 200"),
+    (
+        IS_WHAT_PERCENT_OF,
+        "<value>",
+        "Add the whole value, e.g. 200",
+    ),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CalcError {
@@ -692,6 +760,185 @@ pub fn evaluate_auto(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationR
     ))
 }
 
+fn is_partial_numeric_expr(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return true;
+    }
+    if evaluate_expr(s).is_ok() {
+        return true;
+    }
+    s.chars().any(|ch| ch.is_ascii_digit())
+        && s.chars().all(|ch| {
+            ch.is_ascii_digit()
+                || matches!(
+                    ch,
+                    '.' | ',' | '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')'
+                )
+                || ch.is_whitespace()
+        })
+}
+
+fn rounding_target_ok(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    if lower.split_whitespace().count() > 2 {
+        return false;
+    }
+    if ROUNDING_STEPS
+        .iter()
+        .any(|(group, _)| alias_prefix_matches(group, &lower))
+        || alias_prefix_matches(ROUNDING_TARGET_WORDS, &lower)
+    {
+        return true;
+    }
+    if let Some(prefix) = lower.strip_suffix('d')
+        && !prefix.is_empty()
+        && prefix.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return true;
+    }
+    is_partial_numeric_expr(&lower)
+}
+
+fn math_base_left_valid(left: &str) -> bool {
+    evaluate_expr(left)
+        .ok()
+        .is_some_and(|val| val.fract() == 0.0 && val.abs() <= (i64::MAX as f64))
+}
+
+fn math_base_target_prefix(raw: &str) -> bool {
+    if raw.split_whitespace().count() > 1 {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    "base".starts_with(&lower)
+        || BASE_TARGETS
+            .iter()
+            .any(|(group, _, _, _)| alias_prefix_matches(group, &lower))
+}
+
+const MATH_BASE_CONVERSION: ConversionSpec = ConversionSpec {
+    module: EvalModule::Math,
+    key: "math-base",
+    placeholder: "<base>",
+    subtitle: "Add a base or format, e.g. hex, bin, or base 7",
+    to_only: false,
+    left_valid: math_base_left_valid,
+    target_prefix: math_base_target_prefix,
+};
+
+/// Hint while a natural-language maths conversion is waiting for its target argument.
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Percentage operations with a missing base (`52% of`, `20% off 80` mid typing).
+    for &(separator, placeholder, subtitle) in PERCENTAGE_HINTS {
+        let suffix = separator.trim_end();
+        if let Some(left_s) = lower.strip_suffix(suffix) {
+            let left_s = left_s.trim();
+            if !left_s.is_empty() && evaluate_expr(left_s).is_ok() {
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-percentage",
+                    title: format!("{trimmed} {placeholder}"),
+                    subtitle: subtitle.to_owned(),
+                    fill: format!("{trimmed} "),
+                });
+            }
+        }
+    }
+    for &(separator, placeholder, subtitle) in PERCENTAGE_HINTS {
+        if let Some(pos) = lower.find(separator) {
+            let left_s = trimmed[..pos].trim();
+            let right_s = trimmed[pos + separator.len()..].trim();
+            if !left_s.is_empty()
+                && evaluate_expr(left_s).is_ok()
+                && is_partial_numeric_expr(right_s)
+            {
+                let prefix = trimmed[..pos + separator.len()].trim_end();
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-percentage",
+                    title: format!("{prefix} {placeholder}"),
+                    subtitle: subtitle.to_owned(),
+                    fill: format!("{prefix} "),
+                });
+            }
+        }
+    }
+
+    // Rounding: `3.14159 to nearest`, `3.14159 to nearest hundredth`, `rounded to 2dp`.
+    for separator in ROUNDING_SEPARATORS {
+        let suffix = separator.trim_end();
+        if let Some(left_s) = lower.strip_suffix(suffix) {
+            let left_s = left_s.trim();
+            if evaluate_expr(left_s).is_ok() {
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-rounding",
+                    title: format!("{trimmed} <precision>"),
+                    subtitle: "Add precision, e.g. hundredth or 2dp".to_owned(),
+                    fill: format!("{trimmed} "),
+                });
+            }
+        }
+        if let Some(pos) = lower.find(separator) {
+            let left_s = trimmed[..pos].trim();
+            let right_s = trimmed[pos + separator.len()..].trim();
+            if evaluate_expr(left_s).is_ok() && rounding_target_ok(right_s) {
+                let prefix = trimmed[..pos + separator.len()].trim_end();
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-rounding",
+                    title: format!("{prefix} <precision>"),
+                    subtitle: "Add precision, e.g. hundredth or 2dp".to_owned(),
+                    fill: format!("{prefix} "),
+                });
+            }
+        }
+    }
+
+    // Natural-language powers: `2 power`, `2 to the power of 10`, `2 raised to`.
+    for separator in POWER_SEPARATORS {
+        if let Some(pos) = lower.find(separator) {
+            let base_s = trimmed[..pos].trim();
+            let exp_s = trimmed[pos + separator.len()..].trim();
+            if evaluate_expr(base_s).is_ok() && is_partial_numeric_expr(exp_s) {
+                let prefix = trimmed[..pos + separator.len()].trim_end();
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-power",
+                    title: format!("{prefix} <exponent>"),
+                    subtitle: "Add an exponent, e.g. 10".to_owned(),
+                    fill: format!("{prefix} "),
+                });
+            }
+        }
+    }
+    for separator in POWER_SEPARATORS {
+        let suffix = separator.trim_end();
+        if let Some(left_s) = lower.strip_suffix(suffix) {
+            let base_s = trimmed[..left_s.len()].trim();
+            if evaluate_expr(base_s).is_ok() {
+                return Some(EvalHint {
+                    module: EvalModule::Math,
+                    key: "math-power",
+                    title: format!("{trimmed} <exponent>"),
+                    subtitle: "Add an exponent, e.g. 10".to_owned(),
+                    fill: format!("{trimmed} "),
+                });
+            }
+        }
+    }
+
+    // Base conversions: `255 to`, `255 to he`, `255 to base`.
+    MATH_BASE_CONVERSION.hint(trimmed)
+}
+
 /// Evaluate explicit `=` calculator mode, returning descriptive errors.
 pub fn evaluate_explicit(expr: &str, ctx: &EngineContext<'_>) -> Result<EvaluationResult, String> {
     if let Some(res) = evaluate_auto(expr, ctx) {
@@ -727,13 +974,11 @@ fn try_base_conversion(input: &str) -> Option<EvaluationResult> {
         }
         (r, "", "base")
     } else {
-        match target.as_str() {
-            "hex" | "hexadecimal" => (16, "0x", "hex"),
-            "bin" | "binary" => (2, "0b", "binary"),
-            "oct" | "octal" => (8, "0o", "octal"),
-            "dec" | "decimal" => (10, "", "decimal"),
-            _ => return None,
-        }
+        BASE_TARGETS
+            .iter()
+            .find_map(|(group, radix, prefix, label)| {
+                alias_matches(group, &target).then_some((*radix, *prefix, *label))
+            })?
     };
     let val = evaluate_expr(lhs).ok()?;
     if val.fract() != 0.0 || val.abs() > (i64::MAX as f64) {
@@ -776,40 +1021,39 @@ fn format_radix(mut n: u128, radix: u32) -> String {
 }
 
 fn try_rounding(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
-    let (lhs, rhs) = split_ci(input, " to nearest ")
-        .or_else(|| split_ci(input, " rounded to "))
-        .or_else(|| split_ci(input, " round to "))?;
+    let (lhs, rhs) = ROUNDING_SEPARATORS
+        .iter()
+        .find_map(|separator| split_ci(input, separator))?;
     let val = evaluate_expr(lhs).ok()?;
     let target = rhs.to_ascii_lowercase();
-    let (rounded, max_dp) = match target.as_str() {
-        "whole" | "integer" | "unit" | "one" | "1" => (val.round(), 0),
-        "tenth" | "tenths" | "0.1" => ((val * 10.0).round() / 10.0, 1),
-        "hundredth" | "hundredths" | "0.01" => ((val * 100.0).round() / 100.0, 2),
-        "thousandth" | "thousandths" | "0.001" => ((val * 1000.0).round() / 1000.0, 3),
-        "ten-thousandth" | "0.0001" => ((val * 10_000.0).round() / 10_000.0, 4),
-        "ten" | "tens" | "10" => ((val / 10.0).round() * 10.0, 0),
-        "hundred" | "hundreds" | "100" => ((val / 100.0).round() * 100.0, 0),
-        "thousand" | "thousands" | "1000" => ((val / 1000.0).round() * 1000.0, 0),
-        other => {
-            if let Some(dp_str) = other
-                .strip_suffix("dp")
-                .or_else(|| other.strip_suffix("decimal places"))
-                .or_else(|| other.strip_suffix("decimal place"))
-            {
-                let dp: u32 = dp_str.trim().parse().ok()?;
-                if dp > 10 {
-                    return None;
-                }
-                let factor = 10f64.powi(dp as i32);
-                ((val * factor).round() / factor, dp as usize)
-            } else {
-                let step = evaluate_expr(other).ok()?;
-                if step <= 0.0 || !step.is_finite() {
-                    return None;
-                }
-                ((val / step).round() * step, 10)
+    let (rounded, max_dp) = if let Some((_, step)) = ROUNDING_STEPS
+        .iter()
+        .find(|(group, _)| alias_matches(group, &target))
+    {
+        match step {
+            RoundingStep::Places(dp) => {
+                let factor = 10f64.powi(*dp as i32);
+                ((val * factor).round() / factor, *dp)
             }
+            RoundingStep::Multiple { step, max_dp } => ((val / *step).round() * *step, *max_dp),
         }
+    } else if let Some(dp_str) = target
+        .strip_suffix("dp")
+        .or_else(|| target.strip_suffix("decimal places"))
+        .or_else(|| target.strip_suffix("decimal place"))
+    {
+        let dp: u32 = dp_str.trim().parse().ok()?;
+        if dp > 10 {
+            return None;
+        }
+        let factor = 10f64.powi(dp as i32);
+        ((val * factor).round() / factor, dp as usize)
+    } else {
+        let step = evaluate_expr(&target).ok()?;
+        if step <= 0.0 || !step.is_finite() {
+            return None;
+        }
+        ((val / step).round() * step, 10)
     };
     let formatted = if max_dp == 0 {
         ctx.locale.format_number(rounded, 0)
@@ -861,7 +1105,7 @@ fn try_percentage(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResu
 
     // `50 is what % of 200` / `50 is what percent of 200`.
     if let Some((lhs, rhs)) =
-        split_ci(input, " is what % of ").or_else(|| split_ci(input, " is what percent of "))
+        split_ci(input, IS_WHAT_PCT_OF).or_else(|| split_ci(input, IS_WHAT_PERCENT_OF))
     {
         let part = evaluate_expr(lhs).ok()?;
         let whole = evaluate_expr(rhs).ok()?;
@@ -882,7 +1126,7 @@ fn try_percentage(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResu
     }
 
     // `52% of 900`.
-    if let Some((pct_s, base_s)) = split_ci(input, "% of ") {
+    if let Some((pct_s, base_s)) = split_ci(input, PERCENT_OF) {
         let pct = evaluate_expr(pct_s).ok()?;
         let base = evaluate_expr(base_s).ok()?;
         let val = checked(base * pct / 100.0).ok()?;
@@ -898,7 +1142,7 @@ fn try_percentage(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResu
     }
 
     // `20% off 80`.
-    if let Some((pct_s, base_s)) = split_ci(input, "% off ") {
+    if let Some((pct_s, base_s)) = split_ci(input, PERCENT_OFF) {
         let pct = evaluate_expr(pct_s).ok()?;
         let base = evaluate_expr(base_s).ok()?;
         let val = checked(base * (1.0 - pct / 100.0)).ok()?;
@@ -914,7 +1158,7 @@ fn try_percentage(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResu
     }
 
     // `20% on 80` / `20% more than 80`.
-    if let Some((pct_s, base_s)) = split_ci(input, "% on ") {
+    if let Some((pct_s, base_s)) = split_ci(input, PERCENT_ON) {
         let pct = evaluate_expr(pct_s).ok()?;
         let base = evaluate_expr(base_s).ok()?;
         let val = checked(base * (1.0 + pct / 100.0)).ok()?;
@@ -1002,12 +1246,7 @@ fn try_natural_power_root(input: &str, ctx: &EngineContext<'_>) -> Option<Evalua
     }
 
     // Powers: `2 power 10`, `2 to the power of 10`, `2 raised to 10`.
-    for sep in [
-        " to the power of ",
-        " to the power ",
-        " raised to ",
-        " power ",
-    ] {
+    for sep in POWER_SEPARATORS {
         if let Some((base_s, exp_s)) = split_ci(input, sep) {
             let base = evaluate_expr(base_s).ok()?;
             let exp = evaluate_expr(exp_s).ok()?;
@@ -1058,6 +1297,7 @@ fn try_natural_power_root(input: &str, ctx: &EngineContext<'_>) -> Option<Evalua
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::grammar::aliases;
     use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
 
     fn run(q: &str) -> String {
@@ -1094,5 +1334,71 @@ mod tests {
         assert!((evaluate_expr("sinh(0)").unwrap()).abs() < 1e-12);
         assert!(evaluate_expr("cot(0)").is_err());
         assert!(evaluate_expr("asin(2)").is_err());
+    }
+
+    #[test]
+    fn hints_incomplete_math_conversions() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        let base = incomplete("255 to", &ctx).unwrap();
+        assert_eq!(base.module, EvalModule::Math);
+        for (group, _, _, _) in BASE_TARGETS {
+            for alias in aliases(group) {
+                assert!(try_base_conversion(&format!("255 to {alias}")).is_some());
+                assert!(math_base_target_prefix(alias), "{alias}");
+            }
+        }
+        for (group, _) in ROUNDING_STEPS {
+            for alias in aliases(group) {
+                assert!(
+                    try_rounding(&format!("3.14159 to nearest {alias}"), &ctx).is_some(),
+                    "{alias}"
+                );
+                assert!(rounding_target_ok(alias), "{alias}");
+            }
+        }
+        assert_eq!(base.title, "255 to <base>");
+        assert_eq!(base.fill, "255 to ");
+        assert_eq!(
+            incomplete("255 to he", &ctx).unwrap().title,
+            "255 to <base>"
+        );
+        assert_eq!(
+            incomplete("3.14159 to nearest", &ctx).unwrap().title,
+            "3.14159 to nearest <precision>"
+        );
+        assert_eq!(
+            incomplete("3.14159 rounded to 2d", &ctx).unwrap().title,
+            "3.14159 rounded to <precision>"
+        );
+        assert_eq!(
+            incomplete("2 power", &ctx).unwrap().title,
+            "2 power <exponent>"
+        );
+        assert_eq!(incomplete("52% of", &ctx).unwrap().title, "52% of <value>");
+        assert_eq!(
+            incomplete("20% off", &ctx).unwrap().title,
+            "20% off <price>"
+        );
+        assert_eq!(
+            incomplete("50 is what % of", &ctx).unwrap().title,
+            "50 is what % of <value>"
+        );
+        assert!(incomplete("hello to", &ctx).is_none());
+        assert!(incomplete("255 to xyz", &ctx).is_none());
+        assert!(incomplete("20% off sale", &ctx).is_none());
+        assert!(incomplete("50% of people", &ctx).is_none());
+        assert!(incomplete("2 power rangers", &ctx).is_none());
+        assert!(incomplete("2 to the power of love", &ctx).is_none());
+        assert!(incomplete("52% of a", &ctx).is_none());
+        assert!(incomplete("20% off a", &ctx).is_none());
+        assert!(incomplete("2 power x", &ctx).is_none());
     }
 }

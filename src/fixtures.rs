@@ -379,6 +379,11 @@ pub fn scene_calc(state: &mut AppState) {
     state.set_query_text("sqrt(144) + 2^3");
 }
 
+pub fn scene_almost_command(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("45 yen in");
+}
+
 pub fn scene_windows(state: &mut AppState) {
     apply_demo(state);
     state.scope = Scope::Windows;
@@ -851,6 +856,7 @@ pub const SCENES: &[Scene] = &[
     ("default", scene_default),
     ("search", scene_search),
     ("calc", scene_calc),
+    ("almost-command", scene_almost_command),
     ("convert-unit", scene_convert_unit),
     ("convert-color", scene_convert_color),
     ("convert-timestamp", scene_convert_timestamp),

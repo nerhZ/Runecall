@@ -17,6 +17,14 @@ pub struct EvalPrediction {
     pub score: f32,
 }
 
+/// Detailed prediction result for search callers that need to distinguish typo-origin hints.
+pub struct EvalSuggestions {
+    pub predictions: Vec<EvalPrediction>,
+    pub prefer_top: bool,
+    /// True when the suggestions came from typo tolerance rather than a prefix/partial match.
+    pub typo: bool,
+}
+
 struct Template {
     module: EvalModule,
     /// Lowercase prefix matched against user input.
@@ -78,6 +86,39 @@ const TEMPLATES: &[Template] = &[
         title: "weather in <city>",
         fill: "weather in ",
         subtitle: "Live forecast for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: weather_on,
+    },
+    Template {
+        module: EvalModule::Weather,
+        trigger: "weather for",
+        min_chars: 8,
+        title: "weather for <city>",
+        fill: "weather for ",
+        subtitle: "Live forecast for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: weather_on,
+    },
+    Template {
+        module: EvalModule::Weather,
+        trigger: "forecast in",
+        min_chars: 9,
+        title: "forecast in <city>",
+        fill: "forecast in ",
+        subtitle: "Today's forecast for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: weather_on,
+    },
+    Template {
+        module: EvalModule::Weather,
+        trigger: "forecast for",
+        min_chars: 9,
+        title: "forecast for <city>",
+        fill: "forecast for ",
+        subtitle: "Today's forecast for any city",
         live_preview: false,
         prefer_top: true,
         enabled: weather_on,
@@ -286,10 +327,43 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
+        trigger: "travel from",
+        min_chars: 7,
+        title: "travel from <a> to <b>",
+        fill: "travel from ",
+        subtitle: "Driving ETA & distance with Maps link",
+        live_preview: false,
+        prefer_top: true,
+        enabled: travel_on,
+    },
+    Template {
+        module: EvalModule::Travel,
+        trigger: "drive time from",
+        min_chars: 8,
+        title: "drive time from <a> to <b>",
+        fill: "drive time from ",
+        subtitle: "Driving ETA & distance with Maps link",
+        live_preview: false,
+        prefer_top: true,
+        enabled: travel_on,
+    },
+    Template {
+        module: EvalModule::Travel,
         trigger: "drive from",
         min_chars: 3,
         title: "drive from <a> to <b>",
         fill: "drive from ",
+        subtitle: "Driving ETA & distance with Maps link",
+        live_preview: false,
+        prefer_top: true,
+        enabled: travel_on,
+    },
+    Template {
+        module: EvalModule::Travel,
+        trigger: "route from",
+        min_chars: 5,
+        title: "route from <a> to <b>",
+        fill: "route from ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -302,6 +376,17 @@ const TEMPLATES: &[Template] = &[
         title: "distance from <a> to <b>",
         fill: "distance from ",
         subtitle: "Driving distance & route ETA",
+        live_preview: false,
+        prefer_top: true,
+        enabled: travel_on,
+    },
+    Template {
+        module: EvalModule::Travel,
+        trigger: "directions from",
+        min_chars: 8,
+        title: "directions from <a> to <b>",
+        fill: "directions from ",
+        subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
         enabled: travel_on,
@@ -331,6 +416,17 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Sun,
+        trigger: "sunrise for",
+        min_chars: 8,
+        title: "sunrise for <city>",
+        fill: "sunrise for ",
+        subtitle: "Sunrise time for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: sun_on,
+    },
+    Template {
+        module: EvalModule::Sun,
         trigger: "sunset",
         min_chars: 3,
         title: "sunset",
@@ -353,6 +449,17 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Sun,
+        trigger: "sunset for",
+        min_chars: 7,
+        title: "sunset for <city>",
+        fill: "sunset for ",
+        subtitle: "Sunset time for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: sun_on,
+    },
+    Template {
+        module: EvalModule::Sun,
         trigger: "golden hour",
         min_chars: 3,
         title: "golden hour",
@@ -368,6 +475,17 @@ const TEMPLATES: &[Template] = &[
         min_chars: 3,
         title: "golden hour in <city>",
         fill: "golden hour in ",
+        subtitle: "Golden hour windows for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: sun_on,
+    },
+    Template {
+        module: EvalModule::Sun,
+        trigger: "golden hour for",
+        min_chars: 12,
+        title: "golden hour for <city>",
+        fill: "golden hour for ",
         subtitle: "Golden hour windows for any city",
         live_preview: false,
         prefer_top: true,
@@ -398,6 +516,17 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::AirQuality,
+        trigger: "aqi for",
+        min_chars: 4,
+        title: "aqi for <city>",
+        fill: "aqi for ",
+        subtitle: "Air quality for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: air_on,
+    },
+    Template {
+        module: EvalModule::AirQuality,
         trigger: "air quality",
         min_chars: 3,
         title: "air quality",
@@ -413,6 +542,17 @@ const TEMPLATES: &[Template] = &[
         min_chars: 3,
         title: "air quality in <city>",
         fill: "air quality in ",
+        subtitle: "Air quality for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: air_on,
+    },
+    Template {
+        module: EvalModule::AirQuality,
+        trigger: "air quality for",
+        min_chars: 12,
+        title: "air quality for <city>",
+        fill: "air quality for ",
         subtitle: "Air quality for any city",
         live_preview: false,
         prefer_top: true,
@@ -442,6 +582,39 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Uv,
+        trigger: "uv for",
+        min_chars: 4,
+        title: "uv for <city>",
+        fill: "uv for ",
+        subtitle: "UV index for any city",
+        live_preview: false,
+        prefer_top: true,
+        enabled: air_on,
+    },
+    Template {
+        module: EvalModule::Uv,
+        trigger: "uv index in",
+        min_chars: 10,
+        title: "uv index in <city>",
+        fill: "uv index in ",
+        subtitle: "UV index for any city",
+        live_preview: false,
+        prefer_top: false,
+        enabled: air_on,
+    },
+    Template {
+        module: EvalModule::Uv,
+        trigger: "uv index for",
+        min_chars: 11,
+        title: "uv index for <city>",
+        fill: "uv index for ",
+        subtitle: "UV index for any city",
+        live_preview: false,
+        prefer_top: false,
+        enabled: air_on,
+    },
+    Template {
+        module: EvalModule::Uv,
         trigger: "uv index",
         min_chars: 2,
         title: "uv index",
@@ -465,10 +638,131 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
+        trigger: "next bank holiday in",
+        min_chars: 17,
+        title: "next bank holiday in <country>",
+        fill: "next bank holiday in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "next public holiday in",
+        min_chars: 19,
+        title: "next public holiday in <country>",
+        fill: "next public holiday in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "next holiday in",
+        min_chars: 13,
+        title: "next holiday in <country>",
+        fill: "next holiday in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "public holidays in",
+        min_chars: 13,
+        title: "public holidays in <country>",
+        fill: "public holidays in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "bank holidays in",
+        min_chars: 11,
+        title: "bank holidays in <country>",
+        fill: "bank holidays in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "public holidays for",
+        min_chars: 14,
+        title: "public holidays for <country>",
+        fill: "public holidays for ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "bank holidays for",
+        min_chars: 12,
+        title: "bank holidays for <country>",
+        fill: "bank holidays for ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
         trigger: "holidays in",
         min_chars: 3,
         title: "holidays in <country>",
         fill: "holidays in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "holidays for",
+        min_chars: 8,
+        title: "holidays for <country>",
+        fill: "holidays for ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "public holiday in",
+        min_chars: 12,
+        title: "public holiday in <country>",
+        fill: "public holiday in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "bank holiday in",
+        min_chars: 10,
+        title: "bank holiday in <country>",
+        fill: "bank holiday in ",
+        subtitle: "Upcoming public holidays by country",
+        live_preview: false,
+        prefer_top: true,
+        enabled: holidays_on,
+    },
+    Template {
+        module: EvalModule::Holiday,
+        trigger: "holiday in",
+        min_chars: 8,
+        title: "holiday in <country>",
+        fill: "holiday in ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -556,11 +850,77 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Dev,
+        trigger: "base64 decode",
+        min_chars: 8,
+        title: "base64 decode <text>",
+        fill: "base64 decode ",
+        subtitle: "Decode Base64 text to UTF-8",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
+        trigger: "base64 encode",
+        min_chars: 8,
+        title: "base64 encode <text>",
+        fill: "base64 encode ",
+        subtitle: "Encode text as Base64",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
+        trigger: "unbase64",
+        min_chars: 3,
+        title: "unbase64 <text>",
+        fill: "unbase64 ",
+        subtitle: "Decode Base64 text to UTF-8",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
         trigger: "urlencode",
         min_chars: 3,
         title: "urlencode <text>",
         fill: "urlencode ",
         subtitle: "Percent-encode text (urldecode ... to decode)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
+        trigger: "url encode",
+        min_chars: 5,
+        title: "url encode <text>",
+        fill: "url encode ",
+        subtitle: "Percent-encode text",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
+        trigger: "urldecode",
+        min_chars: 3,
+        title: "urldecode <text>",
+        fill: "urldecode ",
+        subtitle: "Percent-decode text",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
+        trigger: "url decode",
+        min_chars: 5,
+        title: "url decode <text>",
+        fill: "url decode ",
+        subtitle: "Percent-decode text",
         live_preview: false,
         prefer_top: true,
         enabled: always,
@@ -589,6 +949,17 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Dev,
+        trigger: "json minify",
+        min_chars: 6,
+        title: "json minify <text>",
+        fill: "json minify ",
+        subtitle: "Minify JSON by removing whitespace",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Dev,
         trigger: "unicode",
         min_chars: 3,
         title: "unicode <code or name>",
@@ -611,40 +982,114 @@ const TEMPLATES: &[Template] = &[
     },
 ];
 
-/// Return up to 2 pre-emptive eval command suggestions matching a partial prefix.
+/// Return up to 2 pre-emptive eval command suggestions matching a partial or nearly typed query.
 ///
-/// Only triggers on incomplete prefixes (returns empty if the query already exactly matches a
-/// standalone keyword, since `evaluate()` / `live::detect_intent()` will handle it directly).
+/// Incomplete prefixes and argument-taking keywords that are typed exactly (`time in`, `base64`)
+/// still return a suggestion because they are waiting for input. Complete standalone keywords are
+/// skipped when they exactly match, since `evaluate()` / `live::detect_intent()` handles them.
+/// When no prefix matches, bounded omission/transposition typo matching catches near spellings.
+#[cfg(test)]
 pub fn suggest(raw_query: &str, ctx: &EngineContext<'_>) -> (Vec<EvalPrediction>, bool) {
+    let suggestions = suggest_detailed(raw_query, ctx);
+    (suggestions.predictions, suggestions.prefer_top)
+}
+
+/// Like [`suggest`], also reporting whether the matches came from typo tolerance.
+pub fn suggest_detailed(raw_query: &str, ctx: &EngineContext<'_>) -> EvalSuggestions {
     let trimmed = raw_query.trim();
-    if trimmed.is_empty() || trimmed.starts_with('=') || trimmed.len() > 28 {
-        return (Vec::new(), false);
+    if trimmed.is_empty() || trimmed.starts_with('=') {
+        return EvalSuggestions {
+            predictions: Vec::new(),
+            prefer_top: false,
+            typo: false,
+        };
     }
     let lower = trimmed.to_ascii_lowercase();
+    let query_chars = lower.chars().count();
     let mut matches: Vec<(&Template, f32)> = Vec::new();
     for tpl in TEMPLATES {
         if !(tpl.enabled)(ctx.config) {
             continue;
         }
-        if lower.len() < tpl.min_chars {
+        if query_chars < tpl.min_chars {
             continue;
         }
-        if lower == tpl.trigger || lower == tpl.fill.trim_end() {
-            continue;
-        }
-        if tpl.trigger.starts_with(&lower) {
-            let ratio = lower.len() as f32 / tpl.trigger.len() as f32;
+        let exact = lower == tpl.trigger || lower == tpl.fill.trim_end();
+        if exact {
+            // Standalone keywords are handled directly by the evaluator/live lookup. Keywords
+            // whose fill ends with a space still need an argument, so keep suggesting them.
+            if !tpl.fill.ends_with(' ') {
+                continue;
+            }
+            let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
+            matches.push((tpl, 1.0 + boost));
+        } else if tpl.trigger.starts_with(&lower) {
+            let ratio = query_chars as f32 / tpl.trigger.chars().count().max(1) as f32;
             let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
             matches.push((tpl, ratio + boost));
         }
     }
+    // Keep argument-taking hints visible while the user is still typing the argument. Pick the
+    // most specific matching template so `base64 decode xyz` does not also show generic `base64`.
     if matches.is_empty() {
-        return (Vec::new(), false);
+        let mut partial: Vec<(&Template, usize)> = Vec::new();
+        for tpl in TEMPLATES {
+            if !(tpl.enabled)(ctx.config) || !tpl.fill.ends_with(' ') {
+                continue;
+            }
+            let Some(rest) = lower.strip_prefix(tpl.fill) else {
+                continue;
+            };
+            if rest.trim().is_empty() {
+                continue;
+            }
+            partial.push((tpl, tpl.fill.chars().count()));
+        }
+        if let Some(max_len) = partial.iter().map(|(_, len)| *len).max() {
+            for (tpl, len) in partial {
+                if len == max_len {
+                    let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
+                    matches.push((tpl, 1.0 + boost));
+                }
+            }
+        }
+    }
+    // Typo tolerance only fills in when no prefix/exact-incomplete suggestion matched, and is
+    // capped in query length so long argument text stays on exact/partial matching.
+    let mut typo = false;
+    if matches.is_empty() && (4..=28).contains(&query_chars) {
+        for tpl in TEMPLATES {
+            if !(tpl.enabled)(ctx.config) {
+                continue;
+            }
+            if lower == tpl.trigger || lower == tpl.fill.trim_end() {
+                continue;
+            }
+            let trigger_chars = tpl.trigger.chars().count();
+            if trigger_chars < 4 {
+                continue;
+            }
+            let max_len = query_chars.max(trigger_chars);
+            let limit = if max_len >= 10 { 2 } else { 1 };
+            if let Some(distance) = near_typo_distance(&lower, tpl.trigger, limit) {
+                let similarity = 1.0 - distance as f32 / max_len as f32;
+                let boost = if tpl.prefer_top { 0.05 } else { 0.0 };
+                matches.push((tpl, similarity + boost));
+                typo = true;
+            }
+        }
+    }
+    if matches.is_empty() {
+        return EvalSuggestions {
+            predictions: Vec::new(),
+            prefer_top: false,
+            typo: false,
+        };
     }
     matches.sort_by(|a, b| b.1.total_cmp(&a.1));
     matches.truncate(2);
     let prefer_top = matches[0].0.prefer_top;
-    let out = matches
+    let predictions = matches
         .into_iter()
         .map(|(tpl, score)| {
             let subtitle = if tpl.live_preview
@@ -663,7 +1108,66 @@ pub fn suggest(raw_query: &str, ctx: &EngineContext<'_>) -> (Vec<EvalPrediction>
             }
         })
         .collect();
-    (out, prefer_top)
+    EvalSuggestions {
+        predictions,
+        prefer_top,
+        typo,
+    }
+}
+
+/// Distance for likely typos only: vowel/whitespace/repeated-letter omissions or adjacent swaps,
+/// starting with the same character as the trigger. Substitutions and inserted extra characters
+/// are rejected so ordinary words do not hijack real search matches.
+fn near_typo_distance(query: &str, trigger: &str, limit: usize) -> Option<usize> {
+    let query_chars: Vec<char> = query.chars().collect();
+    let trigger_chars: Vec<char> = trigger.chars().collect();
+    if query_chars.is_empty()
+        || trigger_chars.is_empty()
+        || query_chars[0] != trigger_chars[0]
+        || query_chars.len() > trigger_chars.len()
+        || trigger_chars.len() - query_chars.len() > limit
+    {
+        return None;
+    }
+    let first_word_len = trigger
+        .split_whitespace()
+        .next()
+        .map_or(0, |word| word.chars().count());
+    let inf = limit + 1;
+    // dp[i][j]: cost to turn trigger[..j] into query[..i] using omissions and adjacent swaps.
+    let mut dp = vec![vec![inf; trigger_chars.len() + 1]; query_chars.len() + 1];
+    dp[0][0] = 0;
+    for i in 1..=query_chars.len() {
+        for j in 1..=trigger_chars.len() {
+            let mut best = inf;
+            if query_chars[i - 1] == trigger_chars[j - 1] {
+                best = best.min(dp[i - 1][j - 1]);
+            }
+            // Omit trigger[j - 1] only for soft typos, not arbitrary consonant dropping.
+            if first_word_len >= 4 && soft_omission(&trigger_chars, j - 1) {
+                best = best.min(dp[i][j - 1].saturating_add(1));
+            }
+            // Swap adjacent trigger characters trigger[j - 2] and trigger[j - 1].
+            if i >= 2
+                && j >= 2
+                && query_chars[i - 1] == trigger_chars[j - 2]
+                && query_chars[i - 2] == trigger_chars[j - 1]
+            {
+                best = best.min(dp[i - 2][j - 2].saturating_add(1));
+            }
+            dp[i][j] = best.min(inf);
+        }
+    }
+    let distance = dp[query_chars.len()][trigger_chars.len()];
+    (distance <= limit).then_some(distance)
+}
+
+fn soft_omission(chars: &[char], index: usize) -> bool {
+    let ch = chars[index];
+    ch.is_whitespace()
+        || matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u')
+        || (index > 0 && chars[index - 1] == ch)
+        || (index + 1 < chars.len() && chars[index + 1] == ch)
 }
 
 /// Return related follow-up options to display directly underneath an active default `eval_card`
@@ -963,5 +1467,117 @@ mod tests {
         assert_eq!(air_rel.len(), 1);
         assert_eq!(air_rel[0].fill, "uv");
         assert_eq!(air_rel[0].module, EvalModule::Uv);
+    }
+
+    #[test]
+    fn suggests_exact_incomplete_commands_and_near_typos() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_767_268_800,
+            currency: &rates,
+            locale: &locale,
+        };
+
+        let (time_in, top) = suggest("time in", &ctx);
+        assert!(top);
+        assert_eq!(time_in[0].fill, "time in ");
+        assert_eq!(time_in[0].title, "time in <city, state, or country>");
+
+        // Argument-taking hints stay visible while the argument is being typed.
+        let (partial, top) = suggest("time in mi", &ctx);
+        assert!(top);
+        assert_eq!(partial[0].fill, "time in ");
+        assert_eq!(partial[0].title, "time in <city, state, or country>");
+        let (decode_partial, _) = suggest("base64 decode aGVs", &ctx);
+        assert_eq!(decode_partial.len(), 1);
+        assert_eq!(decode_partial[0].fill, "base64 decode ");
+
+        assert_eq!(suggest("base64", &ctx).0[0].fill, "base64 ");
+        assert_eq!(suggest("base64 decode", &ctx).0[0].fill, "base64 decode ");
+        assert_eq!(suggest("base64 encode", &ctx).0[0].fill, "base64 encode ");
+        assert_eq!(suggest("base64 d", &ctx).0[0].fill, "base64 decode ");
+        assert_eq!(suggest("unbase64", &ctx).0[0].fill, "unbase64 ");
+        assert_eq!(suggest("url decode", &ctx).0[0].fill, "url decode ");
+        assert_eq!(suggest("json minify", &ctx).0[0].fill, "json minify ");
+        assert_eq!(suggest("dns", &ctx).0[0].fill, "dns ");
+        assert_eq!(
+            suggest("percentage difference between", &ctx).0[0].fill,
+            "percentage difference between "
+        );
+        assert_eq!(
+            suggest("what is the time in san franc", &ctx).0[0].fill,
+            "what is the time in "
+        );
+
+        // Exact standalone commands stay owned by the evaluator and are not re-suggested.
+        assert!(suggest("today", &ctx).0.is_empty());
+
+        // Near spellings and adjacent swaps resolve to the closest command template.
+        let (typo, _) = suggest("tiem in", &ctx);
+        assert_eq!(typo[0].fill, "time in ");
+        assert!(suggest_detailed("tiem in", &ctx).typo);
+        assert!(!suggest_detailed("time in", &ctx).typo);
+        let (weather_typo, _) = suggest("weathr", &ctx);
+        assert_eq!(weather_typo[0].fill, "weather");
+        let (tomorrow_typo, _) = suggest("tomorow", &ctx);
+        assert_eq!(tomorrow_typo[0].fill, "tomorrow");
+        let (whats_typo, _) = suggest("whats the time in", &ctx);
+        assert_eq!(whats_typo[0].fill, "what is the time in ");
+        let (json_typo, _) = suggest("jsno", &ctx);
+        assert_eq!(json_typo[0].fill, "json ");
+
+        // Ordinary words must not be hijacked by substitutions or inserted extra letters.
+        for query in [
+            "contract",
+            "desk",
+            "disc",
+            "dish",
+            "risk",
+            "dusk",
+            "unset",
+            "jason",
+            "leather",
+            "woman",
+            "buttery",
+            "tiff",
+            "time is",
+            "api in",
+            "free place",
+            "distinct from",
+            "todays",
+            "yesterdays",
+            "toddy",
+            "tie in",
+            "aq in",
+            "url code",
+        ] {
+            assert!(
+                suggest(query, &ctx).0.is_empty(),
+                "ordinary query `{query}` must not typo-match a command"
+            );
+        }
+        // These are ordinary prefixes of existing triggers (`contrast`, `roman`, `battery`), not
+        // typo matches; prefix predictions predate typo tolerance and remain intentionally active.
+        assert_eq!(suggest("contras", &ctx).0[0].fill, "contrast ");
+        assert_eq!(suggest("roma", &ctx).0[0].fill, "roman ");
+        assert_eq!(suggest("batter", &ctx).0[0].fill, "battery");
+
+        // Disabled live sources remove their exact and typo hints too.
+        let off_live = EngineConfig {
+            enable_dns: false,
+            enable_weather: false,
+            ..Default::default()
+        };
+        let off_ctx = EngineContext {
+            config: &off_live,
+            now_unix: 1_767_268_800,
+            currency: &rates,
+            locale: &locale,
+        };
+        assert!(suggest("dns", &off_ctx).0.is_empty());
+        assert!(suggest("weathr", &off_ctx).0.is_empty());
     }
 }

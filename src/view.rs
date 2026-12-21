@@ -1517,6 +1517,22 @@ fn alias_badge(alias: &str) -> El {
         )
 }
 
+fn almost_badge(index: usize) -> El {
+    row()
+        .key(format!("almost-badge-{index}"))
+        .h(14.0)
+        .px(4.5)
+        .radius(3.5)
+        .center()
+        .fill(theme::alpha(theme::ORANGE, 0.16))
+        .border(1.0, theme::alpha(theme::ORANGE, 0.42))
+        .child(
+            text("ALMOST")
+                .font(theme::style(8.5, 720.0))
+                .color(theme::ORANGE_SOFT),
+        )
+}
+
 fn eval_token_color(kind: crate::eval::TokenKind) -> Color {
     match kind {
         crate::eval::TokenKind::Number => Color::WHITE,
@@ -1806,7 +1822,12 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .center_y()
         .role("option")
         .label(format!(
-            "{}{}{}",
+            "{}{}{}{}",
+            if row_data.almost {
+                "Almost command: "
+            } else {
+                ""
+            },
             row_data.title,
             if row_data.subtitle.is_empty() {
                 String::new()
@@ -1869,6 +1890,9 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                             .color(theme::ORANGE_SOFT),
                     ),
             );
+        }
+        if row_data.almost {
+            row_el = row_el.child(almost_badge(index));
         }
         if !matches!(row_data.action, Action::CompleteQuery { .. })
             && let Some(alias) = &row_data.alias

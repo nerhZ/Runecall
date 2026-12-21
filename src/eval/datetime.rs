@@ -6,7 +6,8 @@ use chrono::{
 };
 use chrono_tz::Tz;
 
-use crate::eval::{EngineContext, EvalModule, EvaluationResult, ResultAction};
+use crate::eval::grammar::{ConversionSpec, prefix_matches};
+use crate::eval::{EngineContext, EvalHint, EvalModule, EvaluationResult, ResultAction};
 
 #[derive(Clone, Copy)]
 enum Zone {
@@ -38,92 +39,182 @@ fn fold_accents(s: &str) -> String {
         .collect()
 }
 
+const FIXED_ZONES: &[(&[&str], i32, &str)] = &[
+    (&["utc", "gmt", "z"], 0, "UTC"),
+    (&["est"], -5 * 60, "EST"),
+    (&["edt"], -4 * 60, "EDT"),
+    (&["cst"], -6 * 60, "CST"),
+    (&["cdt"], -5 * 60, "CDT"),
+    (&["mst"], -7 * 60, "MST"),
+    (&["mdt"], -6 * 60, "MDT"),
+    (&["pst"], -8 * 60, "PST"),
+    (&["pdt"], -7 * 60, "PDT"),
+    (&["cet"], 60, "CET"),
+    (&["cest"], 120, "CEST"),
+    (&["bst"], 60, "BST"),
+    (&["ist"], 330, "IST"),
+    (&["jst"], 540, "JST"),
+    (&["kst"], 540, "KST"),
+    (&["aest"], 600, "AEST"),
+    (&["aedt"], 660, "AEDT"),
+    (&["nzst"], 720, "NZST"),
+    (&["nzdt"], 780, "NZDT"),
+];
+
 fn parse_zone(raw: &str) -> Option<Zone> {
     let folded = fold_accents(raw.trim());
     let compact: String = folded
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '/' || *c == '_')
         .collect();
-    let fixed_minutes: Option<(i32, &'static str)> = match compact.as_str() {
-        "utc" | "gmt" | "z" => Some((0, "UTC")),
-        "est" => Some((-5 * 60, "EST")),
-        "edt" => Some((-4 * 60, "EDT")),
-        "cst" => Some((-6 * 60, "CST")),
-        "cdt" => Some((-5 * 60, "CDT")),
-        "mst" => Some((-7 * 60, "MST")),
-        "mdt" => Some((-6 * 60, "MDT")),
-        "pst" => Some((-8 * 60, "PST")),
-        "pdt" => Some((-7 * 60, "PDT")),
-        "cet" => Some((60, "CET")),
-        "cest" => Some((120, "CEST")),
-        "bst" => Some((60, "BST")),
-        "ist" => Some((330, "IST")),
-        "jst" => Some((540, "JST")),
-        "kst" => Some((540, "KST")),
-        "aest" => Some((600, "AEST")),
-        "aedt" => Some((660, "AEDT")),
-        "nzst" => Some((720, "NZST")),
-        "nzdt" => Some((780, "NZDT")),
-        _ => None,
-    };
-    if let Some((minutes, label)) = fixed_minutes {
-        return fixed(minutes, label);
+    if let Some((_, minutes, label)) = FIXED_ZONES
+        .iter()
+        .find(|(aliases, _, _)| aliases.contains(&compact.as_str()))
+    {
+        return fixed(*minutes, label);
     }
-    let alias = match compact.as_str() {
-        // Cities, abbreviations & IATA airport codes.
-        "london" | "ldn" | "lhr" | "lgw" | "stn" | "ltn" | "uk" => "Europe/London",
-        "manchester" | "man" => "Europe/London",
-        "edinburgh" | "edi" => "Europe/London",
-        "dublin" | "dub" => "Europe/Dublin",
-        "paris" | "cdg" | "ory" => "Europe/Paris",
-        "berlin" | "ber" | "munich" | "muc" | "frankfurt" | "fra" => "Europe/Berlin",
-        "amsterdam" | "ams" => "Europe/Amsterdam",
-        "zurich" | "zrh" | "geneva" | "gva" => "Europe/Zurich",
-        "madrid" | "mad" | "barcelona" | "bcn" => "Europe/Madrid",
-        "rome" | "fco" | "milan" | "mxp" => "Europe/Rome",
-        "lisbon" | "lis" => "Europe/Lisbon",
-        "stockholm" | "arn" => "Europe/Stockholm",
-        "oslo" | "osl" => "Europe/Oslo",
-        "copenhagen" | "cph" => "Europe/Copenhagen",
-        "warsaw" | "waw" => "Europe/Warsaw",
-        "prague" | "prg" => "Europe/Prague",
-        "athens" | "ath" => "Europe/Athens",
-        "istanbul" => "Europe/Istanbul",
-        "moscow" | "svo" | "dme" => "Europe/Moscow",
-        "newyork" | "nyc" | "jfk" | "lga" | "ewr" | "boston" | "bos" | "miami" | "mia"
-        | "atlanta" | "atl" | "dc" | "washington" | "iad" => "America/New_York",
-        "chicago" | "chi" | "ord" | "mdw" | "dallas" | "dfw" | "houston" | "iah" | "austin"
-        | "aus" => "America/Chicago",
-        "denver" | "den" => "America/Denver",
-        "phoenix" | "phx" => "America/Phoenix",
-        "losangeles" | "la" | "lax" | "sf" | "sanfrancisco" | "sfo" | "seattle" | "sea"
-        | "lasvegas" | "las" | "sandiego" | "san" => "America/Los_Angeles",
-        "toronto" | "yyz" | "montreal" | "yul" => "America/Toronto",
-        "vancouver" | "yvr" => "America/Vancouver",
-        "saopaulo" | "gru" | "cgh" | "rio" | "riodejaneiro" | "gig" => "America/Sao_Paulo",
-        "buenosaires" | "eze" => "America/Argentina/Buenos_Aires",
-        "mexicocity" | "mex" => "America/Mexico_City",
-        "tokyo" | "tyo" | "hnd" | "nrt" | "osaka" | "kix" => "Asia/Tokyo",
-        "seoul" | "icn" | "gmp" => "Asia/Seoul",
-        "shanghai" | "pvg" | "beijing" | "pek" | "china" => "Asia/Shanghai",
-        "hongkong" | "hk" | "hkg" => "Asia/Hong_Kong",
-        "taipei" | "tpe" => "Asia/Taipei",
-        "singapore" | "sin" => "Asia/Singapore",
-        "bangkok" | "bkk" => "Asia/Bangkok",
-        "india" | "mumbai" | "bom" | "delhi" | "del" | "bangalore" | "blr" => "Asia/Kolkata",
-        "dubai" | "dxb" | "abudhabi" | "auh" => "Asia/Dubai",
-        "sydney" | "syd" => "Australia/Sydney",
-        "melbourne" | "mel" => "Australia/Melbourne",
-        "brisbane" | "bne" => "Australia/Brisbane",
-        "perth" | "per" => "Australia/Perth",
-        "auckland" | "akl" => "Pacific/Auckland",
-        "honolulu" | "hnl" => "Pacific/Honolulu",
-        "cairo" | "cai" => "Africa/Cairo",
-        "johannesburg" | "jnb" | "capetown" | "cpt" => "Africa/Johannesburg",
-        other => crate::eval::timezone::resolve_location(other).unwrap_or(""),
-    };
+    let alias = ZONE_ALIASES
+        .iter()
+        .find_map(|(aliases, zone)| aliases.contains(&compact.as_str()).then_some(*zone))
+        .or_else(|| crate::eval::timezone::resolve_location(&compact))
+        .unwrap_or("");
     let name = if alias.is_empty() { raw.trim() } else { alias };
     name.parse::<Tz>().ok().map(Zone::Named)
+}
+
+const ZONE_ALIASES: &[(&[&str], &str)] = &[
+    // Cities, abbreviations & IATA airport codes.
+    (
+        &["london", "ldn", "lhr", "lgw", "stn", "ltn", "uk"],
+        "Europe/London",
+    ),
+    (&["manchester", "man"], "Europe/London"),
+    (&["edinburgh", "edi"], "Europe/London"),
+    (&["dublin", "dub"], "Europe/Dublin"),
+    (&["paris", "cdg", "ory"], "Europe/Paris"),
+    (
+        &["berlin", "ber", "munich", "muc", "frankfurt", "fra"],
+        "Europe/Berlin",
+    ),
+    (&["amsterdam", "ams"], "Europe/Amsterdam"),
+    (&["zurich", "zrh", "geneva", "gva"], "Europe/Zurich"),
+    (&["madrid", "mad", "barcelona", "bcn"], "Europe/Madrid"),
+    (&["rome", "fco", "milan", "mxp"], "Europe/Rome"),
+    (&["lisbon", "lis"], "Europe/Lisbon"),
+    (&["stockholm", "arn"], "Europe/Stockholm"),
+    (&["oslo", "osl"], "Europe/Oslo"),
+    (&["copenhagen", "cph"], "Europe/Copenhagen"),
+    (&["warsaw", "waw"], "Europe/Warsaw"),
+    (&["prague", "prg"], "Europe/Prague"),
+    (&["athens", "ath"], "Europe/Athens"),
+    (&["istanbul"], "Europe/Istanbul"),
+    (&["moscow", "svo", "dme"], "Europe/Moscow"),
+    (
+        &[
+            "newyork",
+            "nyc",
+            "jfk",
+            "lga",
+            "ewr",
+            "boston",
+            "bos",
+            "miami",
+            "mia",
+            "atlanta",
+            "atl",
+            "dc",
+            "washington",
+            "iad",
+        ],
+        "America/New_York",
+    ),
+    (
+        &[
+            "chicago", "chi", "ord", "mdw", "dallas", "dfw", "houston", "iah", "austin", "aus",
+        ],
+        "America/Chicago",
+    ),
+    (&["denver", "den"], "America/Denver"),
+    (&["phoenix", "phx"], "America/Phoenix"),
+    (
+        &[
+            "losangeles",
+            "la",
+            "lax",
+            "sf",
+            "sanfrancisco",
+            "sfo",
+            "seattle",
+            "sea",
+            "lasvegas",
+            "las",
+            "sandiego",
+            "san",
+        ],
+        "America/Los_Angeles",
+    ),
+    (&["toronto", "yyz", "montreal", "yul"], "America/Toronto"),
+    (&["vancouver", "yvr"], "America/Vancouver"),
+    (
+        &["saopaulo", "gru", "cgh", "rio", "riodejaneiro", "gig"],
+        "America/Sao_Paulo",
+    ),
+    (&["buenosaires", "eze"], "America/Argentina/Buenos_Aires"),
+    (&["mexicocity", "mex"], "America/Mexico_City"),
+    (
+        &["tokyo", "tyo", "hnd", "nrt", "osaka", "kix"],
+        "Asia/Tokyo",
+    ),
+    (&["seoul", "icn", "gmp"], "Asia/Seoul"),
+    (
+        &["shanghai", "pvg", "beijing", "pek", "china"],
+        "Asia/Shanghai",
+    ),
+    (&["hongkong", "hk", "hkg"], "Asia/Hong_Kong"),
+    (&["taipei", "tpe"], "Asia/Taipei"),
+    (&["singapore", "sin"], "Asia/Singapore"),
+    (&["bangkok", "bkk"], "Asia/Bangkok"),
+    (
+        &["india", "mumbai", "bom", "delhi", "del", "bangalore", "blr"],
+        "Asia/Kolkata",
+    ),
+    (&["dubai", "dxb", "abudhabi", "auh"], "Asia/Dubai"),
+    (&["sydney", "syd"], "Australia/Sydney"),
+    (&["melbourne", "mel"], "Australia/Melbourne"),
+    (&["brisbane", "bne"], "Australia/Brisbane"),
+    (&["perth", "per"], "Australia/Perth"),
+    (&["auckland", "akl"], "Pacific/Auckland"),
+    (&["honolulu", "hnl"], "Pacific/Honolulu"),
+    (&["cairo", "cai"], "Africa/Cairo"),
+    (
+        &["johannesburg", "jnb", "capetown", "cpt"],
+        "Africa/Johannesburg",
+    ),
+];
+
+fn zone_prefix_plausible(raw: &str) -> bool {
+    if parse_zone(raw).is_some() {
+        return true;
+    }
+    let folded = fold_accents(raw.trim());
+    let compact: String = folded
+        .chars()
+        .filter(|ch| ch.is_alphanumeric() || *ch == '/' || *ch == '_')
+        .collect();
+    let compact = compact.to_lowercase();
+    if compact.is_empty() {
+        return false;
+    }
+    FIXED_ZONES
+        .iter()
+        .any(|(aliases, _, _)| aliases.iter().any(|alias| alias.starts_with(&compact)))
+        || ZONE_ALIASES
+            .iter()
+            .any(|(aliases, _)| aliases.iter().any(|alias| alias.starts_with(&compact)))
+        || crate::eval::timezone::location_prefix_matches(&compact)
+        || chrono_tz::TZ_VARIANTS
+            .iter()
+            .any(|tz| tz.name().starts_with(raw.trim()))
 }
 
 fn zone_now(now_utc: DateTime<Utc>, zone: Zone) -> DateTime<FixedOffset> {
@@ -189,28 +280,32 @@ fn split_ci<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
     Some((input[..pos].trim(), input[pos + needle.len()..].trim()))
 }
 
+const EPOCH_TARGETS: &[&str] = &["date", "utc", "local", "iso", "unix", "time", "timestamp"];
+
+const TIME_LOCATION_PREFIXES: &[&str] = &[
+    "what is the time at ",
+    "what is the local time in ",
+    "what is the current time in ",
+    "what's the local time in ",
+    "what's the current time in ",
+    "what time is it right now in ",
+    "what time is it in ",
+    "what time is it at ",
+    "what is the time in ",
+    "what's the time in ",
+    "whats the time in ",
+    "what is time in ",
+    "current local time in ",
+    "current time in ",
+    "local time in ",
+    "time at ",
+];
+
 fn normalize_time_query(input: &str) -> String {
     let apostrophes = input.replace(['\u{2019}', '\u{2018}'], "'");
     let compact = apostrophes.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = compact.to_ascii_lowercase();
-    for prefix in [
-        "what is the time at ",
-        "what is the local time in ",
-        "what is the current time in ",
-        "what's the local time in ",
-        "what's the current time in ",
-        "what time is it right now in ",
-        "what time is it in ",
-        "what time is it at ",
-        "what is the time in ",
-        "what's the time in ",
-        "whats the time in ",
-        "what is time in ",
-        "current local time in ",
-        "current time in ",
-        "local time in ",
-        "time at ",
-    ] {
+    for prefix in TIME_LOCATION_PREFIXES {
         if lower.starts_with(prefix) {
             let location = compact[prefix.len()..].trim().trim_end_matches('?').trim();
             if !location.is_empty() {
@@ -643,10 +738,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
 fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<EvaluationResult> {
     let (left, right) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
     let target = right.to_ascii_lowercase();
-    if !matches!(
-        target.as_str(),
-        "date" | "utc" | "local" | "iso" | "unix" | "time" | "timestamp"
-    ) {
+    if !EPOCH_TARGETS.contains(&target.as_str()) {
         return None;
     }
     if left.eq_ignore_ascii_case("now") {
@@ -890,6 +982,115 @@ fn try_tz_convert(
     ))
 }
 
+fn nth_word_end(text: &str, words: usize) -> Option<usize> {
+    if words == 0 {
+        return Some(0);
+    }
+    let mut count = 0usize;
+    let mut in_word = false;
+    for (index, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if in_word {
+                count += 1;
+                if count == words {
+                    return Some(index);
+                }
+                in_word = false;
+            }
+        } else {
+            in_word = true;
+        }
+    }
+    if in_word {
+        count += 1;
+        if count == words {
+            return Some(text.len());
+        }
+    }
+    None
+}
+
+fn epoch_left_valid(left: &str) -> bool {
+    if left.eq_ignore_ascii_case("now") {
+        return true;
+    }
+    let digits = left.strip_prefix('-').unwrap_or(left);
+    digits.len() >= 9 && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn epoch_target_prefix(raw: &str) -> bool {
+    raw.split_whitespace().count() <= 1
+        && prefix_matches(&raw.to_ascii_lowercase(), EPOCH_TARGETS.iter().copied())
+}
+
+const EPOCH_CONVERSION: ConversionSpec = ConversionSpec {
+    module: EvalModule::DateTime,
+    key: "datetime-epoch",
+    placeholder: "<format>",
+    subtitle: "Convert to unix, iso, utc, local, or date",
+    to_only: false,
+    left_valid: epoch_left_valid,
+    target_prefix: epoch_target_prefix,
+};
+
+/// Hint while a date/time or timezone conversion is waiting for its target argument.
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let trimmed = input.trim();
+    let compact = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact_lower = compact.to_ascii_lowercase();
+    for prefix in TIME_LOCATION_PREFIXES {
+        let connector = prefix.trim_end();
+        let is_exact = compact_lower == connector;
+        let is_partial =
+            compact_lower.starts_with(prefix) && !compact_lower[prefix.len()..].trim().is_empty();
+        if !is_exact && !is_partial {
+            continue;
+        }
+        let words = prefix.split_whitespace().count();
+        let end = nth_word_end(trimmed, words)?;
+        let prefix_typed = trimmed[..end].trim_end();
+        return Some(EvalHint {
+            module: EvalModule::DateTime,
+            key: "datetime-location",
+            title: format!("{prefix_typed} <location>"),
+            subtitle: "Add a city, state, or country".to_owned(),
+            fill: format!("{prefix_typed} "),
+        });
+    }
+    if let Some(hint) = EPOCH_CONVERSION.hint(trimmed) {
+        return Some(hint);
+    }
+    let split = crate::eval::split_incomplete_conversion(trimmed)?;
+    if !split.left.is_empty()
+        && split.right.chars().count() <= 48
+        && (split.right.is_empty() || zone_prefix_plausible(split.right))
+    {
+        let tokens: Vec<&str> = split.left.split_whitespace().collect();
+        let (clock_str, from_str) = if tokens.len() >= 2
+            && (tokens[1].eq_ignore_ascii_case("am") || tokens[1].eq_ignore_ascii_case("pm"))
+        {
+            (
+                format!("{} {}", tokens[0], tokens[1]),
+                tokens[2..].join(" "),
+            )
+        } else {
+            (tokens[0].to_owned(), tokens[1..].join(" "))
+        };
+        if parse_clock(&clock_str).is_some()
+            && (from_str.trim().is_empty() || parse_zone(&from_str).is_some())
+        {
+            return Some(EvalHint {
+                module: EvalModule::DateTime,
+                key: "datetime-timezone",
+                title: format!("{} <timezone>", split.prefix),
+                subtitle: "Add a target time zone, e.g. UTC or Minnesota".to_owned(),
+                fill: split.fill,
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1008,5 +1209,81 @@ mod tests {
         assert!(evaluate("time in atlantis", &unknown).is_none());
         assert!(evaluate("what is the time in atlantis", &unknown).is_none());
         assert!(evaluate("3pm to atlantis", &unknown).is_none());
+    }
+
+    #[test]
+    fn hints_incomplete_datetime_conversions() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_767_268_800,
+            currency: &rates,
+            locale: &locale,
+        };
+        for (aliases, _, _) in FIXED_ZONES {
+            for alias in aliases.iter().copied() {
+                assert!(parse_zone(alias).is_some(), "{alias}");
+            }
+        }
+        let clock = incomplete("3pm to", &ctx).unwrap();
+        assert_eq!(clock.module, EvalModule::DateTime);
+        assert_eq!(clock.title, "3pm to <timezone>");
+        assert_eq!(clock.fill, "3pm to ");
+        assert_eq!(
+            incomplete("3pm london to mi", &ctx).unwrap().title,
+            "3pm london to <timezone>"
+        );
+        assert_eq!(
+            incomplete("3pm to Europe/Lo", &ctx).unwrap().title,
+            "3pm to <timezone>"
+        );
+        assert_eq!(
+            incomplete("3pm to America/New", &ctx).unwrap().title,
+            "3pm to <timezone>"
+        );
+        assert_eq!(
+            incomplete("14:30 utc in", &ctx).unwrap().title,
+            "14:30 utc in <timezone>"
+        );
+        let epoch = incomplete("now to", &ctx).unwrap();
+        assert_eq!(epoch.title, "now to <format>");
+        assert_eq!(epoch.fill, "now to ");
+        assert_eq!(
+            incomplete("1700000000 to un", &ctx).unwrap().title,
+            "1700000000 to <format>"
+        );
+        assert_eq!(
+            incomplete("what is the local time in", &ctx).unwrap().title,
+            "what is the local time in <location>"
+        );
+        assert_eq!(
+            incomplete("what is the local time in mi", &ctx)
+                .unwrap()
+                .title,
+            "what is the local time in <location>"
+        );
+        assert_eq!(
+            incomplete("time at min", &ctx).unwrap().title,
+            "time at <location>"
+        );
+        let spaced = incomplete("what  is the local time in mi", &ctx).unwrap();
+        assert_eq!(spaced.title, "what  is the local time in <location>");
+        assert_eq!(spaced.fill, "what  is the local time in ");
+        assert!(incomplete("3pm", &ctx).is_none());
+        assert!(incomplete("hello to", &ctx).is_none());
+        for query in [
+            "3pm to 5pm",
+            "3pm to 5",
+            "3pm to home",
+            "3pm in home",
+            "14:30 in londonn",
+            "3pm to europe/lo",
+            "3pm to europe/london",
+            "3pm to america/new_york",
+        ] {
+            assert!(incomplete(query, &ctx).is_none(), "{query}");
+        }
     }
 }

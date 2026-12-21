@@ -2527,6 +2527,207 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
     }
 }
 
+#[test]
+fn near_command_hints_show_almost_and_fill_before_web_fallback() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "time in");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.results[0].section, crate::model::Section::Top);
+    assert!(
+        rt.find("almost-badge-0").is_some(),
+        "near command row should render its ALMOST badge"
+    );
+    let fallback_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+        .expect("web fallback should stay visible below the near command");
+    assert!(fallback_index > 0);
+
+    // Enter accepts the near command and lets the user finish typing its argument.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "time in ");
+    paste(&mut rt, "tokyo");
+    assert_eq!(rt.state.query.text, "time in tokyo");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.results[0].almost);
+
+    // Typing an argument directly keeps the hint visible until the evaluator recognizes it.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "time in");
+    paste(&mut rt, " mi");
+    assert_eq!(rt.state.query.text, "time in mi");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert!(rt.state.results[0].almost);
+    assert!(matches!(
+        &rt.state.results[0].action,
+        crate::model::Action::CompleteQuery { query } if query == "time in mi"
+    ));
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "time in mi");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    paste(&mut rt, "nnesota");
+    assert_eq!(rt.state.query.text, "time in minnesota");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.results[0].almost);
+
+    // Typo hints use the same ALMOST path; the web fallback still works with Down + Enter.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "tiem in");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert!(rt.state.results[0].almost);
+    let fallback_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+        .unwrap();
+    rt.update(|s, _| s.selected = fallback_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    match &host.launches()[0] {
+        LaunchTarget::Url(url) => assert!(url.starts_with("https://duckduckgo.com/?q=")),
+        other => panic!("unexpected launch target {other:?}"),
+    }
+
+    // Incomplete live/dev forms show their ALMOST hints instead of starting bad lookups/errors.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "weather in");
+    assert!(rt.state.live_eval.is_none());
+    assert_eq!(rt.state.results[0].id, "eval-predict:weather in ");
+    assert!(rt.state.results[0].almost);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+    );
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "json minify");
+    assert_eq!(rt.state.results[0].id, "eval-predict:json minify ");
+    assert!(rt.state.results[0].almost);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+    );
+
+    // Enter on a partial-argument hint preserves trailing whitespace and the typed prefix.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "time in zzz ");
+    assert_eq!(rt.state.query.text, "time in zzz ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "time in zzz ");
+    paste(&mut rt, "abc");
+    assert_eq!(rt.state.query.text, "time in zzz abc");
+}
+
+#[test]
+fn mid_command_hints_persist_and_transition_to_eval_cards() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "45 yen in");
+    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
+    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.results[0].title, "45 yen in <currency>");
+    assert!(rt.find("almost-badge-0").is_some());
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "45 yen in ");
+    paste(&mut rt, "gbp");
+    assert_eq!(rt.state.query.text, "45 yen in gbp");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.results[0].almost);
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "45 yen in gb");
+    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
+    assert!(matches!(
+        &rt.state.results[0].action,
+        crate::model::Action::CompleteQuery { query } if query == "45 yen in gb"
+    ));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "45 yen in gb");
+    paste(&mut rt, "p");
+    assert_eq!(rt.state.query.text, "45 yen in gbp");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "45 yen in gb ");
+    assert_eq!(rt.state.query.text, "45 yen in gb ");
+    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "45 yen in gb ");
+    paste(&mut rt, "p");
+    assert_eq!(rt.state.query.text, "45 yen in gb p");
+    assert!(rt.state.results.iter().all(|r| !r.almost));
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "forecast for london");
+    assert!(
+        rt.state
+            .live_eval
+            .as_ref()
+            .is_some_and(|result| result.is_loading())
+    );
+    assert!(matches!(
+        rt.state.live_eval_intent,
+        Some(crate::eval::live::LiveIntent::Weather { ref city }) if city == "london"
+    ));
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "what  is the local time in mi");
+    assert_eq!(rt.state.results[0].id, "eval-hint:datetime-location");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.query.text, "what  is the local time in mi");
+    paste(&mut rt, "x");
+    assert_eq!(rt.state.query.text, "what  is the local time in mix");
+
+    for query in [
+        "10 km to",
+        "10 km to mil",
+        "10 km to nautical mi",
+        "10 mm to poi at 72 ppi",
+        "2rem in px at 18p",
+        "#ff6363 to",
+        "3pm to",
+        "3pm to Europe/Lo",
+        "45 yen in te",
+        "255 to",
+        "3.14159 to nearest",
+        "2 power",
+        "52% of",
+    ] {
+        let (mut rt, _host) = runtime();
+        paste(&mut rt, query);
+        assert!(
+            rt.state.results[0].almost,
+            "{query} should keep an ALMOST hint"
+        );
+        assert!(
+            rt.state
+                .results
+                .iter()
+                .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. })),
+            "{query} should keep web fallback below"
+        );
+    }
+}
+
 // ---- Settings & own window lifecycle ---------------------------------------------------------
 
 #[test]

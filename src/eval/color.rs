@@ -4,7 +4,10 @@
 //! `rgb()`/`rgba()`, `hsl()`/`hsla()` (comma and modern space/slash syntax),
 //! `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, named CSS colour keywords, and `transparent`.
 
-use crate::eval::{EngineContext, EvalModule, EvaluationResult, VisualMetadata, WcagGrade};
+use crate::eval::grammar::{ConversionSpec, alias_prefix_matches};
+use crate::eval::{
+    EngineContext, EvalHint, EvalModule, EvaluationResult, VisualMetadata, WcagGrade,
+};
 
 /// CSS Color Level 4 named colours (alphabetical, including `rebeccapurple`).
 const CSS_NAMED_COLORS: &[(&str, [u8; 4])] = &[
@@ -584,6 +587,8 @@ fn rgb_to_hsl(rgb: [u8; 3]) -> (f64, f64, f64) {
     (h.rem_euclid(360.0), s * 100.0, l * 100.0)
 }
 
+const COLOR_FORMATS: &str = "hex|rgb|rgba|hsl|hsla|hwb|oklab|oklch|lab|lch";
+
 fn format_color(rgba: [u8; 4], target: &str) -> Option<String> {
     let has_alpha = rgba[3] < 255;
     let a = f64::from(rgba[3]) / 255.0;
@@ -772,9 +777,37 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     None
 }
 
+fn color_left_valid(left: &str) -> bool {
+    parse_any_color(left).is_some()
+}
+
+fn color_target_prefix(raw: &str) -> bool {
+    let target = raw.trim_start_matches('#').to_ascii_lowercase();
+    if target.chars().count() > 16 || !target.chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return false;
+    }
+    alias_prefix_matches(COLOR_FORMATS, &target)
+}
+
+const COLOR_CONVERSION: ConversionSpec = ConversionSpec {
+    module: EvalModule::Color,
+    key: "color-format",
+    placeholder: "<format>",
+    subtitle: "Add a colour format, e.g. rgb, hsl, or oklch",
+    to_only: false,
+    left_valid: color_left_valid,
+    target_prefix: color_target_prefix,
+};
+
+/// Hint while a colour conversion is waiting for its target format (for example `#ff6363 to`).
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    COLOR_CONVERSION.hint(input)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eval::grammar::aliases;
     use crate::eval::{CurrencyRates, EngineConfig, LocaleFormat};
 
     fn run(q: &str) -> EvaluationResult {
@@ -804,6 +837,11 @@ mod tests {
         assert!(parse_oklch_literal("oklch(0.7 0.15 20)").is_some());
         assert!(parse_lab_literal("lab(50% 40 59)").is_some());
         assert!(parse_lch_literal("lch(50% 70 50)").is_some());
+
+        for name in aliases(COLOR_FORMATS) {
+            assert!(color_target_prefix(name));
+            assert!(format_color([255, 0, 0, 255], name).is_some());
+        }
 
         let c = run("contrast #fff on #000");
         assert!(c.formatted_output.contains("21.00:1"));
@@ -923,5 +961,42 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn hints_incomplete_color_conversions() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        let hex = incomplete("#ff6363 to", &ctx).unwrap();
+        assert_eq!(hex.module, EvalModule::Color);
+        assert_eq!(hex.title, "#ff6363 to <format>");
+        assert_eq!(hex.fill, "#ff6363 to ");
+        assert_eq!(
+            incomplete("purple in", &ctx).unwrap().title,
+            "purple in <format>"
+        );
+        assert_eq!(
+            incomplete("#ff6363 to ok", &ctx).unwrap().title,
+            "#ff6363 to <format>"
+        );
+        assert!(incomplete("hello to", &ctx).is_none());
+        assert!(incomplete("#ff6363 to extra words", &ctx).is_none());
+        for query in [
+            "gold to silver",
+            "red to green",
+            "green to blue",
+            "black to white",
+            "gold to go",
+            "red to london",
+        ] {
+            assert!(incomplete(query, &ctx).is_none(), "{query}");
+        }
     }
 }

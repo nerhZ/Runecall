@@ -19,6 +19,7 @@ $allScenes = @(
     "default",
     "search",
     "calc",
+    "almost-command",
     "convert-unit",
     "convert-color",
     "convert-timestamp",

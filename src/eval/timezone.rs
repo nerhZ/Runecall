@@ -489,6 +489,11 @@ const LOCATIONS: &[(&str, &str)] = &[
     ("riodejaneiro", "America/Sao_Paulo"),
 ];
 
+/// True when `prefix` (compact alias key) begins a known location alias.
+pub fn location_prefix_matches(prefix: &str) -> bool {
+    !prefix.is_empty() && LOCATIONS.iter().any(|(alias, _)| alias.starts_with(prefix))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
