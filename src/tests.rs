@@ -194,6 +194,8 @@ fn list_scroll_rebuilds_only_for_geometry_or_fade_changes() {
     assert!(!rt.state.update_list_scroll(20.0, 260.0, 120.0));
     assert!(rt.state.update_list_scroll(0.0, 200.0, 0.0));
     assert!(rt.state.update_list_scroll(0.0, 200.0, 200.1));
+    assert!(!rt.state.update_list_scroll(0.0, 200.1, 200.1));
+    assert!(rt.state.update_list_scroll(0.0, 200.3, 200.1));
     assert_eq!(crate::app::list_scrollbar_thumb(0.0, 0.0, 0.0).0, 8.0);
 }
 

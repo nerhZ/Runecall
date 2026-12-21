@@ -1489,6 +1489,7 @@ impl UiHost for RealHost {
         if self.file_index_shutdown_flushed.load(Ordering::Acquire) {
             return;
         }
+        let deadline = Instant::now() + timeout;
         // Cancel any in-flight scan before waiting so the worker can acquire the index lock.
         {
             let mut schedule = self
@@ -1512,10 +1513,10 @@ impl UiHost for RealHost {
                 .store(true, Ordering::Release);
             return;
         }
-        let mut acked = ack_rx.recv_timeout(timeout).is_ok();
-        if !acked {
-            acked = ack_rx.recv_timeout(Duration::from_millis(250)).is_ok();
-        }
+        let acked = match deadline.checked_duration_since(Instant::now()) {
+            Some(remaining) if !remaining.is_zero() => ack_rx.recv_timeout(remaining).is_ok(),
+            _ => ack_rx.try_recv().is_ok(),
+        };
         if acked {
             self.file_index_shutdown_flushed
                 .store(true, Ordering::Release);

@@ -782,19 +782,19 @@ impl AppState {
         let old_viewport = self.list_scroll_viewport;
         let old_top = self.list_fade_top;
         let old_bottom = self.list_fade_bottom;
-        self.list_scroll_max = max;
-        self.list_scroll_viewport = viewport;
+        let mut geometry_changed = !old_measured;
+        if !old_measured || (old_max - max).abs() > 0.25 || (old_viewport - viewport).abs() > 0.25 {
+            self.list_scroll_max = max;
+            self.list_scroll_viewport = viewport;
+            self.list_scroll_measured = true;
+            geometry_changed = true;
+        }
         self.list_scroll_offset = offset;
-        self.list_scroll_measured = true;
         self.list_fade_top = offset > 4.0;
         self.list_fade_bottom = max - offset > 4.0;
         let (_, thumb_top) = list_scrollbar_thumb(offset, max, viewport);
         self.list_scroll_thumb_offset.set([0.0, thumb_top]);
-        !old_measured
-            || old_max != max
-            || old_viewport != viewport
-            || old_top != self.list_fade_top
-            || old_bottom != self.list_fade_bottom
+        geometry_changed || old_top != self.list_fade_top || old_bottom != self.list_fade_bottom
     }
 
     /// Record the clipboard preview body's scroll range.
