@@ -1091,6 +1091,26 @@ impl FileEntry {
     pub fn id(&self) -> String {
         format!("file:{}", normalized_file_path_text(&self.path))
     }
+
+    /// Whether `id` is this entry's `file:` identifier, without allocating a fresh id string.
+    pub fn id_matches(&self, id: &str) -> bool {
+        let Some(rest) = id.strip_prefix("file:") else {
+            return false;
+        };
+        let path = self.path.to_string_lossy();
+        if cfg!(windows) {
+            let mut id_chars = rest.chars();
+            for ch in path.chars() {
+                let mapped = if ch == '/' { '\\' } else { ch };
+                if id_chars.next() != Some(mapped) {
+                    return false;
+                }
+            }
+            id_chars.next().is_none()
+        } else {
+            path == rest
+        }
+    }
 }
 
 /// Canonical separator text for file identity and path matching so `C:/a` and `C:\a` share

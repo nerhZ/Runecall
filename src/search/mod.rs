@@ -5,9 +5,9 @@ pub mod worker;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::audio::{AudioAction, AudioDevice, AudioFlow, AudioInfo, AudioQuery, AudioState};
@@ -41,6 +41,86 @@ pub struct SearchOptions {
     pub include_noise: bool,
     pub web_fallback: bool,
     pub run_command_fallback: bool,
+}
+
+/// Reusable fuzzy matcher with scratch buffers so candidate matching does not allocate per call.
+struct Matcher {
+    inner: NucleoMatcher,
+    hay_buf: Vec<char>,
+    needle_buf: Vec<char>,
+    hay_lower: String,
+    needle_lower: String,
+}
+
+impl Matcher {
+    fn new(config: Config) -> Self {
+        Self {
+            inner: NucleoMatcher::new(config),
+            hay_buf: Vec::new(),
+            needle_buf: Vec::new(),
+            hay_lower: String::new(),
+            needle_lower: String::new(),
+        }
+    }
+
+    fn fuzzy_match(&mut self, text: &str, needle: &str) -> Option<u32> {
+        if text.is_ascii() && needle.is_ascii() {
+            self.hay_lower.clear();
+            self.hay_lower.push_str(text);
+            self.hay_lower.make_ascii_lowercase();
+            self.needle_lower.clear();
+            self.needle_lower.push_str(needle);
+            self.needle_lower.make_ascii_lowercase();
+            self.hay_buf.clear();
+            self.needle_buf.clear();
+            let hay = Utf32Str::new(&self.hay_lower, &mut self.hay_buf);
+            let pat = Utf32Str::new(&self.needle_lower, &mut self.needle_buf);
+            self.inner.fuzzy_match(hay, pat).map(u32::from)
+        } else {
+            self.hay_buf.clear();
+            self.needle_buf.clear();
+            let hay = Utf32Str::new(text, &mut self.hay_buf);
+            let pat = Utf32Str::new(needle, &mut self.needle_buf);
+            self.inner.fuzzy_match(hay, pat).map(u32::from)
+        }
+    }
+
+    fn fuzzy_indices(&mut self, text: &str, needle: &str, indices: &mut Vec<u32>) -> bool {
+        if text.is_ascii() && needle.is_ascii() {
+            self.hay_lower.clear();
+            self.hay_lower.push_str(text);
+            self.hay_lower.make_ascii_lowercase();
+            self.needle_lower.clear();
+            self.needle_lower.push_str(needle);
+            self.needle_lower.make_ascii_lowercase();
+            self.hay_buf.clear();
+            self.needle_buf.clear();
+            let hay = Utf32Str::new(&self.hay_lower, &mut self.hay_buf);
+            let pat = Utf32Str::new(&self.needle_lower, &mut self.needle_buf);
+            self.inner.fuzzy_indices(hay, pat, indices).is_some()
+        } else {
+            self.hay_buf.clear();
+            self.needle_buf.clear();
+            let hay = Utf32Str::new(text, &mut self.hay_buf);
+            let pat = Utf32Str::new(needle, &mut self.needle_buf);
+            self.inner.fuzzy_indices(hay, pat, indices).is_some()
+        }
+    }
+}
+
+/// Case-insensitive prefix check that avoids allocating a lowercase copy for ASCII text.
+fn starts_with_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hay = haystack.as_bytes();
+        let needle = needle_lower.as_bytes();
+        hay.len() >= needle.len()
+            && hay[..needle.len()]
+                .iter()
+                .zip(needle)
+                .all(|(h, n)| h.to_ascii_lowercase() == *n)
+    } else {
+        haystack.to_lowercase().starts_with(needle_lower)
+    }
 }
 
 impl Default for SearchOptions {
@@ -502,11 +582,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     return false;
                 }
                 let q = &query_tokens[0];
-                let name_lower = app.name.to_lowercase();
-                name_lower.starts_with(q)
-                    || name_lower
-                        .split(|c: char| !c.is_alphanumeric())
-                        .any(|w| w == q)
+                starts_with_ignore_case(&app.name, q)
+                    || app.name.split(|c: char| !c.is_alphanumeric()).any(|w| {
+                        if w.is_ascii() {
+                            w.eq_ignore_ascii_case(q)
+                        } else {
+                            w.to_lowercase() == *q
+                        }
+                    })
             });
 
         for app in &input.catalog.apps {
@@ -818,7 +901,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             } else {
                 score_fields(
                     &title,
-                    &[],
+                    std::iter::empty::<&str>(),
                     (!snippet.is_empty()).then_some(snippet.as_str()),
                     needle,
                     &mut matcher,
@@ -859,6 +942,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     }
 
     if matches!(input.scope, Scope::All | Scope::System) && allow_builtins {
+        let needle_lower = needle.to_ascii_lowercase();
+        let needle_no_apostrophes = needle_lower.replace(['\'', '\u{2019}'], "");
         for builtin in builtin_candidates(input.paused, has_clips) {
             if input.hidden.iter().any(|h| h == &builtin.id) {
                 continue;
@@ -884,7 +969,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 && matches!(needle, "note" | "notes" | "scratchpad");
             let exact_settings = builtin.action == BuiltinAction::OpenSettings
                 && needle.eq_ignore_ascii_case("settings");
-            let needle_lower = needle.to_ascii_lowercase();
             let exact_guide = builtin.action == BuiltinAction::OpenGuide
                 && matches!(
                     needle_lower.as_str(),
@@ -908,7 +992,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     needle_lower.as_str(),
                     "hotkeys" | "globalhotkeys" | "keybindings" | "bindings"
                 );
-            let needle_no_apostrophes = needle_lower.replace(['\'', '\u{2019}'], "");
             let exact_patch_notes = builtin.action == BuiltinAction::OpenPatchNotes
                 && matches!(
                     needle_no_apostrophes.as_str(),
@@ -925,13 +1008,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             } else if exact {
                 Some(2_000.0)
             } else {
-                builtin_match(&builtin, needle, &mut matcher)
+                builtin_match(builtin, needle, &mut matcher)
             };
             if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &builtin.id);
                 let badge =
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
-                let mut row = builtin.row.with_alias(badge);
+                let mut row = builtin.row.clone().with_alias(badge);
                 row.pinned = pinned;
                 row.section = if exact {
                     Section::Top
@@ -949,7 +1032,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     },
                     rank: RowKind::Action.rank(),
                     order,
-                    id: builtin.id,
+                    id: builtin.id.clone(),
                 });
                 order += 1;
             }
@@ -1013,15 +1096,20 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 );
             }
         } else if dynamic.is_empty() {
-            let suggestions = crate::eval::predict::suggest_detailed(raw_query, &eval_ctx);
-            let typo_origin = suggestions.typo;
-            let prefer_top = suggestions.prefer_top;
-            let preds = suggestions.predictions;
             // A typo hint must not steal selection from a strong real local match. Clipboard
-            // matches stay last as usual, so they do not suppress command hints.
+            // matches stay last as usual, so they do not suppress command hints. Compute this
+            // first so the typo DP is skipped entirely when it would be discarded.
             let has_strong_local = candidates
                 .iter()
                 .any(|c| c.row.section != Section::Clipboard && c.score >= 38.0);
+            let suggestions = crate::eval::predict::suggest_detailed_with_typo(
+                raw_query,
+                &eval_ctx,
+                !has_strong_local,
+            );
+            let typo_origin = suggestions.typo;
+            let prefer_top = suggestions.prefer_top;
+            let preds = suggestions.predictions;
             let mut added_prediction = false;
             if !preds.is_empty() && !(typo_origin && has_strong_local) {
                 let q_lower = raw_query.to_ascii_lowercase();
@@ -1559,10 +1647,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     order.sort_by(|&a, &b| {
         let left = &input.catalog.apps[a];
         let right = &input.catalog.apps[b];
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-            .then_with(|| left.id.cmp(&right.id))
+        cmp_name_case_insensitive(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
     });
     for index in order {
         if rows.len() >= app_cap {
@@ -1671,6 +1756,28 @@ fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput 
     file_search_with_needle(input, raw_needle)
 }
 
+/// Case-insensitive ordering that avoids lowercase allocations for ASCII file names.
+fn cmp_name_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
+
+fn cmp_ranked_file(
+    a: &(bool, f32, u8, &FileEntry),
+    b: &(bool, f32, u8, &FileEntry),
+) -> std::cmp::Ordering {
+    b.0.cmp(&a.0)
+        .then_with(|| b.1.total_cmp(&a.1))
+        .then_with(|| a.2.cmp(&b.2))
+        .then_with(|| cmp_name_case_insensitive(&a.3.name, &b.3.name))
+        .then_with(|| a.3.path.cmp(&b.3.path))
+}
+
 fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchOutput {
     let needle_storage = compact_query(raw_needle);
     let needle: &str = &needle_storage;
@@ -1681,32 +1788,23 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
     let mut ranked: Vec<(bool, f32, u8, &FileEntry)> = Vec::new();
     if needle.is_empty() {
         for file in input.files {
-            let id = file.id();
-            if input.hidden.iter().any(|h| h == &id) {
+            if input.hidden.iter().any(|h| file.id_matches(h)) {
                 continue;
             }
-            let pinned = input.pinned.iter().any(|p| p == &id);
+            let pinned = input.pinned.iter().any(|p| file.id_matches(p));
             ranked.push((pinned, 0.0, file_index::file_search_rank(&file.name), file));
         }
-        ranked.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.name.to_lowercase().cmp(&b.3.name.to_lowercase()))
-                .then_with(|| a.3.path.cmp(&b.3.path))
-        });
-        ranked.truncate(input.max_rows);
     } else {
         let lower = needle.to_lowercase();
         for file in input.files {
-            let id = file.id();
-            if input.hidden.iter().any(|h| h == &id) {
+            if input.hidden.iter().any(|h| file.id_matches(h)) {
                 continue;
             }
             let name_score = fuzzy_score(&file.name, needle, &mut matcher).map(|s| {
                 let mut score = s as f32;
                 if file.name.eq_ignore_ascii_case(needle) {
                     score *= 1.5;
-                } else if file.name.to_lowercase().starts_with(&lower) {
+                } else if starts_with_ignore_case(&file.name, &lower) {
                     score *= 1.2;
                 }
                 score
@@ -1718,21 +1816,22 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 .chain(path_score)
                 .fold(None, |best, s| Some(best.map_or(s, |b: f32| b.max(s))))
             {
-                let pinned = input.pinned.iter().any(|p| p == &id);
+                let pinned = input.pinned.iter().any(|p| file.id_matches(p));
                 let rank = file_index::file_search_rank(&file.name);
-                let score = score * file_index::file_search_weight(&file.name);
+                let score = score * file_index::file_search_weight_for_rank(rank);
                 ranked.push((pinned, score, rank, file));
             }
         }
-        ranked.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.name.to_lowercase().cmp(&b.3.name.to_lowercase()))
-                .then_with(|| a.3.path.cmp(&b.3.path))
-        });
-        ranked.truncate(input.max_rows);
     }
+    if ranked.len() > input.max_rows {
+        if input.max_rows == 0 {
+            ranked.clear();
+        } else {
+            ranked.select_nth_unstable_by(input.max_rows - 1, cmp_ranked_file);
+            ranked.truncate(input.max_rows);
+        }
+    }
+    ranked.sort_unstable_by(cmp_ranked_file);
     let mut rows: Vec<ResultRow> = ranked
         .into_iter()
         .map(|(pinned, _, _, file)| {
@@ -1784,10 +1883,10 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     if rows.is_empty()
         && paused
         && let Some(builtin) = builtin_candidates(true, has_clips)
-            .into_iter()
+            .iter()
             .find(|b| b.action == BuiltinAction::ToggleClipboard)
     {
-        rows.push(builtin.row.in_section(Section::Actions));
+        rows.push(builtin.row.clone().in_section(Section::Actions));
     }
     SearchOutput {
         rows,
@@ -2069,14 +2168,14 @@ fn brightness_unavailable_subtitle(message: &str) -> String {
 
 fn early_builtin_output(input: &SearchInput<'_>, action: BuiltinAction) -> Option<SearchOutput> {
     let builtin = builtin_candidates(input.paused, !input.clipboard.is_empty())
-        .into_iter()
+        .iter()
         .find(|candidate| candidate.action == action)?;
     if input.hidden.iter().any(|hidden| hidden == &builtin.id) {
         return None;
     }
     let pinned = input.pinned.iter().any(|id| id == &builtin.id);
     let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
-    let mut row = builtin.row.with_alias(badge);
+    let mut row = builtin.row.clone().with_alias(badge);
     row.pinned = pinned;
     row.section = Section::Top;
     Some(SearchOutput {
@@ -2712,8 +2811,13 @@ fn quicklink_match(
         let weight = if rest.trim().is_empty() { 0.92 } else { 1.0 };
         return Some(1_200.0 * weight * input.usage.boost(&command.id, input.now));
     }
-    let keywords: Vec<&str> = command.keywords.iter().map(String::as_str).collect();
-    let score = score_fields(&command.name, &keywords, None, needle, matcher)?;
+    let score = score_fields(
+        &command.name,
+        command.keywords.iter().map(String::as_str),
+        None,
+        needle,
+        matcher,
+    )?;
     Some(score * 0.8 * input.usage.boost(&command.id, input.now))
 }
 
@@ -2941,12 +3045,37 @@ fn system_builtin(
 /// Count visible built-in system commands (excluding hidden IDs) for the `System` tab badge.
 pub fn system_command_count(paused: bool, has_clips: bool, hidden: &[String]) -> usize {
     builtin_candidates(paused, has_clips)
-        .into_iter()
+        .iter()
         .filter(|b| !hidden.iter().any(|h| h == &b.id))
         .count()
 }
 
-fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
+struct BuiltinTables {
+    unpaused_with_clips: Vec<BuiltinCandidate>,
+    unpaused_without_clips: Vec<BuiltinCandidate>,
+    paused_with_clips: Vec<BuiltinCandidate>,
+    paused_without_clips: Vec<BuiltinCandidate>,
+}
+
+/// Built-in command rows are static strings, so build each paused/clipboard variant once and
+/// hand out a shared slice instead of allocating dozens of rows on every search or frame.
+fn builtin_candidates(paused: bool, has_clips: bool) -> &'static [BuiltinCandidate] {
+    static TABLES: OnceLock<BuiltinTables> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| BuiltinTables {
+        unpaused_with_clips: build_builtin_candidates(false, true),
+        unpaused_without_clips: build_builtin_candidates(false, false),
+        paused_with_clips: build_builtin_candidates(true, true),
+        paused_without_clips: build_builtin_candidates(true, false),
+    });
+    match (paused, has_clips) {
+        (false, true) => &tables.unpaused_with_clips,
+        (false, false) => &tables.unpaused_without_clips,
+        (true, true) => &tables.paused_with_clips,
+        (true, false) => &tables.paused_without_clips,
+    }
+}
+
+fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
     let mut out = Vec::new();
     out.push(BuiltinCandidate {
         id: "builtin:scope-clipboard".into(),
@@ -3804,35 +3933,17 @@ fn builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandidate> {
     out
 }
 
-/// Nucleo 0.3's ASCII prefilter can disagree with the matrix matcher on mixed-case needles.
-/// Folding pure-ASCII pairs to lowercase keeps byte indices identical and avoids that edge.
-fn fold_ascii<'a>(text: &'a str, needle: &'a str) -> (Cow<'a, str>, Cow<'a, str>) {
-    if text.is_ascii() && needle.is_ascii() {
-        (
-            Cow::Owned(text.to_ascii_lowercase()),
-            Cow::Owned(needle.to_ascii_lowercase()),
-        )
-    } else {
-        (Cow::Borrowed(text), Cow::Borrowed(needle))
-    }
-}
-
 fn fuzzy_score(text: &str, needle: &str, matcher: &mut Matcher) -> Option<u32> {
     if needle.is_empty() {
         return Some(0);
     }
-    let (hay_text, needle_text) = fold_ascii(text, needle);
-    let mut hay_buf = Vec::new();
-    let mut needle_buf = Vec::new();
-    let hay = Utf32Str::new(hay_text.as_ref(), &mut hay_buf);
-    let pat = Utf32Str::new(needle_text.as_ref(), &mut needle_buf);
-    matcher.fuzzy_match(hay, pat).map(u32::from)
+    matcher.fuzzy_match(text, needle)
 }
 
 /// Score a candidate across title, keyword list, and optional secondary text.
-fn score_fields(
+fn score_fields<'a>(
     title: &str,
-    keywords: &[&str],
+    keywords: impl IntoIterator<Item = &'a str>,
     subtitle: Option<&str>,
     needle: &str,
     matcher: &mut Matcher,
@@ -3872,8 +3983,13 @@ fn app_match(
     input: &SearchInput<'_>,
     matcher: &mut Matcher,
 ) -> Option<f32> {
-    let keywords: Vec<&str> = app.keywords.iter().map(String::as_str).collect();
-    let score = score_fields(&app.name, &keywords, None, needle, matcher)?;
+    let score = score_fields(
+        &app.name,
+        app.keywords.iter().map(String::as_str),
+        None,
+        needle,
+        matcher,
+    )?;
     Some(score * input.usage.boost(&app.id, input.now))
 }
 
@@ -3884,9 +4000,14 @@ fn command_match(
     matcher: &mut Matcher,
 ) -> Option<f32> {
     // Quicklink commands are matched by their pattern/title in quicklink_match; also allow title.
-    let keywords: Vec<&str> = command.keywords.iter().map(String::as_str).collect();
     let subtitle = (!command.subtitle.is_empty()).then_some(command.subtitle.as_str());
-    let score = score_fields(&command.name, &keywords, subtitle, needle, matcher)?;
+    let score = score_fields(
+        &command.name,
+        command.keywords.iter().map(String::as_str),
+        subtitle,
+        needle,
+        matcher,
+    )?;
     Some(score * input.usage.boost(&command.id, input.now))
 }
 
@@ -3902,7 +4023,13 @@ fn snippet_match(
         .collect::<Vec<_>>()
         .join(" ");
     let body: String = collapsed.chars().take(180).collect();
-    let mut score = score_fields(&snippet.name, &[], Some(&body), needle, matcher);
+    let mut score = score_fields(
+        &snippet.name,
+        std::iter::empty::<&str>(),
+        Some(&body),
+        needle,
+        matcher,
+    );
     if let Some(keyword) = keyword
         && let Some(s) = fuzzy_score(keyword, needle, matcher)
     {
@@ -3914,7 +4041,13 @@ fn snippet_match(
 
 fn window_match(window: &WindowEntry, needle: &str, matcher: &mut Matcher) -> Option<f32> {
     let app = (!window.app.is_empty()).then_some(window.app.as_str());
-    score_fields(&window.title, &[], app, needle, matcher)
+    score_fields(
+        &window.title,
+        std::iter::empty::<&str>(),
+        app,
+        needle,
+        matcher,
+    )
 }
 
 fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f32> {
@@ -3946,7 +4079,13 @@ fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f
 }
 
 fn builtin_match(builtin: &BuiltinCandidate, needle: &str, matcher: &mut Matcher) -> Option<f32> {
-    score_fields(&builtin.row.title, builtin.keywords, None, needle, matcher)
+    score_fields(
+        &builtin.row.title,
+        builtin.keywords.iter().copied(),
+        None,
+        needle,
+        matcher,
+    )
 }
 
 /// Fuzzy match indices mapped to valid UTF-8 byte spans. Spans are widened to whole extended
@@ -3955,13 +4094,8 @@ fn highlight_spans(text: &str, needle: &str, matcher: &mut Matcher) -> Vec<(usiz
     if needle.is_empty() || text.is_empty() || text.len() > 4096 {
         return Vec::new();
     }
-    let (hay_text, needle_text) = fold_ascii(text, needle);
-    let mut hay_buf = Vec::new();
-    let mut needle_buf = Vec::new();
-    let hay = Utf32Str::new(hay_text.as_ref(), &mut hay_buf);
-    let pat = Utf32Str::new(needle_text.as_ref(), &mut needle_buf);
     let mut indices: Vec<u32> = Vec::new();
-    if matcher.fuzzy_indices(hay, pat, &mut indices).is_none() {
+    if !matcher.fuzzy_indices(text, needle, &mut indices) {
         return Vec::new();
     }
     indices.sort_unstable();

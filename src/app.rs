@@ -413,6 +413,8 @@ pub struct AppState {
     pub search_pending: bool,
     search_snapshot: Option<Arc<SearchSnapshot>>,
     snapshot_dirty: bool,
+    #[cfg(test)]
+    pub snapshot_builds: u64,
     pending_reset: bool,
     pending_selection: Option<String>,
     /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
@@ -644,6 +646,8 @@ impl AppState {
             search_pending: false,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
+            snapshot_builds: 0,
             pending_reset: true,
             pending_selection: None,
             tab_switch_anim: false,
@@ -877,6 +881,10 @@ impl AppState {
             return Arc::clone(snapshot);
         }
         let clips = self.clipboard.read().entries.clone();
+        #[cfg(test)]
+        {
+            self.snapshot_builds += 1;
+        }
         let snapshot = Arc::new(SearchSnapshot {
             catalog: self.catalog.clone(),
             windows: self.windows.clone(),
@@ -912,6 +920,9 @@ impl AppState {
         self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
         if let Some(service) = &self.live_eval_service {
             service.cancel(self.live_eval_generation);
+        }
+        if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+            self.invalidate_snapshot();
         }
         self.live_eval = None;
         self.live_eval_intent = None;
@@ -1156,7 +1167,6 @@ impl AppState {
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
-        self.invalidate_snapshot();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
             return;
@@ -1620,6 +1630,7 @@ impl AppState {
         self.reset_file_preview();
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.invalidate_snapshot();
         self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
@@ -3215,6 +3226,7 @@ impl AppState {
                     }
                     self.eval_history.record(eval, self.now);
                     self.persist_eval_history();
+                    self.invalidate_snapshot();
                 } else if !value.trim().is_empty() {
                     self.eval_history.record_raw(
                         crate::eval::EvalModule::Math,
@@ -3225,6 +3237,7 @@ impl AppState {
                         self.now,
                     );
                     self.persist_eval_history();
+                    self.invalidate_snapshot();
                 }
                 if !value.trim().is_empty() {
                     self.copy_with_hud(&value, "Copied result", tx);
@@ -5209,6 +5222,7 @@ impl AppState {
             if !eval.is_loading() {
                 self.eval_history.record(eval, self.now);
                 self.persist_eval_history();
+                self.invalidate_snapshot();
             }
         } else if let Action::CopyCalculator { expression, value } = &row.action {
             self.eval_history.record_raw(
@@ -5220,6 +5234,7 @@ impl AppState {
                 self.now,
             );
             self.persist_eval_history();
+            self.invalidate_snapshot();
         }
     }
 
@@ -5253,6 +5268,9 @@ impl AppState {
         if self.scope != Scope::All {
             let generation = self.live_eval_generation.wrapping_add(1);
             self.live_eval_generation = generation;
+            if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+                self.invalidate_snapshot();
+            }
             self.live_eval = None;
             self.live_eval_intent = None;
             if let Some(svc) = &self.live_eval_service {
@@ -6244,6 +6262,7 @@ impl AppState {
             && crate::system_status::parse_query(&self.query.text).is_some();
         if active && !self.system_status_query_active {
             self.system_status = self.host.read_system_status();
+            self.invalidate_snapshot();
         }
         self.system_status_query_active = active;
     }
@@ -6260,6 +6279,7 @@ impl AppState {
             && crate::brightness::parse_query(&self.query.text).is_some();
         if active && !self.brightness_query_active {
             self.read_brightness();
+            self.invalidate_snapshot();
         }
         self.brightness_query_active = active;
     }
@@ -6348,6 +6368,7 @@ impl AppState {
             && crate::audio::parse_query(&self.query.text).is_some();
         if active && !self.audio_query_active {
             self.read_audio();
+            self.invalidate_snapshot();
         }
         self.audio_query_active = active;
     }
@@ -6496,7 +6517,8 @@ impl AppState {
     }
 
     fn read_media(&mut self) {
-        self.media = self.host.read_media();
+        let state = self.host.read_media();
+        self.apply_media_state(state);
     }
 
     fn apply_media_state(&mut self, state: crate::media::MediaState) -> bool {
@@ -7124,60 +7146,61 @@ impl AppState {
 
     /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).
     pub fn managed_items(&self) -> Vec<(String, String, bool, bool)> {
-        let mut out = Vec::new();
-        let mut push = |id: String, label: String, pinned: bool, hidden: bool| {
-            out.push((id, label, pinned, hidden));
+        let mut out: Vec<(String, String, bool, bool)> = Vec::new();
+        let mut emitted: HashSet<String> = HashSet::new();
+        let mut push = |id: String, label: String| {
+            if emitted.insert(id.clone()) {
+                let pinned = self.local.is_pinned(&id);
+                let hidden = self.local.is_hidden(&id);
+                out.push((id, label, pinned, hidden));
+            }
         };
         for app in &self.catalog.apps {
-            let pinned = self.local.is_pinned(&app.id);
-            let hidden = self.local.is_hidden(&app.id);
-            if pinned || hidden {
-                push(app.id.clone(), app.name.clone(), pinned, hidden);
+            if self.local.is_pinned(&app.id) || self.local.is_hidden(&app.id) {
+                push(app.id.clone(), app.name.clone());
             }
         }
         for command in &self.catalog.commands {
-            let pinned = self.local.is_pinned(&command.id);
-            let hidden = self.local.is_hidden(&command.id);
-            if pinned || hidden {
-                push(command.id.clone(), command.name.clone(), pinned, hidden);
+            if self.local.is_pinned(&command.id) || self.local.is_hidden(&command.id) {
+                push(command.id.clone(), command.name.clone());
             }
         }
         for snippet in &self.catalog.snippets {
-            let pinned = self.local.is_pinned(&snippet.id);
-            let hidden = self.local.is_hidden(&snippet.id);
-            if pinned || hidden {
-                push(snippet.id.clone(), snippet.name.clone(), pinned, hidden);
+            if self.local.is_pinned(&snippet.id) || self.local.is_hidden(&snippet.id) {
+                push(snippet.id.clone(), snippet.name.clone());
             }
         }
         for clip in &self.clipboard.read().entries {
-            let pinned = self.local.is_pinned(&clip.id);
-            let hidden = self.local.is_hidden(&clip.id);
-            if pinned || hidden {
-                push(clip.id.clone(), clip.collapsed(48), pinned, hidden);
+            if self.local.is_pinned(&clip.id) || self.local.is_hidden(&clip.id) {
+                push(clip.id.clone(), clip.collapsed(48));
             }
         }
         for window in &self.windows {
             let id = window.id();
-            let pinned = self.local.is_pinned(&id);
-            let hidden = self.local.is_hidden(&id);
-            if pinned || hidden {
-                push(id, window.title.clone(), pinned, hidden);
+            if self.local.is_pinned(&id) || self.local.is_hidden(&id) {
+                push(id, window.title.clone());
             }
         }
-        for file in self.files.iter() {
-            let id = file.id();
-            let pinned = self.local.is_pinned(&id);
-            let hidden = self.local.is_hidden(&id);
-            if pinned || hidden {
-                push(id, file.name.clone(), pinned, hidden);
+        // Pinned/hidden indexed files are few; derive their labels from their IDs instead of
+        // scanning every entry in the 20k-file index on each render.
+        for id in self.local.pinned.iter().chain(self.local.hidden.iter()) {
+            if let Some(path) = id.strip_prefix("file:") {
+                let label = Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(path)
+                    .to_owned();
+                push(id.clone(), label);
             }
         }
+        drop(push);
         // Include any orphaned IDs (e.g., deleted/renamed items or closed windows) so users can
         // always unhide/unpin them.
         for id in self.local.pinned.iter().chain(self.local.hidden.iter()) {
-            if !out.iter().any(|(existing, _, _, _)| existing == id) {
+            if !emitted.contains(id) {
                 let pinned = self.local.is_pinned(id);
                 let hidden = self.local.is_hidden(id);
+                emitted.insert(id.clone());
                 out.push((id.clone(), id.clone(), pinned, hidden));
             }
         }
@@ -7528,7 +7551,11 @@ impl AppState {
         self.catalog.apps.retain(|app| {
             app.packaged_id.is_some() || !crate::path_browse::same_path(&app.path, path)
         });
-        self.catalog.apps.len() != before
+        let changed = self.catalog.apps.len() != before;
+        if changed {
+            self.invalidate_snapshot();
+        }
+        changed
     }
 
     /// Called by the host once a classic uninstaller removes the app shortcut or target.
@@ -8271,6 +8298,7 @@ impl AppState {
         self.multi_selected.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
+        self.invalidate_snapshot();
         self.recompute(true);
     }
 

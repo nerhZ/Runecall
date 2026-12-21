@@ -995,7 +995,18 @@ pub fn suggest(raw_query: &str, ctx: &EngineContext<'_>) -> (Vec<EvalPrediction>
 }
 
 /// Like [`suggest`], also reporting whether the matches came from typo tolerance.
+#[cfg(test)]
 pub fn suggest_detailed(raw_query: &str, ctx: &EngineContext<'_>) -> EvalSuggestions {
+    suggest_detailed_with_typo(raw_query, ctx, true)
+}
+
+/// Like [`suggest_detailed`], allowing callers to skip the bounded typo search when a strong
+/// local match already suppresses typo-origin hints.
+pub fn suggest_detailed_with_typo(
+    raw_query: &str,
+    ctx: &EngineContext<'_>,
+    allow_typo: bool,
+) -> EvalSuggestions {
     let trimmed = raw_query.trim();
     if trimmed.is_empty() || trimmed.starts_with('=') {
         return EvalSuggestions {
@@ -1057,7 +1068,7 @@ pub fn suggest_detailed(raw_query: &str, ctx: &EngineContext<'_>) -> EvalSuggest
     // Typo tolerance only fills in when no prefix/exact-incomplete suggestion matched, and is
     // capped in query length so long argument text stays on exact/partial matching.
     let mut typo = false;
-    if matches.is_empty() && (4..=28).contains(&query_chars) {
+    if allow_typo && matches.is_empty() && (4..=28).contains(&query_chars) {
         for tpl in TEMPLATES {
             if !(tpl.enabled)(ctx.config) {
                 continue;
@@ -1119,46 +1130,103 @@ pub fn suggest_detailed(raw_query: &str, ctx: &EngineContext<'_>) -> EvalSuggest
 /// starting with the same character as the trigger. Substitutions and inserted extra characters
 /// are rejected so ordinary words do not hijack real search matches.
 fn near_typo_distance(query: &str, trigger: &str, limit: usize) -> Option<usize> {
-    let query_chars: Vec<char> = query.chars().collect();
-    let trigger_chars: Vec<char> = trigger.chars().collect();
-    if query_chars.is_empty()
-        || trigger_chars.is_empty()
-        || query_chars[0] != trigger_chars[0]
-        || query_chars.len() > trigger_chars.len()
-        || trigger_chars.len() - query_chars.len() > limit
-    {
+    let first_query = query.chars().next()?;
+    let first_trigger = trigger.chars().next()?;
+    if first_query != first_trigger {
+        return None;
+    }
+    let query_len = query.chars().count();
+    let trigger_len = trigger.chars().count();
+    if query_len == 0 || query_len > trigger_len || trigger_len - query_len > limit {
         return None;
     }
     let first_word_len = trigger
         .split_whitespace()
         .next()
         .map_or(0, |word| word.chars().count());
-    let inf = limit + 1;
-    // dp[i][j]: cost to turn trigger[..j] into query[..i] using omissions and adjacent swaps.
-    let mut dp = vec![vec![inf; trigger_chars.len() + 1]; query_chars.len() + 1];
-    dp[0][0] = 0;
-    for i in 1..=query_chars.len() {
-        for j in 1..=trigger_chars.len() {
-            let mut best = inf;
-            if query_chars[i - 1] == trigger_chars[j - 1] {
-                best = best.min(dp[i - 1][j - 1]);
-            }
-            // Omit trigger[j - 1] only for soft typos, not arbitrary consonant dropping.
-            if first_word_len >= 4 && soft_omission(&trigger_chars, j - 1) {
-                best = best.min(dp[i][j - 1].saturating_add(1));
-            }
-            // Swap adjacent trigger characters trigger[j - 2] and trigger[j - 1].
-            if i >= 2
-                && j >= 2
-                && query_chars[i - 1] == trigger_chars[j - 2]
-                && query_chars[i - 2] == trigger_chars[j - 1]
-            {
-                best = best.min(dp[i - 2][j - 2].saturating_add(1));
-            }
-            dp[i][j] = best.min(inf);
+    const STACK_CHARS: usize = 32;
+    if query_len <= STACK_CHARS && trigger_len <= STACK_CHARS {
+        let mut q = ['\0'; STACK_CHARS];
+        let mut t = ['\0'; STACK_CHARS];
+        for (slot, ch) in q.iter_mut().zip(query.chars()) {
+            *slot = ch;
         }
+        for (slot, ch) in t.iter_mut().zip(trigger.chars()) {
+            *slot = ch;
+        }
+        near_typo_distance_small(&q[..query_len], &t[..trigger_len], first_word_len, limit)
+    } else {
+        let q: Vec<char> = query.chars().collect();
+        let t: Vec<char> = trigger.chars().collect();
+        near_typo_distance_large(&q, &t, first_word_len, limit)
     }
-    let distance = dp[query_chars.len()][trigger_chars.len()];
+}
+
+fn near_typo_distance_small(
+    q: &[char],
+    t: &[char],
+    first_word_len: usize,
+    limit: usize,
+) -> Option<usize> {
+    const N: usize = 33;
+    let inf = limit + 1;
+    let mut prev2 = [inf; N];
+    let mut prev = [inf; N];
+    let mut cur = [inf; N];
+    prev[0] = 0;
+    for i in 1..=q.len() {
+        cur.fill(inf);
+        for j in 1..=t.len() {
+            let mut best = inf;
+            if q[i - 1] == t[j - 1] {
+                best = best.min(prev[j - 1]);
+            }
+            if first_word_len >= 4 && soft_omission(t, j - 1) {
+                best = best.min(cur[j - 1].saturating_add(1));
+            }
+            if i >= 2 && j >= 2 && q[i - 1] == t[j - 2] && q[i - 2] == t[j - 1] {
+                best = best.min(prev2[j - 2].saturating_add(1));
+            }
+            cur[j] = best.min(inf);
+        }
+        prev2 = prev;
+        prev = cur;
+    }
+    let distance = prev[t.len()];
+    (distance <= limit).then_some(distance)
+}
+
+fn near_typo_distance_large(
+    q: &[char],
+    t: &[char],
+    first_word_len: usize,
+    limit: usize,
+) -> Option<usize> {
+    let inf = limit + 1;
+    let width = t.len() + 1;
+    let mut prev2 = vec![inf; width];
+    let mut prev = vec![inf; width];
+    let mut cur = vec![inf; width];
+    prev[0] = 0;
+    for i in 1..=q.len() {
+        cur.fill(inf);
+        for j in 1..=t.len() {
+            let mut best = inf;
+            if q[i - 1] == t[j - 1] {
+                best = best.min(prev[j - 1]);
+            }
+            if first_word_len >= 4 && soft_omission(t, j - 1) {
+                best = best.min(cur[j - 1].saturating_add(1));
+            }
+            if i >= 2 && j >= 2 && q[i - 1] == t[j - 2] && q[i - 2] == t[j - 1] {
+                best = best.min(prev2[j - 2].saturating_add(1));
+            }
+            cur[j] = best.min(inf);
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let distance = prev[t.len()];
     (distance <= limit).then_some(distance)
 }
 

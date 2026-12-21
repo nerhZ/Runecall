@@ -347,7 +347,7 @@ pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool
                 continue;
             };
             let path = entry.path();
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
+            let Ok(metadata) = entry.metadata() else {
                 continue;
             };
             if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
@@ -500,7 +500,7 @@ fn scan_subtree_into(
                 continue;
             };
             let path = entry.path();
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
+            let Ok(metadata) = entry.metadata() else {
                 continue;
             };
             if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
@@ -633,12 +633,27 @@ pub fn retain_files_under_roots(files: &mut Vec<FileEntry>, roots: &[PathBuf]) -
     files.len() != before
 }
 
-fn file_extension_lower(name: &str) -> Option<String> {
+fn starts_with_ascii_case_insensitive(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn file_extension_rank(name: &str) -> Option<u8> {
     let dot = name.rfind('.')?;
     if dot == 0 || dot + 1 >= name.len() {
         return None;
     }
-    Some(name[dot + 1..].to_ascii_lowercase())
+    let ext = &name[dot + 1..];
+    if ext.is_ascii() && ext.len() <= 16 {
+        let mut buf = [0u8; 16];
+        for (slot, byte) in buf.iter_mut().zip(ext.bytes()) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        let lower = std::str::from_utf8(&buf[..ext.len()]).ok()?;
+        Some(extension_rank(lower))
+    } else {
+        Some(extension_rank(&ext.to_ascii_lowercase()))
+    }
 }
 
 fn extension_rank(ext: &str) -> u8 {
@@ -667,12 +682,31 @@ fn extension_rank(ext: &str) -> u8 {
     }
 }
 
-fn extensionless_rank(lower: &str) -> Option<u8> {
-    match lower {
-        "readme" | "license" | "licence" | "changelog" | "notes" | "todo" | "authors"
-        | "copying" => Some(1),
-        "makefile" | "dockerfile" | "justfile" | "procfile" | "gemfile" | "rakefile" => Some(2),
-        _ => None,
+fn extensionless_rank(name: &str) -> Option<u8> {
+    const DOCS: &[&str] = &[
+        "readme",
+        "license",
+        "licence",
+        "changelog",
+        "notes",
+        "todo",
+        "authors",
+        "copying",
+    ];
+    const BUILDS: &[&str] = &[
+        "makefile",
+        "dockerfile",
+        "justfile",
+        "procfile",
+        "gemfile",
+        "rakefile",
+    ];
+    if DOCS.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+        Some(1)
+    } else if BUILDS.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+        Some(2)
+    } else {
+        None
     }
 }
 
@@ -730,16 +764,13 @@ fn looks_generated_stem(name: &str) -> bool {
 /// Relevance ranking for indexed files: lower is more useful. Images, documents, and source
 /// files rank above generated/game blobs, but every indexed file remains searchable.
 pub fn file_search_rank(name: &str) -> u8 {
-    let lower = name.to_ascii_lowercase();
-    let base = match file_extension_lower(name) {
-        Some(ext) => extension_rank(&ext),
-        None => extensionless_rank(&lower).unwrap_or(5),
+    let base = match file_extension_rank(name) {
+        Some(ext) => ext,
+        None => extensionless_rank(name).unwrap_or(5),
     };
-    let camera_named = lower.starts_with("img_")
-        || lower.starts_with("dsc_")
-        || lower.starts_with("pxl_")
-        || lower.starts_with("vid_")
-        || lower.starts_with("screenshot");
+    let camera_named = ["img_", "dsc_", "pxl_", "vid_", "screenshot"]
+        .iter()
+        .any(|prefix| starts_with_ascii_case_insensitive(name, prefix));
     if !camera_named && looks_generated_stem(name) {
         (base + 3).min(9)
     } else {
@@ -748,8 +779,14 @@ pub fn file_search_rank(name: &str) -> u8 {
 }
 
 /// Multiplier applied to fuzzy match scores so useful files sort ahead of junk for broad queries.
+#[cfg(test)]
 pub fn file_search_weight(name: &str) -> f32 {
-    match file_search_rank(name) {
+    file_search_weight_for_rank(file_search_rank(name))
+}
+
+/// Weight for a precomputed [`file_search_rank`], avoiding a second rank calculation.
+pub fn file_search_weight_for_rank(rank: u8) -> f32 {
+    match rank {
         0 => 3.2,
         1 => 2.6,
         2 => 2.2,

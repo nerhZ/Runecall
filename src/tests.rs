@@ -155,6 +155,23 @@ fn typing_filters_and_enter_launches_selected_app() {
 }
 
 #[test]
+fn typing_reuses_search_snapshot_until_state_changes() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "co");
+    let builds_after_first = rt.state.snapshot_builds;
+    paste(&mut rt, "de");
+    assert_eq!(
+        rt.state.snapshot_builds, builds_after_first,
+        "typing should reuse the cached search snapshot"
+    );
+    rt.update(|s, tx| s.toggle_clipboard(tx));
+    assert!(
+        rt.state.snapshot_builds > builds_after_first,
+        "state mutations must invalidate the search snapshot"
+    );
+}
+
+#[test]
 fn arrows_wrap_and_skip_headers() {
     let (mut rt, _host) = runtime();
     let len = rt.state.results.len();
@@ -1220,6 +1237,7 @@ fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
             .find(|app| app.name == "Visual Studio Code")
             .expect("fixture app");
         app.path = shortcut.clone();
+        s.invalidate_snapshot();
     });
     host.set_shortcut_dead(&shortcut, true);
     host.set_launch_error(Some("file not found (error 2)"));
