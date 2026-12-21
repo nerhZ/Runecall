@@ -1,6 +1,6 @@
 [package]
 name = "runecall"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 description = "A fast, keyboard-first command overlay for Windows and Linux, built with Rune."
 license = "MIT"
