@@ -35,8 +35,8 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Display brightness** - Type `bright` or `brightness` to see the current level, then use `brightness 50`, `brightness up`, `brightness down`, or Action Panel controls (+10%, -10%, 100%, 50%). Unsupported external or virtual displays show a clear message with an **Open Display Settings** action.
 - **Audio devices & volume** - `output devices` and `input devices` list active endpoints and switch the default on Enter; `volume` / `volume 30` / `volume up` / `volume down` / `volume mute` control the default output, with Action Panel controls for +/-10%, mute, 100%, 50%, and jumping straight to the device lists.
 - **Now Playing & media controls** - `now playing` shows the active media session (Windows SMTC or Linux MPRIS) with live title, artist, album, app, and playback state; Enter toggles play/pause, and the Action Panel adds **Next Track**, **Previous Track**, and **Copy Track Info**. Explicit commands use `media play`, `media pause`, `media next`, and `media previous` (unambiguous phrases such as `play/pause`, `next track`, and `skip previous` also work); bare `pause` stays the clipboard-history toggle.
-- **Text from Screen** - Type `text from screen`, `text in screenshot`, `copy text in screen`, `screenshot text`, or `ocr` to hide Runecall, freeze the screen, and drag a rectangle over the text you want (Esc or right-click cancels). `from`, `in`, and `on` all work, including phrases like `grab text in screenshot` and `screenshot to text`. Text from just that region is read locally into a scrollable view with **Copy Text**, **Retry**, empty-text handling, and clear errors when text recognition is unavailable. On Linux, missing capture or OCR helpers open a dialog with a copyable install command before capture starts. Enter copies and closes Runecall; Ctrl+Enter (or **Copy Text**) copies and keeps the view open.
-- **Colour finder / eyedropper** - Type `eyedropper`, `pick colour`, `pick a colour`, or `colour picker` to freeze the full desktop with a crosshair cursor; left-click picks the pixel as `#rrggbb` and opens the existing colour card with conversions and contrast suggestions. American spellings (`pick color`, `pick a color`, and `color picker`) trigger the same search. Escape or right-click cancels cleanly.
+- **Text from Screen** - Type `text from screen`, `text in screenshot`, `copy text in screen`, `screenshot text`, or `ocr` to capture text from the screen. On Windows, Hyprland, Sway, and X11, Runecall hides, freezes the screen, and lets you drag a rectangle over the text you want (Esc or right-click cancels); on GNOME/KDE Wayland it opens the desktop's own interactive screenshot dialog. `from`, `in`, and `on` all work, including phrases like `grab text in screenshot` and `screenshot to text`. Text from the capture is read locally into a scrollable view with **Copy Text**, **Retry**, empty-text handling, and clear errors when text recognition is unavailable. On Linux, missing capture or OCR helpers open a dialog with a copyable install command before capture starts. Enter copies and closes Runecall; Ctrl+Enter (or **Copy Text**) copies and keeps the view open.
+- **Colour finder / eyedropper** - Type `eyedropper`, `pick colour`, `pick a colour`, or `colour picker` to pick a colour from the screen. On Windows, Hyprland, Sway, and X11, Runecall freezes the full desktop with a crosshair cursor and left-click picks the pixel as `#rrggbb`; on GNOME/KDE Wayland the desktop's own colour picker opens. The picked colour opens the existing colour card with conversions and contrast suggestions. American spellings (`pick color`, `pick a color`, and `color picker`) trigger the same search. Cancel with Escape or right-click in the overlay, or in the desktop dialog.
 - **Named notes scratchpad** - The **Notes** tab after Files (`Alt+8`) lists and searches notes; press Enter to open the split-pane editor. You can also type `note`, `notes`, or `scratchpad`, with `Ctrl+N` new, `Ctrl+Del` delete, `Alt+Up/Down` switch, autosave, and encrypted local storage.
 - **Near-command hints** - Typing a partial keyword, an argument-taking eval command (`time in`, `base64 decode`), a close typo (`tiem in`, `weathr`), or a mid-conversion query (`45 yen in`, `10 km to`, `#ff6363 to`, `3pm to`, `255 to`, `3.14159 to nearest`) puts an orange `ALMOST` suggestion first (selected Top Result for high-priority templates, `Commands` for lower-priority ones), showing the template and what to add. The hint stays visible while you type the argument (`time in mi`, `45 yen in gb`) until the evaluator recognizes it. Typo hints only appear when no strong non-clipboard local match exists and only cover omissions of a vowel/whitespace/repeated letter or adjacent swaps. Enter fills the command or preserves the typed prefix, while the web search fallback stays visible below (`Down` + `Enter` searches the web). Exact standalone commands still evaluate directly.
 - **Discoverable commands** - Partial queries surface the closest built-in command above clipboard results: `my` shows **My IP**, `tim` shows **Timer**, `stopw` shows **Stopwatch**, `pomo` shows **Pomodoro**, `bright` shows Brightness, `outp` / `inpu` / `volu` show the audio commands, `now p` shows **Now Playing**, `nex` / `previ` show **Next Track** / **Previous Track**, `screen o` or `screenshot` shows **Text from Screen**, `eyed` shows **Pick Colour**, `hib` shows Hibernate, and more. `Alt+Up` / `Alt+Down` jump between result sections and the footer shows `Alt+↑↓ Section` when applicable.
@@ -73,17 +73,17 @@ Cargo downloads and compiles all Rust crates automatically, but system build lib
 
 ```sh
 # Build libraries
-sudo pacman -S wayland libxkbcommon fontconfig dbus pkgconf
+sudo pacman -S --needed wayland libxkbcommon fontconfig dbus pkgconf
 
 # Shared runtime helpers
-sudo pacman -S dbus tesseract tesseract-data-eng libpulse wireplumber playerctl \
+sudo pacman -S --needed dbus tesseract tesseract-data-eng libpulse wireplumber playerctl \
   brightnessctl ddcutil librsvg imagemagick glib2 curl libsecret
 
 # Wayland-only helpers (install hyprpicker too on Hyprland)
-sudo pacman -S wl-clipboard grim slurp wtype
+sudo pacman -S --needed wl-clipboard grim slurp wtype
 
 # X11-only helpers
-sudo pacman -S xclip maim xcolor grabc wmctrl xdotool
+sudo pacman -S --needed xclip maim xcolor grabc wmctrl xdotool
 ```
 
 **Debian / Ubuntu:**
@@ -206,7 +206,7 @@ Try typing any of these directly into Runecall:
 | `next bank holiday` / `holidays in Japan` | Next public holiday for your locale country, or the next public holiday in a named country |
 | `dns github.com` / `mx example.com` | Keyless DNS A or MX lookup (`dns aaaa`, `dns txt …`, `ns example.com`, etc.) |
 | `media play` / `media pause` / `media next` / `media previous` | Control the active media app (`play/pause`, `next track`, and `skip previous` also work; bare `pause` still pauses clipboard history) |
-| `text from screen` / `text in screenshot` / `copy text in screen` (also `screenshot text`, `screenshot to text`, `ocr`) | Drag a rectangular snip on the frozen screen and read its visible text into a copyable **Text from Screen** view |
+| `text from screen` / `text in screenshot` / `copy text in screen` (also `screenshot text`, `screenshot to text`, `ocr`) | Capture text from the screen with the frozen-screen selector (or the GNOME/KDE portal dialog) and read it into a copyable **Text from Screen** view |
 | `eyedropper` / `pick colour` / `pick a colour` | Pick a pixel from the desktop and open it as a `#rrggbb` colour card (`pick color`, `pick a color`, `color picker`, `colour picker`, `color pick`, and `colour pick` also work) |
 | `notes` | Open named scratchpad notes (also `note` or `scratchpad`, or the Notes tab after Files) |
 | `gen` | List every generator: UUID, password, lorem, hash, cron, and CIDR |

@@ -80,49 +80,106 @@ fn close_request(connection: &Connection, handle_path: &str) {
     let _: Result<(), _> = proxy.method_call(REQUEST_INTERFACE, "Close", ());
 }
 
-fn portal_owner_exists(connection: &Connection) -> bool {
+fn portal_owner(connection: &Connection) -> Result<Option<String>, String> {
     let proxy = connection.with_proxy(DBUS_DEST, DBUS_PATH, Duration::from_secs(1));
-    match proxy.method_call(DBUS_DEST, "NameHasOwner", (PORTAL_DEST,)) {
-        Ok((has_owner,)) => has_owner,
-        Err(_) => false,
+    let call: Result<(String,), dbus::Error> =
+        proxy.method_call(DBUS_DEST, "GetNameOwner", (PORTAL_DEST,));
+    match call {
+        Ok((owner,)) => Ok(Some(owner)),
+        Err(err) if err.name() == Some("org.freedesktop.DBus.Error.NameHasNoOwner") => Ok(None),
+        Err(err) => Err(format!("Could not query the desktop portal owner: {err}")),
     }
+}
+
+fn response_outcome(response: u32, results: PropMap) -> Result<Option<PropMap>, String> {
+    match response {
+        0 => Ok(Some(results)),
+        1 => Ok(None),
+        other => Err(format!("Desktop portal request failed (response {other})")),
+    }
+}
+
+fn poll_response(rx: &mpsc::Receiver<(u32, PropMap)>) -> Option<Result<Option<PropMap>, String>> {
+    match rx.try_recv() {
+        Ok((response, results)) => Some(response_outcome(response, results)),
+        Err(mpsc::TryRecvError::Disconnected) => {
+            Some(Err("Desktop portal response channel closed".to_owned()))
+        }
+        Err(mpsc::TryRecvError::Empty) => None,
+    }
+}
+
+fn drain_before_error(
+    connection: &Connection,
+    rx: &mpsc::Receiver<(u32, PropMap)>,
+) -> Option<Result<Option<PropMap>, String>> {
+    for _ in 0..64 {
+        if let Some(outcome) = poll_response(rx) {
+            return Some(outcome);
+        }
+        match connection.process(Duration::ZERO) {
+            Ok(true) => {}
+            _ => break,
+        }
+    }
+    poll_response(rx)
 }
 
 fn wait_for_response(
     connection: &Connection,
     handle_path: &str,
     rx: &mpsc::Receiver<(u32, PropMap)>,
+    expected_owner: &str,
     cancel: &CaptureCancel,
     epoch: u64,
 ) -> Result<Option<PropMap>, String> {
     let deadline = Instant::now() + PORTAL_RESPONSE_TIMEOUT;
     let mut next_owner_check = Instant::now() + PORTAL_OWNER_CHECK_INTERVAL;
+    let mut owner_errors = 0u32;
     loop {
         if cancel.epoch() != epoch {
             close_request(connection, handle_path);
             return Ok(None);
         }
-        match rx.try_recv() {
-            Ok((response, results)) => {
-                return match response {
-                    0 => Ok(Some(results)),
-                    1 => Ok(None),
-                    other => Err(format!("Desktop portal request failed (response {other})")),
-                };
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("Desktop portal response channel closed".to_owned());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
+        if let Some(outcome) = poll_response(rx) {
+            return outcome;
         }
         let now = Instant::now();
         if now >= deadline {
+            if let Some(outcome) = drain_before_error(connection, rx) {
+                return outcome;
+            }
             close_request(connection, handle_path);
             return Err("Timed out waiting for the desktop portal".to_owned());
         }
         if now >= next_owner_check {
-            if !portal_owner_exists(connection) {
-                return Err("The desktop portal closed while waiting for a response".to_owned());
+            match portal_owner(connection) {
+                Ok(Some(owner)) if owner == expected_owner => {
+                    owner_errors = 0;
+                }
+                Ok(Some(_)) => {
+                    if let Some(outcome) = drain_before_error(connection, rx) {
+                        return outcome;
+                    }
+                    return Err(
+                        "The desktop portal restarted while waiting for a response".to_owned()
+                    );
+                }
+                Ok(None) => {
+                    if let Some(outcome) = drain_before_error(connection, rx) {
+                        return outcome;
+                    }
+                    return Err("The desktop portal closed while waiting for a response".to_owned());
+                }
+                Err(err) => {
+                    owner_errors += 1;
+                    if owner_errors >= 2 {
+                        if let Some(outcome) = drain_before_error(connection, rx) {
+                            return outcome;
+                        }
+                        return Err(err);
+                    }
+                }
             }
             next_owner_check = Instant::now() + PORTAL_OWNER_CHECK_INTERVAL;
         }
@@ -156,6 +213,7 @@ fn portal_request(
     let (tx, rx) = mpsc::channel::<(u32, PropMap)>();
     let match_token = add_response_match(&connection, Arc::clone(&target_path), tx)?;
 
+    let owner_before = portal_owner(&connection).ok().flatten();
     let portal = connection.with_proxy(PORTAL_DEST, PORTAL_PATH, PORTAL_METHOD_TIMEOUT);
     let (handle,): (DbusPath<'static>,) =
         match portal.method_call(SCREENSHOT_INTERFACE, method, ("", options)) {
@@ -166,6 +224,27 @@ fn portal_request(
             }
         };
 
+    let expected_owner = match portal_owner(&connection) {
+        Ok(Some(after)) => {
+            if owner_before
+                .as_deref()
+                .is_some_and(|before| before != after)
+            {
+                let _ = connection.remove_match(match_token);
+                return Err("The desktop portal restarted while starting the request".to_owned());
+            }
+            after
+        }
+        Ok(None) => {
+            let _ = connection.remove_match(match_token);
+            return Err("The desktop portal closed while starting the request".to_owned());
+        }
+        Err(err) => {
+            let _ = connection.remove_match(match_token);
+            return Err(err);
+        }
+    };
+
     let handle_path = handle.to_string();
     if handle_path != expected_path {
         match target_path.lock() {
@@ -174,7 +253,14 @@ fn portal_request(
         }
     }
 
-    let response = wait_for_response(&connection, &handle_path, &rx, cancel, epoch);
+    let response = wait_for_response(
+        &connection,
+        &handle_path,
+        &rx,
+        &expected_owner,
+        cancel,
+        epoch,
+    );
     let _ = connection.remove_match(match_token);
     response
 }
@@ -197,7 +283,7 @@ fn read_file_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|err| format!("Could not read the portal screenshot: {err}"))?;
     if bytes.len() as u64 > limit {
-        return Err("The portal screenshot is too large to read".to_owned());
+        return Err("The portal screenshot file exceeds the 64 MiB limit".to_owned());
     }
     Ok(bytes)
 }
@@ -221,19 +307,32 @@ fn parse_user_dirs_pictures(content: &str, home: &str) -> Option<String> {
     None
 }
 
-fn pictures_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+fn pictures_dir_from(home: &Path, config_home: &Path) -> PathBuf {
     let home_text = home.to_string_lossy();
+    if let Ok(content) = std::fs::read_to_string(config_home.join("user-dirs.dirs"))
+        && let Some(dir) = parse_user_dirs_pictures(&content, &home_text)
+    {
+        return PathBuf::from(dir);
+    }
+    home.join("Pictures")
+}
+
+fn configured_pictures_dir(home: &Path) -> PathBuf {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
-    if let Ok(content) = std::fs::read_to_string(config_home.join("user-dirs.dirs"))
-        && let Some(dir) = parse_user_dirs_pictures(&content, &home_text)
-    {
-        return Some(PathBuf::from(dir));
+    pictures_dir_from(home, &config_home)
+}
+
+fn screenshot_cleanup_eligible(path: &Path, home: &Path, pictures: &Path) -> bool {
+    if pictures.is_dir() && path.starts_with(pictures) {
+        return true;
     }
-    Some(home.join("Pictures"))
+    if path.starts_with(home.join("Screenshots")) {
+        return true;
+    }
+    !pictures.is_dir() && path.parent() == Some(home)
 }
 
 fn is_temp_or_runtime_path(path: &Path, temp: &Path, runtime: Option<&Path>) -> bool {
@@ -258,9 +357,13 @@ fn is_recent_regular_file(path: &Path) -> bool {
 fn cleanup_portal_screenshot(path: &Path) {
     let temp = std::env::temp_dir();
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let in_pictures = pictures_dir().is_some_and(|dir| path.starts_with(dir));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let in_desktop_pictures = home.as_deref().is_some_and(|home| {
+        let pictures = configured_pictures_dir(home);
+        screenshot_cleanup_eligible(path, home, &pictures)
+    });
     if is_temp_or_runtime_path(path, &temp, runtime.as_deref())
-        || (in_pictures && is_recent_regular_file(path))
+        || (in_desktop_pictures && is_recent_regular_file(path))
     {
         let _ = std::fs::remove_file(path);
     }
@@ -366,6 +469,44 @@ mod tests {
             parse_user_dirs_pictures("XDG_DESKTOP_DIR=\"$HOME/Desktop\"", "/home/me"),
             None
         );
+    }
+
+    #[test]
+    fn detects_fallback_screenshot_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let pictures = home.join("Pictures");
+        assert!(screenshot_cleanup_eligible(
+            &home.join("shot.png"),
+            home,
+            &pictures
+        ));
+        assert!(!screenshot_cleanup_eligible(
+            &home.join("Documents/shot.png"),
+            home,
+            &pictures
+        ));
+        assert!(screenshot_cleanup_eligible(
+            &home.join("Screenshots/shot.png"),
+            home,
+            &pictures
+        ));
+        std::fs::create_dir_all(&pictures).unwrap();
+        assert!(!screenshot_cleanup_eligible(
+            &home.join("shot.png"),
+            home,
+            &pictures
+        ));
+        assert!(screenshot_cleanup_eligible(
+            &home.join("Pictures/shot.png"),
+            home,
+            &pictures
+        ));
+        assert!(screenshot_cleanup_eligible(
+            &home.join("Pictures/Screenshots/shot.png"),
+            home,
+            &pictures
+        ));
     }
 
     #[test]

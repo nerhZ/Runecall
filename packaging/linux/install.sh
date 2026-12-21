@@ -213,7 +213,20 @@ install_deps_pacman() {
     fi
   done
 
-  local -a all_pkgs=("${build_pkgs[@]}" "${available_opt[@]}")
+  local -a all_pkgs=("${build_pkgs[@]}")
+  local pkg existing duplicate
+  for pkg in "${available_opt[@]}"; do
+    duplicate=0
+    for existing in "${all_pkgs[@]}"; do
+      if [[ "$existing" == "$pkg" ]]; then
+        duplicate=1
+        break
+      fi
+    done
+    if [[ $duplicate -eq 0 ]]; then
+      all_pkgs+=("$pkg")
+    fi
+  done
   if [[ ${#all_pkgs[@]} -eq 0 ]]; then
     echo "No packages to install."
     return 0
