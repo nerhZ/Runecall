@@ -172,6 +172,19 @@ fn typing_reuses_search_snapshot_until_state_changes() {
 }
 
 #[test]
+fn list_scroll_rebuilds_only_for_geometry_or_fade_changes() {
+    let (mut rt, _host) = runtime();
+    assert!(rt.state.update_list_scroll(0.0, 200.0, 100.0));
+    assert!(rt.state.update_list_scroll(5.0, 200.0, 100.0));
+    assert!(!rt.state.update_list_scroll(10.0, 200.0, 100.0));
+    assert_eq!(rt.state.list_scroll_offset, 10.0);
+    assert!(rt.state.update_list_scroll(198.0, 200.0, 100.0));
+    assert!(rt.state.update_list_scroll(10.0, 200.0, 120.0));
+    assert!(rt.state.update_list_scroll(10.0, 260.0, 120.0));
+    assert!(!rt.state.update_list_scroll(20.0, 260.0, 120.0));
+}
+
+#[test]
 fn arrows_wrap_and_skip_headers() {
     let (mut rt, _host) = runtime();
     let len = rt.state.results.len();

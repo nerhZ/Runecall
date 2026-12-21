@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::{Key, KeyEvent, Pixels, TextEdit, Tx};
+use rune::{Key, KeyEvent, Live, Pixels, TextEdit, Tx};
 
 use crate::clipboard::ClipboardStore;
 use crate::model::{
@@ -40,6 +40,60 @@ pub fn local_date_time() -> (String, String) {
         now.format("%Y-%m-%d").to_string(),
         now.format("%H:%M").to_string(),
     )
+}
+
+/// Scroll-derived fade visibility for a scroll viewport. The view reads only these booleans
+/// while scrolling, so handlers can stay live-only until an edge fade appears or disappears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScrollFades {
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl ScrollFades {
+    fn from_metrics(measured: bool, offset: f32, max: f32) -> Self {
+        Self {
+            top: measured && offset > 4.0,
+            bottom: measured && max - offset > 4.0,
+        }
+    }
+}
+
+fn update_scroll_fades(
+    measured: &mut bool,
+    offset: &mut f32,
+    max_store: &mut f32,
+    fades: &mut ScrollFades,
+    new_offset: f32,
+    new_max: f32,
+) -> bool {
+    let new_max = new_max.max(0.0);
+    let new_offset = new_offset.clamp(0.0, new_max);
+    let old_measured = *measured;
+    let old_fades = *fades;
+    if !*measured || (*max_store - new_max).abs() > 0.25 || (*offset - new_offset).abs() > 0.25 {
+        *max_store = new_max;
+        *offset = new_offset;
+        *measured = true;
+    }
+    *fades = ScrollFades::from_metrics(*measured, *offset, *max_store);
+    old_measured != *measured || old_fades != *fades
+}
+
+/// Vertical geometry for the main results scrollbar: `(thumb_height, thumb_top)`.
+pub fn list_scrollbar_thumb(offset: f32, max: f32, viewport: f32) -> (f32, f32) {
+    const PAD: f32 = 6.0;
+    let viewport = viewport.max(1.0);
+    let track_h = (viewport - PAD * 2.0).max(8.0);
+    let content_h = (viewport + max).max(viewport);
+    let thumb_h = (track_h * viewport / content_h).clamp(18.0, track_h);
+    let progress = if max > 0.0 {
+        (offset / max).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let thumb_top = PAD + (track_h - thumb_h) * progress;
+    (thumb_h, thumb_top)
 }
 
 /// File-system locations the UI may need for built-in commands or persistence.
@@ -318,6 +372,7 @@ pub struct AppState {
     pub locale: crate::eval::LocaleFormat,
     pub live_eval: Option<crate::eval::EvaluationResult>,
     pub live_eval_intent: Option<crate::eval::live::LiveIntent>,
+    pub live_intent_active: bool,
     pub live_eval_generation: u64,
     live_eval_service: Option<crate::eval::live::LiveEvalService>,
     pub rem_base_draft: TextEdit,
@@ -357,6 +412,18 @@ pub struct AppState {
     pub screen_ocr_scroll_offset: f32,
     pub screen_ocr_scroll_max: f32,
     pub screen_ocr_scroll_measured: bool,
+    pub list_fade_top: bool,
+    pub list_fade_bottom: bool,
+    pub list_scroll_thumb_offset: Live<[f32; 2]>,
+    pub preview_fade_top: bool,
+    pub preview_fade_bottom: bool,
+    pub preview_more: bool,
+    pub panel_fades: ScrollFades,
+    pub palette_fades: ScrollFades,
+    pub screen_ocr_fades: ScrollFades,
+    pub eval_hist_fades: ScrollFades,
+    pub script_fades: ScrollFades,
+    pub settings_fades: ScrollFades,
 
     // Runtime data.
     pub catalog: Catalog,
@@ -405,6 +472,8 @@ pub struct AppState {
     file_preview_path: Option<PathBuf>,
     /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
     pub local_writable: bool,
+    pub startup_enabled: bool,
+    pub path_browsing: bool,
     pub usage_writable: bool,
 
     // Search worker / snapshot cache.
@@ -455,6 +524,7 @@ impl AppState {
         visible_signal.store(false, Ordering::Release);
         clipboard.set_pinned(&local.pinned);
         host.set_reduced_motion(settings.reduced_motion);
+        let startup_enabled = host.startup_enabled();
         let mut query = TextEdit::new("");
         query.focused = true;
         let apps_loading = !catalog.apps_loaded;
@@ -568,6 +638,7 @@ impl AppState {
             locale,
             live_eval: None,
             live_eval_intent: None,
+            live_intent_active: false,
             live_eval_generation: 0,
             live_eval_service,
             rem_base_draft,
@@ -605,6 +676,18 @@ impl AppState {
             screen_ocr_scroll_offset: 0.0,
             screen_ocr_scroll_max: 0.0,
             screen_ocr_scroll_measured: false,
+            list_fade_top: false,
+            list_fade_bottom: false,
+            list_scroll_thumb_offset: Live::new([0.0, 6.0]),
+            preview_fade_top: false,
+            preview_fade_bottom: false,
+            preview_more: false,
+            panel_fades: ScrollFades::default(),
+            palette_fades: ScrollFades::default(),
+            screen_ocr_fades: ScrollFades::default(),
+            eval_hist_fades: ScrollFades::default(),
+            script_fades: ScrollFades::default(),
+            settings_fades: ScrollFades::default(),
             catalog,
             config_issues,
             windows: Vec::new(),
@@ -640,6 +723,8 @@ impl AppState {
             file_preview_generation: 0,
             file_preview_path: None,
             local_writable: true,
+            startup_enabled,
+            path_browsing: false,
             usage_writable: true,
             search_service,
             search_generation: 0,
@@ -679,28 +764,40 @@ impl AppState {
         }
     }
 
-    /// Mark cached search input stale after any catalogue/runtime/prefs change.
-    /// Record the main list viewport's scroll range, updating state only when it actually moved.
-    pub fn update_list_scroll(&mut self, offset: f32, max: f32, viewport: f32) {
+    /// Record the main list viewport's scroll range. Returns true when view-visible geometry or
+    /// fade flags changed; otherwise the handler can stay live-only and only move the scrollbar
+    /// thumb through its `Live` offset.
+    pub fn update_list_scroll(&mut self, offset: f32, max: f32, viewport: f32) -> bool {
         let max = max.max(0.0);
         let viewport = viewport.max(0.0);
         let offset = offset.clamp(0.0, max);
-        if !self.list_scroll_measured
-            || (self.list_scroll_max - max).abs() > 0.25
-            || (self.list_scroll_viewport - viewport).abs() > 0.25
-            || (self.list_scroll_offset - offset).abs() > 0.25
-        {
-            self.list_scroll_max = max;
-            self.list_scroll_viewport = viewport;
-            self.list_scroll_offset = offset;
-            self.list_scroll_measured = true;
-        }
+        let old_measured = self.list_scroll_measured;
+        let old_max = self.list_scroll_max;
+        let old_viewport = self.list_scroll_viewport;
+        let old_top = self.list_fade_top;
+        let old_bottom = self.list_fade_bottom;
+        self.list_scroll_max = max;
+        self.list_scroll_viewport = viewport;
+        self.list_scroll_offset = offset;
+        self.list_scroll_measured = true;
+        self.list_fade_top = offset > 4.0;
+        self.list_fade_bottom = max - offset > 4.0;
+        let (_, thumb_top) = list_scrollbar_thumb(offset, max, viewport);
+        self.list_scroll_thumb_offset.set([0.0, thumb_top]);
+        !old_measured
+            || (old_max - max).abs() > 0.25
+            || (old_viewport - viewport).abs() > 0.25
+            || old_top != self.list_fade_top
+            || old_bottom != self.list_fade_bottom
     }
 
     /// Record the clipboard preview body's scroll range.
-    pub fn update_preview_scroll(&mut self, offset: f32, max: f32) {
+    pub fn update_preview_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
+        let old_measured = self.preview_scroll_measured;
+        let old_top = self.preview_fade_top;
+        let old_bottom = self.preview_fade_bottom;
         if !self.preview_scroll_measured
             || (self.preview_scroll_max - max).abs() > 0.25
             || (self.preview_scroll_offset - offset).abs() > 0.25
@@ -709,6 +806,15 @@ impl AppState {
             self.preview_scroll_offset = offset;
             self.preview_scroll_measured = true;
         }
+        let more = self.preview_scroll_measured
+            && self.preview_scroll_max > 0.5
+            && self.preview_scroll_offset < self.preview_scroll_max - 1.0;
+        self.preview_more = more;
+        self.preview_fade_top = self.preview_scroll_measured && self.preview_scroll_offset > 4.0;
+        self.preview_fade_bottom = more;
+        old_measured != self.preview_scroll_measured
+            || old_top != self.preview_fade_top
+            || old_bottom != self.preview_fade_bottom
     }
 
     pub fn reset_list_scroll(&mut self) {
@@ -716,69 +822,72 @@ impl AppState {
         self.list_scroll_max = 0.0;
         self.list_scroll_viewport = 0.0;
         self.list_scroll_measured = false;
+        self.list_fade_top = false;
+        self.list_fade_bottom = false;
+        self.list_scroll_thumb_offset.set([0.0, 6.0]);
     }
 
     pub fn reset_preview_scroll(&mut self) {
         self.preview_scroll_offset = 0.0;
         self.preview_scroll_max = 0.0;
         self.preview_scroll_measured = false;
+        self.preview_fade_top = false;
+        self.preview_fade_bottom = false;
+        self.preview_more = false;
     }
 
-    pub fn update_settings_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.settings_scroll_measured
-            || (self.settings_scroll_max - max).abs() > 0.25
-            || (self.settings_scroll_offset - offset).abs() > 0.25
-        {
-            self.settings_scroll_max = max;
-            self.settings_scroll_offset = offset;
-            self.settings_scroll_measured = true;
-        }
+    pub fn update_settings_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.settings_scroll_measured,
+            &mut self.settings_scroll_offset,
+            &mut self.settings_scroll_max,
+            &mut self.settings_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_settings_scroll(&mut self) {
         self.settings_scroll_offset = 0.0;
         self.settings_scroll_max = 0.0;
         self.settings_scroll_measured = false;
+        self.settings_fades = ScrollFades::default();
     }
 
-    pub fn update_eval_hist_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.eval_hist_scroll_measured
-            || (self.eval_hist_scroll_max - max).abs() > 0.25
-            || (self.eval_hist_scroll_offset - offset).abs() > 0.25
-        {
-            self.eval_hist_scroll_max = max;
-            self.eval_hist_scroll_offset = offset;
-            self.eval_hist_scroll_measured = true;
-        }
+    pub fn update_eval_hist_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.eval_hist_scroll_measured,
+            &mut self.eval_hist_scroll_offset,
+            &mut self.eval_hist_scroll_max,
+            &mut self.eval_hist_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_eval_hist_scroll(&mut self) {
         self.eval_hist_scroll_offset = 0.0;
         self.eval_hist_scroll_max = 0.0;
         self.eval_hist_scroll_measured = false;
+        self.eval_hist_fades = ScrollFades::default();
     }
 
-    pub fn update_palette_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.palette_scroll_measured
-            || (self.palette_scroll_max - max).abs() > 0.25
-            || (self.palette_scroll_offset - offset).abs() > 0.25
-        {
-            self.palette_scroll_max = max;
-            self.palette_scroll_offset = offset;
-            self.palette_scroll_measured = true;
-        }
+    pub fn update_palette_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.palette_scroll_measured,
+            &mut self.palette_scroll_offset,
+            &mut self.palette_scroll_max,
+            &mut self.palette_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_palette_scroll(&mut self) {
         self.palette_scroll_offset = 0.0;
         self.palette_scroll_max = 0.0;
         self.palette_scroll_measured = false;
+        self.palette_fades = ScrollFades::default();
     }
 
     pub fn update_patch_notes_scroll(&mut self, offset: f32, max: f32, resync_target: bool) {
@@ -805,61 +914,58 @@ impl AppState {
         self.patch_notes_scroll_target = 0.0;
     }
 
-    pub fn update_panel_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.panel_scroll_measured
-            || (self.panel_scroll_max - max).abs() > 0.25
-            || (self.panel_scroll_offset - offset).abs() > 0.25
-        {
-            self.panel_scroll_max = max;
-            self.panel_scroll_offset = offset;
-            self.panel_scroll_measured = true;
-        }
+    pub fn update_panel_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.panel_scroll_measured,
+            &mut self.panel_scroll_offset,
+            &mut self.panel_scroll_max,
+            &mut self.panel_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_panel_scroll(&mut self) {
         self.panel_scroll_offset = 0.0;
         self.panel_scroll_max = 0.0;
         self.panel_scroll_measured = false;
+        self.panel_fades = ScrollFades::default();
     }
 
-    pub fn update_script_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.script_scroll_measured
-            || (self.script_scroll_max - max).abs() > 0.25
-            || (self.script_scroll_offset - offset).abs() > 0.25
-        {
-            self.script_scroll_max = max;
-            self.script_scroll_offset = offset;
-            self.script_scroll_measured = true;
-        }
+    pub fn update_script_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.script_scroll_measured,
+            &mut self.script_scroll_offset,
+            &mut self.script_scroll_max,
+            &mut self.script_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_script_scroll(&mut self) {
         self.script_scroll_offset = 0.0;
         self.script_scroll_max = 0.0;
         self.script_scroll_measured = false;
+        self.script_fades = ScrollFades::default();
     }
 
-    pub fn update_screen_ocr_scroll(&mut self, offset: f32, max: f32) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.screen_ocr_scroll_measured
-            || (self.screen_ocr_scroll_max - max).abs() > 0.25
-            || (self.screen_ocr_scroll_offset - offset).abs() > 0.25
-        {
-            self.screen_ocr_scroll_max = max;
-            self.screen_ocr_scroll_offset = offset;
-            self.screen_ocr_scroll_measured = true;
-        }
+    pub fn update_screen_ocr_scroll(&mut self, offset: f32, max: f32) -> bool {
+        update_scroll_fades(
+            &mut self.screen_ocr_scroll_measured,
+            &mut self.screen_ocr_scroll_offset,
+            &mut self.screen_ocr_scroll_max,
+            &mut self.screen_ocr_fades,
+            offset,
+            max,
+        )
     }
 
     pub fn reset_screen_ocr_scroll(&mut self) {
         self.screen_ocr_scroll_offset = 0.0;
         self.screen_ocr_scroll_max = 0.0;
         self.screen_ocr_scroll_measured = false;
+        self.screen_ocr_fades = ScrollFades::default();
     }
 
     pub fn invalidate_snapshot(&mut self) {
@@ -924,6 +1030,8 @@ impl AppState {
         if self.live_eval.is_some() || self.live_eval_intent.is_some() {
             self.invalidate_snapshot();
         }
+        self.live_intent_active =
+            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).is_some();
         self.live_eval = None;
         self.live_eval_intent = None;
     }
@@ -1167,6 +1275,7 @@ impl AppState {
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
+        self.path_browsing = self.path_browse_dir().is_some();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
             return;
@@ -1179,6 +1288,7 @@ impl AppState {
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
+        self.path_browsing = self.path_browse_dir().is_some();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         let snapshot = self.build_snapshot();
@@ -5265,6 +5375,8 @@ impl AppState {
 
     fn schedule_live_eval(&mut self, force: bool) {
         let q = self.query.text.clone();
+        let intent = crate::eval::live::detect_intent(&q, &self.settings.evaluation);
+        self.live_intent_active = intent.is_some();
         if self.scope != Scope::All {
             let generation = self.live_eval_generation.wrapping_add(1);
             self.live_eval_generation = generation;
@@ -5278,7 +5390,7 @@ impl AppState {
             }
             return;
         }
-        if let Some(intent) = crate::eval::live::detect_intent(&q, &self.settings.evaluation) {
+        if let Some(intent) = intent {
             // If typing more letters of the same intent (e.g. `wea` -> `weat` -> `weather`), keep
             // the existing loaded/loading card intact with zero flicker and no extra HTTP fetch.
             // Do not advance the generation here: an in-flight request for the same intent stays
@@ -5449,6 +5561,7 @@ impl AppState {
         let next = !self.host.startup_enabled();
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
+                self.startup_enabled = next;
                 self.notice = Some(Notice::success(if next {
                     if cfg!(target_os = "linux") {
                         "Runecall will start automatically on sign-in"
@@ -8299,6 +8412,7 @@ impl AppState {
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.invalidate_snapshot();
+        self.maybe_schedule_live_eval();
         self.recompute(true);
     }
 

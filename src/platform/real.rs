@@ -1186,20 +1186,21 @@ impl UiHost for RealHost {
                         } else {
                             request.source.as_str()
                         };
-                        let png =
-                            match icons::cached_icon_png(&cache_dir, source, request.shell_parse) {
-                                Ok(png) => png,
-                                Err(_) => continue,
-                            };
-                        if let Ok((width, height, rgba)) = icons::decode_png(&png) {
-                            batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
-                            // Publish in small batches so cold caches fill rows progressively.
-                            if batch.len() >= 12 {
-                                let done = std::mem::take(&mut batch);
-                                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                                    s.finish_icon_batch(done);
-                                });
-                            }
+                        let (width, height, rgba) = match icons::cached_icon_rgba(
+                            &cache_dir,
+                            source,
+                            request.shell_parse,
+                        ) {
+                            Ok(icon) => icon,
+                            Err(_) => continue,
+                        };
+                        batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
+                        // Publish in small batches so cold caches fill rows progressively.
+                        if batch.len() >= 12 {
+                            let done = std::mem::take(&mut batch);
+                            handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                s.finish_icon_batch(done);
+                            });
                         }
                     }
                     if !batch.is_empty() {

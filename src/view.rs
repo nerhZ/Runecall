@@ -366,22 +366,12 @@ fn estimate_query_width_pt(s: &str) -> f32 {
 fn scroll_fade_wrap(
     key: &'static str,
     scroll: El,
-    offset: f32,
-    max: f32,
-    measured: bool,
+    fades: crate::app::ScrollFades,
     top_amt: f32,
     bottom_amt: f32,
 ) -> El {
-    let top_fade = if measured && offset > 4.0 {
-        top_amt
-    } else {
-        0.0
-    };
-    let bottom_fade = if measured && max - offset > 4.0 {
-        bottom_amt
-    } else {
-        0.0
-    };
+    let top_fade = if fades.top { top_amt } else { 0.0 };
+    let bottom_fade = if fades.bottom { bottom_amt } else { 0.0 };
     let mut wrap = col().key(key).w_full().grow(1.0).min_h(0.0).child(scroll);
     if top_fade > 0.0 || bottom_fade > 0.0 {
         wrap = wrap.mask_fade_y(top_fade, bottom_fade);
@@ -499,7 +489,7 @@ fn header(s: &AppState) -> El {
         && !s.query.text.contains('\n')
         && (s.results.first().is_some_and(|r| r.eval.is_some())
             || s.query.text.trim_start().starts_with('=')
-            || crate::eval::live::detect_intent(&s.query.text, &s.settings.evaluation).is_some());
+            || s.live_intent_active);
 
     let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
@@ -777,7 +767,7 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         Scope::Windows => s.window_count,
         Scope::Clipboard => s.clipboard_count,
         Scope::System => {
-            crate::search::system_command_count(s.paused, !s.clipboard.is_empty(), &s.local.hidden)
+            crate::search::system_command_count(s.paused, s.clipboard_count > 0, &s.local.hidden)
         }
         Scope::Files => s.files.len(),
         Scope::Notes => s.notes.notes.len(),
@@ -1277,19 +1267,19 @@ fn results_area(s: &AppState) -> El {
         .padding(6.0)
         .scroll(ScrollSpec::default())
         .scroll_margin(4.0)
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-            s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]);
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]) {
+                tx.live_only();
+            }
         })
         .child(list);
     let mut list_wrap = col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(scroll);
-    let top_fade = if overflow && s.list_scroll_offset > 4.0 {
+    let top_fade = if overflow && s.list_fade_top {
         0.05
     } else {
         0.0
     };
-    let bottom_fade = if overflow
-        && (!s.list_scroll_measured || s.list_scroll_max - s.list_scroll_offset > 4.0)
-    {
+    let bottom_fade = if overflow && (!s.list_scroll_measured || s.list_fade_bottom) {
         0.07
     } else {
         0.0
@@ -1310,13 +1300,9 @@ fn results_area(s: &AppState) -> El {
     area
 }
 
-fn list_scroll_metrics(s: &AppState) -> (f32, f32, f32) {
+fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     if s.list_scroll_measured {
-        return (
-            s.list_scroll_offset,
-            s.list_scroll_max,
-            s.list_scroll_viewport,
-        );
+        return (s.list_scroll_max, s.list_scroll_viewport);
     }
     // Headless snapshots may capture before scroll callbacks run: estimate the same viewport.
     let content: f32 = s
@@ -1348,28 +1334,21 @@ fn list_scroll_metrics(s: &AppState) -> (f32, f32, f32) {
         reserved += 34.0;
     }
     let viewport = (card_h - reserved - 12.0).max(0.0);
-    (0.0, (content - viewport).max(0.0), viewport)
+    ((content - viewport).max(0.0), viewport)
 }
 
 /// A real overflow cue from the measured scroll range, with a deterministic fallback before the
 /// first scroll report arrives (headless snapshots).
 pub fn content_overflows(s: &AppState) -> bool {
-    list_scroll_metrics(s).1 > 0.5
+    list_scroll_metrics(s).0 > 0.5
 }
 
 fn list_scrollbar(s: &AppState) -> El {
     const PAD: f32 = 6.0;
-    let (offset, max, viewport) = list_scroll_metrics(s);
+    let (max, viewport) = list_scroll_metrics(s);
     let viewport = viewport.max(1.0);
     let track_h = (viewport - PAD * 2.0).max(8.0);
-    let content_h = (viewport + max).max(viewport);
-    let thumb_h = (track_h * viewport / content_h).clamp(18.0, track_h);
-    let progress = if max > 0.0 {
-        (offset / max).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let thumb_top = PAD + (track_h - thumb_h) * progress;
+    let (thumb_h, _) = crate::app::list_scrollbar_thumb(0.0, max, viewport);
     col()
         .key("list-scrollbar")
         .w(7.0)
@@ -1384,7 +1363,8 @@ fn list_scrollbar(s: &AppState) -> El {
         )
         .child(
             el().key("list-scrollbar-thumb")
-                .absolute(2.0, thumb_top)
+                .absolute(2.0, 0.0)
+                .live_offset(&s.list_scroll_thumb_offset)
                 .w(3.0)
                 .h(thumb_h)
                 .radius(1.5)
@@ -2003,7 +1983,7 @@ fn clipboard_row_icon(s: &AppState, row_data: &ResultRow, clip: &ClipEntry, sele
     if clip.kind == ClipKind::Image {
         clipboard_thumbnail(s, clip)
     } else {
-        row_icon(s, row_data, selected)
+        row_icon_with_clip(s, row_data, selected, Some(clip))
     }
 }
 
@@ -2037,11 +2017,22 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
 }
 
 fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
-    if row_data.kind == RowKind::Clipboard
-        && let Some(clip) = row_clip(s, row_data)
-    {
+    if row_data.kind == RowKind::Clipboard {
+        let clip = row_clip(s, row_data);
+        return row_icon_with_clip(s, row_data, selected, clip.as_ref());
+    }
+    row_icon_with_clip(s, row_data, selected, None)
+}
+
+fn row_icon_with_clip(
+    s: &AppState,
+    row_data: &ResultRow,
+    selected: bool,
+    clip: Option<&ClipEntry>,
+) -> El {
+    if let Some(clip) = clip {
         if clip.kind == ClipKind::Image {
-            return clipboard_thumbnail(s, &clip);
+            return clipboard_thumbnail(s, clip);
         }
         if clip.is_files() {
             return el()
@@ -2349,12 +2340,14 @@ fn clipboard_preview(s: &AppState) -> El {
                 .h_full()
                 .scroll(ScrollSpec::default())
                 .scroll_margin(6.0)
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-                    s.update_preview_scroll(pos.offset[1], pos.max[1]);
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    if !s.update_preview_scroll(pos.offset[1], pos.max[1]) {
+                        tx.live_only();
+                    }
                 })
                 .child(col().w_full().padding(12.0).pb(16.0).pr(14.0).child(body));
             let preview_more = if s.preview_scroll_measured {
-                s.preview_scroll_max > 0.5 && s.preview_scroll_offset < s.preview_scroll_max - 1.0
+                s.preview_more
             } else {
                 // Fallback for the very first frame / headless snapshots before the scroll
                 // callback reports the real range.
@@ -2370,11 +2363,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .fill(Color::BLACK.alpha(0.24))
                 .border(1.0, BORDER_FAINT)
                 .child(scroll);
-            let preview_top_fade = if s.preview_scroll_offset > 4.0 {
-                0.07
-            } else {
-                0.0
-            };
+            let preview_top_fade = if s.preview_fade_top { 0.07 } else { 0.0 };
             let preview_bottom_fade = if preview_more { 0.10 } else { 0.0 };
             if preview_top_fade > 0.0 || preview_bottom_fade > 0.0 {
                 body_wrap = body_wrap.mask_fade_y(preview_top_fade, preview_bottom_fade);
@@ -2765,8 +2754,10 @@ fn action_panel(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-            s.update_panel_scroll(pos.offset[1], pos.max[1]);
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_panel_scroll(pos.offset[1], pos.max[1]) {
+                tx.live_only();
+            }
         })
         .child(actions);
 
@@ -2795,9 +2786,7 @@ fn action_panel(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "panel-fade-wrap",
             scroll,
-            s.panel_scroll_offset,
-            s.panel_scroll_max,
-            s.panel_scroll_measured,
+            s.panel_fades,
             0.06,
             0.08,
         ))
@@ -2934,13 +2923,13 @@ fn color_palette_view(s: &AppState) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-                    s.update_palette_scroll(pos.offset[1], pos.max[1]);
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    if !s.update_palette_scroll(pos.offset[1], pos.max[1]) {
+                        tx.live_only();
+                    }
                 })
                 .child(grid),
-            s.palette_scroll_offset,
-            s.palette_scroll_max,
-            s.palette_scroll_measured,
+            s.palette_fades,
             0.05,
             0.06,
         ))
@@ -3040,8 +3029,10 @@ fn screen_ocr_view(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-            s.update_screen_ocr_scroll(pos.offset[1], pos.max[1]);
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_screen_ocr_scroll(pos.offset[1], pos.max[1]) {
+                tx.live_only();
+            }
         })
         .child(col().w_full().padding(12.0).child(output_el));
     let output_box = col()
@@ -3056,9 +3047,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "screen-ocr-fade-wrap",
             output_scroll,
-            s.screen_ocr_scroll_offset,
-            s.screen_ocr_scroll_max,
-            s.screen_ocr_scroll_measured,
+            s.screen_ocr_fades,
             0.06,
             0.08,
         ));
@@ -3585,13 +3574,13 @@ fn eval_history_view(s: &AppState) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-                    s.update_eval_hist_scroll(pos.offset[1], pos.max[1]);
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    if !s.update_eval_hist_scroll(pos.offset[1], pos.max[1]) {
+                        tx.live_only();
+                    }
                 })
                 .child(list),
-            s.eval_hist_scroll_offset,
-            s.eval_hist_scroll_max,
-            s.eval_hist_scroll_measured,
+            s.eval_hist_fades,
             0.05,
             0.06,
         ))
@@ -3705,8 +3694,10 @@ fn script_output_view(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-            s.update_script_scroll(pos.offset[1], pos.max[1]);
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_script_scroll(pos.offset[1], pos.max[1]) {
+                tx.live_only();
+            }
         })
         .child(col().w_full().padding(12.0).child(output_el));
     let output_box = col()
@@ -3721,9 +3712,7 @@ fn script_output_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "script-output-fade-wrap",
             output_scroll,
-            s.script_scroll_offset,
-            s.script_scroll_max,
-            s.script_scroll_measured,
+            s.script_fades,
             0.06,
             0.08,
         ));
@@ -4103,8 +4092,10 @@ fn settings_view(s: &AppState) -> El {
                 .min_h(0.0)
                 .gap(4.0)
                 .scroll(ScrollSpec::default())
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, _tx: &mut Tx| {
-                    s.update_settings_scroll(pos.offset[1], pos.max[1]);
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    if !s.update_settings_scroll(pos.offset[1], pos.max[1]) {
+                        tx.live_only();
+                    }
                 })
                 .child(
                     el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
@@ -4112,9 +4103,7 @@ fn settings_view(s: &AppState) -> El {
                         .transition(tab_enter_anim(0.0, 3.0))
                         .child(content),
                 ),
-            s.settings_scroll_offset,
-            s.settings_scroll_max,
-            s.settings_scroll_measured,
+            s.settings_fades,
             0.05,
             0.06,
         ))
@@ -4588,7 +4577,7 @@ fn settings_general_tab(s: &AppState) -> El {
                 "Start with Windows"
             },
             "Launch Runecall automatically in the tray when you sign in.",
-            s.host.startup_enabled(),
+            s.startup_enabled,
             |s, _tx| s.toggle_startup(),
         ))
         .child(settings_toggle_row(
@@ -5971,7 +5960,7 @@ fn footer(s: &AppState) -> El {
             hints = hints.child(footer_hint("Ctrl+Space", "Select"));
         }
         let esc = esc_label(s);
-        if s.is_path_browsing() {
+        if s.path_browsing {
             let folder_selected = s
                 .selected_row()
                 .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }));
@@ -6035,7 +6024,7 @@ fn footer(s: &AppState) -> El {
         .child(el().grow(1.0))
         .child(
             text(position.clone())
-                .key(format!("footer-pos-{position}"))
+                .key("footer-pos")
                 .font(theme::style(10.5, 600.0))
                 .color(FAINT)
                 .transition(enter_anim(0.0, 4.0)),

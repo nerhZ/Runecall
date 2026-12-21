@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, c_void};
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -541,12 +541,11 @@ pub fn extract_icon(source: &str, shell_parse: bool) -> Result<(u32, u32, Vec<u8
     }
 }
 
-/// Load an icon from the disk cache or extract it once and persist it. Returns PNG bytes.
-pub fn cached_icon_png(
+fn icon_cache_location(
     cache_dir: &Path,
     source: &str,
     shell_parse: bool,
-) -> Result<Vec<u8>, String> {
+) -> (PathBuf, String, bool) {
     let (effective, effective_shell_parse) = effective_icon_source(source, shell_parse);
     let cache_key = format!(
         "{ICON_CACHE_VERSION}:{}:{}",
@@ -561,18 +560,44 @@ pub fn cached_icon_png(
             effective.to_ascii_lowercase()
         }
     );
-    let path = cache_path(cache_dir, &cache_key);
+    (
+        cache_path(cache_dir, &cache_key),
+        effective,
+        effective_shell_parse,
+    )
+}
+
+/// Load an icon from the disk cache or extract it once and persist it. Returns decoded RGBA
+/// pixels directly so callers do not decode the cached PNG a second time.
+pub fn cached_icon_rgba(
+    cache_dir: &Path,
+    source: &str,
+    shell_parse: bool,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (path, effective, effective_shell_parse) =
+        icon_cache_location(cache_dir, source, shell_parse);
     if let Ok(bytes) = fs::read(&path)
-        && decode_png(&bytes).is_ok()
+        && let Ok(icon) = decode_png(&bytes)
     {
-        return Ok(bytes);
+        return Ok(icon);
     }
     let (width, height, rgba) = extract_icon(&effective, effective_shell_parse)?;
     let png = encode_png(width, height, &rgba)?;
     if let Err(err) = crate::config::write_atomic_bytes(&path, &png) {
         let _ = err;
     }
-    Ok(png)
+    Ok((width, height, rgba))
+}
+
+/// Load an icon from the disk cache or extract it once and persist it. Returns PNG bytes.
+#[cfg(test)]
+pub fn cached_icon_png(
+    cache_dir: &Path,
+    source: &str,
+    shell_parse: bool,
+) -> Result<Vec<u8>, String> {
+    let (width, height, rgba) = cached_icon_rgba(cache_dir, source, shell_parse)?;
+    encode_png(width, height, &rgba)
 }
 
 #[cfg(test)]

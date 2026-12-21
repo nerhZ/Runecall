@@ -3,9 +3,11 @@
 #![allow(unsafe_code)]
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -101,7 +103,27 @@ fn translations(block: &[u32]) -> Vec<(u16, u16)> {
 }
 
 /// Resolve `FileDescription`, then `ProductName`, from an executable's version resource.
+/// Results (including misses) are cached in memory because window enumeration asks for the same
+/// executables on every summon.
 pub fn file_description(path: &Path) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(cached) = cache
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(path)
+    {
+        return cached.clone();
+    }
+    let resolved = file_description_uncached(path);
+    cache
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(path.to_path_buf(), resolved.clone());
+    resolved
+}
+
+fn file_description_uncached(path: &Path) -> Option<String> {
     if path.as_os_str().is_empty() || !path.is_file() {
         return None;
     }

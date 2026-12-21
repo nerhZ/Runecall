@@ -468,7 +468,8 @@ Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comme
 - **Windows stack reserve:** `build.rs` passes `/STACK:8388608` to MSVC because Rune's debug DirectComposition window setup exceeds the default 1 MiB main-thread stack. Do not remove it.
 - **Overlay options:** Fixed **960×608 pt**, `visible(false)`, `borderless(true)`, `transparent(true)`, `always_on_top(true)`, `resizable(false)`, `tool_window(true)`, anchored ~22% down the pointer monitor's work area.
 - **Material:** Uses `El::system_material(SystemMaterial::Popover)` for Windows 11 Acrylic behind the Warm Carbon tint (`#0E0D0C` at 92%), with a solid tinted fallback when Acrylic is unavailable.
-- **Mixed-case fuzzy matching:** Pure-ASCII pairs are lowercased before passing to `nucleo-matcher 0.3` to avoid its mixed-case prefilter assertion edge case; highlight spans widen to grapheme clusters via `unicode-segmentation`.
+- **Mixed-case fuzzy matching:** Pure-ASCII pairs are lowercased before passing to `nucleo-matcher 0.3` to avoid its mixed-case prefilter assertion edge case; highlight spans widen to grapheme clusters via `unicode-segmentation`. Matching reuses scratch buffers so ASCII candidates do not allocate per comparison.
+- **Rendering hot paths:** scroll handlers update raw metrics but call `tx.live_only()` when edge-fade visibility did not change; the main list scrollbar thumb tracks its offset through a `Live<[f32; 2]>` binding. Built-in command rows are cached per paused/clipboard state, startup and path-browsing state are cached in `AppState`, the footer position uses a stable key, and icon caches decode once.
 - **Headless snapshots & CLI:**
 
 ```powershell

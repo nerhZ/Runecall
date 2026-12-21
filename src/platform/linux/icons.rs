@@ -247,22 +247,24 @@ pub fn extract_icon(source: &str, _shell_parse: bool) -> Result<(u32, u32, Vec<u
     decode_png_scaled(&png_bytes, 64, 64)
 }
 
-pub fn cached_icon_png(
+/// Load an icon from the disk cache or extract it once and persist it. Returns decoded RGBA
+/// pixels directly so callers do not decode the cached PNG a second time.
+pub fn cached_icon_rgba(
     cache_dir: &Path,
     source: &str,
     shell_parse: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<(u32, u32, Vec<u8>), String> {
     let key = format!("{ICON_CACHE_VERSION}:{}", source.trim());
     let path = cache_path(cache_dir, &key);
     if let Ok(bytes) = fs::read(&path)
-        && decode_png(&bytes).is_ok()
+        && let Ok(icon) = decode_png(&bytes)
     {
-        return Ok(bytes);
+        return Ok(icon);
     }
     let (w, h, rgba) = extract_icon(source, shell_parse)?;
     let png = encode_png(w, h, &rgba)?;
     let _ = crate::config::write_atomic_bytes(&path, &png);
-    Ok(png)
+    Ok((w, h, rgba))
 }
 
 pub fn extract_thumbnail(
