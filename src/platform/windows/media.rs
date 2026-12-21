@@ -1,9 +1,9 @@
 //! Windows SMTC media session access and background worker.
 //!
 //! Uses `Windows.Media.Control` to read the current session's metadata and playback state and
-//! to invoke transport controls. A dedicated worker thread polls while the overlay is visible
-//! (and slowly while hidden), executes commands off the UI thread, and delivers snapshots and
-//! command results through the existing `AppHandle::update` pattern.
+//! to invoke transport controls. A dedicated worker thread polls while the overlay is visible,
+//! pauses while hidden, executes commands off the UI thread, and delivers snapshots and command
+//! results through the existing `AppHandle::update` pattern.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};

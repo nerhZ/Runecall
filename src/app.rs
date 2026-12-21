@@ -86,7 +86,8 @@ pub fn list_scrollbar_thumb(offset: f32, max: f32, viewport: f32) -> (f32, f32) 
     let viewport = viewport.max(1.0);
     let track_h = (viewport - PAD * 2.0).max(8.0);
     let content_h = (viewport + max).max(viewport);
-    let thumb_h = (track_h * viewport / content_h).clamp(18.0, track_h);
+    let min_thumb = 18.0_f32.min(track_h);
+    let thumb_h = (track_h * viewport / content_h).clamp(min_thumb, track_h);
     let progress = if max > 0.0 {
         (offset / max).clamp(0.0, 1.0)
     } else {
@@ -284,7 +285,8 @@ impl Drop for AppState {
         {
             let _ = self.timers.save_file(path, self.now);
         }
-        self.host.flush_file_index_cache();
+        self.host
+            .flush_file_index_cache_blocking(std::time::Duration::from_millis(750));
     }
 }
 
@@ -458,6 +460,7 @@ pub struct AppState {
     pub files_loading: bool,
     pub file_issues: Vec<String>,
     pub file_index_generation: u64,
+    file_index_roots: Vec<PathBuf>,
     /// Clipboard image IDs with an OCR request currently in flight.
     pub ocr_pending: HashSet<String>,
     /// Image IDs whose OCR request failed this session (retried after restart/toggle).
@@ -717,6 +720,7 @@ impl AppState {
             files_loading: false,
             file_issues: Vec::new(),
             file_index_generation: 0,
+            file_index_roots: Vec::new(),
             ocr_pending: HashSet::new(),
             ocr_failed: HashSet::new(),
             file_preview: None,
@@ -747,10 +751,12 @@ impl AppState {
         state
     }
 
-    /// Keep the timer worker parked while no timer is running and notes are clean.
+    /// Keep the timer worker parked while the overlay is hidden, no timer is running, and
+    /// notes are clean. While visible it ticks once per second so the clock, relative ages, and
+    /// timestamped actions stay current.
     fn sync_timer_worker(&self) {
         if let Some(service) = &self._timer_service {
-            service.set_active(self.timers.has_running() || self.notes_dirty);
+            service.set_active(self.visible || self.timers.has_running() || self.notes_dirty);
         }
     }
 
@@ -785,8 +791,8 @@ impl AppState {
         let (_, thumb_top) = list_scrollbar_thumb(offset, max, viewport);
         self.list_scroll_thumb_offset.set([0.0, thumb_top]);
         !old_measured
-            || (old_max - max).abs() > 0.25
-            || (old_viewport - viewport).abs() > 0.25
+            || old_max != max
+            || old_viewport != viewport
             || old_top != self.list_fade_top
             || old_bottom != self.list_fade_bottom
     }
@@ -1079,6 +1085,7 @@ impl AppState {
         self.focused_once = false;
         self.visible_signal.store(true, Ordering::Release);
         self.query = TextEdit::new("");
+        self.live_intent_active = false;
         self.query.focused = true;
         self.scope = Scope::All;
         self.clip_filter = ClipFilter::All;
@@ -1118,6 +1125,7 @@ impl AppState {
         self.ensure_clipboard_ocr();
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
+        self.sync_timer_worker();
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
@@ -1157,6 +1165,7 @@ impl AppState {
         self.entered = false;
         self.focused_once = false;
         self.visible_signal.store(false, Ordering::Release);
+        self.sync_timer_worker();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.modal = Modal::None;
@@ -1255,6 +1264,7 @@ impl AppState {
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.visible_signal.store(false, Ordering::Release);
+        self.sync_timer_worker();
     }
 
     pub fn refresh_runtime_counts(&mut self) {
@@ -1271,6 +1281,7 @@ impl AppState {
             self.pending_reset = reset_selection;
             return;
         }
+        self.refresh_clock();
         self.refresh_brightness_for_query();
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
@@ -1284,6 +1295,7 @@ impl AppState {
     }
 
     fn recompute_sync(&mut self, reset_selection: bool) {
+        self.refresh_clock();
         self.refresh_brightness_for_query();
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
@@ -4628,6 +4640,7 @@ impl AppState {
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
+                self.live_intent_active = false;
                 self.query.focused = true;
                 self.set_scope(scope, tx);
             }
@@ -4651,12 +4664,24 @@ impl AppState {
         }
     }
 
+    /// Refresh state that `hide()` cleared when an in-session flow (capture cancel/error, launch
+    /// error, etc.) reopens the overlay without going through `prepare_for_open`.
+    fn restore_windows_after_reopen(&mut self) {
+        self.windows = self.host.list_windows();
+        self.refresh_runtime_counts();
+        self.invalidate_snapshot();
+        self.sync_timer_worker();
+        self.maybe_schedule_live_eval();
+        self.recompute(false);
+    }
+
     fn reopen_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
         self.visible = true;
         self.entered = true;
         self.visible_signal.store(true, Ordering::Release);
         self.notice = Some(notice);
         self.host.set_visible(true, tx);
+        self.restore_windows_after_reopen();
         self.refresh_panel_actions();
     }
 
@@ -4665,6 +4690,7 @@ impl AppState {
     }
 
     fn record_usage(&mut self, id: &str) {
+        self.refresh_clock();
         self.usage.record(id, self.now);
         self.usage.prune(self.now);
         self.persist_usage();
@@ -4699,6 +4725,9 @@ impl AppState {
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         self.settings_tab = tab;
+        if tab == SettingsTab::General {
+            self.startup_enabled = self.host.startup_enabled();
+        }
         self.recording_hotkey = None;
         self.notice = None;
         self.reset_settings_scroll();
@@ -5171,6 +5200,7 @@ impl AppState {
 
     /// Run a command, quicklink, or snippet bound to a custom global hotkey.
     pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
+        self.refresh_clock();
         if let Some(command) = self
             .catalog
             .commands
@@ -5558,7 +5588,7 @@ impl AppState {
     }
 
     pub fn toggle_startup(&mut self) {
-        let next = !self.host.startup_enabled();
+        let next = !self.startup_enabled;
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
                 self.startup_enabled = next;
@@ -5601,15 +5631,25 @@ impl AppState {
     }
 
     fn persist_library_catalog(&mut self) -> Result<(), String> {
-        let Some(path) = self.paths.commands.clone() else {
-            return Err("commands.toml path unavailable".to_owned());
+        let result = match self.paths.commands.clone() {
+            Some(path) => {
+                let saved = crate::config::save_commands_file(
+                    &path,
+                    &self.catalog.commands,
+                    &self.catalog.snippets,
+                );
+                if saved.is_ok() {
+                    self.commands_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                    self.sync_entry_hotkeys();
+                }
+                saved
+            }
+            None => Err("commands.toml path unavailable".to_owned()),
         };
-        crate::config::save_commands_file(&path, &self.catalog.commands, &self.catalog.snippets)?;
-        self.commands_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-        self.sync_entry_hotkeys();
+        // The in-memory catalog changed even if the save failed, so refresh search state too.
         self.invalidate_snapshot();
         self.recompute(false);
-        Ok(())
+        result
     }
 
     pub fn submit_library_form(&mut self, tx: &mut Tx) {
@@ -6166,6 +6206,7 @@ impl AppState {
         self.refresh_panel_actions();
         match view {
             SubView::Settings => {
+                self.startup_enabled = self.host.startup_enabled();
                 let key = self.settings_initial_focus_key();
                 tx.focus_when_shown(key, true);
             }
@@ -6214,12 +6255,17 @@ impl AppState {
             self.palette_selected = 0;
             self.reset_script_scroll();
             self.reset_screen_ocr_scroll();
+            self.rebuild_entries();
+            self.refresh_panel_actions();
             if was_notes {
                 self.invalidate_snapshot();
                 self.recompute(false);
-            } else {
-                self.rebuild_entries();
-                self.refresh_panel_actions();
+            } else if self.snapshot_dirty {
+                // Background ticks (for example a timer completing while a subview was open)
+                // can invalidate the snapshot without recomputing while the subview is shown.
+                // Entries/panel state are refreshed above so async recompute does not show a
+                // stale headerless frame while the worker runs.
+                self.recompute(false);
             }
             tx.focus("query", false);
         }
@@ -6263,6 +6309,9 @@ impl AppState {
         }
         let active_before = self.timers.has_running() || self.timers.active_count() > 0;
         let notifications = self.timers.advance(seconds);
+        if active_before || !notifications.is_empty() {
+            self.invalidate_snapshot();
+        }
         if !notifications.is_empty() {
             self.persist_timers();
             self.timer_save_ticks = 0;
@@ -6786,6 +6835,7 @@ impl AppState {
             self.focused_once = false;
             self.visible_signal.store(true, Ordering::Release);
             self.host.set_visible(true, tx);
+            self.restore_windows_after_reopen();
         }
         self.open_subview(SubView::ScreenOcr, tx);
     }
@@ -6854,6 +6904,7 @@ impl AppState {
             self.focused_once = false;
             self.visible_signal.store(true, Ordering::Release);
             self.host.set_visible(true, tx);
+            self.restore_windows_after_reopen();
             self.refresh_panel_actions();
         }
     }
@@ -6904,8 +6955,7 @@ impl AppState {
             self.notes.set_active(&id);
         }
         self.notes_filter = TextEdit::new("");
-        self.notes_dirty = false;
-        self.notes_save_delay = 0;
+        self.sync_timer_worker();
         self.load_note_drafts();
         self.notes_focus = if self.notes.active().is_some() {
             NotesFocus::Body
@@ -7086,6 +7136,7 @@ impl AppState {
         self.notes_title.focus = self.notes_title.text.len();
         self.notes_dirty = true;
         self.notes_save_delay = 1;
+        self.sync_timer_worker();
         self.invalidate_snapshot();
         self.notice = None;
         self.focus_notes(NotesFocus::Title, tx);
@@ -8231,6 +8282,7 @@ impl AppState {
         let roots = self.effective_file_roots();
         if !self.settings.file_search || roots.is_empty() {
             self.files = Arc::new(Vec::new());
+            self.file_index_roots.clear();
             self.files_loading = false;
             if self.scope == Scope::Files {
                 self.scope = Scope::All;
@@ -8247,8 +8299,16 @@ impl AppState {
             }
             return;
         }
+        let roots_changed = roots.len() != self.file_index_roots.len()
+            || roots.iter().any(|root| {
+                !self
+                    .file_index_roots
+                    .iter()
+                    .any(|old| crate::file_index::same_root(root, old))
+            });
         let mut cache_loaded = false;
         if let Some(path) = self.paths.file_index.as_deref()
+            && (self.files.is_empty() || roots_changed)
             && let Some(cached) = crate::file_index::load_cache(path, &roots)
         {
             self.files = Arc::new(cached);
@@ -8258,6 +8318,7 @@ impl AppState {
             crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
         }
         self.files_loading = true;
+        self.file_index_roots = roots.clone();
         self.host.refresh_files(FileScanRequest {
             generation,
             roots,

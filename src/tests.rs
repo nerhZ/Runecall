@@ -157,9 +157,19 @@ fn typing_filters_and_enter_launches_selected_app() {
 #[test]
 fn typing_reuses_search_snapshot_until_state_changes() {
     let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.freeze_clock = true;
+        s.invalidate_snapshot();
+    });
     paste(&mut rt, "co");
+    assert_eq!(rt.state.query.text, "co");
     let builds_after_first = rt.state.snapshot_builds;
+    assert_eq!(
+        builds_after_first, 2,
+        "first paste after invalidation must rebuild the snapshot exactly once"
+    );
     paste(&mut rt, "de");
+    assert_eq!(rt.state.query.text, "code");
     assert_eq!(
         rt.state.snapshot_builds, builds_after_first,
         "typing should reuse the cached search snapshot"
@@ -182,6 +192,38 @@ fn list_scroll_rebuilds_only_for_geometry_or_fade_changes() {
     assert!(rt.state.update_list_scroll(10.0, 200.0, 120.0));
     assert!(rt.state.update_list_scroll(10.0, 260.0, 120.0));
     assert!(!rt.state.update_list_scroll(20.0, 260.0, 120.0));
+    assert!(rt.state.update_list_scroll(0.0, 200.0, 0.0));
+    assert!(rt.state.update_list_scroll(0.0, 200.0, 200.1));
+    assert_eq!(crate::app::list_scrollbar_thumb(0.0, 0.0, 0.0).0, 8.0);
+}
+
+#[test]
+fn hide_and_window_close_request_file_index_cache_flush() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.hide(tx));
+    assert_eq!(host.file_index_flushes(), 1);
+    rt.update(|s, _| s.handle_window_closed());
+    assert_eq!(host.file_index_flushes(), 2);
+    assert_eq!(host.blocking_file_index_flushes(), 0);
+}
+
+#[test]
+fn drop_requests_blocking_file_index_cache_flush_once() {
+    let (rt, host) = runtime();
+    drop(rt);
+    assert_eq!(host.blocking_file_index_flushes(), 1);
+}
+
+#[test]
+fn file_entry_id_matches_normalizes_windows_separators_without_allocating() {
+    let entry =
+        crate::model::FileEntry::from_path(std::path::PathBuf::from("C:/dev/runecall/src/main.rs"));
+    let id = entry.id();
+    assert!(entry.id_matches(&id));
+    assert!(!entry.id_matches("file:C:\\dev\\other.rs"));
+    assert!(!entry.id_matches("app:visual-studio-code"));
+    #[cfg(windows)]
+    assert!(entry.id_matches("file:C:\\dev\\runecall\\src\\main.rs"));
 }
 
 #[test]
@@ -6888,6 +6930,92 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
 }
 
 #[test]
+fn capture_cancel_reopen_restores_window_list() {
+    let (mut rt, host) = runtime();
+    let initial_windows = fixtures::demo_windows();
+    assert_eq!(rt.state.window_count, initial_windows.len());
+    rt.update(|s, _| s.set_query_text("eyedropper"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert!(rt.state.windows.is_empty());
+    let replacement = vec![initial_windows[0].clone()];
+    host.set_windows(replacement.clone());
+    let generation = host.color_pick_requests()[0];
+    rt.update(|s, tx| {
+        s.finish_color_pick(generation, Ok(None), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.windows, replacement);
+    assert_eq!(rt.state.window_count, replacement.len());
+}
+
+#[test]
+fn failed_live_card_reopen_reschedules_live_eval() {
+    use crate::eval::{EvalModule, EvaluationResult, ResultAction};
+    let (mut rt, host) = runtime();
+    host.set_launch_error(Some("no browser opener"));
+    rt.update(|s, _| s.set_query_text("drive from paris to lyon"));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        s.live_eval = Some(EvaluationResult::new(
+            EvalModule::Travel,
+            "drive from paris to lyon",
+            "paris to lyon",
+            "4h",
+            "4h",
+            None,
+            vec![ResultAction::OpenExternal {
+                url: "https://maps.example/dir".into(),
+                label: "Open Route in Maps".into(),
+            }],
+        ));
+        s.live_eval_intent = Some(crate::eval::live::LiveIntent::Travel {
+            origin: "paris".into(),
+            destination: "lyon".into(),
+        });
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.results[0].eval.is_some());
+    rt.update(|s, tx| {
+        s.open_panel(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::OpenExternal)
+        .expect("OpenExternal action");
+    rt.update(|s, _| s.panel_selected = index);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.tone == NoticeTone::Error)
+    );
+    assert!(
+        rt.state
+            .live_eval
+            .as_ref()
+            .is_some_and(|result| result.is_loading()),
+        "live eval should be re-armed after a failed reopen"
+    );
+    assert!(
+        rt.state.results[0]
+            .eval
+            .as_ref()
+            .is_some_and(|result| result.is_loading()),
+        "results must be rebuilt from the re-armed live eval"
+    );
+}
+
+#[test]
 fn colour_picker_cancel_error_and_stale_generations() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| s.set_query_text("eyedropper"));
@@ -8229,6 +8357,14 @@ fn failed_note_delete_save_preserves_error_and_retry_backoff() {
         "failed delete save stays dirty for retry"
     );
     assert_eq!(rt.state.notes_save_delay, 5);
+    send(&mut rt, key(Key::Escape));
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.notes_dirty,
+        "reopening Notes must not discard a failed save"
+    );
+    assert_eq!(rt.state.notes_save_delay, 5);
 }
 
 #[test]
@@ -8751,6 +8887,43 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
     assert_eq!(rt.state.query.text, "gh ");
+}
+
+#[test]
+fn hidden_hotkey_launch_refreshes_usage_timestamp() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:clock".into(),
+            name: "Clock Check".into(),
+            subtitle: String::new(),
+            keywords: vec![],
+            target: LaunchTarget::Url("https://example.com".into()),
+            quicklink: None,
+            hotkey: String::new(),
+        });
+        s.invalidate_snapshot();
+    });
+    let before = crate::app::now_unix();
+    rt.update(|s, tx| {
+        if s.visible {
+            s.hide(tx);
+        }
+        s.freeze_clock = false;
+        s.now = before.saturating_sub(3600);
+        s.run_entry_hotkey("cmd:clock", tx);
+    });
+    let entry = rt
+        .state
+        .usage
+        .entries
+        .get("cmd:clock")
+        .expect("usage recorded");
+    assert!(
+        entry.last_used >= before,
+        "stale last_used {} (expected >= {before})",
+        entry.last_used
+    );
 }
 
 #[test]

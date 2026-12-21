@@ -144,6 +144,8 @@ struct FakeHostInner {
     memory_trim_requests: Cell<u32>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
     file_scan_requests: RefCell<Vec<FileScanRequest>>,
+    file_index_flushes: Cell<u32>,
+    blocking_file_index_flushes: Cell<u32>,
     ocr_requests: RefCell<Vec<OcrRequest>>,
     screen_ocr_requests: RefCell<Vec<u64>>,
     screen_ocr_error: RefCell<Option<String>>,
@@ -411,6 +413,14 @@ impl FakeHost {
 
     pub fn file_scan_requests(&self) -> Vec<FileScanRequest> {
         self.inner.file_scan_requests.borrow().clone()
+    }
+
+    pub fn file_index_flushes(&self) -> u32 {
+        self.inner.file_index_flushes.get()
+    }
+
+    pub fn blocking_file_index_flushes(&self) -> u32 {
+        self.inner.blocking_file_index_flushes.get()
     }
 
     pub fn last_file_scan_request(&self) -> Option<FileScanRequest> {
@@ -914,6 +924,18 @@ impl UiHost for FakeHost {
     fn apply_file_watch(&self, _request: crate::platform::FileWatchRequest) -> bool {
         // Headless tests apply watcher/mutation batches synchronously in AppState.
         false
+    }
+
+    fn flush_file_index_cache(&self) {
+        self.inner
+            .file_index_flushes
+            .set(self.inner.file_index_flushes.get() + 1);
+    }
+
+    fn flush_file_index_cache_blocking(&self, _timeout: std::time::Duration) {
+        self.inner
+            .blocking_file_index_flushes
+            .set(self.inner.blocking_file_index_flushes.get() + 1);
     }
 
     fn run_ocr(&self, request: OcrRequest) {

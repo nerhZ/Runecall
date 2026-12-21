@@ -102,25 +102,35 @@ fn translations(block: &[u32]) -> Vec<(u16, u16)> {
     out
 }
 
+static FILE_DESCRIPTION_CACHE: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+
 /// Resolve `FileDescription`, then `ProductName`, from an executable's version resource.
-/// Results (including misses) are cached in memory because window enumeration asks for the same
-/// executables on every summon.
+/// Positive results are cached in memory because window enumeration asks for the same
+/// executables on every summon; misses re-probe so transient failures and newly installed apps
+/// recover without a restart.
 pub fn file_description(path: &Path) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = FILE_DESCRIPTION_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(cached) = cache
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .get(path)
     {
-        return cached.clone();
+        return Some(cached.clone());
     }
-    let resolved = file_description_uncached(path);
-    cache
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(path.to_path_buf(), resolved.clone());
-    resolved
+    let resolved = file_description_uncached(path)?;
+    let mut guard = cache.lock().unwrap_or_else(|err| err.into_inner());
+    if guard.len() >= 512 {
+        guard.clear();
+    }
+    guard.insert(path.to_path_buf(), resolved.clone());
+    Some(resolved)
+}
+
+/// Drop cached executable descriptions (for example when the Start Menu catalog is reloaded).
+pub fn clear_file_description_cache() {
+    if let Some(cache) = FILE_DESCRIPTION_CACHE.get() {
+        cache.lock().unwrap_or_else(|err| err.into_inner()).clear();
+    }
 }
 
 fn file_description_uncached(path: &Path) -> Option<String> {

@@ -280,6 +280,8 @@ pub enum ClipboardCommand {
     Persist,
     /// Monitoring resumed: reset the clipboard sequence baseline before persisting.
     Resume,
+    /// Wake the poll loop (for example when the overlay becomes visible) without changing state.
+    Wake,
 }
 
 pub trait UiHost {
@@ -377,6 +379,10 @@ pub trait UiHost {
     fn apply_file_watch(&self, request: FileWatchRequest) -> bool;
     /// Flush any debounced file-index cache writes (best effort).
     fn flush_file_index_cache(&self) {}
+    /// Flush debounced file-index cache writes and wait briefly for completion (best effort).
+    fn flush_file_index_cache_blocking(&self, _timeout: std::time::Duration) {
+        self.flush_file_index_cache();
+    }
     /// Extract text from a stored clipboard image off-thread; completion calls
     /// `AppState::finish_clipboard_ocr`.
     fn run_ocr(&self, request: OcrRequest);

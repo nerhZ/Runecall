@@ -582,14 +582,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     return false;
                 }
                 let q = &query_tokens[0];
-                starts_with_ignore_case(&app.name, q)
-                    || app.name.split(|c: char| !c.is_alphanumeric()).any(|w| {
-                        if w.is_ascii() {
-                            w.eq_ignore_ascii_case(q)
-                        } else {
-                            w.to_lowercase() == *q
-                        }
-                    })
+                if app.name.is_ascii() {
+                    starts_with_ignore_case(&app.name, q)
+                        || app
+                            .name
+                            .split(|c: char| !c.is_alphanumeric())
+                            .any(|w| w.eq_ignore_ascii_case(q))
+                } else {
+                    let name_lower = app.name.to_lowercase();
+                    name_lower.starts_with(q)
+                        || name_lower
+                            .split(|c: char| !c.is_alphanumeric())
+                            .any(|w| w == q)
+                }
             });
 
         for app in &input.catalog.apps {

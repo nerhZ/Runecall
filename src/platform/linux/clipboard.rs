@@ -520,6 +520,7 @@ fn worker_loop(
                 persist(&store, path.as_ref());
                 continue;
             }
+            Ok(ClipboardCommand::Wake) => {}
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
         }

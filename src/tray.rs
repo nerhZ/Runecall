@@ -113,7 +113,9 @@ pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Opt
             "settings" => {
                 tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_settings(tx));
             }
-            "quit" => tray_app.quit(),
+            "quit" => {
+                tray_app.update(|s: &mut AppState, _tx: &mut Tx| s.host.quit());
+            }
             _ => {}
         },
         _ => {}

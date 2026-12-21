@@ -1147,6 +1147,11 @@ fn worker_loop(
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
         }
+        let poll_interval = if overlay_visible.load(Ordering::Acquire) {
+            POLL_INTERVAL
+        } else {
+            HIDDEN_POLL_INTERVAL
+        };
         if last_poll.elapsed() >= poll_interval {
             last_poll = Instant::now();
             poll_clipboard(
@@ -1176,6 +1181,7 @@ fn handle_command(
             *last_seq = sequence_number();
             persist(store, path.as_ref());
         }
+        ClipboardCommand::Wake => {}
     }
 }
 

@@ -72,23 +72,26 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// True when `name` is an executable binary available in `PATH`. Results are cached for the
-/// process lifetime because helper probes run on every clipboard poll and window render.
+/// True when `name` is an executable binary available in `PATH`. Positive results are cached
+/// for the process lifetime; misses re-probe `PATH` so installing a missing helper and retrying
+/// in the same session works.
 pub fn command_exists(name: &str) -> bool {
     static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(found) = cache
+    if let Some(&true) = cache
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .get(name)
     {
-        return *found;
+        return true;
     }
     let found = find_binary(name).is_some();
-    cache
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(name.to_owned(), found);
+    if found {
+        cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(name.to_owned(), true);
+    }
     found
 }
 
