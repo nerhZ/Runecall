@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.9.0
 
 - GNOME/KDE Plasma Wayland capture: **Text from Screen** now opens the desktop's native `xdg-desktop-portal` interactive screenshot dialog and runs local OCR on the capture (including large multi-monitor images, limited to 64 MiB PNG files, 16,384 px per side, and 40,000,000 pixels), and **Pick Colour** uses the portal's interactive colour picker. Superseded or hidden captures close their desktop dialog, the just-created portal screenshot is removed after reading (usually from Pictures, including GNOME's home/Screenshots fallback), and KDE's dialog offers full screen, current screen, or active window. No extra capture helpers are needed on GNOME/KDE beyond `tesseract` for OCR; window switching/snapping, foreground focus restore, and clipboard source-app filtering remain unavailable on those desktops. Prebuilt Linux installs now include the libdbus runtime library.
 - Background efficiency: the timer worker sleeps while hidden and idle, media polling pauses while hidden, Windows clipboard polling backs off while hidden, file-index watcher updates reuse an in-memory index with debounced encrypted cache writes flushed on hide and (with a short bounded wait) on quit, and startup encryption migration checks only file headers so already-encrypted data and images are not read twice before loading.
