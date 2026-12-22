@@ -238,7 +238,7 @@ Try typing any of these directly into Runecall:
 
 ## Documentation
 
-For configuration schemas (`config.toml`, `commands.toml`), data locations, clipboard privacy details, architecture, development tooling, testing, and known limitations, see **[DOCS.md](DOCS.md)**.
+For configuration schemas (`config.toml`, `commands.toml`), data locations, clipboard privacy details, architecture, development tooling, testing, and known limitations, see the **[Runecall documentation](https://lymbery.dev/projects/runecall/docs)**.
 
 ## Licence
 
