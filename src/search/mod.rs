@@ -3299,7 +3299,17 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
                 "Permanently delete items in the Bin",
                 "Permanently delete items in the Recycle Bin",
             ),
-            &["empty", "recycle", "bin", "trash", "clean", "system", "sys"],
+            &[
+                "empty",
+                "empty bin",
+                "empty recycle bin",
+                "recycle",
+                "bin",
+                "trash",
+                "clean",
+                "system",
+                "sys",
+            ],
         ),
         system_builtin(
             SystemAction::ToggleDarkMode,
@@ -3402,7 +3412,15 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         system_builtin(
             SystemAction::WindowsUpdate,
             os_text("Open System Updates", "Open Windows Update"),
-            &["update", "windows", "patch", "settings", "sys"],
+            &[
+                "update",
+                "windows",
+                "windows update",
+                "system updates",
+                "patch",
+                "settings",
+                "sys",
+            ],
         ),
         system_builtin(
             SystemAction::SnapLeft,

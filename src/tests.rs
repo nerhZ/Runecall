@@ -10986,6 +10986,7 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
         ("restart", SystemAction::Restart),
         ("shutdown", SystemAction::ShutDown),
         ("empty recycle bin", SystemAction::EmptyRecycleBin),
+        ("empty bin", SystemAction::EmptyRecycleBin),
         ("dark mode", SystemAction::ToggleDarkMode),
         ("mute", SystemAction::ToggleMute),
         ("flush dns", SystemAction::FlushDns),
@@ -10995,6 +10996,7 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
         ("network settings", SystemAction::NetworkSettings),
         ("bluetooth settings", SystemAction::BluetoothSettings),
         ("windows update", SystemAction::WindowsUpdate),
+        ("system updates", SystemAction::WindowsUpdate),
     ] {
         check(
             &mut rt,
