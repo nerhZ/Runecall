@@ -541,7 +541,7 @@ impl AppState {
         clipboard.set_pinned(&local.pinned);
         host.set_reduced_motion(settings.reduced_motion);
         crate::theme::set_appearance(
-            &settings.accent,
+            &settings.theme,
             settings.panel_opacity,
             settings.font_scale,
             settings.acrylic_material,
@@ -5572,6 +5572,7 @@ impl AppState {
                 }
             }
             BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
+            BuiltinAction::OpenAppearance => self.open_appearance(tx),
             BuiltinAction::OpenHotkeys => self.open_hotkeys(tx),
             BuiltinAction::OpenGuide => self.open_guide(tx),
             BuiltinAction::OpenPatchNotes => self.open_patch_notes(tx),
@@ -5743,10 +5744,7 @@ impl AppState {
     pub(crate) fn settings_initial_focus_key(&self) -> String {
         match self.settings_tab {
             SettingsTab::General => "toggle-startup".to_owned(),
-            SettingsTab::Appearance => format!(
-                "appearance-accent-{}",
-                crate::theme::AccentPreset::from_key(&self.settings.accent).key()
-            ),
+            SettingsTab::Appearance => format!("appearance-theme-{}", crate::theme::theme_key()),
             SettingsTab::Hotkeys => "hotkey-main-record".to_owned(),
             SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
@@ -6286,6 +6284,11 @@ impl AppState {
 
     pub fn open_hotkeys(&mut self, tx: &mut Tx) {
         self.settings_tab = SettingsTab::Hotkeys;
+        self.open_subview(SubView::Settings, tx);
+    }
+
+    pub fn open_appearance(&mut self, tx: &mut Tx) {
+        self.settings_tab = SettingsTab::Appearance;
         self.open_subview(SubView::Settings, tx);
     }
 
@@ -6930,7 +6933,7 @@ impl AppState {
 
     fn apply_appearance(&mut self) {
         crate::theme::set_appearance(
-            &self.settings.accent,
+            &self.settings.theme,
             self.settings.panel_opacity,
             self.settings.font_scale,
             self.settings.acrylic_material,
@@ -6951,12 +6954,12 @@ impl AppState {
         }
     }
 
-    pub fn set_accent_preset(&mut self, accent: &str, tx: &mut Tx) {
-        let key = crate::theme::AccentPreset::from_key(accent).key();
-        if self.settings.accent == key {
+    pub fn set_theme_preset(&mut self, theme: &str, tx: &mut Tx) {
+        let key = crate::theme::ThemePreset::from_key(theme).key();
+        if self.settings.theme == key {
             return;
         }
-        self.settings.accent = key.to_owned();
+        self.settings.theme = key.to_owned();
         self.persist_appearance_change(tx);
     }
 
@@ -8553,7 +8556,7 @@ impl AppState {
         to_save.close_on_focus_loss = self.settings.close_on_focus_loss;
         to_save.reduced_motion = self.settings.reduced_motion;
         to_save.auto_update = self.settings.auto_update;
-        to_save.accent = self.settings.accent.clone();
+        to_save.theme = self.settings.theme.clone();
         to_save.panel_opacity = self.settings.panel_opacity;
         to_save.font_scale = self.settings.font_scale;
         to_save.acrylic_material = self.settings.acrylic_material;

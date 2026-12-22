@@ -55,7 +55,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Discoverable Help & Guide** - Type `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, or `how to` to open the in-app Guide above other results.
 - **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
-- **Appearance & first-run onboarding** - **Settings -> Appearance** switches between Warm Carbon, Ocean, Violet, and Rose accents, toggles Windows Acrylic, and adjusts panel opacity and font scale live. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
+- **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Ocean, Violet, Rose, and OLED (pure black), plus Windows Acrylic, panel opacity, and font scale. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
 
 ## Quick Start
 

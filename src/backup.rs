@@ -64,11 +64,11 @@ pub fn validate_bundle_json(raw: &str) -> Result<ValidatedBackup, String> {
     let mut settings = bundle.settings;
     settings.hotkey = settings.hotkey.trim().to_owned();
     settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
-    settings.accent = crate::theme::canonical_accent_key(&settings.accent)
+    settings.theme = crate::theme::canonical_theme_key(&settings.theme)
         .ok_or_else(|| {
             format!(
-                "Backup settings accent is invalid: `{}`",
-                settings.accent.trim()
+                "Backup settings theme is invalid: `{}`",
+                settings.theme.trim()
             )
         })?
         .to_owned();
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn bundle_roundtrips_and_normalizes_aliases() {
         let settings = Settings {
-            accent: "ocean".into(),
+            theme: "ocean".into(),
             panel_opacity: 80,
             font_scale: 110,
             acrylic_material: false,
@@ -176,15 +176,22 @@ mod tests {
             Some("v")
         );
 
-        // Padded hotkeys, accent aliases, and whitespace-only clipboard hotkeys are normalized.
-        let mut padded = bundle;
+        // Padded hotkeys, theme aliases, and whitespace-only clipboard hotkeys are normalized.
+        let mut padded = bundle.clone();
         padded.settings.hotkey = " alt+space ".into();
         padded.settings.clipboard_hotkey = "   ".into();
-        padded.settings.accent = " Blue ".into();
+        padded.settings.theme = " Blue ".into();
         let validated = validate_bundle_json(&serialize_bundle(&padded).unwrap()).unwrap();
         assert_eq!(validated.settings.hotkey, "alt+space");
         assert_eq!(validated.settings.clipboard_hotkey, "");
-        assert_eq!(validated.settings.accent, "ocean");
+        assert_eq!(validated.settings.theme, "ocean");
+
+        // Legacy backups that stored the field as `accent` still load.
+        let legacy = serialize_bundle(&bundle)
+            .unwrap()
+            .replace("\"theme\"", "\"accent\"");
+        let validated = validate_bundle_json(&legacy).unwrap();
+        assert_eq!(validated.settings.theme, "ocean");
     }
 
     #[test]
@@ -213,10 +220,10 @@ mod tests {
         let err = validate_bundle_json(&serialize_bundle(&bad_rem).unwrap()).unwrap_err();
         assert!(err.contains("rem_base_px"), "{err}");
 
-        let mut bad_accent = bundle.clone();
-        bad_accent.settings.accent = "neon".into();
-        let err = validate_bundle_json(&serialize_bundle(&bad_accent).unwrap()).unwrap_err();
-        assert!(err.contains("accent is invalid"), "{err}");
+        let mut bad_theme = bundle.clone();
+        bad_theme.settings.theme = "neon".into();
+        let err = validate_bundle_json(&serialize_bundle(&bad_theme).unwrap()).unwrap_err();
+        assert!(err.contains("theme is invalid"), "{err}");
 
         let mut bad_opacity = bundle.clone();
         bad_opacity.settings.panel_opacity = 10;

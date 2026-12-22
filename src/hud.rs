@@ -31,7 +31,7 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
     let badge_accent = if is_error {
         theme::accent()
     } else {
-        theme::GREEN
+        theme::green()
     };
     let mut card = row()
         .key("hud-card")
@@ -46,7 +46,7 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
     }
     let card = card
         .fill(theme::panel_tint())
-        .border(1.0, theme::BORDER_SOFT)
+        .border(1.0, theme::border_soft())
         .motion(if s.reduced_motion {
             Spring::NONE
         } else {
@@ -55,7 +55,7 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
         .child(
             el().size(28.0, 28.0)
                 .radius(8.0)
-                .fill(theme::SURFACE_RAISED)
+                .fill(theme::surface_raised())
                 .border(1.0, theme::alpha(badge_accent, 0.42))
                 .center()
                 .child(
@@ -73,13 +73,13 @@ pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
                 .child(
                     text(s.title.clone())
                         .font(theme::style(12.5, 650.0))
-                        .color(theme::INK)
+                        .color(theme::ink())
                         .truncate(),
                 )
                 .child(
                     text(s.body.clone())
                         .font(theme::style(11.0, 450.0))
-                        .color(theme::MUTED)
+                        .color(theme::muted())
                         .truncate(),
                 ),
         );

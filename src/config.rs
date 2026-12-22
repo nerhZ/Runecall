@@ -81,13 +81,13 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
 
-# Accent preset: "warm" (Warm Carbon default), "ocean", "violet", or "rose".
-# accent = "warm"
+# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", or "oled".
+# theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
 # Global font scale percentage (80 to 140).
 # font_scale = 100
-# Use the Windows Acrylic popover material behind the panel and HUD.
+# Use the Windows Acrylic popover material behind the panel and HUD (dark themes).
 # acrylic_material = true
 "#;
 
@@ -139,13 +139,13 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
 
-# Accent preset: "warm" (Warm Carbon default), "ocean", "violet", or "rose".
-# accent = "warm"
+# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", or "oled".
+# theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
 # Global font scale percentage (80 to 140).
 # font_scale = 100
-# Use the Windows Acrylic popover material behind the panel and HUD.
+# Use the Windows Acrylic popover material behind the panel and HUD (dark themes).
 # acrylic_material = true
 "#;
 
@@ -499,12 +499,12 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                 settings.evaluation.rem_base_px = crate::eval::EngineConfig::default().rem_base_px;
             }
             settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
-            let accent_raw = settings.accent.trim().to_ascii_lowercase();
-            settings.accent = match crate::theme::canonical_accent_key(&accent_raw) {
+            let theme_raw = settings.theme.trim().to_ascii_lowercase();
+            settings.theme = match crate::theme::canonical_theme_key(&theme_raw) {
                 Some(key) => key.to_owned(),
                 None => {
                     issues.push(format!(
-                        "{}: unknown accent `{accent_raw}`; using warm",
+                        "{}: unknown theme `{theme_raw}`; using warm",
                         file_label(path, "config.toml")
                     ));
                     "warm".to_owned()
@@ -579,7 +579,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\naccent = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -593,7 +593,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.close_on_focus_loss,
         settings.reduced_motion,
         settings.auto_update,
-        toml_string(&settings.accent),
+        toml_string(&settings.theme),
         settings.panel_opacity,
         settings.font_scale,
         settings.acrylic_material,
@@ -2136,7 +2136,7 @@ mod tests {
             close_on_focus_loss: true,
             reduced_motion: true,
             auto_update: false,
-            accent: "ocean".into(),
+            theme: "ocean".into(),
             panel_opacity: 80,
             font_scale: 120,
             acrylic_material: false,
@@ -2150,6 +2150,7 @@ mod tests {
         let raw = fs::read_to_string(&paths.settings).unwrap();
         assert!(raw.contains("ctrl+alt+space"));
         assert!(raw.contains("clipboard_history = false"));
+        assert!(raw.contains("theme = \"ocean\""));
     }
 
     #[test]
@@ -2856,7 +2857,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
-            accent: "violet".into(),
+            theme: "violet".into(),
             panel_opacity: 88,
             font_scale: 110,
             acrylic_material: false,
@@ -2890,12 +2891,12 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         .unwrap();
         let mut issues = Vec::new();
         let settings = load_settings(&path, &mut issues);
-        assert_eq!(settings.accent, "warm");
+        assert_eq!(settings.theme, "warm");
         assert_eq!(settings.panel_opacity, 92);
         assert_eq!(settings.font_scale, 100);
         assert!(!settings.acrylic_material);
         assert_eq!(issues.len(), 3, "{issues:?}");
-        assert!(issues.iter().any(|issue| issue.contains("unknown accent")));
+        assert!(issues.iter().any(|issue| issue.contains("unknown theme")));
         assert!(issues.iter().any(|issue| issue.contains("panel_opacity")));
         assert!(issues.iter().any(|issue| issue.contains("font_scale")));
 
@@ -2904,10 +2905,27 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         let mut issues = Vec::new();
         let settings = load_settings(&path, &mut issues);
         assert!(issues.is_empty());
-        assert_eq!(settings.accent, "warm");
+        assert_eq!(settings.theme, "warm");
         assert_eq!(settings.panel_opacity, 92);
         assert_eq!(settings.font_scale, 100);
         assert!(settings.acrylic_material);
+
+        // Legacy `accent` values map to full themes, and `theme` wins when written back.
+        fs::write(&path, "accent = \"blue\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(settings.theme, "ocean");
+        save_settings(&path, &settings).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("theme = \"ocean\""), "{raw}");
+        assert!(!raw.contains("accent ="), "{raw}");
+
+        fs::write(&path, "theme = \"paper\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(settings.theme, "paper");
     }
 
     #[test]

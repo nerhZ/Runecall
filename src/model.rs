@@ -724,6 +724,7 @@ pub enum BuiltinAction {
     OpenCommands,
     OpenConfigFolder,
     OpenSettings,
+    OpenAppearance,
     OpenHotkeys,
     OpenGuide,
     OpenPatchNotes,
@@ -758,6 +759,7 @@ impl BuiltinAction {
             BuiltinAction::OpenCommands
                 | BuiltinAction::OpenConfigFolder
                 | BuiltinAction::OpenSettings
+                | BuiltinAction::OpenAppearance
                 | BuiltinAction::OpenHotkeys
                 | BuiltinAction::OpenGuide
                 | BuiltinAction::OpenPatchNotes
@@ -876,6 +878,7 @@ impl Action {
             Action::Builtin(BuiltinAction::PasteStackNext) => "Paste",
             Action::Builtin(BuiltinAction::OpenGuide) => "Read",
             Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
+            Action::Builtin(BuiltinAction::OpenAppearance) => "Edit",
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::OpenNotes) => "Open",
@@ -1061,8 +1064,9 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
     pub auto_update: bool,
-    /// Accent preset key (`warm`, `ocean`, `violet`, `rose`). Warm Carbon is the default.
-    pub accent: String,
+    /// Theme key (`warm`, `paper`, `ocean`, `violet`, `rose`). Legacy configs may use `accent`.
+    #[serde(alias = "accent")]
+    pub theme: String,
     /// Panel background opacity percentage (60 to 100).
     pub panel_opacity: u8,
     /// Global font scale percentage (80 to 140).
@@ -1089,7 +1093,7 @@ impl Default for Settings {
             close_on_focus_loss: !cfg!(target_os = "linux"),
             reduced_motion: false,
             auto_update: true,
-            accent: "warm".to_owned(),
+            theme: "warm".to_owned(),
             panel_opacity: 92,
             font_scale: 100,
             acrylic_material: true,

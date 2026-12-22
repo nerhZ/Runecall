@@ -532,7 +532,7 @@ pub fn scene_settings(state: &mut AppState) {
 
 pub fn scene_settings_appearance(state: &mut AppState) {
     apply_demo(state);
-    state.settings.accent = "ocean".into();
+    state.settings.theme = "ocean".into();
     state.settings.panel_opacity = 88;
     state.settings.font_scale = 110;
     crate::theme::set_appearance("ocean", 88, 110, true);
@@ -541,6 +541,47 @@ pub fn scene_settings_appearance(state: &mut AppState) {
     state.subview = Some(SubView::Settings);
     state.settings_tab = crate::model::SettingsTab::Appearance;
     state.refresh_overlays();
+}
+
+fn scene_theme(state: &mut AppState, key: &str) {
+    apply_demo(state);
+    state.settings.theme = key.into();
+    crate::theme::set_appearance(key, 92, 100, true);
+    state.refresh_overlays();
+}
+
+pub fn scene_theme_paper(state: &mut AppState) {
+    scene_theme(state, "paper");
+}
+
+pub fn scene_theme_ocean(state: &mut AppState) {
+    scene_theme(state, "ocean");
+}
+
+pub fn scene_theme_violet(state: &mut AppState) {
+    scene_theme(state, "violet");
+}
+
+pub fn scene_theme_rose(state: &mut AppState) {
+    scene_theme(state, "rose");
+}
+
+pub fn scene_theme_oled(state: &mut AppState) {
+    scene_theme(state, "oled");
+}
+
+pub fn scene_theme_paper_settings(state: &mut AppState) {
+    scene_theme(state, "paper");
+    state.query.focused = false;
+    state.subview = Some(SubView::Settings);
+    state.refresh_overlays();
+}
+
+pub fn scene_theme_paper_confirm(state: &mut AppState) {
+    scene_theme(state, "paper");
+    state.scope = Scope::Clipboard;
+    state.set_query_text("");
+    state.modal = Modal::ClearClipboard;
 }
 
 pub fn scene_onboarding(state: &mut AppState) {
@@ -902,6 +943,13 @@ pub const SCENES: &[Scene] = &[
     ("action-panel", scene_action_panel),
     ("settings", scene_settings),
     ("settings-appearance", scene_settings_appearance),
+    ("theme-paper", scene_theme_paper),
+    ("theme-ocean", scene_theme_ocean),
+    ("theme-violet", scene_theme_violet),
+    ("theme-rose", scene_theme_rose),
+    ("theme-oled", scene_theme_oled),
+    ("theme-paper-settings", scene_theme_paper_settings),
+    ("theme-paper-confirm", scene_theme_paper_confirm),
     ("onboarding", scene_onboarding),
     ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),

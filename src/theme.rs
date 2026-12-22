@@ -1,9 +1,9 @@
-//! Visual tokens for the warm carbon terminal command deck (`lymbery.dev` palette).
+//! Visual tokens and full theme palettes for the Runecall command deck.
 //!
-//! Warm charcoal surfaces anchored to lymbery.dev (`#0E0D0C` background, `#ECEAE5` ink),
-//! solar orange secondary colour, and terminal mint-green accents. Rune `Color` stores
-//! linear-light sRGB; hex values noted in comments are decoded via pre-decoded constants or
-//! `from_srgb8`.
+//! Warm Carbon is the default dark palette (lymbery.dev charcoal surfaces, solar orange,
+//! terminal mint-green). Paper is the light theme, with Ocean, Violet, Rose, and OLED
+//! (pure black and monochrome white) as full alternate palettes. Rune `Color` stores
+//! linear-light sRGB; hex values are decoded through `from_srgb8`.
 
 use std::cell::Cell;
 
@@ -183,156 +183,811 @@ pub const ENTRANCE_LIFT: f32 = 8.0;
 pub const ENTRANCE_FADE: Spring = Spring::new(0.22, 0.0);
 pub const ENTRANCE_RISE: Spring = Spring::new(0.32, 0.07);
 
-/// Map a user/config accent spelling to its canonical key, or `None` when unknown.
-pub fn canonical_accent_key(raw: &str) -> Option<&'static str> {
+/// Map a user/config theme spelling to its canonical key, or `None` when unknown.
+pub fn canonical_theme_key(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "warm" | "warm carbon" => Some("warm"),
+        "" | "warm" | "warm carbon" | "carbon" => Some("warm"),
+        "paper" | "light" | "daylight" => Some("paper"),
         "ocean" | "blue" => Some("ocean"),
         "violet" | "purple" => Some("violet"),
         "rose" | "pink" => Some("rose"),
+        "oled" | "black" | "pure black" | "pureblack" => Some("oled"),
         _ => None,
     }
 }
 
-/// Selectable accent presets (Warm Carbon's solar orange stays the default).
+/// Selectable full themes. Warm Carbon is the default dark theme; Paper is the light theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccentPreset {
+pub enum ThemePreset {
     Warm,
+    Paper,
     Ocean,
     Violet,
     Rose,
+    Oled,
 }
 
-impl AccentPreset {
-    pub const ALL: [AccentPreset; 4] = [
-        AccentPreset::Warm,
-        AccentPreset::Ocean,
-        AccentPreset::Violet,
-        AccentPreset::Rose,
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 6] = [
+        ThemePreset::Warm,
+        ThemePreset::Paper,
+        ThemePreset::Ocean,
+        ThemePreset::Violet,
+        ThemePreset::Rose,
+        ThemePreset::Oled,
     ];
 
     pub const fn key(self) -> &'static str {
         match self {
-            AccentPreset::Warm => "warm",
-            AccentPreset::Ocean => "ocean",
-            AccentPreset::Violet => "violet",
-            AccentPreset::Rose => "rose",
+            ThemePreset::Warm => "warm",
+            ThemePreset::Paper => "paper",
+            ThemePreset::Ocean => "ocean",
+            ThemePreset::Violet => "violet",
+            ThemePreset::Rose => "rose",
+            ThemePreset::Oled => "oled",
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            AccentPreset::Warm => "Warm Carbon",
-            AccentPreset::Ocean => "Ocean",
-            AccentPreset::Violet => "Violet",
-            AccentPreset::Rose => "Rose",
+            ThemePreset::Warm => "Warm Carbon",
+            ThemePreset::Paper => "Paper",
+            ThemePreset::Ocean => "Ocean",
+            ThemePreset::Violet => "Violet",
+            ThemePreset::Rose => "Rose",
+            ThemePreset::Oled => "OLED",
         }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            ThemePreset::Warm => "Dark, warm charcoal and solar orange",
+            ThemePreset::Paper => "Light, warm paper and burnt orange",
+            ThemePreset::Ocean => "Dark, deep navy and azure",
+            ThemePreset::Violet => "Dark, indigo and violet",
+            ThemePreset::Rose => "Dark, berry and rose",
+            ThemePreset::Oled => "Dark, pure black with carbon green prompts",
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(self, ThemePreset::Paper)
     }
 
     pub fn from_key(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ocean" | "blue" => AccentPreset::Ocean,
-            "violet" | "purple" => AccentPreset::Violet,
-            "rose" | "pink" => AccentPreset::Rose,
-            _ => AccentPreset::Warm,
+        match canonical_theme_key(raw) {
+            Some("paper") => ThemePreset::Paper,
+            Some("ocean") => ThemePreset::Ocean,
+            Some("violet") => ThemePreset::Violet,
+            Some("rose") => ThemePreset::Rose,
+            Some("oled") => ThemePreset::Oled,
+            _ => ThemePreset::Warm,
         }
     }
 
-    pub const fn accent(self) -> Color {
+    pub fn palette(self) -> Palette {
         match self {
-            AccentPreset::Warm => ORANGE,
-            AccentPreset::Ocean => Color {
-                r: 0.0722,
-                g: 0.3887,
-                b: 0.8309,
-                a: 1.0,
+            ThemePreset::Warm => Palette {
+                is_light: false,
+                ink: INK,
+                muted: MUTED,
+                faint: FAINT,
+                keycap_text: KEYCAP_TEXT,
+                accent: ORANGE,
+                accent_soft: ORANGE_SOFT,
+                green: GREEN,
+                green_soft: GREEN_SOFT,
+                prompt_green: PROMPT_GREEN,
+                iris: IRIS,
+                iris_soft: IRIS_SOFT,
+                violet: VIOLET,
+                mint: MINT,
+                amber: AMBER,
+                rose: ROSE,
+                cyan: CYAN,
+                warning_text: WARNING_TEXT,
+                error_text: ERROR_TEXT,
+                panel: Color {
+                    r: CARD_TINT.r,
+                    g: CARD_TINT.g,
+                    b: CARD_TINT.b,
+                    a: 1.0,
+                },
+                inset: INSET_TINT,
+                surface_raised: SURFACE_RAISED,
+                surface_soft: Color {
+                    r: 0.005,
+                    g: 0.005,
+                    b: 0.004,
+                    a: 1.0,
+                },
+                surface_selected: Color {
+                    r: 0.008,
+                    g: 0.007,
+                    b: 0.006,
+                    a: 1.0,
+                },
+                surface_hover: Color {
+                    r: 0.010,
+                    g: 0.009,
+                    b: 0.008,
+                    a: 1.0,
+                },
+                thumbnail_fill: Color {
+                    r: 0.018,
+                    g: 0.021,
+                    b: 0.030,
+                    a: 0.92,
+                },
+                tab_active_fill: TAB_ACTIVE_FILL,
+                tab_active_border: TAB_ACTIVE_BORDER,
+                selection_tint: SELECTION_TINT,
+                selection_border: SELECTION_BORDER,
+                border_faint: BORDER_FAINT,
+                border_soft: BORDER_SOFT,
+                dialog_fill: Color {
+                    r: 0.006,
+                    g: 0.007,
+                    b: 0.006,
+                    a: 0.985,
+                },
+                footer_fill: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.34,
+                },
+                scrim: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.46,
+                },
+                shadow: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.56,
+                },
+                brand_shadow: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.42,
+                },
+                overlay: Color::WHITE,
+                selected_ink: Color::WHITE,
+                selected_muted: Color::WHITE.alpha(0.62),
+                dialog_primary_text: Color::WHITE,
+                tile_colors: TILE_COLORS,
             },
-            AccentPreset::Violet => Color {
-                r: 0.3276,
-                g: 0.1981,
-                b: 0.8715,
-                a: 1.0,
-            },
-            AccentPreset::Rose => Color {
-                r: 0.8069,
-                g: 0.1330,
-                b: 0.2542,
-                a: 1.0,
-            },
-        }
-    }
-
-    pub const fn soft(self) -> Color {
-        match self {
-            AccentPreset::Warm => ORANGE_SOFT,
-            AccentPreset::Ocean => Color {
-                r: 0.2013,
-                g: 0.4794,
-                b: 0.8880,
-                a: 1.0,
-            },
-            AccentPreset::Violet => Color {
-                r: 0.4675,
-                g: 0.3276,
-                b: 1.0,
-                a: 1.0,
-            },
-            AccentPreset::Rose => Color {
-                r: 0.8880,
-                g: 0.2622,
-                b: 0.3916,
-                a: 1.0,
-            },
+            ThemePreset::Paper => {
+                let ink = rgb(0x1F1B16);
+                let accent = rgb(0xC75A20);
+                Palette {
+                    is_light: true,
+                    ink,
+                    muted: rgb(0x6C6256),
+                    faint: rgb(0x857A6C),
+                    keycap_text: rgb(0x5A5146),
+                    accent,
+                    accent_soft: rgb(0xA84714),
+                    green: rgb(0x3A8A5C),
+                    green_soft: rgb(0x246B47),
+                    prompt_green: rgb(0x3D7A56),
+                    iris: rgb(0x3A8A5C),
+                    iris_soft: rgb(0x246B47),
+                    violet: rgb(0x6F4BA8),
+                    mint: rgb(0x2E8B57),
+                    amber: rgb(0xA86612),
+                    rose: rgb(0xB32636),
+                    cyan: rgb(0x1F7A8C),
+                    warning_text: rgb(0x8A5A12),
+                    error_text: rgb(0xA61B2B),
+                    panel: rgb(0xF7F2E8),
+                    inset: rgba(0xEEE7DA, 0.94),
+                    surface_raised: rgba(0xFFFDF8, 0.98),
+                    surface_soft: rgb(0xF1EADF),
+                    surface_selected: rgb(0xFDF6EA),
+                    surface_hover: rgb(0xF9F1E3),
+                    thumbnail_fill: rgba(0xE6DED1, 0.95),
+                    tab_active_fill: rgb(0xE8DFD0),
+                    tab_active_border: rgb(0xC9BBA5),
+                    selection_tint: rgb(0xF5E7D7),
+                    selection_border: rgb(0xC8B49A),
+                    border_faint: ink.alpha(0.10),
+                    border_soft: ink.alpha(0.16),
+                    dialog_fill: rgba(0xFCF8F0, 0.985),
+                    footer_fill: rgba(0xE9E0D1, 0.55),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.18,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.14,
+                    },
+                    overlay: ink,
+                    selected_ink: rgb(0x1A1612),
+                    selected_muted: rgb(0x5F5549),
+                    dialog_primary_text: rgb(0xA61B2B),
+                    tile_colors: [
+                        rgb(0x6C6256),
+                        accent,
+                        rgb(0x3D7A56),
+                        rgb(0x5A5146),
+                        rgb(0xA84714),
+                        rgb(0x6C6256),
+                    ],
+                }
+            }
+            ThemePreset::Ocean => {
+                let ink = rgb(0xE2EEF6);
+                let accent = rgb(0x3D9EFF);
+                Palette {
+                    is_light: false,
+                    ink,
+                    muted: rgb(0x8FA7B8),
+                    faint: rgb(0x526B7D),
+                    keycap_text: rgb(0xA8C0D0),
+                    accent,
+                    accent_soft: rgb(0x7EC8FF),
+                    green: rgb(0x45C7B8),
+                    green_soft: rgb(0x7FE3D4),
+                    prompt_green: rgb(0x3FA7A0),
+                    iris: rgb(0x45C7B8),
+                    iris_soft: rgb(0x7FE3D4),
+                    violet: rgb(0x8C7DFF),
+                    mint: rgb(0x45C7B8),
+                    amber: rgb(0xF0B44C),
+                    rose: rgb(0xFF647C),
+                    cyan: rgb(0x5FD6E8),
+                    warning_text: rgb(0xFFD18A),
+                    error_text: rgb(0xFFA0AC),
+                    panel: rgb(0x07131D),
+                    inset: rgba(0x050E16, 0.90),
+                    surface_raised: rgba(0x0D2230, 0.98),
+                    surface_soft: rgb(0x081824),
+                    surface_selected: rgb(0x0A1E2D),
+                    surface_hover: rgb(0x0C2232),
+                    thumbnail_fill: rgba(0x0A1A27, 0.92),
+                    tab_active_fill: rgb(0x0F2A3B),
+                    tab_active_border: rgb(0x1C4560),
+                    selection_tint: rgb(0x0B2232),
+                    selection_border: rgb(0x1D4A63),
+                    border_faint: ink.alpha(0.09),
+                    border_soft: ink.alpha(0.14),
+                    dialog_fill: rgba(0x07131D, 0.985),
+                    footer_fill: rgba(0x020A10, 0.42),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.50,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.58,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.45,
+                    },
+                    overlay: Color::WHITE,
+                    selected_ink: rgb(0xF4FBFF),
+                    selected_muted: rgb(0xB9D2E2),
+                    dialog_primary_text: Color::WHITE,
+                    tile_colors: [
+                        rgb(0x8FA7B8),
+                        accent,
+                        rgb(0x3FA7A0),
+                        rgb(0xA8C0D0),
+                        rgb(0x7EC8FF),
+                        rgb(0x8FA7B8),
+                    ],
+                }
+            }
+            ThemePreset::Violet => {
+                let ink = rgb(0xEFE8FA);
+                let accent = rgb(0x9C6BFF);
+                Palette {
+                    is_light: false,
+                    ink,
+                    muted: rgb(0xAC9FC2),
+                    faint: rgb(0x655A7A),
+                    keycap_text: rgb(0xC0B3D4),
+                    accent,
+                    accent_soft: rgb(0xC3A2FF),
+                    green: rgb(0x56D6A4),
+                    green_soft: rgb(0x8CEAC2),
+                    prompt_green: rgb(0x6CB89A),
+                    iris: rgb(0x56D6A4),
+                    iris_soft: rgb(0x8CEAC2),
+                    violet: accent,
+                    mint: rgb(0x56D6A4),
+                    amber: rgb(0xF0B45A),
+                    rose: rgb(0xFF6B8E),
+                    cyan: rgb(0x7CD8E8),
+                    warning_text: rgb(0xFFD18A),
+                    error_text: rgb(0xFFA3B8),
+                    panel: rgb(0x100B1A),
+                    inset: rgba(0x0A0712, 0.90),
+                    surface_raised: rgba(0x191226, 0.98),
+                    surface_soft: rgb(0x120D1E),
+                    surface_selected: rgb(0x171026),
+                    surface_hover: rgb(0x1B132B),
+                    thumbnail_fill: rgba(0x130E20, 0.92),
+                    tab_active_fill: rgb(0x1F1630),
+                    tab_active_border: rgb(0x352654),
+                    selection_tint: rgb(0x1B132B),
+                    selection_border: rgb(0x3A2A5C),
+                    border_faint: ink.alpha(0.09),
+                    border_soft: ink.alpha(0.14),
+                    dialog_fill: rgba(0x100B1A, 0.985),
+                    footer_fill: rgba(0x06030C, 0.42),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.50,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.58,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.45,
+                    },
+                    overlay: Color::WHITE,
+                    selected_ink: rgb(0xF7F2FF),
+                    selected_muted: rgb(0xC8BBDD),
+                    dialog_primary_text: Color::WHITE,
+                    tile_colors: [
+                        rgb(0xAC9FC2),
+                        accent,
+                        rgb(0x6CB89A),
+                        rgb(0xC0B3D4),
+                        rgb(0xC3A2FF),
+                        rgb(0xAC9FC2),
+                    ],
+                }
+            }
+            ThemePreset::Rose => {
+                let ink = rgb(0xFAE9EE);
+                let accent = rgb(0xFF5C7A);
+                Palette {
+                    is_light: false,
+                    ink,
+                    muted: rgb(0xC09AA6),
+                    faint: rgb(0x77535F),
+                    keycap_text: rgb(0xD6B0BC),
+                    accent,
+                    accent_soft: rgb(0xFF9AAE),
+                    green: rgb(0x58D2A0),
+                    green_soft: rgb(0x8CE8C0),
+                    prompt_green: rgb(0x6DB894),
+                    iris: rgb(0x58D2A0),
+                    iris_soft: rgb(0x8CE8C0),
+                    violet: rgb(0xC48BFF),
+                    mint: rgb(0x58D2A0),
+                    amber: rgb(0xF2B45E),
+                    rose: rgb(0xFF4D6D),
+                    cyan: rgb(0x77D8E0),
+                    warning_text: rgb(0xFFD18A),
+                    error_text: rgb(0xFFA8B4),
+                    panel: rgb(0x190B11),
+                    inset: rgba(0x10060B, 0.90),
+                    surface_raised: rgba(0x241118, 0.98),
+                    surface_soft: rgb(0x1D0D14),
+                    surface_selected: rgb(0x26121A),
+                    surface_hover: rgb(0x2B151E),
+                    thumbnail_fill: rgba(0x200F16, 0.92),
+                    tab_active_fill: rgb(0x2E1620),
+                    tab_active_border: rgb(0x4C2434),
+                    selection_tint: rgb(0x2A141D),
+                    selection_border: rgb(0x532739),
+                    border_faint: ink.alpha(0.09),
+                    border_soft: ink.alpha(0.14),
+                    dialog_fill: rgba(0x190B11, 0.985),
+                    footer_fill: rgba(0x090306, 0.42),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.50,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.58,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.45,
+                    },
+                    overlay: Color::WHITE,
+                    selected_ink: rgb(0xFFF4F7),
+                    selected_muted: rgb(0xD8B9C2),
+                    dialog_primary_text: Color::WHITE,
+                    tile_colors: [
+                        rgb(0xC09AA6),
+                        accent,
+                        rgb(0x6DB894),
+                        rgb(0xD6B0BC),
+                        rgb(0xFF9AAE),
+                        rgb(0xC09AA6),
+                    ],
+                }
+            }
+            ThemePreset::Oled => {
+                let ink = rgb(0xF7F7F7);
+                let accent = rgb(0xF5F5F5);
+                Palette {
+                    is_light: false,
+                    ink,
+                    muted: rgb(0xA6A6A6),
+                    faint: rgb(0x6E6E6E),
+                    keycap_text: rgb(0xC4C4C4),
+                    accent,
+                    accent_soft: rgb(0xCFCFCF),
+                    green: rgb(0x8F8F8F),
+                    green_soft: rgb(0xCFCFCF),
+                    prompt_green: PROMPT_GREEN,
+                    iris: accent,
+                    iris_soft: rgb(0xCFCFCF),
+                    violet: rgb(0xC58BFF),
+                    mint: rgb(0x8F8F8F),
+                    amber: rgb(0xFFC857),
+                    rose: rgb(0xFF5C72),
+                    cyan: rgb(0x62E6F0),
+                    warning_text: rgb(0xFFD18A),
+                    error_text: rgb(0xFFA3AE),
+                    panel: rgb(0x000000),
+                    inset: rgba(0x030303, 0.95),
+                    surface_raised: rgba(0x0D0D0D, 0.98),
+                    surface_soft: rgb(0x050505),
+                    surface_selected: rgb(0x0E0E0E),
+                    surface_hover: rgb(0x111111),
+                    thumbnail_fill: rgba(0x0A0A0A, 0.95),
+                    tab_active_fill: rgb(0x141414),
+                    tab_active_border: rgb(0x3A3A3A),
+                    selection_tint: rgb(0x121212),
+                    selection_border: rgb(0x454545),
+                    border_faint: ink.alpha(0.10),
+                    border_soft: ink.alpha(0.16),
+                    dialog_fill: rgba(0x050505, 0.985),
+                    footer_fill: rgba(0x000000, 0.55),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.65,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.65,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.50,
+                    },
+                    overlay: Color::WHITE,
+                    selected_ink: rgb(0xFFFFFF),
+                    selected_muted: rgb(0xBDBDBD),
+                    dialog_primary_text: Color::WHITE,
+                    tile_colors: [
+                        rgb(0xA6A6A6),
+                        accent,
+                        rgb(0x8F8F8F),
+                        rgb(0xC4C4C4),
+                        rgb(0xCFCFCF),
+                        rgb(0xA6A6A6),
+                    ],
+                }
+            }
         }
     }
 }
 
+/// Complete colour palette for the active theme.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub is_light: bool,
+    pub ink: Color,
+    pub muted: Color,
+    pub faint: Color,
+    pub keycap_text: Color,
+    pub accent: Color,
+    pub accent_soft: Color,
+    pub green: Color,
+    pub green_soft: Color,
+    pub prompt_green: Color,
+    pub iris: Color,
+    pub iris_soft: Color,
+    pub violet: Color,
+    pub mint: Color,
+    pub amber: Color,
+    pub rose: Color,
+    pub cyan: Color,
+    pub warning_text: Color,
+    pub error_text: Color,
+    pub panel: Color,
+    pub inset: Color,
+    pub surface_raised: Color,
+    pub surface_soft: Color,
+    pub surface_selected: Color,
+    pub surface_hover: Color,
+    pub thumbnail_fill: Color,
+    pub tab_active_fill: Color,
+    pub tab_active_border: Color,
+    pub selection_tint: Color,
+    pub selection_border: Color,
+    pub border_faint: Color,
+    pub border_soft: Color,
+    pub dialog_fill: Color,
+    pub footer_fill: Color,
+    pub scrim: Color,
+    pub shadow: Color,
+    pub brand_shadow: Color,
+    pub overlay: Color,
+    pub selected_ink: Color,
+    pub selected_muted: Color,
+    pub dialog_primary_text: Color,
+    pub tile_colors: [Color; 6],
+}
+
+fn rgb(hex: u32) -> Color {
+    from_srgb8([
+        ((hex >> 16) & 0xFF) as u8,
+        ((hex >> 8) & 0xFF) as u8,
+        (hex & 0xFF) as u8,
+    ])
+}
+
+fn rgba(hex: u32, alpha: f32) -> Color {
+    rgb(hex).alpha(alpha)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct AppearanceState {
-    accent: AccentPreset,
+    theme: ThemePreset,
+    palette: Palette,
     panel_opacity: u8,
     font_scale: u8,
     acrylic: bool,
 }
 
-impl Default for AppearanceState {
-    fn default() -> Self {
+impl AppearanceState {
+    fn new(theme: ThemePreset, panel_opacity: u8, font_scale: u8, acrylic: bool) -> Self {
         Self {
-            accent: AccentPreset::Warm,
-            panel_opacity: 92,
-            font_scale: 100,
-            acrylic: true,
+            theme,
+            palette: theme.palette(),
+            panel_opacity: panel_opacity.clamp(60, 100),
+            font_scale: font_scale.clamp(80, 140),
+            acrylic,
         }
     }
 }
 
+impl Default for AppearanceState {
+    fn default() -> Self {
+        Self::new(ThemePreset::Warm, 92, 100, true)
+    }
+}
+
 thread_local! {
-    static APPEARANCE: Cell<AppearanceState> = const { Cell::new(AppearanceState {
-        accent: AccentPreset::Warm,
-        panel_opacity: 92,
-        font_scale: 100,
-        acrylic: true,
-    }) };
+    static APPEARANCE: Cell<AppearanceState> = Cell::new(AppearanceState::default());
 }
 
 /// Apply live appearance settings (stored per thread so tests stay isolated).
-pub fn set_appearance(accent: &str, panel_opacity: u8, font_scale: u8, acrylic: bool) {
+pub fn set_appearance(theme: &str, panel_opacity: u8, font_scale: u8, acrylic: bool) {
     APPEARANCE.with(|cell| {
-        cell.set(AppearanceState {
-            accent: AccentPreset::from_key(accent),
-            panel_opacity: panel_opacity.clamp(60, 100),
-            font_scale: font_scale.clamp(80, 140),
+        cell.set(AppearanceState::new(
+            ThemePreset::from_key(theme),
+            panel_opacity,
+            font_scale,
             acrylic,
-        });
+        ));
     });
 }
 
+fn with_palette<R>(f: impl FnOnce(&Palette) -> R) -> R {
+    APPEARANCE.with(|cell| f(&cell.get().palette))
+}
+
+pub fn theme_key() -> &'static str {
+    APPEARANCE.with(|cell| cell.get().theme.key())
+}
+
+pub fn theme_is_light() -> bool {
+    with_palette(|p| p.is_light)
+}
+
+pub fn ink() -> Color {
+    with_palette(|p| p.ink)
+}
+
+pub fn muted() -> Color {
+    with_palette(|p| p.muted)
+}
+
+pub fn faint() -> Color {
+    with_palette(|p| p.faint)
+}
+
+pub fn keycap_text() -> Color {
+    with_palette(|p| p.keycap_text)
+}
+
 pub fn accent() -> Color {
-    APPEARANCE.with(|cell| cell.get().accent.accent())
+    with_palette(|p| p.accent)
 }
 
 pub fn accent_soft() -> Color {
-    APPEARANCE.with(|cell| cell.get().accent.soft())
+    with_palette(|p| p.accent_soft)
+}
+
+pub fn green() -> Color {
+    with_palette(|p| p.green)
+}
+
+pub fn green_soft() -> Color {
+    with_palette(|p| p.green_soft)
+}
+
+pub fn prompt_green() -> Color {
+    with_palette(|p| p.prompt_green)
+}
+
+pub fn iris() -> Color {
+    with_palette(|p| p.iris)
+}
+
+pub fn iris_soft() -> Color {
+    with_palette(|p| p.iris_soft)
+}
+
+pub fn violet() -> Color {
+    with_palette(|p| p.violet)
+}
+
+pub fn mint() -> Color {
+    with_palette(|p| p.mint)
+}
+
+pub fn amber() -> Color {
+    with_palette(|p| p.amber)
+}
+
+pub fn rose() -> Color {
+    with_palette(|p| p.rose)
+}
+
+pub fn cyan() -> Color {
+    with_palette(|p| p.cyan)
+}
+
+pub fn warning_text() -> Color {
+    with_palette(|p| p.warning_text)
+}
+
+pub fn error_text() -> Color {
+    with_palette(|p| p.error_text)
+}
+
+pub fn inset_tint() -> Color {
+    with_palette(|p| p.inset)
+}
+
+pub fn surface_raised() -> Color {
+    with_palette(|p| p.surface_raised)
+}
+
+pub fn surface_soft() -> Color {
+    with_palette(|p| p.surface_soft)
+}
+
+pub fn surface_selected() -> Color {
+    with_palette(|p| p.surface_selected)
+}
+
+pub fn surface_hover() -> Color {
+    with_palette(|p| p.surface_hover)
+}
+
+pub fn thumbnail_fill() -> Color {
+    with_palette(|p| p.thumbnail_fill)
+}
+
+pub fn tab_active_fill() -> Color {
+    with_palette(|p| p.tab_active_fill)
+}
+
+pub fn tab_active_border() -> Color {
+    with_palette(|p| p.tab_active_border)
+}
+
+pub fn selection_tint() -> Color {
+    with_palette(|p| p.selection_tint)
+}
+
+pub fn selection_border() -> Color {
+    with_palette(|p| p.selection_border)
+}
+
+pub fn border_faint() -> Color {
+    with_palette(|p| p.border_faint)
+}
+
+pub fn border_soft() -> Color {
+    with_palette(|p| p.border_soft)
+}
+
+pub fn dialog_fill() -> Color {
+    with_palette(|p| p.dialog_fill)
+}
+
+pub fn footer_fill() -> Color {
+    with_palette(|p| p.footer_fill)
+}
+
+pub fn scrim() -> Color {
+    with_palette(|p| p.scrim)
+}
+
+pub fn shadow() -> Color {
+    with_palette(|p| p.shadow)
+}
+
+pub fn brand_shadow() -> Color {
+    with_palette(|p| p.brand_shadow)
+}
+
+pub fn overlay() -> Color {
+    with_palette(|p| p.overlay)
+}
+
+/// Translucent surface overlay. Uses white on dark themes and ink on light themes.
+pub fn veil(alpha: f32) -> Color {
+    alpha_color(overlay(), alpha)
+}
+
+pub fn selected_ink() -> Color {
+    with_palette(|p| p.selected_ink)
+}
+
+pub fn selected_muted() -> Color {
+    with_palette(|p| p.selected_muted)
+}
+
+pub fn dialog_primary_text() -> Color {
+    with_palette(|p| p.dialog_primary_text)
 }
 
 pub fn panel_opacity_percent() -> u8 {
@@ -344,23 +999,30 @@ pub fn font_scale_percent() -> u8 {
 }
 
 pub fn acrylic_enabled() -> bool {
-    APPEARANCE.with(|cell| cell.get().acrylic)
+    APPEARANCE.with(|cell| {
+        let state = cell.get();
+        state.acrylic && !state.palette.is_light
+    })
 }
 
 /// Panel tint with the configured opacity applied.
 pub fn panel_tint() -> Color {
     let alpha = f32::from(panel_opacity_percent()) / 100.0;
-    Color {
-        r: CARD_TINT.r,
-        g: CARD_TINT.g,
-        b: CARD_TINT.b,
+    with_palette(|p| Color {
+        r: p.panel.r,
+        g: p.panel.g,
+        b: p.panel.b,
         a: alpha,
-    }
+    })
 }
 
 pub fn style(size: f32, weight: f32) -> TextStyle {
     let scale = f32::from(font_scale_percent()) / 100.0;
     TextStyle::new(size * scale, weight)
+}
+
+fn alpha_color(color: Color, a: f32) -> Color {
+    color.alpha(a.clamp(0.0, 1.0))
 }
 
 pub fn alpha(color: Color, a: f32) -> Color {
@@ -408,8 +1070,8 @@ pub fn stable_hash(text: &str) -> u64 {
 
 /// Deterministic accent colour for an item id.
 pub fn tile_color(id: &str) -> Color {
-    let index = (stable_hash(id) % TILE_COLORS.len() as u64) as usize;
-    TILE_COLORS[index]
+    let index = (stable_hash(id) % 6) as usize;
+    with_palette(|p| p.tile_colors[index])
 }
 
 /// First visible alphanumeric character, uppercased, for monogram fallbacks.
@@ -450,9 +1112,20 @@ mod tests {
         assert!(mid.r > 0.2 && mid.r < 0.23, "128 sRGB ≈ 0.216 linear");
     }
 
+    fn relative_luminance(color: Color) -> f32 {
+        0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (light, dark) = if la >= lb { (la, lb) } else { (lb, la) };
+        (light + 0.05) / (dark + 0.05)
+    }
+
     #[test]
-    fn appearance_controls_accent_panel_opacity_font_scale_and_acrylic() {
-        let default = AppearanceState::default();
+    fn appearance_controls_theme_panel_opacity_font_scale_and_acrylic() {
+        assert_eq!(theme_key(), "warm");
         assert_eq!(accent(), ORANGE);
         assert_eq!(accent_soft(), ORANGE_SOFT);
         assert_eq!(panel_opacity_percent(), 92);
@@ -461,8 +1134,9 @@ mod tests {
         assert_eq!(style(10.0, 500.0).size, 10.0);
 
         set_appearance("ocean", 75, 120, false);
-        assert_eq!(accent(), AccentPreset::Ocean.accent());
-        assert_eq!(accent_soft(), AccentPreset::Ocean.soft());
+        assert_eq!(theme_key(), "ocean");
+        assert_eq!(accent(), ThemePreset::Ocean.palette().accent);
+        assert_eq!(accent_soft(), ThemePreset::Ocean.palette().accent_soft);
         assert_ne!(accent(), ORANGE);
         assert_eq!(panel_opacity_percent(), 75);
         assert!((panel_tint().a - 0.75).abs() < 1e-6);
@@ -470,17 +1144,68 @@ mod tests {
         assert!((style(10.0, 500.0).size - 12.0).abs() < 1e-6);
         assert!(!acrylic_enabled());
 
-        // Unknown presets and out-of-range values fall back/clamp.
+        // Paper is light and always uses a solid tint instead of dark Acrylic.
+        set_appearance("paper", 92, 100, true);
+        assert_eq!(theme_key(), "paper");
+        assert!(theme_is_light());
+        assert!(!acrylic_enabled());
+        assert!(relative_luminance(panel_tint()) > 0.7);
+        assert!(relative_luminance(veil(0.25)) < 0.1);
+
+        // Unknown themes and out-of-range values fall back/clamp.
         set_appearance("nonsense", 10, 250, true);
+        assert_eq!(theme_key(), "warm");
         assert_eq!(accent(), ORANGE);
         assert_eq!(panel_opacity_percent(), 60);
         assert_eq!(font_scale_percent(), 140);
-        set_appearance(
-            default.accent.key(),
-            default.panel_opacity,
-            default.font_scale,
-            default.acrylic,
-        );
+        assert!(acrylic_enabled());
+        set_appearance("warm", 92, 100, true);
+    }
+
+    #[test]
+    fn themes_have_distinct_palettes_and_readable_contrast() {
+        let mut panels = Vec::new();
+        let mut accents = Vec::new();
+        for theme in ThemePreset::ALL {
+            let palette = theme.palette();
+            panels.push((
+                palette.panel.r.to_bits(),
+                palette.panel.g.to_bits(),
+                palette.panel.b.to_bits(),
+            ));
+            accents.push((
+                palette.accent.r.to_bits(),
+                palette.accent.g.to_bits(),
+                palette.accent.b.to_bits(),
+            ));
+            assert!(
+                contrast_ratio(palette.ink, palette.panel) >= 7.0,
+                "{} ink contrast too low",
+                theme.key()
+            );
+            assert!(
+                contrast_ratio(palette.muted, palette.panel) >= 4.0,
+                "{} muted contrast too low",
+                theme.key()
+            );
+            assert_eq!(theme.is_light(), theme == ThemePreset::Paper);
+            assert_eq!(palette.is_light, theme == ThemePreset::Paper);
+        }
+        panels.sort_unstable();
+        panels.dedup();
+        accents.sort_unstable();
+        accents.dedup();
+        assert_eq!(panels.len(), ThemePreset::ALL.len());
+        assert_eq!(accents.len(), ThemePreset::ALL.len());
+
+        assert!(relative_luminance(ThemePreset::Warm.palette().panel) < 0.05);
+        assert!(relative_luminance(ThemePreset::Paper.palette().panel) > 0.7);
+        assert_eq!(canonical_theme_key(" Warm Carbon "), Some("warm"));
+        assert_eq!(canonical_theme_key("daylight"), Some("paper"));
+        assert_eq!(canonical_theme_key("blue"), Some("ocean"));
+        assert_eq!(canonical_theme_key("pure black"), Some("oled"));
+        assert_eq!(canonical_theme_key("neon"), None);
+        assert!(relative_luminance(ThemePreset::Oled.palette().panel) < 0.001);
     }
 
     #[test]

@@ -990,6 +990,18 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 && matches!(needle, "note" | "notes" | "scratchpad");
             let exact_settings = builtin.action == BuiltinAction::OpenSettings
                 && needle.eq_ignore_ascii_case("settings");
+            let exact_appearance = builtin.action == BuiltinAction::OpenAppearance
+                && matches!(
+                    needle_lower.as_str(),
+                    "appearance"
+                        | "appearancesettings"
+                        | "theme"
+                        | "themes"
+                        | "themesettings"
+                        | "lookandfeel"
+                        | "style"
+                        | "styling"
+                );
             let exact_guide = builtin.action == BuiltinAction::OpenGuide
                 && matches!(
                     needle_lower.as_str(),
@@ -1021,6 +1033,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             let exact = exact_alias
                 || exact_notes
                 || exact_settings
+                || exact_appearance
                 || exact_guide
                 || exact_hotkeys
                 || exact_patch_notes;
@@ -3645,6 +3658,33 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             "preferences",
             "hidden",
             "pinned",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:appearance".into(),
+        row: ResultRow::new(
+            "builtin:appearance",
+            RowKind::Action,
+            "Open Appearance",
+            "Themes, panel opacity, font scale, and Acrylic",
+            Action::Builtin(BuiltinAction::OpenAppearance),
+        ),
+        action: BuiltinAction::OpenAppearance,
+        keywords: &[
+            "appearance",
+            "appearance settings",
+            "appearancesettings",
+            "theme",
+            "themes",
+            "theme settings",
+            "themesettings",
+            "look and feel",
+            "lookandfeel",
+            "customize",
+            "customise",
+            "style",
+            "styling",
         ],
         alias: None,
     });
@@ -6291,6 +6331,32 @@ mod tests {
         let out = f.run("", Scope::System);
         assert_eq!(out.rows.len(), count);
         assert!(out.rows.iter().any(|row| row.id == "builtin:quit"));
+    }
+
+    #[test]
+    fn appearance_and_theme_queries_open_appearance_above_apps() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Theme Park"));
+        f.catalog.apps.push(app("Appearance"));
+        for query in [
+            "appearance",
+            "Appearance",
+            "theme",
+            "themes",
+            "appearance settings",
+            "theme settings",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:appearance",
+                "query {query:?} should open Appearance first"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenAppearance)
+            );
+        }
     }
 
     #[test]

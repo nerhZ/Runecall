@@ -18,10 +18,9 @@ use crate::model::{
     ResultRow, RowKind, Scope, SubView,
 };
 use crate::theme::{
-    self, AMBER, BORDER_FAINT, BORDER_SOFT, CALC_CARD_HEIGHT, CARD_RADIUS, CYAN, ENTRANCE_FADE,
-    ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE, INK, INSET_TINT,
-    IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT, SECTION_HEIGHT,
-    SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
+    self, CALC_CARD_HEIGHT, CARD_RADIUS, ENTRANCE_FADE, ENTRANCE_LIFT, ENTRANCE_RISE,
+    FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE, PANEL_INSET, PANEL_WIDTH, ROW_HEIGHT, SECTION_HEIGHT,
+    SPLIT_LIST_WIDTH, TABS_HEIGHT, WINDOW_SIZE,
 };
 
 pub const QUERY_KEY: &str = "query";
@@ -94,11 +93,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(header(s))
         .children(quicklink_arg_bar(s))
         .child(scope_bar(s))
-        .child(el().h(1.0).w_full().fill(BORDER_FAINT))
+        .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .children(issue_banners(s))
         .child(body(s))
         .children(notice_strip(s))
-        .child(el().h(1.0).w_full().fill(BORDER_FAINT))
+        .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .child(footer(s));
 
     let mut card = col().key("card").w_full().h_full().radius(CARD_RADIUS);
@@ -107,7 +106,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let card = card
         .fill(theme::panel_tint())
-        .border(1.0, BORDER_SOFT)
+        .border(1.0, theme::border_soft())
         .motion(spring_or_none(Spring::new(0.22, 0.0)))
         .offset(0.0, lift)
         .offset_motion(spring_or_none(ENTRANCE_RISE))
@@ -208,7 +207,7 @@ fn clipboard_glyph(size: f32, color: Color) -> El {
             el().pin(Some(clip_side), Some(0.0), Some(clip_side), None)
                 .h(clip_h)
                 .radius(clip_h * 0.45)
-                .fill(theme::SURFACE_RAISED)
+                .fill(theme::surface_raised())
                 .border(stroke, color),
         )
 }
@@ -257,7 +256,7 @@ fn files_glyph(size: f32, color: Color) -> El {
         .child(
             el().pin(Some(0.0), Some(body_top), Some(0.0), Some(0.0))
                 .radius(2.2)
-                .fill(theme::SURFACE_RAISED)
+                .fill(theme::surface_raised())
                 .border(stroke, color),
         )
 }
@@ -419,35 +418,26 @@ fn brand_mark(s: &AppState) -> El {
                 theme::accent()
             }
         }
-        Scope::Windows | Scope::System => theme::GREEN,
+        Scope::Windows | Scope::System => theme::green(),
         Scope::Clipboard | Scope::Emoji => theme::accent_soft(),
-        Scope::Files | Scope::Notes | Scope::Commands => CYAN,
+        Scope::Files | Scope::Notes | Scope::Commands => theme::cyan(),
     };
     let border_color = if has_eval {
         theme::alpha(theme::accent(), 0.52)
     } else if typing {
-        theme::alpha(theme::PROMPT_GREEN, 0.36)
+        theme::alpha(theme::prompt_green(), 0.36)
     } else {
-        theme::TAB_ACTIVE_BORDER
+        theme::tab_active_border()
     };
     el().key("brand")
         .size(32.0, 32.0)
         .radius(9.0)
-        .fill(theme::SURFACE_RAISED)
+        .fill(theme::surface_raised())
         .border(1.0, border_color)
         .motion(spring_or_none(theme::CARD_MOTION))
-        .shadow(
-            2.0,
-            10.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.42,
-            },
-        )
+        .shadow(2.0, 10.0, theme::brand_shadow())
         .center()
-        .child(scope_icon(s.scope, theme::INK))
+        .child(scope_icon(s.scope, theme::ink()))
         .child(
             // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
             el().key(format!("brand-dot-{}", s.query.text.len() % 2))
@@ -499,10 +489,10 @@ fn header(s: &AppState) -> El {
         .color(if use_highlight_overlay {
             Color::TRANSPARENT
         } else {
-            INK
+            theme::ink()
         })
-        .placeholder(placeholder_for(s.scope), MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .placeholder(placeholder_for(s.scope), theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
         .on_input_key(on_query_key)
@@ -548,7 +538,7 @@ fn header(s: &AppState) -> El {
                     let spans = eval_token_spans(&s.query.text, &tokens);
                     text(s.query.text.clone())
                         .font(theme::style(19.0, 450.0))
-                        .color(INK)
+                        .color(theme::ink())
                         .spans(spans)
                         .truncate_fade()
                 })),
@@ -573,22 +563,22 @@ fn header(s: &AppState) -> El {
         .radius(9.0)
         .center()
         .fill(if settings_active {
-            theme::TAB_ACTIVE_FILL
+            theme::tab_active_fill()
         } else {
-            theme::SURFACE_RAISED
+            theme::surface_raised()
         })
         .border(
             1.0,
             if settings_active {
-                theme::alpha(theme::PROMPT_GREEN, 0.52)
+                theme::alpha(theme::prompt_green(), 0.52)
             } else {
-                theme::SELECTION_BORDER
+                theme::selection_border()
             },
         )
         .hover_fill(if settings_active {
-            theme::TAB_ACTIVE_FILL
+            theme::tab_active_fill()
         } else {
-            Color::WHITE.alpha(0.10)
+            theme::veil(0.10)
         })
         .preserve_focus_on_press(true)
         .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_settings(tx))
@@ -596,9 +586,9 @@ fn header(s: &AppState) -> El {
             text("⚙")
                 .font(theme::style(18.0, 500.0))
                 .color(if settings_active {
-                    theme::GREEN_SOFT
+                    theme::green_soft()
                 } else {
-                    theme::mix(theme::KEYCAP_TEXT, theme::INK, 0.45)
+                    theme::mix(theme::keycap_text(), theme::ink(), 0.45)
                 }),
         );
 
@@ -627,13 +617,17 @@ fn scope_bar(s: &AppState) -> El {
         && s.settings.file_search
         && (trimmed_query.eq_ignore_ascii_case("f") || trimmed_query.eq_ignore_ascii_case("file"));
     let status = if bare_file_hint {
-        Some(("file-search-hint", "Press Space to search files", MUTED))
+        Some((
+            "file-search-hint",
+            "Press Space to search files",
+            theme::muted(),
+        ))
     } else if show_file_scan {
-        Some(("index-status", "Indexing files…", CYAN))
+        Some(("index-status", "Indexing files…", theme::cyan()))
     } else if s.apps_loading {
-        Some(("index-status", "Indexing apps…", IRIS_SOFT))
+        Some(("index-status", "Indexing apps…", theme::iris_soft()))
     } else if s.scope == Scope::Clipboard && s.paused {
-        Some(("index-status", "Paused · recording off", AMBER))
+        Some(("index-status", "Paused · recording off", theme::amber()))
     } else {
         None
     };
@@ -670,19 +664,19 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
         .px(16.0)
         .gap(6.0)
         .center_y()
-        .fill(Color::WHITE.alpha(0.018))
+        .fill(theme::veil(0.018))
         .child(
             row()
                 .h(22.0)
                 .px(7.0)
                 .radius(6.0)
                 .center()
-                .fill(theme::alpha(theme::GREEN, 0.10))
-                .border(1.0, theme::alpha(theme::GREEN, 0.28))
+                .fill(theme::alpha(theme::green(), 0.10))
+                .border(1.0, theme::alpha(theme::green(), 0.28))
                 .child(
                     text(context.pattern.keyword.clone())
                         .font(theme::style(10.5, 650.0))
-                        .color(theme::GREEN_SOFT),
+                        .color(theme::green_soft()),
                 ),
         );
     for (index, label) in context.pattern.placeholders.iter().enumerate() {
@@ -692,16 +686,16 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
         let fill = if active {
             theme::alpha(theme::accent(), 0.10)
         } else if missing {
-            Color::WHITE.alpha(0.015)
+            theme::veil(0.015)
         } else {
-            Color::WHITE.alpha(0.04)
+            theme::veil(0.04)
         };
         let border = if active {
             theme::alpha(theme::accent(), 0.62)
         } else if missing {
-            BORDER_FAINT
+            theme::border_faint()
         } else {
-            theme::SELECTION_BORDER
+            theme::selection_border()
         };
         let mut pill = row()
             .key(format!("quicklink-arg-{index}"))
@@ -720,11 +714,7 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
             .min_w(0.0)
             .fill(fill)
             .border(1.0, border)
-            .hover_fill(if active {
-                fill
-            } else {
-                Color::WHITE.alpha(0.07)
-            })
+            .hover_fill(if active { fill } else { theme::veil(0.07) })
             .preserve_focus_on_press(true)
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 let _ = s.focus_invocation_arg(index, tx);
@@ -735,9 +725,9 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
                     .color(if active {
                         theme::accent_soft()
                     } else if missing {
-                        FAINT
+                        theme::faint()
                     } else {
-                        theme::GREEN_SOFT
+                        theme::green_soft()
                     }),
             );
         if !missing {
@@ -745,9 +735,9 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
                 text(value)
                     .font(theme::style(11.5, 500.0))
                     .color(if active {
-                        Color::WHITE
+                        theme::selected_ink()
                     } else {
-                        theme::alpha(INK, 0.9)
+                        theme::alpha(theme::ink(), 0.9)
                     })
                     .truncate()
                     .min_w(0.0)
@@ -786,7 +776,11 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         Scope::Emoji => crate::emoji::EMOJIS.len(),
     };
     let show_count = scope != Scope::All && count > 0;
-    let label_color = if active { Color::WHITE } else { MUTED };
+    let label_color = if active {
+        theme::selected_ink()
+    } else {
+        theme::muted()
+    };
     let mut tab = row()
         .key(format!("scope-{}", scope.key()))
         .role("tab")
@@ -798,22 +792,22 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         .radius(7.0)
         .center_y()
         .fill(if active {
-            theme::TAB_ACTIVE_FILL
+            theme::tab_active_fill()
         } else {
             Color::TRANSPARENT
         })
         .border(
             1.0,
             if active {
-                theme::TAB_ACTIVE_BORDER
+                theme::tab_active_border()
             } else {
                 Color::TRANSPARENT
             },
         )
         .hover_fill(if active {
-            theme::TAB_ACTIVE_FILL
+            theme::tab_active_fill()
         } else {
-            Color::WHITE.alpha(0.05)
+            theme::veil(0.05)
         })
         .motion(spring_or_none(theme::TAB_MOTION))
         .preserve_focus_on_press(true)
@@ -827,7 +821,11 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         tab = tab.child(
             text(count.to_string())
                 .font(theme::style(10.5, 600.0))
-                .color(if active { theme::KEYCAP_TEXT } else { FAINT }),
+                .color(if active {
+                    theme::keycap_text()
+                } else {
+                    theme::faint()
+                }),
         );
     }
     tab
@@ -858,14 +856,14 @@ fn issue_banners(s: &AppState) -> Vec<El> {
             .py(6.0)
             .gap(8.0)
             .radius(8.0)
-            .fill(theme::alpha(AMBER, 0.12))
-            .border(1.0, theme::alpha(AMBER, 0.28))
+            .fill(theme::alpha(theme::amber(), 0.12))
+            .border(1.0, theme::alpha(theme::amber(), 0.28))
             .center_y()
-            .child(el().size(6.0, 6.0).radius(3.0).fill(AMBER))
+            .child(el().size(6.0, 6.0).radius(3.0).fill(theme::amber()))
             .child(
                 text(message)
                     .font(theme::style(11.5, 500.0))
-                    .color(theme::WARNING_TEXT)
+                    .color(theme::warning_text())
                     .wrap()
                     .grow(1.0),
             ),
@@ -876,15 +874,19 @@ fn notice_strip(s: &AppState) -> Option<El> {
     let notice = s.notice.as_ref()?;
     let (fg, bg, border) = match notice.tone {
         NoticeTone::Info => (
-            IRIS_SOFT,
-            theme::alpha(IRIS, 0.13),
-            theme::alpha(IRIS, 0.28),
+            theme::iris_soft(),
+            theme::alpha(theme::iris(), 0.13),
+            theme::alpha(theme::iris(), 0.28),
         ),
-        NoticeTone::Success => (MINT, theme::alpha(MINT, 0.10), theme::alpha(MINT, 0.26)),
+        NoticeTone::Success => (
+            theme::mint(),
+            theme::alpha(theme::mint(), 0.10),
+            theme::alpha(theme::mint(), 0.26),
+        ),
         NoticeTone::Error => (
-            theme::ERROR_TEXT,
-            theme::alpha(ROSE, 0.14),
-            theme::alpha(ROSE, 0.32),
+            theme::error_text(),
+            theme::alpha(theme::rose(), 0.14),
+            theme::alpha(theme::rose(), 0.32),
         ),
     };
     Some(
@@ -940,11 +942,11 @@ fn body(s: &AppState) -> El {
         }
         row_el = row_el
             .child(list_pane)
-            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(el().w(1.0).h_full().fill(theme::border_faint()))
             .child(clipboard_preview(s));
         if panel_visible {
             row_el = row_el
-                .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+                .child(el().w(1.0).h_full().fill(theme::border_faint()))
                 .child(action_panel(s));
         }
         return row_el;
@@ -967,16 +969,16 @@ fn body(s: &AppState) -> El {
             .child(results_area(s));
         return row_el
             .child(list_pane)
-            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(el().w(1.0).h_full().fill(theme::border_faint()))
             .child(file_preview_pane(s))
-            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(el().w(1.0).h_full().fill(theme::border_faint()))
             .child(action_panel(s));
     }
     let main = col().grow(1.0).min_w(0.0).h_full().child(main_pane(s));
     if panel_visible {
         return row_el
             .child(main)
-            .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+            .child(el().w(1.0).h_full().fill(theme::border_faint()))
             .child(action_panel(s));
     }
     row_el.child(main)
@@ -1019,12 +1021,12 @@ fn file_preview_pane(s: &AppState) -> El {
         .min_w(0.0)
         .padding(14.0)
         .gap(8.0)
-        .fill(INSET_TINT)
+        .fill(theme::inset_tint())
         .child(
             row().w_full().gap(8.0).center_y().child(
                 text(header)
                     .font(theme::style(9.5, 700.0))
-                    .color(theme::GREEN_SOFT)
+                    .color(theme::green_soft())
                     .truncate()
                     .min_w(0.0)
                     .grow(1.0),
@@ -1033,13 +1035,13 @@ fn file_preview_pane(s: &AppState) -> El {
         .child(
             text(file_name)
                 .font(theme::style(15.0, 650.0))
-                .color(INK)
+                .color(theme::ink())
                 .truncate(),
         )
         .child(
             text(path.display().to_string())
                 .font(theme::style(10.5, 450.0))
-                .color(FAINT)
+                .color(theme::faint())
                 .truncate(),
         );
     let Some(preview) = preview else {
@@ -1050,11 +1052,15 @@ fn file_preview_pane(s: &AppState) -> El {
                 .min_h(0.0)
                 .center()
                 .gap(6.0)
-                .child(text("▤").font(theme::style(22.0, 600.0)).color(CYAN))
+                .child(
+                    text("▤")
+                        .font(theme::style(22.0, 600.0))
+                        .color(theme::cyan()),
+                )
                 .child(
                     text("Loading preview…")
                         .font(theme::style(11.5, 500.0))
-                        .color(MUTED),
+                        .color(theme::muted()),
                 ),
         );
     };
@@ -1065,7 +1071,11 @@ fn file_preview_pane(s: &AppState) -> El {
         ),
         None => crate::path_browse::format_size(preview.size),
     };
-    pane = pane.child(text(meta).font(theme::style(10.5, 500.0)).color(FAINT));
+    pane = pane.child(
+        text(meta)
+            .font(theme::style(10.5, 500.0))
+            .color(theme::faint()),
+    );
     match &preview.content {
         FilePreviewContent::Text {
             text: preview_text,
@@ -1073,7 +1083,7 @@ fn file_preview_pane(s: &AppState) -> El {
         } => {
             let is_code = crate::model::looks_like_code(preview_text);
             let mut body = text(preview_text.clone())
-                .color(theme::alpha(INK, 0.92))
+                .color(theme::alpha(theme::ink(), 0.92))
                 .wrap();
             body = if is_code {
                 body.font(theme::style(11.5, 450.0).lh(17.0))
@@ -1090,7 +1100,7 @@ fn file_preview_pane(s: &AppState) -> El {
                 .radius(9.0)
                 .clip_rounded(9.0)
                 .fill(Color::BLACK.alpha(0.24))
-                .border(1.0, BORDER_FAINT)
+                .border(1.0, theme::border_faint())
                 .scroll(ScrollSpec::default())
                 .scroll_margin(6.0)
                 .child(col().w_full().padding(12.0).pb(16.0).pr(14.0).child(body));
@@ -1099,7 +1109,7 @@ fn file_preview_pane(s: &AppState) -> El {
                 pane = pane.child(
                     text("Preview truncated - open the file to see the rest.")
                         .font(theme::style(10.0, 500.0))
-                        .color(FAINT),
+                        .color(theme::faint()),
                 );
             }
         }
@@ -1116,7 +1126,7 @@ fn file_preview_pane(s: &AppState) -> El {
                     .radius(10.0)
                     .clip_rounded(10.0)
                     .fill(Color::BLACK.alpha(0.28))
-                    .border(1.0, BORDER_FAINT)
+                    .border(1.0, theme::border_faint())
                     .padding(10.0)
                     .child(
                         el().w_full()
@@ -1133,14 +1143,18 @@ fn file_preview_pane(s: &AppState) -> El {
                     .min_h(0.0)
                     .radius(10.0)
                     .fill(Color::BLACK.alpha(0.28))
-                    .border(1.0, BORDER_FAINT)
+                    .border(1.0, theme::border_faint())
                     .center()
                     .gap(6.0)
-                    .child(text("▧").font(theme::style(24.0, 600.0)).color(CYAN))
+                    .child(
+                        text("▧")
+                            .font(theme::style(24.0, 600.0))
+                            .color(theme::cyan()),
+                    )
                     .child(
                         text("Image preview unavailable")
                             .font(theme::style(11.5, 500.0))
-                            .color(MUTED),
+                            .color(theme::muted()),
                     )
             };
             pane = pane.child(area);
@@ -1148,7 +1162,7 @@ fn file_preview_pane(s: &AppState) -> El {
                 pane = pane.child(
                     text(format!("{width} × {height} px"))
                         .font(theme::style(10.5, 600.0))
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
             }
         }
@@ -1171,16 +1185,20 @@ fn file_preview_pane(s: &AppState) -> El {
                     .child(
                         el().size(48.0, 48.0)
                             .radius(12.0)
-                            .fill(theme::alpha(theme::GREEN, 0.10))
-                            .border(1.0, theme::alpha(theme::GREEN, 0.28))
+                            .fill(theme::alpha(theme::green(), 0.10))
+                            .border(1.0, theme::alpha(theme::green(), 0.28))
                             .center()
                             .child(
                                 text("▤")
                                     .font(theme::style(20.0, 700.0))
-                                    .color(theme::GREEN_SOFT),
+                                    .color(theme::green_soft()),
                             ),
                     )
-                    .child(text(detail).font(theme::style(12.0, 560.0)).color(MUTED)),
+                    .child(
+                        text(detail)
+                            .font(theme::style(12.0, 560.0))
+                            .color(theme::muted()),
+                    ),
             );
         }
         FilePreviewContent::Binary => {
@@ -1191,11 +1209,15 @@ fn file_preview_pane(s: &AppState) -> El {
                     .min_h(0.0)
                     .center()
                     .gap(6.0)
-                    .child(text("▤").font(theme::style(24.0, 600.0)).color(CYAN))
+                    .child(
+                        text("▤")
+                            .font(theme::style(24.0, 600.0))
+                            .color(theme::cyan()),
+                    )
                     .child(
                         text("No text preview available")
                             .font(theme::style(11.5, 500.0))
-                            .color(MUTED),
+                            .color(theme::muted()),
                     ),
             );
         }
@@ -1207,11 +1229,15 @@ fn file_preview_pane(s: &AppState) -> El {
                     .min_h(0.0)
                     .center()
                     .gap(6.0)
-                    .child(text("?").font(theme::style(24.0, 600.0)).color(ROSE))
+                    .child(
+                        text("?")
+                            .font(theme::style(24.0, 600.0))
+                            .color(theme::rose()),
+                    )
                     .child(
                         text(err.clone())
                             .font(theme::style(11.0, 480.0))
-                            .color(MUTED)
+                            .color(theme::muted())
                             .wrap()
                             .align(rune::Align::Center),
                     ),
@@ -1358,7 +1384,7 @@ fn list_scrollbar(s: &AppState) -> El {
                 .w(3.0)
                 .h(track_h)
                 .radius(1.5)
-                .fill(Color::WHITE.alpha(0.065)),
+                .fill(theme::veil(0.065)),
         )
         .child(
             el().key("list-scrollbar-thumb")
@@ -1367,7 +1393,7 @@ fn list_scrollbar(s: &AppState) -> El {
                 .w(3.0)
                 .h(thumb_h)
                 .radius(1.5)
-                .fill(Color::WHITE.alpha(0.30)),
+                .fill(theme::veil(0.30)),
         )
 }
 
@@ -1410,22 +1436,22 @@ fn clip_filter_bar(s: &AppState) -> El {
                 .radius(5.0)
                 .center()
                 .fill(if active {
-                    theme::TAB_ACTIVE_FILL
+                    theme::tab_active_fill()
                 } else {
                     Color::TRANSPARENT
                 })
                 .border(
                     1.0,
                     if active {
-                        theme::TAB_ACTIVE_BORDER
+                        theme::tab_active_border()
                     } else {
                         Color::TRANSPARENT
                     },
                 )
                 .hover_fill(if active {
-                    theme::TAB_ACTIVE_FILL
+                    theme::tab_active_fill()
                 } else {
-                    Color::WHITE.alpha(0.05)
+                    theme::veil(0.05)
                 })
                 .motion(spring_or_none(theme::TAB_MOTION))
                 .preserve_focus_on_press(true)
@@ -1433,17 +1459,19 @@ fn clip_filter_bar(s: &AppState) -> El {
                 .child(
                     text(filter.label())
                         .font(theme::style(10.0, 600.0))
-                        .color(if active { INK } else { MUTED }),
+                        .color(if active { theme::ink() } else { theme::muted() }),
                 ),
         );
     }
-    bar = bar
-        .child(el().grow(1.0))
-        .child(text("Ctrl+T").font(theme::style(9.0, 600.0)).color(FAINT));
+    bar = bar.child(el().grow(1.0)).child(
+        text("Ctrl+T")
+            .font(theme::style(9.0, 600.0))
+            .color(theme::faint()),
+    );
     col()
         .w_full()
         .child(bar)
-        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+        .child(el().w_full().h(1.0).fill(theme::border_faint()))
 }
 
 fn section_header(s: &AppState, section: crate::model::Section) -> El {
@@ -1460,12 +1488,12 @@ fn section_header(s: &AppState, section: crate::model::Section) -> El {
         .child(
             text("$")
                 .font(theme::style(10.0, 700.0))
-                .color(theme::PROMPT_GREEN),
+                .color(theme::prompt_green()),
         )
         .child(
             text(section.label().to_uppercase())
                 .font(theme::style(9.5, 700.0))
-                .color(FAINT),
+                .color(theme::faint()),
         );
     if let Some(alias) = section.alias() {
         let prefix = format!("{alias} ");
@@ -1473,7 +1501,7 @@ fn section_header(s: &AppState, section: crate::model::Section) -> El {
             alias_badge(alias)
                 .role("button")
                 .label(format!("Filter to {} ({prefix})", section.label()))
-                .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.24))
+                .hover_fill(theme::alpha(theme::prompt_green(), 0.24))
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(&prefix, tx)),
         );
@@ -1487,12 +1515,12 @@ fn alias_badge(alias: &str) -> El {
         .px(4.5)
         .radius(3.5)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.14))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.30))
+        .fill(theme::alpha(theme::prompt_green(), 0.14))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.30))
         .child(
             text(alias.to_owned())
                 .font(theme::style(8.5, 680.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         )
 }
 
@@ -1514,16 +1542,16 @@ fn almost_badge(index: usize) -> El {
 
 fn eval_token_color(kind: crate::eval::TokenKind) -> Color {
     match kind {
-        crate::eval::TokenKind::Number => Color::WHITE,
+        crate::eval::TokenKind::Number => theme::ink(),
         crate::eval::TokenKind::Operator => theme::accent_soft(),
-        crate::eval::TokenKind::Unit => theme::GREEN_SOFT,
-        crate::eval::TokenKind::Currency => theme::GREEN,
+        crate::eval::TokenKind::Unit => theme::green_soft(),
+        crate::eval::TokenKind::Currency => theme::green(),
         crate::eval::TokenKind::Date => theme::accent_soft(),
-        crate::eval::TokenKind::Color => theme::GREEN_SOFT,
+        crate::eval::TokenKind::Color => theme::green_soft(),
         crate::eval::TokenKind::Function => theme::accent(),
-        crate::eval::TokenKind::Keyword => theme::KEYCAP_TEXT,
-        crate::eval::TokenKind::Punctuation => MUTED,
-        crate::eval::TokenKind::Text => INK,
+        crate::eval::TokenKind::Keyword => theme::keycap_text(),
+        crate::eval::TokenKind::Punctuation => theme::muted(),
+        crate::eval::TokenKind::Text => theme::ink(),
     }
 }
 
@@ -1557,12 +1585,12 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             .size(28.0, 28.0)
             .radius(8.0)
             .fill(srgba_to_color(*rgba))
-            .border(1.0, Color::WHITE.alpha(0.24)),
+            .border(1.0, theme::veil(0.24)),
         Some(crate::eval::VisualMetadata::Contrast { fg, bg, .. }) => el()
             .size(28.0, 28.0)
             .radius(8.0)
             .fill(srgba_to_color(*bg))
-            .border(1.0, Color::WHITE.alpha(0.22))
+            .border(1.0, theme::veil(0.22))
             .center()
             .child(
                 text("Aa")
@@ -1590,7 +1618,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .unwrap_or_default();
     let mut expr_text = text(expression.clone())
         .font(theme::style(12.5, 520.0))
-        .color(if selected { INK } else { MUTED })
+        .color(if selected {
+            theme::ink()
+        } else {
+            theme::muted()
+        })
         .truncate_fade();
     if !expr_spans.is_empty() {
         expr_text = expr_text.spans(expr_spans);
@@ -1598,26 +1630,27 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
 
     let status_pill: Option<(&'static str, Color)> = match eval.and_then(|e| e.visual.as_ref()) {
         Some(crate::eval::VisualMetadata::Contrast { grade, .. }) => match grade {
-            crate::eval::WcagGrade::AAA => Some(("AAA", theme::GREEN_SOFT)),
-            crate::eval::WcagGrade::AA => Some(("AA", theme::GREEN)),
+            crate::eval::WcagGrade::AAA => Some(("AAA", theme::green_soft())),
+            crate::eval::WcagGrade::AA => Some(("AA", theme::green())),
             crate::eval::WcagGrade::AALarge => Some(("AA LARGE", theme::accent_soft())),
-            crate::eval::WcagGrade::Fail => Some(("FAIL", ROSE)),
+            crate::eval::WcagGrade::Fail => Some(("FAIL", theme::rose())),
         },
         Some(crate::eval::VisualMetadata::CurrencyStatus { live, .. }) => {
             if *live {
-                Some(("LIVE", theme::GREEN_SOFT))
+                Some(("LIVE", theme::green_soft()))
             } else {
                 Some(("EST.", theme::accent_soft()))
             }
         }
-        Some(crate::eval::VisualMetadata::Loading { .. }) => Some(("LOADING", MUTED)),
+        Some(crate::eval::VisualMetadata::Loading { .. }) => Some(("LOADING", theme::muted())),
         _ => None,
     };
 
-    let mut result_header = row()
-        .gap(6.0)
-        .center_y()
-        .child(text("RESULT").font(theme::style(9.0, 700.0)).color(FAINT));
+    let mut result_header = row().gap(6.0).center_y().child(
+        text("RESULT")
+            .font(theme::style(9.0, 700.0))
+            .color(theme::faint()),
+    );
     if let Some((badge, col_tint)) = status_pill {
         result_header = result_header.child(
             row()
@@ -1643,30 +1676,15 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .label(format!("{result} equals {expression}"))
         .a11y_selected(selected)
         .fill(if selected {
-            Color {
-                r: 0.008,
-                g: 0.007,
-                b: 0.006,
-                a: 1.0,
-            }
+            theme::surface_selected()
         } else {
-            Color {
-                r: 0.005,
-                g: 0.005,
-                b: 0.004,
-                a: 1.0,
-            }
+            theme::surface_soft()
         })
         .border(
             1.0,
             theme::alpha(theme::accent(), if selected { 0.36 } else { 0.18 }),
         )
-        .hover_fill(Color {
-            r: 0.010,
-            g: 0.009,
-            b: 0.008,
-            a: 1.0,
-        })
+        .hover_fill(theme::surface_hover())
         .motion(spring_or_none(theme::CARD_MOTION))
         .transition(if reduced_motion() {
             Transition::none()
@@ -1699,11 +1717,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                 .child(
                     text(module_label)
                         .font(theme::style(9.0, 700.0))
-                        .color(FAINT),
+                        .color(theme::faint()),
                 )
                 .child(expr_text),
         )
-        .child(el().w(1.0).h(28.0).fill(BORDER_FAINT))
+        .child(el().w(1.0).h(28.0).fill(theme::border_faint()))
         .child(
             col()
                 .max_w(330.0)
@@ -1714,7 +1732,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                     text(result.clone())
                         .key(format!("eval-val-{result}"))
                         .font(theme::style(19.0, 680.0))
-                        .color(if selected { Color::WHITE } else { theme::INK })
+                        .color(if selected {
+                            theme::selected_ink()
+                        } else {
+                            theme::ink()
+                        })
                         .truncate_fade()
                         .transition(enter_anim(0.0, 6.0)),
                 ),
@@ -1725,26 +1747,34 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
     let multi_checked = s.multi_selected.iter().any(|id| id == &row_data.id);
     let destructive = row_data.action.destructive();
-    let accent = if destructive { ROSE } else { theme::accent() };
+    let accent = if destructive {
+        theme::rose()
+    } else {
+        theme::accent()
+    };
     let fill = if selected {
         if destructive {
-            theme::alpha(ROSE, 0.14)
+            theme::alpha(theme::rose(), 0.14)
         } else {
-            theme::SELECTION_TINT
+            theme::selection_tint()
         }
     } else {
         Color::TRANSPARENT
     };
-    let title_color = if selected { Color::WHITE } else { INK };
-    let subtitle_color = if selected {
-        theme::alpha(Color::WHITE, 0.62)
+    let title_color = if selected {
+        theme::selected_ink()
     } else {
-        MUTED
+        theme::ink()
+    };
+    let subtitle_color = if selected {
+        theme::selected_muted()
+    } else {
+        theme::muted()
     };
     let highlight = if selected {
         theme::accent_soft()
     } else if destructive {
-        theme::mix(ROSE, Color::WHITE, 0.25)
+        theme::mix(theme::rose(), theme::ink(), 0.25)
     } else {
         theme::accent()
     };
@@ -1783,12 +1813,12 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
 
     let category_color = if selected {
         if destructive {
-            theme::mix(ROSE, Color::WHITE, 0.35)
+            theme::mix(theme::rose(), theme::ink(), 0.35)
         } else {
-            theme::KEYCAP_TEXT
+            theme::keycap_text()
         }
     } else {
-        FAINT
+        theme::faint()
     };
 
     let mut row_el = row()
@@ -1825,19 +1855,15 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             1.0,
             if selected {
                 if destructive {
-                    theme::alpha(ROSE, 0.34)
+                    theme::alpha(theme::rose(), 0.34)
                 } else {
-                    theme::SELECTION_BORDER
+                    theme::selection_border()
                 }
             } else {
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(if selected {
-            fill
-        } else {
-            Color::WHITE.alpha(0.05)
-        })
+        .hover_fill(if selected { fill } else { theme::veil(0.05) })
         .motion(spring_or_none(theme::ROW_MOTION))
         .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
@@ -1918,7 +1944,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
     let title = clip.row_title(240);
     let age = clip.short_age(s.now);
     let fill = if selected {
-        theme::SELECTION_TINT
+        theme::selection_tint()
     } else {
         Color::TRANSPARENT
     };
@@ -1937,16 +1963,12 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         .border(
             1.0,
             if selected {
-                theme::SELECTION_BORDER
+                theme::selection_border()
             } else {
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(if selected {
-            fill
-        } else {
-            Color::WHITE.alpha(0.05)
-        })
+        .hover_fill(if selected { fill } else { theme::veil(0.05) })
         .motion(spring_or_none(theme::ROW_MOTION))
         .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
@@ -1961,7 +1983,11 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         .child(
             text(title)
                 .font(theme::style(13.5, if selected { 560.0 } else { 500.0 }))
-                .color(if selected { Color::WHITE } else { INK })
+                .color(if selected {
+                    theme::selected_ink()
+                } else {
+                    theme::ink()
+                })
                 .truncate_fade()
                 .grow(1.0)
                 .min_w(0.0),
@@ -1970,9 +1996,9 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
             text(age)
                 .font(theme::style(10.0, 620.0))
                 .color(if selected {
-                    theme::alpha(Color::WHITE, 0.62)
+                    theme::selected_muted()
                 } else {
-                    FAINT
+                    theme::faint()
                 })
                 .shrink_by(0.0),
         )
@@ -1993,13 +2019,8 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
         .size(ICON_SIZE, ICON_SIZE)
         .radius(6.0)
         .clip_rounded(6.0)
-        .fill(Color {
-            r: 0.018,
-            g: 0.021,
-            b: 0.030,
-            a: 0.92,
-        })
-        .border(1.0, BORDER_SOFT)
+        .fill(theme::thumbnail_fill())
+        .border(1.0, theme::border_soft())
         .padding(1.0)
         .center();
     if let Some(pixels) = s.clip_thumbs.get(&clip.id) {
@@ -2010,7 +2031,11 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
                 .pixels_fit(pixels, SurfaceFit::Fill),
         );
     } else {
-        frame = frame.child(text("▧").font(theme::style(10.5, 700.0)).color(MUTED));
+        frame = frame.child(
+            text("▧")
+                .font(theme::style(10.5, 700.0))
+                .color(theme::muted()),
+        );
     }
     frame
 }
@@ -2037,10 +2062,14 @@ fn row_icon_with_clip(
             return el()
                 .size(ICON_SIZE, ICON_SIZE)
                 .radius(6.0)
-                .fill(Color::WHITE.alpha(if selected { 0.085 } else { 0.045 }))
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::veil(if selected { 0.085 } else { 0.045 }))
+                .border(1.0, theme::border_faint())
                 .center()
-                .child(text("▤").font(theme::style(11.5, 700.0)).color(CYAN));
+                .child(
+                    text("▤")
+                        .font(theme::style(11.5, 700.0))
+                        .color(theme::cyan()),
+                );
         }
         if clip.kind == ClipKind::Color
             && let Some(rgb) = color_rgb(&clip.text)
@@ -2054,7 +2083,7 @@ fn row_icon_with_clip(
                 .size(ICON_SIZE, ICON_SIZE)
                 .radius(6.0)
                 .fill(fill)
-                .border(1.0, Color::WHITE.alpha(0.28));
+                .border(1.0, theme::veil(0.28));
         }
     }
     if let Some(pixels) = row_pixels(s, row_data) {
@@ -2067,11 +2096,11 @@ fn row_icon_with_clip(
     let (glyph, color) = icon_glyph(row_data);
     // Destructive rows stay neutral until selected; only the focused row gets a red accent.
     let fg = if row_data.action.destructive() && !selected {
-        MUTED
+        theme::muted()
     } else if selected {
-        theme::mix(color, Color::WHITE, 0.35)
+        theme::mix(color, theme::selected_ink(), 0.35)
     } else {
-        theme::mix(color, MUTED, 0.35)
+        theme::mix(color, theme::muted(), 0.35)
     };
     let icon_child = match (row_data.kind, row_data.action.builtin()) {
         (RowKind::Clipboard, _) => {
@@ -2094,40 +2123,40 @@ fn row_icon_with_clip(
     };
     el().size(ICON_SIZE, ICON_SIZE)
         .radius(6.0)
-        .fill(Color::WHITE.alpha(if selected { 0.085 } else { 0.045 }))
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::veil(if selected { 0.085 } else { 0.045 }))
+        .border(1.0, theme::border_faint())
         .center()
         .child(icon_child)
 }
 
 fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
     match row_data.kind {
-        RowKind::Calculator => ("=".into(), IRIS_SOFT),
+        RowKind::Calculator => ("=".into(), theme::iris_soft()),
         RowKind::App => (
             theme::monogram(&row_data.title),
             theme::tile_color(&row_data.id),
         ),
-        RowKind::Quicklink => ("↗".into(), CYAN),
-        RowKind::Snippet => ("{ }".into(), MINT),
+        RowKind::Quicklink => ("↗".into(), theme::cyan()),
+        RowKind::Snippet => ("{ }".into(), theme::mint()),
         RowKind::Command => match &row_data.action {
             Action::Launch {
                 target: LaunchTarget::Script { .. },
                 ..
-            } => (">_".into(), MINT),
+            } => (">_".into(), theme::mint()),
             Action::Launch {
                 target: LaunchTarget::Url(_),
                 ..
-            } => ("↗".into(), CYAN),
+            } => ("↗".into(), theme::cyan()),
             Action::Launch {
                 target: LaunchTarget::Workflow(_),
                 ..
-            } => ("WF".into(), VIOLET),
+            } => ("WF".into(), theme::violet()),
             _ => (
                 theme::monogram(&row_data.title),
                 theme::tile_color(&row_data.id),
             ),
         },
-        RowKind::Url => ("↗".into(), CYAN),
+        RowKind::Url => ("↗".into(), theme::cyan()),
         RowKind::Window => (
             theme::monogram(row_data.app.as_deref().unwrap_or(&row_data.title)),
             theme::tile_color(row_data.app.as_deref().unwrap_or(&row_data.title)),
@@ -2144,52 +2173,53 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 _ => ClipKind::Text,
             };
             match clip_kind {
-                ClipKind::Image => ("▧".into(), CYAN),
-                _ => ("≡".into(), AMBER),
+                ClipKind::Image => ("▧".into(), theme::cyan()),
+                _ => ("≡".into(), theme::amber()),
             }
         }
         RowKind::Emoji => match &row_data.action {
-            Action::PasteEmoji { ch, .. } => (ch.clone(), theme::INK),
-            _ => ("☺".into(), theme::INK),
+            Action::PasteEmoji { ch, .. } => (ch.clone(), theme::ink()),
+            _ => ("☺".into(), theme::ink()),
         },
-        RowKind::File => ("▤".into(), CYAN),
-        RowKind::Timer => ("T".into(), AMBER),
-        RowKind::Brightness => ("BR".into(), AMBER),
+        RowKind::File => ("▤".into(), theme::cyan()),
+        RowKind::Timer => ("T".into(), theme::amber()),
+        RowKind::Brightness => ("BR".into(), theme::amber()),
         RowKind::Audio => match &row_data.action {
             Action::Audio(crate::audio::AudioAction::SwitchDevice {
                 flow: crate::audio::AudioFlow::Output,
                 ..
-            }) => ("O".into(), CYAN),
+            }) => ("O".into(), theme::cyan()),
             Action::Audio(crate::audio::AudioAction::SwitchDevice {
                 flow: crate::audio::AudioFlow::Input,
                 ..
-            }) => ("I".into(), VIOLET),
-            _ => ("V".into(), AMBER),
+            }) => ("I".into(), theme::violet()),
+            _ => ("V".into(), theme::amber()),
         },
         RowKind::Media => ("M".into(), theme::accent_soft()),
-        RowKind::Note => ("N".into(), CYAN),
+        RowKind::Note => ("N".into(), theme::cyan()),
         RowKind::Generator => ("G".into(), theme::accent_soft()),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
                 if row_data.title.starts_with("Resume") {
-                    (">".into(), MINT)
+                    (">".into(), theme::mint())
                 } else {
-                    ("II".into(), AMBER)
+                    ("II".into(), theme::amber())
                 }
             }
-            Some(BuiltinAction::ClearClipboard) => ("-".into(), ROSE),
-            Some(BuiltinAction::PasteStackNext) => ("ST".into(), theme::GREEN_SOFT),
-            Some(BuiltinAction::OpenCommands) => ("{ }".into(), IRIS_SOFT),
-            Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
-            Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
-            Some(BuiltinAction::OpenHotkeys) => ("HK".into(), AMBER),
-            Some(BuiltinAction::OpenGuide) => ("?".into(), CYAN),
-            Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), IRIS_SOFT),
-            Some(BuiltinAction::OpenNotes) => ("N".into(), CYAN),
-            Some(BuiltinAction::ReloadCatalog) => ("R".into(), VIOLET),
-            Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::GREEN_SOFT),
-            Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::GREEN_SOFT),
-            Some(BuiltinAction::SwitchScope(_)) => (">".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::ClearClipboard) => ("-".into(), theme::rose()),
+            Some(BuiltinAction::PasteStackNext) => ("ST".into(), theme::green_soft()),
+            Some(BuiltinAction::OpenCommands) => ("{ }".into(), theme::iris_soft()),
+            Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), theme::cyan()),
+            Some(BuiltinAction::OpenSettings) => ("=".into(), theme::iris_soft()),
+            Some(BuiltinAction::OpenAppearance) => ("TH".into(), theme::amber()),
+            Some(BuiltinAction::OpenHotkeys) => ("HK".into(), theme::amber()),
+            Some(BuiltinAction::OpenGuide) => ("?".into(), theme::cyan()),
+            Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), theme::iris_soft()),
+            Some(BuiltinAction::OpenNotes) => ("N".into(), theme::cyan()),
+            Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
+            Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
+            Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::green_soft()),
+            Some(BuiltinAction::SwitchScope(_)) => (">".into(), theme::green_soft()),
             Some(BuiltinAction::System(sys)) => {
                 let glyph = match sys {
                     crate::model::SystemAction::LockScreen => "L",
@@ -2225,39 +2255,39 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 (
                     glyph.into(),
                     if sys.destructive() {
-                        ROSE
+                        theme::rose()
                     } else {
                         theme::accent_soft()
                     },
                 )
             }
-            Some(BuiltinAction::PublicIp) => ("IP".into(), CYAN),
-            Some(BuiltinAction::Timer) => ("T".into(), AMBER),
-            Some(BuiltinAction::Stopwatch) => ("S".into(), theme::GREEN_SOFT),
+            Some(BuiltinAction::PublicIp) => ("IP".into(), theme::cyan()),
+            Some(BuiltinAction::Timer) => ("T".into(), theme::amber()),
+            Some(BuiltinAction::Stopwatch) => ("S".into(), theme::green_soft()),
             Some(BuiltinAction::Pomodoro) => ("P".into(), theme::accent_soft()),
-            Some(BuiltinAction::Brightness) => ("BR".into(), AMBER),
-            Some(BuiltinAction::AudioOutputs) => ("O".into(), CYAN),
-            Some(BuiltinAction::AudioInputs) => ("I".into(), VIOLET),
-            Some(BuiltinAction::Volume) => ("V".into(), AMBER),
-            Some(BuiltinAction::NowPlaying) => ("NP".into(), CYAN),
-            Some(BuiltinAction::MediaPlayPause) => ("P".into(), MINT),
-            Some(BuiltinAction::MediaNext) => (">".into(), MINT),
-            Some(BuiltinAction::MediaPrevious) => ("<".into(), MINT),
-            Some(BuiltinAction::ScreenOcr) => ("TXT".into(), CYAN),
-            Some(BuiltinAction::ColorPicker) => ("●".into(), AMBER),
-            Some(BuiltinAction::ColorPalette) => ("▦".into(), AMBER),
-            Some(BuiltinAction::Quit) => ("x".into(), ROSE),
+            Some(BuiltinAction::Brightness) => ("BR".into(), theme::amber()),
+            Some(BuiltinAction::AudioOutputs) => ("O".into(), theme::cyan()),
+            Some(BuiltinAction::AudioInputs) => ("I".into(), theme::violet()),
+            Some(BuiltinAction::Volume) => ("V".into(), theme::amber()),
+            Some(BuiltinAction::NowPlaying) => ("NP".into(), theme::cyan()),
+            Some(BuiltinAction::MediaPlayPause) => ("P".into(), theme::mint()),
+            Some(BuiltinAction::MediaNext) => (">".into(), theme::mint()),
+            Some(BuiltinAction::MediaPrevious) => ("<".into(), theme::mint()),
+            Some(BuiltinAction::ScreenOcr) => ("TXT".into(), theme::cyan()),
+            Some(BuiltinAction::ColorPicker) => ("●".into(), theme::amber()),
+            Some(BuiltinAction::ColorPalette) => ("▦".into(), theme::amber()),
+            Some(BuiltinAction::Quit) => ("x".into(), theme::rose()),
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
                     let glyph = row_data.alias.clone().unwrap_or_else(|| "=".into());
                     (glyph, theme::accent_soft())
                 }
-                Action::PasteStackNext => ("ST".into(), theme::GREEN_SOFT),
-                _ => ("?".into(), IRIS_SOFT),
+                Action::PasteStackNext => ("ST".into(), theme::green_soft()),
+                _ => ("?".into(), theme::iris_soft()),
             },
         },
         RowKind::Fallback => match &row_data.action {
-            Action::SearchWeb { .. } => ("↗".into(), theme::GREEN_SOFT),
+            Action::SearchWeb { .. } => ("↗".into(), theme::green_soft()),
             _ => (">_".into(), theme::accent_soft()),
         },
     }
@@ -2279,16 +2309,16 @@ fn clipboard_preview(s: &AppState) -> El {
             .min_w(0.0)
             .padding(18.0)
             .gap(8.0)
-            .fill(INSET_TINT)
+            .fill(theme::inset_tint())
             .child(
                 text("No preview")
                     .font(theme::style(13.0, 600.0))
-                    .color(MUTED),
+                    .color(theme::muted()),
             )
             .child(
                 text("Select a clipboard entry to preview its full contents.")
                     .font(theme::style(11.5, 450.0))
-                    .color(FAINT)
+                    .color(theme::faint())
                     .wrap(),
             );
     };
@@ -2304,7 +2334,7 @@ fn clipboard_preview(s: &AppState) -> El {
         .min_w(0.0)
         .padding(14.0)
         .gap(8.0)
-        .fill(INSET_TINT)
+        .fill(theme::inset_tint())
         .child(
             row()
                 .w_full()
@@ -2313,7 +2343,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .child(
                     text(type_label)
                         .font(theme::style(9.5, 700.0))
-                        .color(theme::GREEN_SOFT)
+                        .color(theme::green_soft())
                         .truncate()
                         .min_w(0.0)
                         .grow(1.0),
@@ -2325,7 +2355,7 @@ fn clipboard_preview(s: &AppState) -> El {
                         ""
                     })
                     .font(theme::style(9.0, 700.0))
-                    .color(IRIS_SOFT),
+                    .color(theme::iris_soft()),
                 ),
         );
 
@@ -2333,7 +2363,7 @@ fn clipboard_preview(s: &AppState) -> El {
         ClipKind::Text | ClipKind::Url => {
             let is_code = clip.kind == ClipKind::Text && crate::model::looks_like_code(&clip.text);
             let mut body = text(clip.text.clone())
-                .color(theme::alpha(INK, 0.92))
+                .color(theme::alpha(theme::ink(), 0.92))
                 .wrap();
             body = if is_code {
                 body.font(theme::style(11.5, 450.0).lh(17.0))
@@ -2369,7 +2399,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .radius(9.0)
                 .clip_rounded(9.0)
                 .fill(Color::BLACK.alpha(0.24))
-                .border(1.0, BORDER_FAINT)
+                .border(1.0, theme::border_faint())
                 .child(scroll);
             let preview_top_fade = if s.preview_fade_top { 0.07 } else { 0.0 };
             let preview_bottom_fade = if preview_more { 0.10 } else { 0.0 };
@@ -2383,9 +2413,11 @@ fn clipboard_preview(s: &AppState) -> El {
                 line_word,
                 crate::model::format_count(clip.chars)
             );
-            pane = pane
-                .child(body_wrap)
-                .child(text(meta).font(theme::style(10.5, 500.0)).color(FAINT));
+            pane = pane.child(body_wrap).child(
+                text(meta)
+                    .font(theme::style(10.5, 500.0))
+                    .color(theme::faint()),
+            );
         }
         ClipKind::Color => {
             let rgb = color_rgb(&clip.text).unwrap_or([0, 0, 0, 255]);
@@ -2410,10 +2442,18 @@ fn clipboard_preview(s: &AppState) -> El {
                         .h(112.0)
                         .radius(11.0)
                         .fill(swatch)
-                        .border(1.0, Color::WHITE.alpha(0.24)),
+                        .border(1.0, theme::veil(0.24)),
                 )
-                .child(text(hex).font(theme::style(19.0, 700.0)).color(INK))
-                .child(text(rgb_text).font(theme::style(12.0, 500.0)).color(MUTED));
+                .child(
+                    text(hex)
+                        .font(theme::style(19.0, 700.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    text(rgb_text)
+                        .font(theme::style(12.0, 500.0))
+                        .color(theme::muted()),
+                );
         }
         ClipKind::Image => {
             let dims = match (clip.image_width, clip.image_height) {
@@ -2433,7 +2473,7 @@ fn clipboard_preview(s: &AppState) -> El {
                     .radius(10.0)
                     .clip_rounded(10.0)
                     .fill(Color::BLACK.alpha(0.28))
-                    .border(1.0, BORDER_FAINT)
+                    .border(1.0, theme::border_faint())
                     .padding(10.0)
                     .child(
                         el().w_full()
@@ -2450,23 +2490,31 @@ fn clipboard_preview(s: &AppState) -> El {
                     .min_h(0.0)
                     .radius(10.0)
                     .fill(Color::BLACK.alpha(0.28))
-                    .border(1.0, BORDER_FAINT)
+                    .border(1.0, theme::border_faint())
                     .center()
                     .gap(6.0)
-                    .child(text("▧").font(theme::style(24.0, 600.0)).color(CYAN))
+                    .child(
+                        text("▧")
+                            .font(theme::style(24.0, 600.0))
+                            .color(theme::cyan()),
+                    )
                     .child(
                         text("Image preview")
                             .font(theme::style(11.5, 500.0))
-                            .color(MUTED),
+                            .color(theme::muted()),
                     )
             };
             pane = pane
                 .child(thumb)
-                .child(text(dims).font(theme::style(16.0, 650.0)).color(INK))
+                .child(
+                    text(dims)
+                        .font(theme::style(16.0, 650.0))
+                        .color(theme::ink()),
+                )
                 .child(
                     text(format!("PNG · stored {age}"))
                         .font(theme::style(10.5, 500.0))
-                        .color(FAINT),
+                        .color(theme::faint()),
                 );
             if let Some(ocr) = clip.ocr_text.as_deref() {
                 if !ocr.trim().is_empty() {
@@ -2474,7 +2522,7 @@ fn clipboard_preview(s: &AppState) -> El {
                         .child(
                             text("TEXT FROM IMAGE")
                                 .font(theme::style(9.0, 700.0))
-                                .color(theme::GREEN_SOFT),
+                                .color(theme::green_soft()),
                         )
                         .child(
                             col()
@@ -2485,13 +2533,13 @@ fn clipboard_preview(s: &AppState) -> El {
                                 .radius(9.0)
                                 .clip_rounded(9.0)
                                 .fill(Color::BLACK.alpha(0.24))
-                                .border(1.0, BORDER_FAINT)
+                                .border(1.0, theme::border_faint())
                                 .scroll(ScrollSpec::default())
                                 .child(
                                     col().w_full().padding(9.0).child(
                                         text(ocr.to_owned())
                                             .font(theme::style(11.0, 460.0).lh(16.0))
-                                            .color(theme::alpha(INK, 0.9))
+                                            .color(theme::alpha(theme::ink(), 0.9))
                                             .wrap(),
                                     ),
                                 ),
@@ -2500,14 +2548,14 @@ fn clipboard_preview(s: &AppState) -> El {
                     pane = pane.child(
                         text("No text found in image")
                             .font(theme::style(10.5, 500.0))
-                            .color(FAINT),
+                            .color(theme::faint()),
                     );
                 }
             } else if s.settings.ocr_images {
                 pane = pane.child(
                     text("Reading text...")
                         .font(theme::style(10.5, 500.0))
-                        .color(FAINT),
+                        .color(theme::faint()),
                 );
             }
         }
@@ -2522,7 +2570,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .gap(4.0)
                 .radius(9.0)
                 .fill(Color::BLACK.alpha(0.24))
-                .border(1.0, BORDER_FAINT)
+                .border(1.0, theme::border_faint())
                 .scroll(ScrollSpec::default())
                 .padding(10.0);
             for (index, file) in clip.files.iter().enumerate() {
@@ -2535,12 +2583,12 @@ fn clipboard_preview(s: &AppState) -> El {
                         .child(
                             text(format!("{:02}", index + 1))
                                 .font(theme::style(9.5, 650.0))
-                                .color(FAINT),
+                                .color(theme::faint()),
                         )
                         .child(
                             text(file.clone())
                                 .font(theme::style(11.0, 470.0))
-                                .color(theme::alpha(INK, 0.9))
+                                .color(theme::alpha(theme::ink(), 0.9))
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .truncate(),
@@ -2550,7 +2598,7 @@ fn clipboard_preview(s: &AppState) -> El {
             pane = pane.child(list).child(
                 text(format!("{count} {noun} · copied as CF_HDROP"))
                     .font(theme::style(10.5, 500.0))
-                    .color(FAINT),
+                    .color(theme::faint()),
             );
         }
     }
@@ -2576,9 +2624,9 @@ fn action_panel(s: &AppState) -> El {
             .single_line()
             .grow(1.0)
             .min_w(0.0)
-            .color(INK)
-            .placeholder("Filter actions...", FAINT)
-            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+            .color(theme::ink())
+            .placeholder("Filter actions...", theme::faint())
+            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
             .on_edit(|s: &mut AppState| &mut s.panel_filter)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
             .on_input_key(on_panel_filter_key);
@@ -2591,8 +2639,8 @@ fn action_panel(s: &AppState) -> El {
             .px(8.0)
             .radius(7.0)
             .center_y()
-            .fill(Color::WHITE.alpha(0.035))
-            .border(1.0, BORDER_SOFT)
+            .fill(theme::veil(0.035))
+            .border(1.0, theme::border_soft())
             .child(filter)
     } else {
         row()
@@ -2604,9 +2652,9 @@ fn action_panel(s: &AppState) -> El {
             .px(8.0)
             .radius(7.0)
             .center_y()
-            .fill(Color::WHITE.alpha(0.035))
-            .border(1.0, BORDER_SOFT)
-            .hover_fill(Color::WHITE.alpha(0.06))
+            .fill(theme::veil(0.035))
+            .border(1.0, theme::border_soft())
+            .hover_fill(theme::veil(0.06))
             .preserve_focus_on_press(true)
             .on_press(|s: &mut AppState, tx: &mut Tx| {
                 let _ = s.open_panel(tx);
@@ -2614,7 +2662,7 @@ fn action_panel(s: &AppState) -> El {
             .child(
                 text("Filter actions...")
                     .font(theme::style(11.5, 460.0))
-                    .color(FAINT),
+                    .color(theme::faint()),
             )
     };
 
@@ -2625,9 +2673,13 @@ fn action_panel(s: &AppState) -> El {
         .child(
             text("$")
                 .font(theme::style(10.0, 700.0))
-                .color(theme::PROMPT_GREEN),
+                .color(theme::prompt_green()),
         )
-        .child(text("ACTIONS").font(theme::style(9.5, 700.0)).color(FAINT))
+        .child(
+            text("ACTIONS")
+                .font(theme::style(9.5, 700.0))
+                .color(theme::faint()),
+        )
         .child(el().grow(1.0));
     if !focused {
         header = header.child(
@@ -2636,12 +2688,12 @@ fn action_panel(s: &AppState) -> El {
                 .px(4.0)
                 .radius(4.0)
                 .center()
-                .fill(theme::SURFACE_RAISED)
-                .border(1.0, theme::SELECTION_BORDER)
+                .fill(theme::surface_raised())
+                .border(1.0, theme::selection_border())
                 .child(
                     text("→")
                         .font(theme::style(9.0, 650.0))
-                        .color(theme::KEYCAP_TEXT),
+                        .color(theme::keycap_text()),
                 ),
         );
     }
@@ -2657,28 +2709,32 @@ fn action_panel(s: &AppState) -> El {
             col().w_full().py(16.0).center().child(
                 text("No matching actions")
                     .font(theme::style(11.0, 480.0))
-                    .color(FAINT),
+                    .color(theme::faint()),
             ),
         );
     }
     for (index, action) in s.panel_actions.iter().copied().enumerate() {
         let selected = focused && index == s.panel_selected;
         let destructive = action.destructive();
-        let accent = if destructive { ROSE } else { theme::accent() };
+        let accent = if destructive {
+            theme::rose()
+        } else {
+            theme::accent()
+        };
         let label = s.panel_label(action);
         let fill = if selected {
             if destructive {
-                theme::alpha(ROSE, 0.14)
+                theme::alpha(theme::rose(), 0.14)
             } else {
-                theme::SELECTION_TINT
+                theme::selection_tint()
             }
         } else {
             Color::TRANSPARENT
         };
         let fg = if selected {
-            Color::WHITE
+            theme::selected_ink()
         } else {
-            theme::alpha(INK, 0.88)
+            theme::alpha(theme::ink(), 0.88)
         };
         let mut item = row()
             .key(format!("panel-{index}"))
@@ -2696,19 +2752,15 @@ fn action_panel(s: &AppState) -> El {
                 1.0,
                 if selected {
                     if destructive {
-                        theme::alpha(ROSE, 0.34)
+                        theme::alpha(theme::rose(), 0.34)
                     } else {
-                        theme::SELECTION_BORDER
+                        theme::selection_border()
                     }
                 } else {
                     Color::TRANSPARENT
                 },
             )
-            .hover_fill(if selected {
-                fill
-            } else {
-                Color::WHITE.alpha(0.055)
-            })
+            .hover_fill(if selected { fill } else { theme::veil(0.055) })
             .motion(spring_or_none(theme::ROW_MOTION))
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_panel(index))
@@ -2734,22 +2786,26 @@ fn action_panel(s: &AppState) -> El {
                     .radius(4.0)
                     .center()
                     .fill(if selected {
-                        theme::SURFACE_RAISED
+                        theme::surface_raised()
                     } else {
                         Color::TRANSPARENT
                     })
                     .border(
                         1.0,
                         if selected {
-                            theme::SELECTION_BORDER
+                            theme::selection_border()
                         } else {
-                            BORDER_FAINT
+                            theme::border_faint()
                         },
                     )
                     .child(
                         text(shortcut)
                             .font(theme::style(8.0, 620.0))
-                            .color(if selected { theme::KEYCAP_TEXT } else { FAINT }),
+                            .color(if selected {
+                                theme::keycap_text()
+                            } else {
+                                theme::faint()
+                            }),
                     ),
             );
         }
@@ -2776,17 +2832,12 @@ fn action_panel(s: &AppState) -> El {
         .padding(12.0)
         .gap(4.0)
         .transition(enter_anim(6.0, 0.0))
-        .fill(Color {
-            r: 0.002,
-            g: 0.0025,
-            b: 0.002,
-            a: 0.88,
-        })
+        .fill(theme::inset_tint())
         .child(header)
         .child(
             text(selected_title)
                 .font(theme::style(13.0, 620.0))
-                .color(INK)
+                .color(theme::ink())
                 .truncate(),
         )
         .child(filter_control)
@@ -2844,20 +2895,20 @@ fn color_palette_view(s: &AppState) -> El {
                     .fill(if is_selected {
                         theme::alpha(theme::accent(), 0.16)
                     } else {
-                        Color::WHITE.alpha(0.025)
+                        theme::veil(0.025)
                     })
                     .border(
                         1.0,
                         if is_selected {
                             theme::alpha(theme::accent(), 0.58)
                         } else {
-                            BORDER_FAINT
+                            theme::border_faint()
                         },
                     )
                     .hover_fill(if is_selected {
                         theme::alpha(theme::accent(), 0.18)
                     } else {
-                        Color::WHITE.alpha(0.06)
+                        theme::veil(0.06)
                     })
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -2867,12 +2918,16 @@ fn color_palette_view(s: &AppState) -> El {
                         el().size(18.0, 18.0)
                             .radius(5.0)
                             .fill(srgba_to_color(rgba))
-                            .border(1.0, Color::WHITE.alpha(0.26)),
+                            .border(1.0, theme::veil(0.26)),
                     )
                     .child(
                         text(name.to_owned())
                             .font(theme::style(11.0, 560.0))
-                            .color(if is_selected { Color::WHITE } else { INK })
+                            .color(if is_selected {
+                                theme::selected_ink()
+                            } else {
+                                theme::ink()
+                            })
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate_fade(),
@@ -2880,7 +2935,11 @@ fn color_palette_view(s: &AppState) -> El {
                     .child(
                         text(hex)
                             .font(theme::style(10.0, 600.0))
-                            .color(if is_selected { INK } else { MUTED }),
+                            .color(if is_selected {
+                                theme::ink()
+                            } else {
+                                theme::muted()
+                            }),
                     ),
             );
         }
@@ -2896,12 +2955,12 @@ fn color_palette_view(s: &AppState) -> El {
         .px(8.0)
         .radius(6.0)
         .center()
-        .fill(theme::alpha(theme::GREEN_SOFT, 0.12))
-        .border(1.0, theme::alpha(theme::GREEN_SOFT, 0.36))
+        .fill(theme::alpha(theme::green_soft(), 0.12))
+        .border(1.0, theme::alpha(theme::green_soft(), 0.36))
         .child(
             text(format!("{} colours", colors.len()))
                 .font(theme::style(10.0, 650.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
 
     col()
@@ -2921,7 +2980,7 @@ fn color_palette_view(s: &AppState) -> El {
                 "Every CSS named colour. Use arrows to select, Enter or click to copy its hex code. Press Esc to go back.",
             )
             .font(theme::style(10.5, 460.0))
-            .color(FAINT),
+            .color(theme::faint()),
         )
         .child(scroll_fade_wrap(
             "color-palette-fade-wrap",
@@ -2948,12 +3007,13 @@ fn screen_ocr_view(s: &AppState) -> El {
 
     let outcome = s.screen_ocr.clone().unwrap_or(ScreenOcrOutcome::Empty);
     let (status_label, status_color) = match &outcome {
-        ScreenOcrOutcome::Running => ("Capturing...".to_owned(), AMBER),
-        ScreenOcrOutcome::Text(text) => {
-            (format!("{} chars", text.chars().count()), theme::GREEN_SOFT)
-        }
-        ScreenOcrOutcome::Empty => ("No text found".to_owned(), AMBER),
-        ScreenOcrOutcome::Error(_) => ("Couldn't read text".to_owned(), ROSE),
+        ScreenOcrOutcome::Running => ("Capturing...".to_owned(), theme::amber()),
+        ScreenOcrOutcome::Text(text) => (
+            format!("{} chars", text.chars().count()),
+            theme::green_soft(),
+        ),
+        ScreenOcrOutcome::Empty => ("No text found".to_owned(), theme::amber()),
+        ScreenOcrOutcome::Error(_) => ("Couldn't read text".to_owned(), theme::rose()),
     };
     let status_badge = row()
         .key("screen-ocr-status")
@@ -2991,7 +3051,7 @@ fn screen_ocr_view(s: &AppState) -> El {
                 "Enter: activate focused button   Ctrl+Enter: copy & keep open"
             })
             .font(theme::style(10.0, 500.0))
-            .color(FAINT),
+            .color(theme::faint()),
         );
     }
 
@@ -3020,14 +3080,14 @@ fn screen_ocr_view(s: &AppState) -> El {
         text(display_text.clone())
             .key(text_key)
             .font(theme::style(12.0, 480.0))
-            .color(MUTED)
+            .color(theme::muted())
             .wrap()
     } else {
         text(display_text.clone())
             .key(text_key)
             .font(theme::style(11.5, 450.0).lh(17.0))
             .span_family(0..display_text.len(), SpanFamily::Mono)
-            .color(theme::alpha(INK, 0.92))
+            .color(theme::alpha(theme::ink(), 0.92))
             .wrap()
     };
 
@@ -3050,8 +3110,8 @@ fn screen_ocr_view(s: &AppState) -> El {
         .min_h(0.0)
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::inset_tint())
+        .border(1.0, theme::border_faint())
         .child(scroll_fade_wrap(
             "screen-ocr-fade-wrap",
             output_scroll,
@@ -3076,7 +3136,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .child(
             text("Text from the selected region is read locally on your PC.")
                 .font(theme::style(10.5, 460.0))
-                .color(FAINT),
+                .color(theme::faint()),
         )
         .child(actions)
         .child(output_box)
@@ -3094,11 +3154,11 @@ fn notes_view(s: &AppState) -> El {
         "Read-only (file issue)"
     };
     let status_color = if s.notes_dirty {
-        AMBER
+        theme::amber()
     } else if s.notes_writable {
-        theme::GREEN_SOFT
+        theme::green_soft()
     } else {
-        ROSE
+        theme::rose()
     };
     let status_badge = row()
         .key("notes-status")
@@ -3119,9 +3179,9 @@ fn notes_view(s: &AppState) -> El {
         .label("Filter notes")
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder("Filter notes...", MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder("Filter notes...", theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.notes_filter)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
             s.notice = None;
@@ -3138,14 +3198,14 @@ fn notes_view(s: &AppState) -> El {
         .fill(if focus == NotesFocus::Filter {
             theme::alpha(theme::accent(), 0.08)
         } else {
-            Color::WHITE.alpha(0.03)
+            theme::veil(0.03)
         })
         .border(
             1.0,
             if focus == NotesFocus::Filter {
                 theme::alpha(theme::accent(), 0.55)
             } else {
-                BORDER_FAINT
+                theme::border_faint()
             },
         )
         .child(filter_input);
@@ -3169,12 +3229,12 @@ fn notes_view(s: &AppState) -> El {
                 .child(
                     text("No notes yet")
                         .font(theme::style(12.0, 560.0))
-                        .color(MUTED),
+                        .color(theme::muted()),
                 )
                 .child(
                     text("Press Ctrl+N to create your first note.")
                         .font(theme::style(10.5, 450.0))
-                        .color(FAINT)
+                        .color(theme::faint())
                         .align(rune::Align::Center),
                 ),
         );
@@ -3183,7 +3243,7 @@ fn notes_view(s: &AppState) -> El {
             col().w_full().py(20.0).center().child(
                 text("No matching notes")
                     .font(theme::style(11.5, 500.0))
-                    .color(FAINT),
+                    .color(theme::faint()),
             ),
         );
     } else {
@@ -3215,22 +3275,22 @@ fn notes_view(s: &AppState) -> El {
                     .radius(8.0)
                     .justify_center()
                     .fill(if active {
-                        theme::SELECTION_TINT
+                        theme::selection_tint()
                     } else {
                         Color::TRANSPARENT
                     })
                     .border(
                         1.0,
                         if active {
-                            theme::SELECTION_BORDER
+                            theme::selection_border()
                         } else {
                             Color::TRANSPARENT
                         },
                     )
                     .hover_fill(if active {
-                        theme::SELECTION_TINT
+                        theme::selection_tint()
                     } else {
-                        Color::WHITE.alpha(0.045)
+                        theme::veil(0.045)
                     })
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -3244,17 +3304,29 @@ fn notes_view(s: &AppState) -> El {
                             .child(
                                 text(title)
                                     .font(theme::style(12.0, 560.0))
-                                    .color(if active { Color::WHITE } else { INK })
+                                    .color(if active {
+                                        theme::selected_ink()
+                                    } else {
+                                        theme::ink()
+                                    })
                                     .grow(1.0)
                                     .min_w(0.0)
                                     .truncate(),
                             )
-                            .child(text(age).font(theme::style(9.0, 560.0)).color(FAINT)),
+                            .child(
+                                text(age)
+                                    .font(theme::style(9.0, 560.0))
+                                    .color(theme::faint()),
+                            ),
                     )
                     .child(
                         text(snippet)
                             .font(theme::style(10.0, 450.0))
-                            .color(if active { MUTED } else { FAINT })
+                            .color(if active {
+                                theme::muted()
+                            } else {
+                                theme::faint()
+                            })
                             .truncate()
                             .min_w(0.0),
                     ),
@@ -3278,7 +3350,7 @@ fn notes_view(s: &AppState) -> El {
         .h_full()
         .padding(10.0)
         .gap(8.0)
-        .fill(INSET_TINT)
+        .fill(theme::inset_tint())
         .child(
             row()
                 .w_full()
@@ -3297,9 +3369,9 @@ fn notes_view(s: &AppState) -> El {
             .max_len(crate::notes::MAX_TITLE_CHARS)
             .grow(1.0)
             .min_w(0.0)
-            .color(INK)
-            .placeholder("Untitled note", MUTED)
-            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+            .color(theme::ink())
+            .placeholder("Untitled note", theme::muted())
+            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
             .on_edit(|s: &mut AppState| &mut s.notes_title)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
@@ -3316,14 +3388,14 @@ fn notes_view(s: &AppState) -> El {
             .fill(if focus == NotesFocus::Title {
                 theme::alpha(theme::accent(), 0.07)
             } else {
-                Color::WHITE.alpha(0.025)
+                theme::veil(0.025)
             })
             .border(
                 1.0,
                 if focus == NotesFocus::Title {
                     theme::alpha(theme::accent(), 0.52)
                 } else {
-                    BORDER_FAINT
+                    theme::border_faint()
                 },
             )
             .child(title_input)
@@ -3339,9 +3411,9 @@ fn notes_view(s: &AppState) -> El {
             .label("Note body")
             .max_len(crate::notes::MAX_BODY_CHARS)
             .w_full()
-            .color(INK)
-            .placeholder("Write anything...", MUTED)
-            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+            .color(theme::ink())
+            .placeholder("Write anything...", theme::muted())
+            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
             .return_inserts_newline(true)
             .on_edit(|s: &mut AppState| &mut s.notes_body)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
@@ -3366,7 +3438,7 @@ fn notes_view(s: &AppState) -> El {
                 if focus == NotesFocus::Body {
                     theme::alpha(theme::accent(), 0.42)
                 } else {
-                    BORDER_FAINT
+                    theme::border_faint()
                 },
             )
             .child(
@@ -3397,13 +3469,13 @@ fn notes_view(s: &AppState) -> El {
                             if s.notes_dirty { " - pending" } else { "" }
                         ))
                         .font(theme::style(9.5, 520.0))
-                        .color(FAINT),
+                        .color(theme::faint()),
                     )
                     .child(el().grow(1.0))
                     .child(
                         text("Tab / Shift+Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
                             .font(theme::style(9.0, 500.0))
-                            .color(FAINT),
+                            .color(theme::faint()),
                     ),
             )
             .child(body_box)
@@ -3418,20 +3490,20 @@ fn notes_view(s: &AppState) -> El {
             .child(
                 el().size(40.0, 40.0)
                     .radius(12.0)
-                    .fill(INSET_TINT)
-                    .border(1.0, BORDER_SOFT)
+                    .fill(theme::inset_tint())
+                    .border(1.0, theme::border_soft())
                     .center()
-                    .child(text("N").font(theme::style(16.0, 700.0)).color(CYAN)),
+                    .child(text("N").font(theme::style(16.0, 700.0)).color(theme::cyan())),
             )
             .child(
                 text("No note selected")
                     .font(theme::style(15.0, 620.0))
-                    .color(INK),
+                    .color(theme::ink()),
             )
             .child(
                 text("Create a note to start writing. Notes are encrypted at rest and saved automatically.")
                     .font(theme::style(11.5, 450.0))
-                    .color(MUTED)
+                    .color(theme::muted())
                     .wrap()
                     .max_w(360.0)
                     .align(rune::Align::Center),
@@ -3464,7 +3536,7 @@ fn notes_view(s: &AppState) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .child(left_pane)
-                .child(el().w(1.0).h_full().fill(BORDER_FAINT))
+                .child(el().w(1.0).h_full().fill(theme::border_faint()))
                 .child(right_pane),
         )
 }
@@ -3476,7 +3548,7 @@ fn eval_history_view(s: &AppState) -> El {
             el().w_full().py(28.0).center().child(
                 text("No evaluation history yet. Try 52% of 900, 100 usd in gbp, or weather.")
                     .font(theme::style(12.0, 460.0))
-                    .color(MUTED),
+                    .color(theme::muted()),
             ),
         );
     } else {
@@ -3501,9 +3573,9 @@ fn eval_history_view(s: &AppState) -> El {
                     .gap(8.0)
                     .radius(8.0)
                     .center_y()
-                    .fill(Color::WHITE.alpha(0.025))
-                    .border(1.0, BORDER_FAINT)
-                    .hover_fill(Color::WHITE.alpha(0.06))
+                    .fill(theme::veil(0.025))
+                    .border(1.0, theme::border_faint())
+                    .hover_fill(theme::veil(0.06))
                     .focus_fill(theme::alpha(theme::accent(), 0.11))
                     .focus_border(theme::alpha(theme::accent(), 0.58))
                     .no_focus_ring()
@@ -3524,7 +3596,7 @@ fn eval_history_view(s: &AppState) -> El {
                     .child(
                         text(entry.normalized_expression.clone())
                             .font(theme::style(11.5, 480.0))
-                            .color(MUTED)
+                            .color(theme::muted())
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate_fade(),
@@ -3532,9 +3604,13 @@ fn eval_history_view(s: &AppState) -> El {
                     .child(
                         text(entry.formatted_output.clone())
                             .font(theme::style(12.0, 620.0))
-                            .color(INK),
+                            .color(theme::ink()),
                     )
-                    .child(text(age).font(theme::style(10.0, 500.0)).color(FAINT))
+                    .child(
+                        text(age)
+                            .font(theme::style(10.0, 500.0))
+                            .color(theme::faint()),
+                    )
                     .child(
                         small_button(format!("eval-hist-use-{idx}"), "Use", false).on_press(
                             move |s: &mut AppState, tx: &mut Tx| {
@@ -3572,7 +3648,7 @@ fn eval_history_view(s: &AppState) -> El {
         .child(
             text("Stored locally for 90 days. Press Enter to copy a row, or Use to re-run.")
                 .font(theme::style(10.5, 460.0))
-                .color(FAINT),
+                .color(theme::faint()),
         )
         .child(scroll_fade_wrap(
             "eval-hist-fade-wrap",
@@ -3606,15 +3682,15 @@ fn script_output_view(s: &AppState) -> El {
             .child(
                 text("No script output available")
                     .font(theme::style(12.0, 480.0))
-                    .color(MUTED),
+                    .color(theme::muted()),
             );
     };
     let running = run.status.is_running();
     let (status_label, status_color) = match &run.status {
-        ScriptRunStatus::Running if run.cancelling => ("Cancelling...".to_owned(), AMBER),
+        ScriptRunStatus::Running if run.cancelling => ("Cancelling...".to_owned(), theme::amber()),
         ScriptRunStatus::Running => ("Running".to_owned(), theme::accent_soft()),
         ScriptRunStatus::Finished { success: true, .. } => {
-            ("Success".to_owned(), theme::GREEN_SOFT)
+            ("Success".to_owned(), theme::green_soft())
         }
         ScriptRunStatus::Finished {
             success: false,
@@ -3623,10 +3699,10 @@ fn script_output_view(s: &AppState) -> El {
             exit_code
                 .map(|code| format!("Failed · exit {code}"))
                 .unwrap_or_else(|| "Failed".to_owned()),
-            ROSE,
+            theme::rose(),
         ),
-        ScriptRunStatus::Cancelled => ("Cancelled".to_owned(), AMBER),
-        ScriptRunStatus::Failed(_) => ("Failed".to_owned(), ROSE),
+        ScriptRunStatus::Cancelled => ("Cancelled".to_owned(), theme::amber()),
+        ScriptRunStatus::Failed(_) => ("Failed".to_owned(), theme::rose()),
     };
     let status_badge = row()
         .key("script-status")
@@ -3650,19 +3726,19 @@ fn script_output_view(s: &AppState) -> El {
         .py(7.0)
         .gap(2.0)
         .radius(8.0)
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::inset_tint())
+        .border(1.0, theme::border_faint())
         .child(
             text(command_line.clone())
                 .font(theme::style(11.0, 480.0))
                 .span_family(0..command_line.len(), SpanFamily::Mono)
-                .color(MUTED)
+                .color(theme::muted())
                 .truncate(),
         )
         .children(run.cwd.as_ref().map(|cwd| {
             text(format!("cwd: {}", cwd.display()))
                 .font(theme::style(10.0, 450.0))
-                .color(FAINT)
+                .color(theme::faint())
                 .truncate()
         }));
 
@@ -3690,9 +3766,9 @@ fn script_output_view(s: &AppState) -> El {
         .font(theme::style(11.5, 450.0).lh(17.0))
         .span_family(0..display_text.len(), SpanFamily::Mono)
         .color(if empty_output {
-            FAINT
+            theme::faint()
         } else {
-            theme::alpha(INK, 0.92)
+            theme::alpha(theme::ink(), 0.92)
         })
         .wrap();
 
@@ -3715,8 +3791,8 @@ fn script_output_view(s: &AppState) -> El {
         .min_h(0.0)
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::inset_tint())
+        .border(1.0, theme::border_faint())
         .child(scroll_fade_wrap(
             "script-output-fade-wrap",
             output_scroll,
@@ -3789,14 +3865,14 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
     let key = key.into();
     let label = label.into();
     let fill = if primary {
-        theme::alpha(theme::GREEN, 0.12)
+        theme::alpha(theme::green(), 0.12)
     } else {
-        Color::WHITE.alpha(0.045)
+        theme::veil(0.045)
     };
     let border = if primary {
-        theme::alpha(theme::GREEN, 0.38)
+        theme::alpha(theme::green(), 0.38)
     } else {
-        BORDER_SOFT
+        theme::border_soft()
     };
     row()
         .key(key)
@@ -3811,13 +3887,17 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         .fill(fill)
         .border(1.0, border)
         .hover_fill(if primary {
-            theme::alpha(IRIS, 0.3)
+            theme::alpha(theme::iris(), 0.3)
         } else {
-            Color::WHITE.alpha(0.11)
+            theme::veil(0.11)
         })
         .focus_border(theme::alpha(theme::accent(), 0.72))
         .motion(spring_or_none(theme::CARD_MOTION))
-        .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
+        .child(
+            text(label)
+                .font(theme::style(11.5, 600.0))
+                .color(theme::ink()),
+        )
 }
 
 fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
@@ -3828,7 +3908,7 @@ fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
         .child(
             text(title.to_owned())
                 .font(theme::style(16.0, 680.0))
-                .color(INK),
+                .color(theme::ink()),
         )
         .child(el().grow(1.0));
     if let Some(extra) = extra {
@@ -3850,13 +3930,13 @@ fn stat_row(label: &str, value: String) -> El {
         .child(
             text(label.to_owned())
                 .font(theme::style(11.5, 500.0))
-                .color(MUTED),
+                .color(theme::muted()),
         )
         .child(el().grow(1.0))
         .child(
             text(value)
                 .font(theme::style(11.5, 550.0))
-                .color(INK)
+                .color(theme::ink())
                 .max_w(430.0)
                 .truncate(),
         )
@@ -3872,12 +3952,12 @@ fn section_label(label: &str) -> El {
         .child(
             text("$")
                 .font(theme::style(10.0, 700.0))
-                .color(theme::PROMPT_GREEN),
+                .color(theme::prompt_green()),
         )
         .child(
             text(label.to_uppercase())
                 .font(theme::style(9.5, 700.0))
-                .color(FAINT),
+                .color(theme::faint()),
         )
 }
 
@@ -3900,9 +3980,9 @@ fn settings_toggle_row(
         .gap(10.0)
         .radius(8.0)
         .center_y()
-        .fill(Color::WHITE.alpha(0.025))
-        .border(1.0, BORDER_FAINT)
-        .hover_fill(Color::WHITE.alpha(0.055))
+        .fill(theme::veil(0.025))
+        .border(1.0, theme::border_faint())
+        .hover_fill(theme::veil(0.055))
         .focus_fill(theme::alpha(theme::accent(), 0.11))
         .focus_border(theme::alpha(theme::accent(), 0.62))
         .no_focus_ring()
@@ -3912,11 +3992,15 @@ fn settings_toggle_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
-                .child(text(label).font(theme::style(12.5, 560.0)).color(INK))
+                .child(
+                    text(label)
+                        .font(theme::style(12.5, 560.0))
+                        .color(theme::ink()),
+                )
                 .child(
                     text(subtitle)
                         .font(theme::style(10.5, 450.0))
-                        .color(MUTED)
+                        .color(theme::muted())
                         .wrap(),
                 ),
         )
@@ -3927,22 +4011,26 @@ fn settings_toggle_row(
                 .radius(5.0)
                 .center()
                 .fill(if enabled {
-                    theme::alpha(theme::PROMPT_GREEN, 0.16)
+                    theme::alpha(theme::prompt_green(), 0.16)
                 } else {
-                    theme::SURFACE_RAISED
+                    theme::surface_raised()
                 })
                 .border(
                     1.0,
                     if enabled {
-                        theme::alpha(theme::PROMPT_GREEN, 0.42)
+                        theme::alpha(theme::prompt_green(), 0.42)
                     } else {
-                        BORDER_SOFT
+                        theme::border_soft()
                     },
                 )
                 .child(
                     text(if enabled { "On" } else { "Off" })
                         .font(theme::style(10.0, 660.0))
-                        .color(if enabled { theme::GREEN_SOFT } else { FAINT }),
+                        .color(if enabled {
+                            theme::green_soft()
+                        } else {
+                            theme::muted()
+                        }),
                 ),
         )
 }
@@ -3960,9 +4048,9 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .gap(8.0)
         .radius(6.0)
         .center_y()
-        .fill(Color::WHITE.alpha(0.02))
-        .border(1.0, BORDER_FAINT)
-        .hover_fill(Color::WHITE.alpha(0.055))
+        .fill(theme::veil(0.02))
+        .border(1.0, theme::border_faint())
+        .hover_fill(theme::veil(0.055))
         .focus_fill(theme::alpha(theme::accent(), 0.11))
         .focus_border(theme::alpha(theme::accent(), 0.58))
         .no_focus_ring()
@@ -3971,11 +4059,15 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .child(
             text(desc)
                 .font(theme::style(11.5, 480.0))
-                .color(INK)
+                .color(theme::ink())
                 .grow(1.0)
                 .truncate(),
         )
-        .child(text("Try ↵").font(theme::style(9.5, 560.0)).color(FAINT))
+        .child(
+            text("Try ↵")
+                .font(theme::style(9.5, 560.0))
+                .color(theme::faint()),
+        )
 }
 
 fn guide_key_row(key: &str, desc: &'static str) -> El {
@@ -3990,18 +4082,18 @@ fn guide_key_row(key: &str, desc: &'static str) -> El {
                 .px(5.5)
                 .radius(4.0)
                 .center()
-                .fill(theme::SURFACE_RAISED)
-                .border(1.0, theme::SELECTION_BORDER)
+                .fill(theme::surface_raised())
+                .border(1.0, theme::selection_border())
                 .child(
                     text(key.to_owned())
                         .font(theme::style(9.5, 650.0))
-                        .color(theme::KEYCAP_TEXT),
+                        .color(theme::keycap_text()),
                 ),
         )
         .child(
             text(desc)
                 .font(theme::style(11.0, 460.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .truncate(),
         )
 }
@@ -4022,22 +4114,22 @@ fn settings_view(s: &AppState) -> El {
                 .radius(6.0)
                 .center()
                 .fill(if active {
-                    theme::TAB_ACTIVE_FILL
+                    theme::tab_active_fill()
                 } else {
                     Color::TRANSPARENT
                 })
                 .border(
                     1.0,
                     if active {
-                        theme::TAB_ACTIVE_BORDER
+                        theme::tab_active_border()
                     } else {
                         Color::TRANSPARENT
                     },
                 )
                 .hover_fill(if active {
-                    theme::TAB_ACTIVE_FILL
+                    theme::tab_active_fill()
                 } else {
-                    Color::WHITE.alpha(0.05)
+                    theme::veil(0.05)
                 })
                 .focus_fill(theme::alpha(theme::accent(), 0.14))
                 .focus_border(theme::alpha(theme::accent(), 0.62))
@@ -4047,7 +4139,7 @@ fn settings_view(s: &AppState) -> El {
                 .child(
                     text(tab.label())
                         .font(theme::style(11.5, 600.0))
-                        .color(if active { INK } else { MUTED }),
+                        .color(if active { theme::ink() } else { theme::muted() }),
                 ),
         );
     }
@@ -4163,20 +4255,20 @@ fn settings_hotkey_row(
             .fill(if recording {
                 theme::alpha(theme::accent(), 0.16)
             } else {
-                theme::SURFACE_RAISED
+                theme::surface_raised()
             })
             .border(
                 1.0,
                 if recording {
                     theme::alpha(theme::accent(), 0.55)
                 } else {
-                    theme::SELECTION_BORDER
+                    theme::selection_border()
                 },
             )
             .hover_fill(if recording {
                 theme::alpha(theme::accent(), 0.24)
             } else {
-                Color::WHITE.alpha(0.09)
+                theme::veil(0.09)
             })
             .focus_border(theme::alpha(theme::accent(), 0.78))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -4192,9 +4284,9 @@ fn settings_hotkey_row(
                     .color(if recording {
                         theme::accent_soft()
                     } else if current_chord.is_empty() {
-                        FAINT
+                        theme::faint()
                     } else {
-                        INK
+                        theme::ink()
                     }),
             ),
     );
@@ -4208,13 +4300,13 @@ fn settings_hotkey_row(
         .gap(10.0)
         .radius(8.0)
         .center_y()
-        .fill(Color::WHITE.alpha(0.025))
+        .fill(theme::veil(0.025))
         .border(
             1.0,
             if recording {
                 theme::alpha(theme::accent(), 0.36)
             } else {
-                BORDER_FAINT
+                theme::border_faint()
             },
         )
         .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
@@ -4226,12 +4318,12 @@ fn settings_hotkey_row(
                 .child(
                     text(label.to_owned())
                         .font(theme::style(12.5, 560.0))
-                        .color(INK),
+                        .color(theme::ink()),
                 )
                 .child(
                     text(subtitle.to_owned())
                         .font(theme::style(10.5, 450.0))
-                        .color(MUTED)
+                        .color(theme::muted())
                         .wrap(),
                 ),
         )
@@ -4253,13 +4345,13 @@ fn settings_eval_field(
         .gap(10.0)
         .radius(7.0)
         .center_y()
-        .fill(Color::WHITE.alpha(0.025))
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::veil(0.025))
+        .border(1.0, theme::border_faint())
         .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
         .child(
             text(label)
                 .font(theme::style(11.5, 560.0))
-                .color(INK)
+                .color(theme::ink())
                 .w(150.0),
         )
         .child(
@@ -4270,17 +4362,17 @@ fn settings_eval_field(
                 .px(7.0)
                 .radius(5.0)
                 .center_y()
-                .fill(theme::SURFACE_RAISED)
-                .border(1.0, theme::SELECTION_BORDER)
+                .fill(theme::surface_raised())
+                .border(1.0, theme::selection_border())
                 .child(
                     text_input(edit, theme::style(11.5, 460.0))
                         .key(key)
                         .label(label)
                         .single_line()
                         .grow(1.0)
-                        .color(INK)
-                        .placeholder(placeholder, FAINT)
-                        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+                        .color(theme::ink())
+                        .placeholder(placeholder, theme::faint())
+                        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
                         .on_edit(on_edit)
                         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                             if ev.key == Key::Escape {
@@ -4377,8 +4469,8 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                 .gap(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(Color::WHITE.alpha(0.025))
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::veil(0.025))
+                .border(1.0, theme::border_faint())
                 .child(
                     col()
                         .grow(1.0)
@@ -4386,12 +4478,12 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                         .child(
                             text("Ctrl+Enter action")
                                 .font(theme::style(12.0, 560.0))
-                                .color(INK),
+                                .color(theme::ink()),
                         )
                         .child(
                             text("Default secondary action on evaluation results")
                                 .font(theme::style(10.5, 450.0))
-                                .color(MUTED),
+                                .color(theme::muted()),
                         ),
                 )
                 .child(settings_action_button(
@@ -4471,33 +4563,38 @@ fn settings_evaluation_tab(s: &AppState) -> El {
 }
 
 fn settings_appearance_tab(s: &AppState) -> El {
-    use crate::theme::AccentPreset;
-    let current = AccentPreset::from_key(&s.settings.accent);
-    let mut accent_row = row().w_full().gap(6.0).flex_wrap();
-    for preset in AccentPreset::ALL {
+    use crate::theme::ThemePreset;
+    let current = ThemePreset::from_key(&s.settings.theme);
+    let light_theme = theme::theme_is_light();
+    let mut theme_grid = row().w_full().gap(8.0).flex_wrap();
+    for preset in ThemePreset::ALL {
         let key = preset.key();
-        accent_row = accent_row.child(
-            accent_preset_button(preset, current == preset)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_accent_preset(key, tx)),
+        theme_grid = theme_grid.child(
+            theme_preset_card(preset, current == preset)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_theme_preset(key, tx)),
         );
     }
     col()
         .key("settings-appearance")
         .w_full()
         .gap(5.0)
-        .child(section_label("Accent"))
+        .child(section_label("Theme"))
         .child(
-            text("Presets change highlights, focus rings, and selection tints. Warm Carbon is the default.")
+            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper is the light theme; dark themes support Acrylic.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
-        .child(accent_row)
+        .child(theme_grid)
         .child(section_label("Panel"))
         .child(settings_toggle_row(
             "toggle-acrylic-material",
             "Translucent material (Acrylic)",
-            "Use the Windows 11 popover material behind the panel and HUD; turn off for a solid tint.",
+            if light_theme {
+                "Light themes always use a solid tint. Switch to a dark theme to use the Windows 11 popover material."
+            } else {
+                "Use the Windows 11 popover material behind the panel and HUD. Light themes always use a solid tint."
+            },
             s.settings.acrylic_material,
             |s, tx| s.toggle_acrylic_material(tx),
         ))
@@ -4522,49 +4619,98 @@ fn settings_appearance_tab(s: &AppState) -> El {
         .child(
             text("Panel opacity cycles 70, 80, 88, 92, and 96%. Font scale cycles 90, 100, 110, and 120%.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
 }
 
-fn accent_preset_button(preset: crate::theme::AccentPreset, selected: bool) -> El {
-    let accent = preset.accent();
+fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
+    let palette = preset.palette();
+    let accent = palette.accent;
     let fill = if selected {
-        theme::alpha(accent, 0.16)
+        theme::alpha(accent, 0.12)
     } else {
-        Color::WHITE.alpha(0.045)
+        theme::veil(0.035)
     };
     let border = if selected {
-        theme::alpha(accent, 0.58)
+        theme::alpha(accent, 0.62)
     } else {
-        BORDER_SOFT
+        theme::border_soft()
     };
     let hover = if selected {
-        theme::alpha(accent, 0.24)
+        theme::alpha(accent, 0.20)
     } else {
-        Color::WHITE.alpha(0.11)
+        theme::veil(0.08)
     };
-    row()
-        .key(format!("appearance-accent-{}", preset.key()))
+    let panel_preview = Color {
+        r: palette.panel.r,
+        g: palette.panel.g,
+        b: palette.panel.b,
+        a: 1.0,
+    };
+    col()
+        .key(format!("appearance-theme-{}", preset.key()))
         .role("button")
-        .label(preset.label().to_owned())
+        .label(format!(
+            "{} theme{}",
+            preset.label(),
+            if preset.is_light() { " (light)" } else { "" }
+        ))
+        .a11y_selected(selected)
         .focusable(true)
-        .h(29.0)
-        .px(10.0)
-        .radius(7.0)
-        .shrink_by(0.0)
-        .center()
-        .gap(6.0)
+        .w(142.0)
+        .padding(8.0)
+        .gap(4.0)
+        .radius(9.0)
         .fill(fill)
         .border(1.0, border)
         .hover_fill(hover)
         .focus_border(theme::alpha(theme::accent(), 0.72))
         .motion(spring_or_none(theme::CARD_MOTION))
-        .child(el().size(8.0, 8.0).radius(4.0).fill(accent))
+        .child(
+            row()
+                .w_full()
+                .h(28.0)
+                .padding(5.0)
+                .gap(5.0)
+                .center_y()
+                .radius(6.0)
+                .fill(panel_preview)
+                .border(1.0, palette.border_soft)
+                .child(el().size(10.0, 10.0).radius(5.0).fill(accent))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            el().w_full()
+                                .h(3.0)
+                                .radius(1.5)
+                                .fill(theme::alpha(palette.ink, 0.85)),
+                        )
+                        .child(
+                            el().w_full()
+                                .h(3.0)
+                                .radius(1.5)
+                                .fill(theme::alpha(palette.muted, 0.75)),
+                        ),
+                ),
+        )
         .child(
             text(preset.label())
-                .font(theme::style(11.5, 600.0))
-                .color(if selected { preset.soft() } else { INK }),
+                .font(theme::style(11.5, 650.0))
+                .color(if selected {
+                    theme::accent_soft()
+                } else {
+                    theme::ink()
+                }),
+        )
+        .child(
+            text(preset.description())
+                .font(theme::style(9.5, 450.0))
+                .color(theme::muted())
+                .wrap(),
         )
 }
 
@@ -4599,7 +4745,7 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                 "No commands, quicklinks, or snippets yet. Add one in Library to assign a hotkey.",
             )
             .font(theme::style(11.5, 480.0))
-            .color(MUTED)
+            .color(theme::muted())
             .wrap(),
         );
     }
@@ -4779,7 +4925,7 @@ fn settings_general_tab(s: &AppState) -> El {
                     .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
             )
             .font(theme::style(10.5, 480.0))
-            .color(FAINT)
+            .color(theme::faint())
             .pt(2.0),
         )
 }
@@ -4872,9 +5018,9 @@ fn settings_guide_tab(s: &AppState) -> El {
                 .gap(5.0)
                 .radius(6.0)
                 .center_y()
-                .fill(Color::WHITE.alpha(0.03))
-                .border(1.0, BORDER_FAINT)
-                .hover_fill(Color::WHITE.alpha(0.07))
+                .fill(theme::veil(0.03))
+                .border(1.0, theme::border_faint())
+                .hover_fill(theme::veil(0.07))
                 .focus_fill(theme::alpha(theme::accent(), 0.12))
                 .focus_border(theme::alpha(theme::accent(), 0.58))
                 .no_focus_ring()
@@ -4884,7 +5030,11 @@ fn settings_guide_tab(s: &AppState) -> El {
                         .font(theme::style(10.5, 620.0))
                         .color(theme::accent_soft()),
                 )
-                .child(text(desc).font(theme::style(9.5, 480.0)).color(FAINT)),
+                .child(
+                    text(desc)
+                        .font(theme::style(9.5, 480.0))
+                        .color(theme::faint()),
+                ),
         );
     }
 
@@ -4948,9 +5098,9 @@ fn lib_input_box(
         .label(label)
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder(placeholder, MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder(placeholder, theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(accessor)
         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape {
@@ -4964,7 +5114,11 @@ fn lib_input_box(
     col()
         .w_full()
         .gap(3.0)
-        .child(text(label).font(theme::style(10.0, 620.0)).color(FAINT))
+        .child(
+            text(label)
+                .font(theme::style(10.0, 620.0))
+                .color(theme::faint()),
+        )
         .child(
             row()
                 .w_full()
@@ -4972,8 +5126,8 @@ fn lib_input_box(
                 .px(9.0)
                 .radius(7.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
                 .child(input),
         )
@@ -5018,8 +5172,8 @@ fn settings_library_tab(s: &AppState) -> El {
             .padding(10.0)
             .gap(6.0)
             .radius(9.0)
-            .fill(Color::WHITE.alpha(0.03))
-            .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.34));
+            .fill(theme::veil(0.03))
+            .border(1.0, theme::alpha(theme::prompt_green(), 0.34));
         match s.lib_mode {
             LibAddMode::Command => {
                 form = form
@@ -5127,7 +5281,7 @@ fn settings_library_tab(s: &AppState) -> El {
         cmd_list = cmd_list.child(
             text("No custom commands or quicklinks yet.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED),
+                .color(theme::muted()),
         );
     } else {
         for (i, cmd) in s.catalog.commands.iter().enumerate() {
@@ -5159,8 +5313,8 @@ fn settings_library_tab(s: &AppState) -> El {
                     .gap(8.0)
                     .radius(8.0)
                     .center_y()
-                    .fill(Color::WHITE.alpha(0.03))
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::veil(0.03))
+                    .border(1.0, theme::border_faint())
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         col()
@@ -5170,13 +5324,13 @@ fn settings_library_tab(s: &AppState) -> El {
                             .child(
                                 text(cmd.name.clone())
                                     .font(theme::style(12.0, 540.0))
-                                    .color(INK)
+                                    .color(theme::ink())
                                     .truncate(),
                             )
                             .child(
                                 text(detail)
                                     .font(theme::style(10.0, 460.0))
-                                    .color(FAINT)
+                                    .color(theme::faint())
                                     .truncate(),
                             ),
                     )
@@ -5194,7 +5348,7 @@ fn settings_library_tab(s: &AppState) -> El {
         snip_list = snip_list.child(
             text("No snippets yet. Add one above or press Ctrl+K → Save as Snippet on any clipboard entry.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         );
     } else {
@@ -5203,7 +5357,7 @@ fn settings_library_tab(s: &AppState) -> El {
             let mut title_row = row().gap(6.0).center_y().child(
                 text(sn.name.clone())
                     .font(theme::style(12.0, 540.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             );
             if let Some(kw) = &sn.keyword {
@@ -5219,14 +5373,14 @@ fn settings_library_tab(s: &AppState) -> El {
                     .gap(8.0)
                     .radius(8.0)
                     .center_y()
-                    .fill(Color::WHITE.alpha(0.03))
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::veil(0.03))
+                    .border(1.0, theme::border_faint())
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         col().grow(1.0).min_w(0.0).gap(1.0).child(title_row).child(
                             text(sn.text.replace('\n', " "))
                                 .font(theme::style(10.0, 460.0))
-                                .color(FAINT)
+                                .color(theme::faint())
                                 .truncate(),
                         ),
                     )
@@ -5245,7 +5399,7 @@ fn settings_library_tab(s: &AppState) -> El {
         root_list = root_list.child(
             text("File search is off. Turn it on in General to index these folders.")
                 .font(theme::style(11.0, 500.0))
-                .color(AMBER)
+                .color(theme::amber())
                 .wrap(),
         );
     }
@@ -5260,8 +5414,8 @@ fn settings_library_tab(s: &AppState) -> El {
                 .gap(8.0)
                 .radius(8.0)
                 .center_y()
-                .fill(Color::WHITE.alpha(0.03))
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::veil(0.03))
+                .border(1.0, theme::border_faint())
                 .child(
                     col()
                         .grow(1.0)
@@ -5270,12 +5424,12 @@ fn settings_library_tab(s: &AppState) -> El {
                         .child(
                             text(root.label.to_owned())
                                 .font(theme::style(11.5, 560.0))
-                                .color(INK),
+                                .color(theme::ink()),
                         )
                         .child(
                             text(root.path.display().to_string())
                                 .font(theme::style(10.0, 450.0))
-                                .color(MUTED)
+                                .color(theme::muted())
                                 .truncate(),
                         ),
                 )
@@ -5285,9 +5439,13 @@ fn settings_library_tab(s: &AppState) -> El {
                         .px(6.0)
                         .radius(4.0)
                         .center()
-                        .fill(theme::SURFACE_RAISED)
-                        .border(1.0, BORDER_SOFT)
-                        .child(text("Default").font(theme::style(9.5, 600.0)).color(FAINT)),
+                        .fill(theme::surface_raised())
+                        .border(1.0, theme::border_soft())
+                        .child(
+                            text("Default")
+                                .font(theme::style(9.5, 600.0))
+                                .color(theme::faint()),
+                        ),
                 ),
         );
     }
@@ -5295,7 +5453,7 @@ fn settings_library_tab(s: &AppState) -> El {
         root_list = root_list.child(
             text("No standard Desktop, Documents, or Downloads folders were found.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         );
     }
@@ -5303,7 +5461,7 @@ fn settings_library_tab(s: &AppState) -> El {
         root_list = root_list.child(
             text("No extra folders added. Add one to search beyond the defaults.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED),
+                .color(theme::muted()),
         );
     } else {
         for (i, root) in s.settings.file_search_roots.iter().enumerate() {
@@ -5317,13 +5475,13 @@ fn settings_library_tab(s: &AppState) -> El {
                     .gap(8.0)
                     .radius(8.0)
                     .center_y()
-                    .fill(Color::WHITE.alpha(0.03))
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::veil(0.03))
+                    .border(1.0, theme::border_faint())
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         text(root.clone())
                             .font(theme::style(11.5, 480.0))
-                            .color(INK)
+                            .color(theme::ink())
                             .grow(1.0)
                             .truncate(),
                     )
@@ -5343,7 +5501,7 @@ fn settings_library_tab(s: &AppState) -> El {
         .child(
             text("Desktop, Documents, and Downloads are indexed automatically when file search is on (up to 20,000 files, depth 8). Add extra folders below.")
                 .font(theme::style(11.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(root_list)
@@ -5356,7 +5514,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
         alias_list = alias_list.child(
             text("No custom aliases yet. Highlight any app, command, snippet, or built-in and press Ctrl+K → Set Alias…")
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         );
     } else {
@@ -5371,14 +5529,14 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .gap(8.0)
                     .radius(8.0)
                     .center_y()
-                    .fill(Color::WHITE.alpha(0.03))
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::veil(0.03))
+                    .border(1.0, theme::border_faint())
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(alias_badge(&alias))
                     .child(
                         text(label)
                             .font(theme::style(12.0, 520.0))
-                            .color(INK)
+                            .color(theme::ink())
                             .grow(1.0)
                             .truncate(),
                     )
@@ -5396,7 +5554,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
         managed_list = managed_list.child(
             text("Nothing pinned or hidden yet. Press Ctrl+K on any row to Pin or Hide it.")
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         );
     } else {
@@ -5427,8 +5585,8 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .py(4.0)
                     .gap(8.0)
                     .radius(8.0)
-                    .fill(Color::WHITE.alpha(0.03))
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::veil(0.03))
+                    .border(1.0, theme::border_faint())
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .center_y()
                     .child(
@@ -5439,7 +5597,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                             .child(
                                 text(label.clone())
                                     .font(theme::style(12.0, 520.0))
-                                    .color(INK)
+                                    .color(theme::ink())
                                     .truncate(),
                             )
                             .child(
@@ -5450,7 +5608,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                                     if *hidden { "Hidden" } else { "" }
                                 ))
                                 .font(theme::style(10.0, 550.0))
-                                .color(FAINT),
+                                .color(theme::faint()),
                             ),
                     )
                     .child(actions),
@@ -5605,7 +5763,7 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
             view = view.child(
                 text(issue)
                     .font(theme::style(11.0, 480.0))
-                    .color(AMBER)
+                    .color(theme::amber())
                     .py(2.0),
             );
         }
@@ -5627,13 +5785,13 @@ fn hidden_pinned_view(s: &AppState) -> El {
             .child(
                 text("Nothing pinned or hidden yet")
                     .font(theme::style(13.0, 600.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .pt(12.0),
             )
             .child(
                 text("Press Ctrl+K on any result to Pin or Hide it from results. Pinned clipboard entries stay exempt from retention limits.")
                     .font(theme::style(11.5, 450.0))
-                    .color(MUTED)
+                    .color(theme::muted())
                     .wrap()
                     .max_w(520.0),
             );
@@ -5664,8 +5822,8 @@ fn hidden_pinned_view(s: &AppState) -> El {
                 .py(5.0)
                 .gap(8.0)
                 .radius(8.0)
-                .fill(Color::WHITE.alpha(0.035))
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::veil(0.035))
+                .border(1.0, theme::border_faint())
                 .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                 .center_y()
                 .child(
@@ -5676,7 +5834,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
                         .child(
                             text(label.clone())
                                 .font(theme::style(12.5, 520.0))
-                                .color(INK)
+                                .color(theme::ink())
                                 .truncate(),
                         )
                         .child(
@@ -5687,7 +5845,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
                                 if *hidden { "Hidden" } else { "" }
                             ))
                             .font(theme::style(10.0, 550.0))
-                            .color(FAINT),
+                            .color(theme::faint()),
                         ),
                 )
                 .child(actions),
@@ -5710,7 +5868,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
         .child(
             text("Hidden items are excluded from results; pinned items sort first. Restore anything here.")
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(list)
@@ -5915,16 +6073,24 @@ fn empty_state(s: &AppState) -> El {
         .child(
             el().size(42.0, 42.0)
                 .radius(12.0)
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .center()
-                .child(text(glyph).font(theme::style(17.0, 700.0)).color(IRIS_SOFT)),
+                .child(
+                    text(glyph)
+                        .font(theme::style(17.0, 700.0))
+                        .color(theme::iris_soft()),
+                ),
         )
-        .child(text(title).font(theme::style(16.0, 650.0)).color(INK))
+        .child(
+            text(title)
+                .font(theme::style(16.0, 650.0))
+                .color(theme::ink()),
+        )
         .child(
             text(subtitle)
                 .font(theme::style(12.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap()
                 .max_w(420.0)
                 .align(rune::Align::Center),
@@ -5939,12 +6105,12 @@ fn footer_keycap(key: &str) -> El {
         .px(5.0)
         .radius(4.0)
         .center()
-        .fill(theme::SURFACE_RAISED)
-        .border(1.0, theme::SELECTION_BORDER)
+        .fill(theme::surface_raised())
+        .border(1.0, theme::selection_border())
         .child(
             text(key.to_owned())
                 .font(theme::style(9.5, 650.0))
-                .color(theme::KEYCAP_TEXT),
+                .color(theme::keycap_text()),
         )
 }
 
@@ -5952,14 +6118,18 @@ fn footer_hint_choices(keys: &[&str], label: &str) -> El {
     let mut keys_row = row().gap(3.0).center_y();
     for (index, key) in keys.iter().enumerate() {
         if index > 0 {
-            keys_row = keys_row.child(text("/").font(theme::style(9.5, 600.0)).color(FAINT));
+            keys_row = keys_row.child(
+                text("/")
+                    .font(theme::style(9.5, 600.0))
+                    .color(theme::faint()),
+            );
         }
         keys_row = keys_row.child(footer_keycap(key));
     }
     row().gap(4.0).center_y().child(keys_row).child(
         text(label.to_owned())
             .font(theme::style(10.5, 500.0))
-            .color(MUTED),
+            .color(theme::muted()),
     )
 }
 
@@ -6149,19 +6319,14 @@ fn footer(s: &AppState) -> El {
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.34,
-        })
+        .fill(theme::footer_fill())
         .child(hints)
         .child(el().grow(1.0))
         .child(
             text(position.clone())
                 .key("footer-pos")
                 .font(theme::style(10.5, 600.0))
-                .color(FAINT)
+                .color(theme::faint())
                 .transition(enter_anim(0.0, 4.0)),
         )
 }
@@ -6170,19 +6335,19 @@ fn footer(s: &AppState) -> El {
 
 fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
     let fill = if primary {
-        theme::alpha(ROSE, 0.26)
+        theme::alpha(theme::rose(), 0.26)
     } else {
-        Color::WHITE.alpha(0.06)
+        theme::veil(0.06)
     };
     let border = if primary {
-        theme::alpha(ROSE, 0.52)
+        theme::alpha(theme::rose(), 0.52)
     } else {
-        BORDER_SOFT
+        theme::border_soft()
     };
     let hover = if primary {
-        theme::alpha(ROSE, 0.34)
+        theme::alpha(theme::rose(), 0.34)
     } else {
-        Color::WHITE.alpha(0.11)
+        theme::veil(0.11)
     };
     row()
         .key(key)
@@ -6201,7 +6366,11 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         .child(
             text(label)
                 .font(theme::style(12.5, 600.0))
-                .color(Color::WHITE),
+                .color(if primary {
+                    theme::dialog_primary_text()
+                } else {
+                    theme::ink()
+                }),
         )
 }
 
@@ -6216,7 +6385,7 @@ fn onboarding_dialog(s: &AppState) -> El {
             .child(
                 text(content)
                     .font(theme::style(12.0, 480.0))
-                    .color(MUTED)
+                    .color(theme::muted())
                     .wrap()
                     .grow(1.0)
                     .min_w(0.0),
@@ -6231,7 +6400,7 @@ fn onboarding_dialog(s: &AppState) -> El {
         .radius(10.0)
         .fill(theme::alpha(
             if tested {
-                theme::GREEN
+                theme::green()
             } else {
                 theme::accent()
             },
@@ -6241,7 +6410,7 @@ fn onboarding_dialog(s: &AppState) -> El {
             1.0,
             theme::alpha(
                 if tested {
-                    theme::GREEN
+                    theme::green()
                 } else {
                     theme::accent()
                 },
@@ -6254,8 +6423,8 @@ fn onboarding_dialog(s: &AppState) -> El {
                 .px(9.0)
                 .radius(6.0)
                 .center()
-                .fill(Color::WHITE.alpha(0.05))
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::veil(0.05))
+                .border(1.0, theme::border_soft())
                 .child(
                     text(hotkey.clone())
                         .font(theme::style(11.5, 650.0))
@@ -6269,7 +6438,11 @@ fn onboarding_dialog(s: &AppState) -> El {
                 format!("Press {hotkey} to test it now")
             })
             .font(theme::style(11.5, 560.0))
-            .color(if tested { theme::GREEN_SOFT } else { INK })
+            .color(if tested {
+                theme::green_soft()
+            } else {
+                theme::ink()
+            })
             .grow(1.0)
             .min_w(0.0),
         )
@@ -6277,7 +6450,7 @@ fn onboarding_dialog(s: &AppState) -> El {
             text(if tested { "✓" } else { "•" })
                 .font(theme::style(14.0, 760.0))
                 .color(if tested {
-                    theme::GREEN_SOFT
+                    theme::green_soft()
                 } else {
                     theme::accent_soft()
                 }),
@@ -6294,34 +6467,24 @@ fn onboarding_dialog(s: &AppState) -> El {
         .padding(22.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
         .shadow(
             18.0,
             54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
+            theme::shadow(),
         )
         .child(
             row().gap(10.0).center_y().child(alias_badge("hi")).child(
                 text("Welcome to Runecall")
                     .font(theme::style(17.0, 650.0))
-                    .color(INK),
+                    .color(theme::ink()),
             ),
         )
         .child(
             text("A keyboard-first command deck for apps, files, clipboard, calculations, and quick actions.")
                 .font(theme::style(12.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -6359,12 +6522,7 @@ fn onboarding_dialog(s: &AppState) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -6393,23 +6551,9 @@ fn confirm_dialog(
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(
             row()
                 .gap(10.0)
@@ -6417,25 +6561,25 @@ fn confirm_dialog(
                 .child(
                     el().size(30.0, 30.0)
                         .radius(9.0)
-                        .fill(theme::alpha(ROSE, 0.2))
-                        .border(1.0, theme::alpha(ROSE, 0.4))
+                        .fill(theme::alpha(theme::rose(), 0.2))
+                        .border(1.0, theme::alpha(theme::rose(), 0.4))
                         .center()
                         .child(text("!").font(theme::style(15.0, 760.0)).color(theme::mix(
-                            ROSE,
-                            Color::WHITE,
+                            theme::rose(),
+                            theme::ink(),
                             0.35,
                         ))),
                 )
                 .child(
                     text(title.to_owned())
                         .font(theme::style(17.0, 650.0))
-                        .color(INK),
+                        .color(theme::ink()),
                 ),
         )
         .child(
             text(body.to_owned())
                 .font(theme::style(13.0, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -6457,12 +6601,7 @@ fn confirm_dialog(
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -6605,12 +6744,12 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
                 .px(8.0)
                 .radius(6.0)
                 .center()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_FAINT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_faint())
                 .child(
                     text(tool.clone())
                         .font(theme::style(10.5, 600.0))
-                        .color(INK),
+                        .color(theme::ink()),
                 ),
         );
     }
@@ -6655,25 +6794,25 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
                         .child(
                             text("Install missing dependencies")
                                 .font(theme::style(17.0, 650.0))
-                                .color(INK),
+                                .color(theme::ink()),
                         )
                         .child(
                             text(prompt.feature.clone())
                                 .font(theme::style(10.5, 450.0))
-                                .color(FAINT),
+                                .color(theme::faint()),
                         ),
                 ),
         )
         .child(
             text(intro)
                 .font(theme::style(12.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
             text("MISSING TOOLS")
                 .font(theme::style(9.0, 700.0))
-                .color(FAINT),
+                .color(theme::faint()),
         )
         .child(tools_row);
 
@@ -6683,7 +6822,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
             .child(
                 text("INSTALL COMMAND")
                     .font(theme::style(9.0, 700.0))
-                    .color(FAINT),
+                    .color(theme::faint()),
             )
             .child(
                 col()
@@ -6691,13 +6830,13 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
                     .w_full()
                     .padding(12.0)
                     .radius(10.0)
-                    .fill(INSET_TINT)
-                    .border(1.0, BORDER_FAINT)
+                    .fill(theme::inset_tint())
+                    .border(1.0, theme::border_faint())
                     .child(
                         text(command.clone())
                             .font(theme::style(11.5, 480.0).lh(17.0))
                             .span_family(0..cmd_len, SpanFamily::Mono)
-                            .color(INK)
+                            .color(theme::ink())
                             .wrap(),
                     ),
             );
@@ -6718,12 +6857,12 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .radius(9.0)
         .center()
         .fill(if prompt.copied {
-            theme::alpha(theme::GREEN, 0.22)
+            theme::alpha(theme::green(), 0.22)
         } else {
-            theme::alpha(theme::PROMPT_GREEN, 0.18)
+            theme::alpha(theme::prompt_green(), 0.18)
         })
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.28))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.28))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -6733,9 +6872,9 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
             text(copy_label)
                 .font(theme::style(12.5, 600.0))
                 .color(if prompt.copied {
-                    theme::GREEN_SOFT
+                    theme::green_soft()
                 } else {
-                    INK
+                    theme::ink()
                 }),
         );
 
@@ -6748,9 +6887,9 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(Color::WHITE.alpha(0.06))
-        .border(1.0, BORDER_SOFT)
-        .hover_fill(Color::WHITE.alpha(0.11))
+        .fill(theme::veil(0.06))
+        .border(1.0, theme::border_soft())
+        .hover_fill(theme::veil(0.11))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return();
     if !has_command {
@@ -6759,14 +6898,18 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
     }
     let close_button = close_button
         .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
-        .child(text("Close").font(theme::style(12.5, 600.0)).color(INK));
+        .child(
+            text("Close")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::ink()),
+        );
 
     let mut actions = row().w_full().gap(8.0).center_y();
     if let Some(error) = &prompt.copy_error {
         actions = actions.child(
             text(format!("Could not copy: {error}"))
                 .font(theme::style(10.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
                 .grow(1.0)
                 .min_w(0.0),
@@ -6775,7 +6918,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         actions = actions.child(
             text("Copied to clipboard")
                 .font(theme::style(10.5, 540.0))
-                .color(theme::GREEN_SOFT)
+                .color(theme::green_soft())
                 .grow(1.0),
         );
     } else {
@@ -6794,12 +6937,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.34,
-        });
+        .fill(theme::footer_fill());
     if has_command {
         footer_bar = footer_bar
             .child(footer_hint_choices(&["Enter", "Ctrl+C"], "Copy command"))
@@ -6821,25 +6959,11 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .w(500.0)
         .radius(16.0)
         .clip_rounded(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(body)
-        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+        .child(el().w_full().h(1.0).fill(theme::border_faint()))
         .child(footer_bar);
 
     el().key("modal-scrim")
@@ -6851,12 +6975,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -6871,7 +6990,7 @@ fn patch_notes_dialog() -> El {
         list = list.child(
             text("No patch notes yet.")
                 .font(theme::style(12.0, 480.0))
-                .color(MUTED),
+                .color(theme::muted()),
         );
     } else {
         for (index, entry) in entries.iter().enumerate() {
@@ -6885,7 +7004,7 @@ fn patch_notes_dialog() -> El {
             let mut header = row().w_full().gap(8.0).center_y().child(
                 text(version_label)
                     .font(theme::style(13.0, 680.0))
-                    .color(INK),
+                    .color(theme::ink()),
             );
             if is_current {
                 header = header.child(alias_badge("CURRENT"));
@@ -6903,7 +7022,7 @@ fn patch_notes_dialog() -> El {
                         section = section.child(
                             text(heading.to_uppercase())
                                 .font(theme::style(9.0, 700.0))
-                                .color(FAINT)
+                                .color(theme::faint())
                                 .pt(2.0),
                         );
                     }
@@ -6920,7 +7039,7 @@ fn patch_notes_dialog() -> El {
                                 .child(
                                     text(line.clone())
                                         .font(theme::style(11.5, 470.0))
-                                        .color(INK)
+                                        .color(theme::ink())
                                         .wrap()
                                         .grow(1.0)
                                         .min_w(0.0),
@@ -6931,14 +7050,14 @@ fn patch_notes_dialog() -> El {
                         section = section.child(
                             text(paragraph.clone())
                                 .font(theme::style(11.5, 450.0))
-                                .color(MUTED)
+                                .color(theme::muted())
                                 .wrap(),
                         );
                     }
                 }
             }
             if index + 1 < entries.len() {
-                section = section.child(el().w_full().h(1.0).fill(BORDER_FAINT).mt(4.0));
+                section = section.child(el().w_full().h(1.0).fill(theme::border_faint()).mt(4.0));
             }
             list = list.child(section);
         }
@@ -6951,8 +7070,8 @@ fn patch_notes_dialog() -> El {
         .padding(12.0)
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(INSET_TINT)
-        .border(1.0, BORDER_FAINT)
+        .fill(theme::inset_tint())
+        .border(1.0, theme::border_faint())
         .child(
             col()
                 .key("patch-notes-scroll")
@@ -6981,13 +7100,13 @@ fn patch_notes_dialog() -> El {
                 .child(
                     el().size(30.0, 30.0)
                         .radius(9.0)
-                        .fill(theme::alpha(theme::GREEN, 0.16))
-                        .border(1.0, theme::alpha(theme::GREEN, 0.42))
+                        .fill(theme::alpha(theme::green(), 0.16))
+                        .border(1.0, theme::alpha(theme::green(), 0.42))
                         .center()
                         .child(
                             text("NEW")
                                 .font(theme::style(8.0, 760.0))
-                                .color(theme::GREEN_SOFT),
+                                .color(theme::green_soft()),
                         ),
                 )
                 .child(
@@ -6996,12 +7115,12 @@ fn patch_notes_dialog() -> El {
                         .child(
                             text("Patch notes")
                                 .font(theme::style(17.0, 650.0))
-                                .color(INK),
+                                .color(theme::ink()),
                         )
                         .child(
                             text(format!("Runecall v{}", crate::model::APP_VERSION))
                                 .font(theme::style(10.5, 450.0))
-                                .color(FAINT),
+                                .color(theme::faint()),
                         ),
                 ),
         )
@@ -7014,12 +7133,7 @@ fn patch_notes_dialog() -> El {
         .px(14.0)
         .gap(8.0)
         .center_y()
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.34,
-        })
+        .fill(theme::footer_fill())
         .child(footer_hint_choices(&["Enter", "Esc"], "Close"))
         .child(footer_hint("↑↓", "Scroll"));
 
@@ -7034,25 +7148,11 @@ fn patch_notes_dialog() -> El {
         .w(500.0)
         .radius(16.0)
         .clip_rounded(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(dialog_body)
-        .child(el().w_full().h(1.0).fill(BORDER_FAINT))
+        .child(el().w_full().h(1.0).fill(theme::border_faint()))
         .child(footer_bar);
 
     el().key("modal-scrim")
@@ -7064,12 +7164,7 @@ fn patch_notes_dialog() -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7080,9 +7175,9 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .label(format!("Rename {old_name}"))
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder("New name", MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder("New name", theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.rename_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.rename_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7100,9 +7195,9 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7110,7 +7205,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .child(
             text("Rename")
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("rename-dialog")
@@ -7122,28 +7217,18 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
         .shadow(
             18.0,
             54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
+            theme::shadow(),
         )
         .child(
             row().gap(8.0).center_y().child(alias_badge("file")).child(
                 text(format!("Rename \"{old_name}\""))
                     .font(theme::style(15.0, 640.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             ),
         )
@@ -7154,14 +7239,14 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .children(s.rename_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
         }))
         .child(
@@ -7171,7 +7256,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
                 "Include the extension if needed. Invalid Windows characters and existing names are rejected."
             })
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -7193,12 +7278,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7210,9 +7290,9 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .label(title.clone())
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder(kind.default_name(), MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder(kind.default_name(), theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.create_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.create_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7230,9 +7310,9 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7240,7 +7320,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .child(
             text("Create")
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("create-dialog")
@@ -7252,23 +7332,9 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(
             row()
                 .gap(8.0)
@@ -7277,14 +7343,14 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
                 .child(
                     text(title)
                         .font(theme::style(15.0, 640.0))
-                        .color(INK)
+                        .color(theme::ink())
                         .truncate(),
                 ),
         )
         .child(
             text(parent.display().to_string())
                 .font(theme::style(10.5, 450.0))
-                .color(FAINT)
+                .color(theme::faint())
                 .truncate(),
         )
         .child(
@@ -7294,14 +7360,14 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .children(s.create_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
         }))
         .child(
@@ -7311,7 +7377,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
                 "Invalid Windows characters and existing names are rejected."
             })
             .font(theme::style(11.5, 450.0))
-            .color(MUTED)
+            .color(theme::muted())
             .wrap(),
         )
         .child(
@@ -7333,12 +7399,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7358,9 +7419,12 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         })
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder("Destination folder (e.g. C:\\Users\\you\\Documents)", MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder(
+            "Destination folder (e.g. C:\\Users\\you\\Documents)",
+            theme::muted(),
+        )
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.move_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.move_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7378,9 +7442,9 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7388,7 +7452,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .child(
             text("Move")
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("move-dialog")
@@ -7400,28 +7464,18 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
         .shadow(
             18.0,
             54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
+            theme::shadow(),
         )
         .child(
             row().gap(8.0).center_y().child(alias_badge("move")).child(
                 text(heading)
                     .font(theme::style(15.0, 640.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             ),
         )
@@ -7432,14 +7486,14 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .children(s.move_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
         }))
         .child(
@@ -7449,7 +7503,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
                 "Enter an absolute destination folder. Items keep their names and existing items are never overwritten."
             })
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -7471,12 +7525,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7487,12 +7536,12 @@ fn save_image_dialog(s: &AppState) -> El {
         .label("Save image to file")
         .single_line()
         .w_full()
-        .color(INK)
+        .color(theme::ink())
         .placeholder(
             "Destination file (e.g. C:\\Users\\you\\Pictures\\runecall.png)",
-            MUTED,
+            theme::muted(),
         )
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.save_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.save_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7510,9 +7559,9 @@ fn save_image_dialog(s: &AppState) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7520,7 +7569,7 @@ fn save_image_dialog(s: &AppState) -> El {
         .child(
             text("Save")
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("save-dialog")
@@ -7532,28 +7581,14 @@ fn save_image_dialog(s: &AppState) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(
             row().gap(8.0).center_y().child(alias_badge("img")).child(
                 text("Save image")
                     .font(theme::style(15.0, 640.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             ),
         )
@@ -7564,20 +7599,20 @@ fn save_image_dialog(s: &AppState) -> El {
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .children(s.save_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
         }))
         .child(
             text("Enter an absolute file path. Existing files are never overwritten.")
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -7599,12 +7634,7 @@ fn save_image_dialog(s: &AppState) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7626,16 +7656,16 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
         })
         .single_line()
         .w_full()
-        .color(INK)
+        .color(theme::ink())
         .placeholder(
             if exporting {
                 "Destination file (e.g. C:\\Users\\you\\Documents\\runecall-backup.json)"
             } else {
                 "Backup file path (e.g. C:\\Users\\you\\Documents\\runecall-backup.json)"
             },
-            MUTED,
+            theme::muted(),
         )
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.backup_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.backup_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7654,9 +7684,9 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7664,7 +7694,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
         .child(
             text(submit_label)
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("backup-dialog")
@@ -7676,28 +7706,18 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
         .shadow(
             18.0,
             54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
+            theme::shadow(),
         )
         .child(
             row().gap(8.0).center_y().child(alias_badge("cfg")).child(
                 text(heading)
                     .font(theme::style(15.0, 640.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             ),
         )
@@ -7708,14 +7728,14 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .children(s.backup_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
-                .color(ROSE)
+                .color(theme::rose())
                 .wrap()
         }))
         .child(
@@ -7725,7 +7745,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
                 "Imports settings, commands, snippets, and aliases from a Runecall backup JSON file. You will be asked to confirm before anything changes."
             })
             .font(theme::style(11.5, 450.0))
-            .color(MUTED)
+            .color(theme::muted())
             .wrap(),
         )
         .child(
@@ -7747,12 +7767,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }
@@ -7763,9 +7778,9 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .label(format!("Alias for {item_label}"))
         .single_line()
         .w_full()
-        .color(INK)
-        .placeholder("Short alias (e.g. v, term, cb)", MUTED)
-        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
+        .color(theme::ink())
+        .placeholder("Short alias (e.g. v, term, cb)", theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.alias_draft)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_alias_key(ev, tx)
@@ -7784,9 +7799,9 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .px(14.0)
         .radius(9.0)
         .center()
-        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
-        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
-        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .fill(theme::alpha(theme::prompt_green(), 0.18))
+        .border(1.0, theme::alpha(theme::prompt_green(), 0.48))
+        .hover_fill(theme::alpha(theme::prompt_green(), 0.26))
         .motion(spring_or_none(theme::CARD_MOTION))
         .press_on_return()
         .default_button()
@@ -7794,7 +7809,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .child(
             text("Save")
                 .font(theme::style(12.5, 600.0))
-                .color(theme::GREEN_SOFT),
+                .color(theme::green_soft()),
         );
     let dialog = col()
         .key("alias-dialog")
@@ -7806,28 +7821,14 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(16.0)
-        .fill(Color {
-            r: 0.006,
-            g: 0.007,
-            b: 0.006,
-            a: 0.985,
-        })
-        .border(1.0, BORDER_SOFT)
-        .shadow(
-            18.0,
-            54.0,
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.56,
-            },
-        )
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
         .child(
             row().gap(8.0).center_y().child(alias_badge("alias")).child(
                 text(format!("Alias for {item_label}"))
                     .font(theme::style(15.0, 640.0))
-                    .color(INK)
+                    .color(theme::ink())
                     .truncate(),
             ),
         )
@@ -7838,14 +7839,14 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
                 .px(10.0)
                 .radius(8.0)
                 .center_y()
-                .fill(INSET_TINT)
-                .border(1.0, BORDER_SOFT)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_soft())
                 .child(input),
         )
         .child(
             text("Leave empty to remove the alias. Typing it in All jumps this item to the top.")
                 .font(theme::style(11.5, 450.0))
-                .color(MUTED)
+                .color(theme::muted())
                 .wrap(),
         )
         .child(
@@ -7868,12 +7869,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         )
         .radius(CARD_RADIUS)
         .backdrop_blur(8.0)
-        .fill(Color {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 0.46,
-        })
+        .fill(theme::scrim())
         .center()
         .child(dialog)
 }

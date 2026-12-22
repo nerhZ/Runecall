@@ -3985,7 +3985,7 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
-    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
+    assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
@@ -4091,7 +4091,7 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
-    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
+    assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
@@ -8967,6 +8967,30 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
 }
 
 #[test]
+fn appearance_and_theme_queries_open_the_appearance_tab() {
+    for query in ["appearance", "theme", "themes"] {
+        let (mut rt, _host) = runtime();
+        paste(&mut rt, query);
+        assert_eq!(rt.state.results[0].id, "builtin:appearance");
+        assert_eq!(
+            rt.state.results[0].action,
+            crate::model::Action::Builtin(crate::model::BuiltinAction::OpenAppearance)
+        );
+        send(&mut rt, key(Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.subview, Some(SubView::Settings));
+        assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+        assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
+        for key in ["warm", "paper", "ocean", "violet", "rose", "oled"] {
+            assert!(
+                rt.find(&format!("appearance-theme-{key}")).is_some(),
+                "missing {key} theme card for query {query}"
+            );
+        }
+    }
+}
+
+#[test]
 fn guide_and_hotkey_queries_open_their_settings_tabs() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "help");
@@ -10368,15 +10392,24 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
-    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
+    assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     assert_eq!(theme::accent(), theme::ORANGE);
     assert_eq!(theme::panel_opacity_percent(), 92);
     assert_eq!(theme::font_scale_percent(), 100);
     assert!(theme::acrylic_enabled());
 
-    rt.update(|s, tx| s.set_accent_preset("ocean", tx));
-    assert_eq!(rt.state.settings.accent, "ocean");
-    assert_eq!(theme::accent(), theme::AccentPreset::Ocean.accent());
+    rt.update(|s, tx| s.set_theme_preset("ocean", tx));
+    assert_eq!(rt.state.settings.theme, "ocean");
+    assert_eq!(theme::accent(), theme::ThemePreset::Ocean.palette().accent);
+    rt.update(|s, tx| s.set_theme_preset("paper", tx));
+    assert_eq!(rt.state.settings.theme, "paper");
+    assert!(theme::theme_is_light());
+    assert!(!theme::acrylic_enabled());
+    assert!(theme::ink().r < 0.1, "Paper should use dark ink");
+    assert!(
+        theme::panel_tint().r > 0.7,
+        "Paper should use a light panel"
+    );
     rt.update(|s, tx| s.cycle_panel_opacity(tx));
     assert_eq!(rt.state.settings.panel_opacity, 96);
     assert_eq!(theme::panel_opacity_percent(), 96);
@@ -10389,7 +10422,7 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     assert!(rt.state.notice.is_none());
 
     let saved = std::fs::read_to_string(&settings_path).unwrap();
-    assert!(saved.contains("accent = \"ocean\""), "{saved}");
+    assert!(saved.contains("theme = \"paper\""), "{saved}");
     assert!(saved.contains("panel_opacity = 96"), "{saved}");
     assert!(saved.contains("font_scale = 110"), "{saved}");
     assert!(saved.contains("acrylic_material = false"), "{saved}");
