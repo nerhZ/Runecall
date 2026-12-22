@@ -6,6 +6,7 @@ use chrono::{
 };
 use chrono_tz::Tz;
 
+use crate::eval::concise::{command_text, split_keyword_arg};
 use crate::eval::grammar::{ConversionSpec, prefix_matches};
 use crate::eval::{EngineContext, EvalHint, EvalModule, EvaluationResult, ResultAction};
 
@@ -192,6 +193,23 @@ const ZONE_ALIASES: &[(&[&str], &str)] = &[
     ),
 ];
 
+/// Whether a partially typed argument after the concise `time ` keyword could be a location.
+/// Explicit `in`/`at` connectors keep the legacy always-hint behavior; concise forms validate.
+pub(crate) fn location_arg_prefix_ok(raw: &str) -> bool {
+    if raw.is_empty() || raw.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let trimmed = raw.trim_end_matches('?');
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "in" | "at") {
+        return true;
+    }
+    if lower.starts_with("in ") || lower.starts_with("at ") {
+        return true;
+    }
+    trimmed.chars().count() >= 3 && zone_prefix_plausible(trimmed)
+}
+
 fn zone_prefix_plausible(raw: &str) -> bool {
     if parse_zone(raw).is_some() {
         return true;
@@ -284,16 +302,64 @@ const EPOCH_TARGETS: &[&str] = &["date", "utc", "local", "iso", "unix", "time", 
 
 const TIME_LOCATION_PREFIXES: &[&str] = &["current time in ", "local time in ", "time at "];
 
+fn time_rest_is_relative_or_location(rest: &str) -> bool {
+    if parse_duration_secs(rest).is_some() {
+        return true;
+    }
+    if let Some((city, offset)) = rest.split_once(" + ").or_else(|| rest.split_once('+'))
+        && parse_zone(city.trim()).is_some()
+        && parse_duration_secs(offset).is_some()
+    {
+        return true;
+    }
+    if let Some((city, offset)) = rest.split_once(" - ")
+        && parse_zone(city.trim()).is_some()
+        && parse_duration_secs(offset).is_some()
+    {
+        return true;
+    }
+    if let Some((duration, city)) = split_ci(rest, " in ")
+        && parse_duration_secs(duration).is_some()
+        && parse_zone(city).is_some()
+    {
+        return true;
+    }
+    parse_zone(rest).is_some()
+}
+
+/// Resolve the argument after a time keyword (`time`, `current time`, `local time`) with an
+/// optional `in` / `at` connector, accepting both legacy and concise forms.
+fn canonical_time_arg(rest: &str) -> Option<String> {
+    let rest = rest.trim().trim_end_matches('?').trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let lower = rest.to_ascii_lowercase();
+    for connector in ["in ", "at "] {
+        if lower.starts_with(connector)
+            && let Some(location) = rest.get(connector.len()..)
+        {
+            let location = location.trim().trim_end_matches('?').trim();
+            if !location.is_empty() && time_rest_is_relative_or_location(location) {
+                return Some(location.to_owned());
+            }
+            return None;
+        }
+    }
+    time_rest_is_relative_or_location(rest).then(|| rest.to_owned())
+}
+
 fn normalize_time_query(input: &str) -> String {
     let apostrophes = input.replace(['\u{2019}', '\u{2018}'], "'");
     let compact = apostrophes.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = compact.to_ascii_lowercase();
-    for prefix in TIME_LOCATION_PREFIXES {
-        if lower.starts_with(prefix) {
-            let location = compact[prefix.len()..].trim().trim_end_matches('?').trim();
-            if !location.is_empty() {
-                return format!("time in {location}");
-            }
+    for prefix in ["current time ", "local time ", "time "] {
+        if lower.starts_with(prefix)
+            && compact.len() >= prefix.len()
+            && let Some(rest) = compact.get(prefix.len()..)
+            && let Some(location) = canonical_time_arg(rest)
+        {
+            return format!("time in {location}");
         }
     }
     compact
@@ -1010,14 +1076,11 @@ fn try_date_extras(
 }
 
 fn try_durations_and_work(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
-    let lower = input.to_ascii_lowercase();
+    let normalized = command_text(input);
 
-    // `workhours in 2026` / `workdays in 2026`.
-    if let Some(year_s) = lower
-        .strip_prefix("workhours in ")
-        .or_else(|| lower.strip_prefix("work hours in "))
-    {
-        let year: i32 = year_s.trim().parse().ok()?;
+    // `workhours 2026` / `workhours in 2026`.
+    if let Some(matched) = split_keyword_arg(normalized, &["work hours", "workhours"], &["in"]) {
+        let year: i32 = matched.arg.trim().parse().ok()?;
         let days = count_weekdays_in_year(year)?;
         let hours = days * 8;
         let out = format!(
@@ -1034,11 +1097,8 @@ fn try_durations_and_work(input: &str, ctx: &EngineContext<'_>) -> Option<Evalua
             Vec::new(),
         ));
     }
-    if let Some(year_s) = lower
-        .strip_prefix("workdays in ")
-        .or_else(|| lower.strip_prefix("work days in "))
-    {
-        let year: i32 = year_s.trim().parse().ok()?;
+    if let Some(matched) = split_keyword_arg(normalized, &["work days", "workdays"], &["in"]) {
+        let year: i32 = matched.arg.trim().parse().ok()?;
         let days = count_weekdays_in_year(year)?;
         let out = format!("{days} workdays");
         return Some(EvaluationResult::new(
@@ -1354,6 +1414,9 @@ mod tests {
         assert_eq!(run("145 mins to timespan"), "2h 25m");
         assert!(run("55h in workdays").contains("6.875 workdays"));
         assert!(run("workhours in 2026").contains("2,088 work hours"));
+        assert_eq!(run("workhours 2026"), run("workhours in 2026"));
+        assert_eq!(run("work days 2026?"), run("workdays in 2026"));
+        assert!(run("workdays 2026").contains("workdays"));
     }
 
     #[test]
@@ -1436,6 +1499,14 @@ mod tests {
         assert!(run("time in california").contains("PST"));
         assert!(run("time in ontario").contains("EST"));
         assert!(run("time in japan").contains("JST"));
+        assert_eq!(run("time japan"), run("time in japan"));
+        assert_eq!(run("current time japan"), run("time in japan"));
+        assert_eq!(run("local time japan"), run("time in japan"));
+        assert_eq!(run("time at japan?"), run("time in japan"));
+        assert_eq!(
+            run("time brisbane + 4 hours"),
+            run("time in brisbane + 4 hours")
+        );
         assert!(run("time at minnesota").contains("CST"));
         assert!(run("time diff minnesota").contains("h"));
 
@@ -1515,6 +1586,8 @@ mod tests {
             locale: &locale,
         };
         assert!(evaluate("time in atlantis", &unknown).is_none());
+        assert!(evaluate("time atlantis", &unknown).is_none());
+        assert!(evaluate("time management", &unknown).is_none());
         assert!(evaluate("3pm to atlantis", &unknown).is_none());
     }
 

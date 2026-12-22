@@ -4449,7 +4449,7 @@ fn settings_evaluation_tab(s: &AppState) -> El {
         .child(settings_toggle_row(
             "eval-opt-holidays",
             "Public holidays (Nager.Date)",
-            "Keyless next bank holiday and `holidays in <country>` lookups",
+            "Keyless next bank holiday and `holidays <country>` lookups",
             e.enable_holidays,
             |s, _| s.toggle_eval_flag("holidays"),
         ))

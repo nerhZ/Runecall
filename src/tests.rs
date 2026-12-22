@@ -2821,7 +2821,7 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
 fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time in");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
     assert!(rt.state.results[0].almost);
     assert_eq!(rt.state.results[0].section, crate::model::Section::Top);
     assert!(
@@ -2849,7 +2849,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     paste(&mut rt, "time in");
     paste(&mut rt, " mi");
     assert_eq!(rt.state.query.text, "time in mi");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
     assert!(rt.state.results[0].almost);
     assert!(matches!(
         &rt.state.results[0].action,
@@ -2863,7 +2863,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     );
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.query.text, "time in mi");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
     paste(&mut rt, "nnesota");
     assert_eq!(rt.state.query.text, "time in minnesota");
     assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
@@ -2872,7 +2872,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     // Typo hints use the same ALMOST path; the web fallback still works with Down + Enter.
     let (mut rt, host) = runtime();
     paste(&mut rt, "tiem in");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
     assert!(rt.state.results[0].almost);
     let fallback_index = rt
         .state
@@ -2892,7 +2892,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "weather in");
     assert!(rt.state.live_eval.is_none());
-    assert_eq!(rt.state.results[0].id, "eval-predict:weather in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:weather ");
     assert!(rt.state.results[0].almost);
     assert!(
         rt.state
@@ -2924,7 +2924,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time in zzz ");
     assert_eq!(rt.state.query.text, "time in zzz ");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time in ");
+    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.query.text, "time in zzz ");
     paste(&mut rt, "abc");
@@ -10637,4 +10637,439 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
+}
+
+// ---- Concise command audit -------------------------------------------------------------------
+
+#[test]
+fn concise_command_audit_covers_eval_and_live_families() {
+    use crate::eval::live::LiveIntent;
+    use crate::eval::live::air_quality::AirKind;
+    use crate::eval::live::dns::RecordType;
+    use crate::eval::live::sun::SunKind;
+    use crate::eval::{EngineConfig, EngineContext, EvalModule, LocaleFormat};
+
+    let config = EngineConfig::default();
+    let rates = crate::eval::CurrencyRates::default();
+    let locale = LocaleFormat::for_tag("en-GB");
+    let ctx = EngineContext {
+        config: &config,
+        now_unix: 1_767_268_800,
+        currency: &rates,
+        locale: &locale,
+    };
+    let eval_cases: &[(&str, EvalModule)] = &[
+        // Maths, units, currency and colour.
+        ("2+2", EvalModule::Math),
+        ("52% of 900", EvalModule::Math),
+        ("square root of 625", EvalModule::Math),
+        ("2 power 10", EvalModule::Math),
+        ("3.14159 to nearest hundredth", EvalModule::Math),
+        ("20% off 80", EvalModule::Math),
+        ("percentage difference between 40 and 50", EvalModule::Math),
+        ("255 to hex", EvalModule::Math),
+        ("255 to base 7", EvalModule::Math),
+        ("0xff", EvalModule::Math),
+        ("10 km to mi", EvalModule::Unit),
+        ("23C to F", EvalModule::Unit),
+        ("2rem in px", EvalModule::Unit),
+        ("2 inches in px at 72 ppi", EvalModule::Unit),
+        ("145 mins to timespan", EvalModule::DateTime),
+        ("55h in workdays", EvalModule::DateTime),
+        ("100 usd in gbp", EvalModule::Currency),
+        ("USD1K in gbp", EvalModule::Currency),
+        ("8 dollars/hour in gbp", EvalModule::Currency),
+        ("5 btc in gbp", EvalModule::Currency),
+        ("40 usd", EvalModule::Currency),
+        ("$100", EvalModule::Currency),
+        ("#ff6363", EvalModule::Color),
+        ("rgb(255 0 0)", EvalModule::Color),
+        ("purple", EvalModule::Color),
+        ("contrast #fff on #000", EvalModule::Color),
+        // Dates, times, work schedules and date extras.
+        ("time japan", EvalModule::DateTime),
+        ("time in japan", EvalModule::DateTime),
+        ("current time japan", EvalModule::DateTime),
+        ("local time japan", EvalModule::DateTime),
+        ("time at japan", EvalModule::DateTime),
+        ("time diff japan", EvalModule::DateTime),
+        ("diff japan", EvalModule::DateTime),
+        ("time brisbane + 4 hours", EvalModule::DateTime),
+        ("3pm to minnesota", EvalModule::DateTime),
+        ("5pm ldn in sf", EvalModule::DateTime),
+        ("now", EvalModule::DateTime),
+        ("today", EvalModule::DateTime),
+        ("tomorrow", EvalModule::DateTime),
+        ("yesterday", EvalModule::DateTime),
+        ("now to unix", EvalModule::DateTime),
+        ("1700000000 to utc", EvalModule::DateTime),
+        ("workhours 2026", EvalModule::DateTime),
+        ("workdays 2026", EvalModule::DateTime),
+        ("age 1990-05-01", EvalModule::DateTime),
+        ("days since 2020-01-01", EvalModule::DateTime),
+        ("days until 2026-12-31", EvalModule::DateTime),
+        (
+            "workdays between 2026-01-01 and 2026-01-31",
+            EvalModule::DateTime,
+        ),
+        // Randomness and utilities.
+        ("uuid", EvalModule::Generator),
+        ("uuid v7", EvalModule::Generator),
+        ("password 20", EvalModule::Generator),
+        ("passphrase 4", EvalModule::Generator),
+        ("dice 2d6", EvalModule::Generator),
+        ("coin flip", EvalModule::Generator),
+        ("random 1-100", EvalModule::Generator),
+        ("pick tea coffee water", EvalModule::Generator),
+        ("lorem 1", EvalModule::Generator),
+        ("hash sha256 hello", EvalModule::Generator),
+        ("cron \"0 * * * *\"", EvalModule::Generator),
+        ("192.168.1.10/24", EvalModule::Generator),
+        // Developer one-liners and URL inspector.
+        ("base64 hello", EvalModule::Dev),
+        ("base64 encode hello", EvalModule::Dev),
+        ("base64 decode aGVsbG8=", EvalModule::Dev),
+        ("urlencode a b", EvalModule::Dev),
+        ("url encode a b", EvalModule::Dev),
+        ("urldecode a%20b", EvalModule::Dev),
+        ("url decode a%20b", EvalModule::Dev),
+        (
+            "jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ4In0.c2ln",
+            EvalModule::Dev,
+        ),
+        ("json {\"a\":1}", EvalModule::Dev),
+        ("json minify {\"a\": 1}", EvalModule::Dev),
+        ("unicode U+1F600", EvalModule::Dev),
+        ("unicode 0x1f600", EvalModule::Dev),
+        ("unicode 128512", EvalModule::Dev),
+        ("unicode snowman", EvalModule::Dev),
+        ("1994 to roman", EvalModule::Dev),
+        ("roman 1994", EvalModule::Dev),
+        ("roman MCMXCIV", EvalModule::Dev),
+        ("MCMXCIV to number", EvalModule::Dev),
+        ("inspect https://example.com", EvalModule::Dev),
+        ("url https://example.com", EvalModule::Dev),
+    ];
+    for (query, module) in eval_cases {
+        let result = crate::eval::evaluate(query, &ctx)
+            .unwrap_or_else(|| panic!("expected eval card for {query:?}"));
+        assert_eq!(result.module, *module, "eval module for {query:?}");
+    }
+    for query in [
+        "time management",
+        "time is",
+        "time atlantis",
+        "time in",
+        "time at",
+        "10 km to",
+    ] {
+        assert!(
+            crate::eval::evaluate(query, &ctx).is_none(),
+            "{query:?} must not be an eval card"
+        );
+    }
+    let (time_in, _) = crate::eval::predict::suggest("time in", &ctx);
+    assert!(time_in.iter().any(|p| p.fill == "time "));
+    assert!(crate::eval::predict::suggest("time is", &ctx).0.is_empty());
+    assert!(
+        crate::eval::predict::suggest("time management", &ctx)
+            .0
+            .is_empty()
+    );
+    assert!(
+        crate::eval::predict::suggest("time jap", &ctx)
+            .0
+            .iter()
+            .any(|p| p.fill == "time ")
+    );
+
+    let intent = |query: &str| crate::eval::live::detect_intent(query, &config);
+    assert_eq!(intent("my ip"), Some(LiveIntent::PublicIp));
+    assert_eq!(
+        intent("weather"),
+        Some(LiveIntent::Weather {
+            city: String::new()
+        })
+    );
+    for query in ["weather tokyo", "weather in tokyo", "forecast tokyo"] {
+        assert_eq!(
+            intent(query),
+            Some(LiveIntent::Weather {
+                city: "tokyo".to_owned()
+            }),
+            "{query}"
+        );
+    }
+    for query in [
+        "drive bristol to bath",
+        "drive from bristol to bath",
+        "bristol to bath travel time",
+    ] {
+        assert_eq!(
+            intent(query),
+            Some(LiveIntent::Travel {
+                origin: "bristol".to_owned(),
+                destination: "bath".to_owned(),
+            }),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        intent("sunrise"),
+        Some(LiveIntent::Sun {
+            city: String::new(),
+            kind: SunKind::Sunrise,
+        })
+    );
+    for (query, kind) in [
+        ("sunrise tokyo", SunKind::Sunrise),
+        ("sunrise in tokyo", SunKind::Sunrise),
+        ("sunset tokyo", SunKind::Sunset),
+        ("golden hour tokyo", SunKind::GoldenHour),
+    ] {
+        assert_eq!(
+            intent(query),
+            Some(LiveIntent::Sun {
+                city: "tokyo".to_owned(),
+                kind,
+            }),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        intent("aqi"),
+        Some(LiveIntent::Air {
+            city: String::new(),
+            kind: AirKind::Aqi,
+        })
+    );
+    for (query, kind) in [
+        ("aqi london", AirKind::Aqi),
+        ("air quality london", AirKind::Aqi),
+        ("uv lisbon", AirKind::Uv),
+        ("uv index lisbon", AirKind::Uv),
+    ] {
+        let city = if query.contains("london") {
+            "london"
+        } else {
+            "lisbon"
+        };
+        assert_eq!(
+            intent(query),
+            Some(LiveIntent::Air {
+                city: city.to_owned(),
+                kind,
+            }),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        intent("next bank holiday"),
+        Some(LiveIntent::Holiday(
+            crate::eval::live::holidays::HolidayScope::Local
+        ))
+    );
+    for query in [
+        "holidays japan",
+        "holidays in japan",
+        "next bank holiday japan",
+    ] {
+        assert_eq!(
+            intent(query),
+            Some(LiveIntent::Holiday(
+                crate::eval::live::holidays::HolidayScope::Country("japan".to_owned())
+            )),
+            "{query}"
+        );
+    }
+    assert!(matches!(
+        intent("dns github.com"),
+        Some(LiveIntent::Dns { ref query })
+            if query.host == "github.com" && query.record_type == RecordType::A
+    ));
+    assert!(matches!(
+        intent("mx example.com"),
+        Some(LiveIntent::Dns { ref query })
+            if query.host == "example.com" && query.record_type == RecordType::Mx
+    ));
+    // Keyword + text is still a valid remote lookup, even when the place is unknown.
+    assert_eq!(
+        intent("sunrise whatever"),
+        Some(LiveIntent::Sun {
+            city: "whatever".to_owned(),
+            kind: SunKind::Sunrise,
+        })
+    );
+    assert_eq!(
+        intent("uv please"),
+        Some(LiveIntent::Air {
+            city: "please".to_owned(),
+            kind: AirKind::Uv,
+        })
+    );
+    for incomplete in [
+        "weather in",
+        "sunrise in",
+        "aqi in",
+        "holidays in",
+        "drive from",
+        "dns",
+    ] {
+        assert_eq!(intent(incomplete), None, "{incomplete}");
+    }
+}
+
+#[test]
+fn concise_command_audit_covers_builtins_and_system_commands() {
+    use crate::model::{Action, BuiltinAction, RowKind, SystemAction};
+
+    let (mut rt, _host) = runtime();
+    let check = |rt: &mut Runtime<AppState>, query: &str, expected: Action| {
+        rt.update(|s, _| s.set_query_text(query));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.results.iter().any(|row| row.action == expected),
+            "missing result {expected:?} for {query:?}; got {:?}",
+            rt.state
+                .results
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>()
+        );
+    };
+
+    check(
+        &mut rt,
+        "settings",
+        Action::Builtin(BuiltinAction::OpenSettings),
+    );
+    check(
+        &mut rt,
+        "appearance",
+        Action::Builtin(BuiltinAction::OpenAppearance),
+    );
+    check(
+        &mut rt,
+        "hotkeys",
+        Action::Builtin(BuiltinAction::OpenHotkeys),
+    );
+    check(&mut rt, "help", Action::Builtin(BuiltinAction::OpenGuide));
+    check(
+        &mut rt,
+        "patch notes",
+        Action::Builtin(BuiltinAction::OpenPatchNotes),
+    );
+    check(&mut rt, "notes", Action::Builtin(BuiltinAction::OpenNotes));
+    for (query, action) in [
+        ("snap left", SystemAction::SnapLeft),
+        ("snap right", SystemAction::SnapRight),
+        ("snap top", SystemAction::SnapTop),
+        ("snap bottom", SystemAction::SnapBottom),
+        ("snap top left", SystemAction::SnapTopLeft),
+        ("snap top right", SystemAction::SnapTopRight),
+        ("snap bottom left", SystemAction::SnapBottomLeft),
+        ("snap bottom right", SystemAction::SnapBottomRight),
+        ("snap left third", SystemAction::SnapLeftThird),
+        ("snap center third", SystemAction::SnapCenterThird),
+        ("snap right third", SystemAction::SnapRightThird),
+        ("maximize", SystemAction::MaximizeWindow),
+        ("center", SystemAction::CenterWindow),
+        ("always on top", SystemAction::ToggleAlwaysOnTop),
+        ("next display", SystemAction::NextDisplay),
+        ("previous display", SystemAction::PreviousDisplay),
+        ("keep awake", SystemAction::ToggleKeepAwake),
+        ("caffeine", SystemAction::ToggleKeepAwake),
+        ("hibernate", SystemAction::Hibernate),
+        ("sign out", SystemAction::SignOut),
+        ("lock", SystemAction::LockScreen),
+        ("sleep", SystemAction::Sleep),
+        ("restart", SystemAction::Restart),
+        ("shutdown", SystemAction::ShutDown),
+        ("empty recycle bin", SystemAction::EmptyRecycleBin),
+        ("dark mode", SystemAction::ToggleDarkMode),
+        ("mute", SystemAction::ToggleMute),
+        ("flush dns", SystemAction::FlushDns),
+        ("copy local ip", SystemAction::CopyLocalIp),
+        ("display settings", SystemAction::DisplaySettings),
+        ("sound settings", SystemAction::SoundSettings),
+        ("network settings", SystemAction::NetworkSettings),
+        ("bluetooth settings", SystemAction::BluetoothSettings),
+        ("windows update", SystemAction::WindowsUpdate),
+    ] {
+        check(
+            &mut rt,
+            query,
+            Action::Builtin(BuiltinAction::System(action)),
+        );
+    }
+    check(
+        &mut rt,
+        "text from screen",
+        Action::Builtin(BuiltinAction::ScreenOcr),
+    );
+    check(
+        &mut rt,
+        "eyedropper",
+        Action::Builtin(BuiltinAction::ColorPicker),
+    );
+    check(
+        &mut rt,
+        "show colours",
+        Action::Builtin(BuiltinAction::ColorPalette),
+    );
+    check(
+        &mut rt,
+        "paste next from stack",
+        Action::Builtin(BuiltinAction::PasteStackNext),
+    );
+
+    // Status cards, timers, audio, media and emoji use dedicated rows rather than static actions.
+    for (query, kind, title) in [
+        ("battery", RowKind::Calculator, "82%"),
+        ("disk", RowKind::Calculator, "GB free of"),
+        ("memory", RowKind::Calculator, "GB free of"),
+        ("uptime", RowKind::Calculator, "3d 4h 12m"),
+        ("local ip", RowKind::Calculator, "192.168.1.42"),
+        ("timer 15m tea", RowKind::Timer, "Start timer"),
+        ("stopwatch", RowKind::Timer, "Start stopwatch"),
+        ("pomodoro", RowKind::Timer, "Start Pomodoro"),
+        ("remind 17:00 standup", RowKind::Timer, "Set reminder"),
+        ("brightness", RowKind::Brightness, "Brightness 60%"),
+        (
+            "brightness 50",
+            RowKind::Brightness,
+            "Set brightness to 50%",
+        ),
+        ("brightness up", RowKind::Brightness, "Brightness up 10%"),
+        ("volume", RowKind::Audio, "Volume 60%"),
+        ("volume 30", RowKind::Audio, "Set volume to 30%"),
+        ("volume up", RowKind::Audio, "Volume up 10%"),
+        ("output devices", RowKind::Audio, "Speakers"),
+        ("input devices", RowKind::Audio, "Microphone"),
+        ("now playing", RowKind::Media, "Midnight City"),
+        ("media next", RowKind::Media, "Next track"),
+    ] {
+        rt.update(|s, _| s.set_query_text(query));
+        rt.frame(1.0 / 60.0);
+        let row = rt
+            .state
+            .results
+            .first()
+            .unwrap_or_else(|| panic!("missing result for {query:?}"));
+        assert_eq!(row.kind, kind, "row kind for {query:?}");
+        assert!(
+            row.title.contains(title),
+            "{query:?} title {:?} should contain {title:?}",
+            row.title
+        );
+    }
+    rt.update(|s, _| s.set_query_text("em rocket"));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.kind == RowKind::Emoji),
+        "emoji query should list emoji rows"
+    );
 }

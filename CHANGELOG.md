@@ -1,5 +1,9 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Concise commands: keyword-led commands now accept the shortest filler-free form across the app, including `time japan`, `current time japan`, `local time japan`, `time diff japan`, `time brisbane + 4 hours`, `workhours 2026`, `workdays 2026`, `sunrise tokyo`, `sunset tokyo`, `golden hour tokyo`, `aqi london`, `air quality london`, `uv lisbon`, `uv index lisbon`, `holidays japan`, `public holidays japan`, `bank holidays japan`, `next bank holiday japan`, `drive bristol to bath`, `route bristol to bath`, `distance bristol to bath`, and `travel time bristol to bath`, while keeping every legacy `in` / `for` / `at` / `from` form. Shared grammar handles optional connectors, hints advertise the concise forms, live lookups keep treating keyword plus text as a valid location lookup, and window snaps now accept `snap left`/`right`/`top`/`bottom` directly.
+
 ## 0.10.1
 
 - Appearance: panel opacity and font scale now use flanking `‹` / `›` arrow buttons for any 1% value (opacity 60 to 100%, font scale 80 to 120%) while keeping the theme preset cards, plus a **Defaults** button that restores 92% opacity and 100% font scale.

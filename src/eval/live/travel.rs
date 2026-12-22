@@ -1,52 +1,43 @@
 //! Keyless travel-time routing via Nominatim + OSRM public demo + Google Maps link.
 
+use crate::eval::concise::{command_text, split_route};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult, LocaleFormat, ResultAction, VisualMetadata};
 
 /// Parse travel/routing queries like:
 /// - `"London to Manchester travel time"`
-/// - `"travel time from London to Manchester"`
-/// - `"drive from Bristol to Bath"`
-/// - `"distance from Oxford to Cambridge"`
+/// - `"travel time from London to Manchester"` / `"travel time London to Manchester"`
+/// - `"drive from Bristol to Bath"` / `"drive Bristol to Bath"`
+/// - `"distance from Oxford to Cambridge"` / `"distance Oxford to Cambridge"`
 pub fn parse_query(input: &str) -> Option<(String, String)> {
-    let trimmed = input.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    let trimmed = command_text(input);
 
     for suffix in [" travel time", " drive time", " eta", " driving time"] {
-        if let Some(body) = lower.strip_suffix(suffix) {
-            let orig_body = trimmed[..body.len()].trim();
-            if let Some(pos) = orig_body.to_ascii_lowercase().find(" to ") {
-                let a = orig_body[..pos].trim();
-                let b = orig_body[pos + 4..].trim();
-                if !a.is_empty() && !b.is_empty() {
-                    return Some((a.to_owned(), b.to_owned()));
-                }
+        let suffix_start = trimmed.len().checked_sub(suffix.len());
+        if let Some(start) = suffix_start
+            && trimmed.is_char_boundary(start)
+            && trimmed[start..].eq_ignore_ascii_case(suffix)
+        {
+            let body = trimmed[..start].trim();
+            if let Some((origin, destination)) = crate::eval::concise::split_route_body(body) {
+                return Some((origin.to_owned(), destination.to_owned()));
             }
         }
     }
 
-    for prefix in [
-        "travel time from ",
-        "drive time from ",
-        "drive from ",
-        "route from ",
-        "distance from ",
-        "directions from ",
-        "travel from ",
-    ] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let orig_rest = trimmed[prefix.len()..].trim();
-            if let Some(pos) = rest.find(" to ") {
-                let a = orig_rest[..pos].trim();
-                let b = orig_rest[pos + 4..].trim();
-                if !a.is_empty() && !b.is_empty() {
-                    return Some((a.to_owned(), b.to_owned()));
-                }
-            }
-        }
-    }
-
-    None
+    let (origin, destination) = split_route(
+        trimmed,
+        &[
+            "travel time",
+            "drive time",
+            "travel",
+            "drive",
+            "route",
+            "distance",
+            "directions",
+        ],
+    )?;
+    Some((origin.to_owned(), destination.to_owned()))
 }
 
 fn geocode_nominatim(place: &str) -> Result<(f64, f64), String> {
@@ -166,9 +157,40 @@ mod tests {
             Some(("Bristol".to_owned(), "Bath".to_owned()))
         );
         assert_eq!(
+            parse_query("drive Bristol to Bath"),
+            Some(("Bristol".to_owned(), "Bath".to_owned()))
+        );
+        assert_eq!(
+            parse_query("route from Oxford to Cambridge"),
+            Some(("Oxford".to_owned(), "Cambridge".to_owned()))
+        );
+        assert_eq!(
+            parse_query("distance Oxford to Cambridge?"),
+            Some(("Oxford".to_owned(), "Cambridge".to_owned()))
+        );
+        assert_eq!(
+            parse_query("directions London to Brighton"),
+            Some(("London".to_owned(), "Brighton".to_owned()))
+        );
+        assert_eq!(
+            parse_query("travel time New York to Boston"),
+            Some(("New York".to_owned(), "Boston".to_owned()))
+        );
+        assert_eq!(
+            parse_query("travel from Paris to Lyon"),
+            Some(("Paris".to_owned(), "Lyon".to_owned()))
+        );
+        assert_eq!(
+            parse_query("drive time Bristol to Bath"),
+            Some(("Bristol".to_owned(), "Bath".to_owned()))
+        );
+        assert_eq!(
             parse_query("London to Manchester travel time"),
             Some(("London".to_owned(), "Manchester".to_owned()))
         );
+        assert_eq!(parse_query("drive from Bristol"), None);
+        assert_eq!(parse_query("drive to Bath"), None);
+        assert_eq!(parse_query("driveway Bristol to Bath"), None);
         assert_eq!(parse_query("10 km to mi"), None);
 
         let loc = LocaleFormat::for_tag("en-GB");

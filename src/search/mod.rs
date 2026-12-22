@@ -1111,7 +1111,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     // Pre-emptive autocomplete suggestions for partial evaluation engine keywords (`wea` -> `weather`),
     // exact argument-taking keywords (`time in`), typo-near spellings, and related options directly
-    // underneath an active default eval card (`wea` -> card + `weather in <city>`).
+    // underneath an active default eval card (`wea` -> card + `weather <city>`).
     let mut hints: Vec<ResultRow> = Vec::new();
     if input.scope == Scope::All && alias_kind.is_none() && !raw_query.is_empty() {
         if let Some(active_eval) = dynamic.first().and_then(|r| r.eval.as_deref()) {
@@ -1193,7 +1193,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         && raw_query.len() > pred.fill.len()
                         && raw_query.is_char_boundary(pred.fill.len())
                         && raw_query[..pred.fill.len()].eq_ignore_ascii_case(&pred.fill);
-                    let query = if argument_started {
+                    let connector_only = argument_started && {
+                        let rest = raw_query[pred.fill.len()..].trim().to_ascii_lowercase();
+                        matches!(rest.as_str(), "in" | "for" | "at" | "from")
+                    };
+                    let query = if connector_only {
+                        format!("{} ", input.query.trim_end())
+                    } else if argument_started {
                         input.query.to_owned()
                     } else {
                         pred.fill.clone()
@@ -3306,6 +3312,7 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             &[
                 "keep",
                 "awake",
+                "keep awake",
                 "caffeine",
                 "sleep",
                 "prevent",
@@ -3329,7 +3336,7 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
                 "Sign out of Windows (confirmation required)",
             ),
             &[
-                "sign", "out", "logoff", "logout", "account", "system", "sys",
+                "sign", "out", "sign out", "logoff", "logout", "account", "system", "sys",
             ],
         ),
         system_builtin(
@@ -3382,22 +3389,54 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         system_builtin(
             SystemAction::SnapLeft,
             "Tile the active window to the left half",
-            &["snap", "tile", "left", "half", "window", "manage", "sys"],
+            &[
+                "snap",
+                "tile",
+                "left",
+                "half",
+                "snap left",
+                "left half",
+                "window",
+                "manage",
+                "sys",
+            ],
         ),
         system_builtin(
             SystemAction::SnapRight,
             "Tile the active window to the right half",
-            &["snap", "tile", "right", "half", "window", "manage", "sys"],
+            &[
+                "snap",
+                "tile",
+                "right",
+                "half",
+                "snap right",
+                "right half",
+                "window",
+                "manage",
+                "sys",
+            ],
         ),
         system_builtin(
             SystemAction::SnapTop,
             "Tile the active window to the top half",
-            &["snap", "tile", "top", "half", "window", "manage", "sys"],
+            &[
+                "snap", "tile", "top", "half", "snap top", "top half", "window", "manage", "sys",
+            ],
         ),
         system_builtin(
             SystemAction::SnapBottom,
             "Tile the active window to the bottom half",
-            &["snap", "tile", "bottom", "half", "window", "manage", "sys"],
+            &[
+                "snap",
+                "tile",
+                "bottom",
+                "half",
+                "snap bottom",
+                "bottom half",
+                "window",
+                "manage",
+                "sys",
+            ],
         ),
         system_builtin(
             SystemAction::SnapTopLeft,
@@ -3492,12 +3531,10 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             &[
                 "snap",
                 "tile",
-                "center",
-                "centre",
-                "middle",
                 "third",
                 "center third",
                 "centre third",
+                "middle third",
                 "snap center third",
                 "window",
                 "manage",
@@ -4344,13 +4381,22 @@ fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f
 }
 
 fn builtin_match(builtin: &BuiltinCandidate, needle: &str, matcher: &mut Matcher) -> Option<f32> {
-    score_fields(
+    let score = score_fields(
         &builtin.row.title,
         builtin.keywords.iter().copied(),
         None,
         needle,
         matcher,
-    )
+    )?;
+    let exact_keyword = builtin
+        .keywords
+        .iter()
+        .any(|keyword| keyword.eq_ignore_ascii_case(needle));
+    Some(if exact_keyword {
+        score.max(1_000.0)
+    } else {
+        score
+    })
 }
 
 /// Fuzzy match indices mapped to valid UTF-8 byte spans. Spans are widened to whole extended
@@ -5204,7 +5250,7 @@ mod tests {
     fn near_command_hints_show_almost_badge_and_keep_web_fallback() {
         let f = Fixture::default();
         let out = f.run("time in", Scope::All);
-        assert_eq!(out.rows[0].id, "eval-predict:time in ");
+        assert_eq!(out.rows[0].id, "eval-predict:time ");
         assert_eq!(out.rows[0].section, Section::Top);
         assert!(out.rows[0].almost);
         assert!(matches!(
@@ -5222,7 +5268,7 @@ mod tests {
 
         // The hint stays visible while typing an unfinished argument and preserves the typed text.
         let partial = f.run("time in mi", Scope::All);
-        assert_eq!(partial.rows[0].id, "eval-predict:time in ");
+        assert_eq!(partial.rows[0].id, "eval-predict:time ");
         assert!(partial.rows[0].almost);
         assert!(matches!(
             &partial.rows[0].action,
@@ -5235,7 +5281,7 @@ mod tests {
                 .any(|row| matches!(row.action, Action::SearchWeb { .. }))
         );
         let trailing = f.run("time in zzz ", Scope::All);
-        assert_eq!(trailing.rows[0].id, "eval-predict:time in ");
+        assert_eq!(trailing.rows[0].id, "eval-predict:time ");
         assert!(matches!(
             &trailing.rows[0].action,
             Action::CompleteQuery { query } if query == "time in zzz "
@@ -5243,7 +5289,7 @@ mod tests {
 
         // Other exact incomplete hints stay available once their evaluator stops erroring.
         let weather = f.run("weather in", Scope::All);
-        assert_eq!(weather.rows[0].id, "eval-predict:weather in ");
+        assert_eq!(weather.rows[0].id, "eval-predict:weather ");
         assert!(weather.rows[0].almost);
         assert!(
             weather
@@ -5276,7 +5322,7 @@ mod tests {
         );
 
         let typo = f.run("tiem in", Scope::All);
-        assert_eq!(typo.rows[0].id, "eval-predict:time in ");
+        assert_eq!(typo.rows[0].id, "eval-predict:time ");
         assert!(typo.rows[0].almost);
         assert!(
             typo.rows
@@ -5398,26 +5444,14 @@ mod tests {
             ("2 power", "eval-hint:math-power", "2 power <exponent>"),
             ("52% of", "eval-hint:math-percentage", "52% of <value>"),
             ("1994 to ro", "eval-hint:dev-roman", "1994 to roman"),
-            (
-                "forecast for",
-                "eval-predict:forecast for ",
-                "forecast for <city>",
-            ),
-            (
-                "weather for",
-                "eval-predict:weather for ",
-                "weather for <city>",
-            ),
+            ("forecast for", "eval-predict:forecast ", "forecast <city>"),
+            ("weather for", "eval-predict:weather ", "weather <city>"),
             (
                 "route from London",
-                "eval-predict:route from ",
-                "route from <a> to <b>",
+                "eval-predict:route ",
+                "route <a> to <b>",
             ),
-            (
-                "holiday in",
-                "eval-predict:holiday in ",
-                "holiday in <country>",
-            ),
+            ("holiday in", "eval-predict:holiday ", "holiday <country>"),
         ] {
             let out = f.run(query, Scope::All);
             assert_eq!(out.rows[0].id, id, "query {query}");

@@ -1,17 +1,20 @@
 //! Keyless public IP lookup via ipify.
 
+use crate::eval::concise::{command_text, normalize_phrase};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult, ResultAction};
 
 pub fn parse_query(input: &str) -> bool {
-    let normalized = input
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let normalized = normalize_phrase(command_text(input)).to_ascii_lowercase();
     matches!(
         normalized.as_str(),
-        "public ip" | "my ip" | "what is my ip" | "my public ip" | "public ip address"
+        "public ip"
+            | "my ip"
+            | "what is my ip"
+            | "what's my ip"
+            | "whats my ip"
+            | "my public ip"
+            | "public ip address"
     )
 }
 

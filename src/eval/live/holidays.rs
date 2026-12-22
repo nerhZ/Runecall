@@ -2,6 +2,7 @@
 
 use chrono::{Local, NaiveDate};
 
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult};
 
@@ -19,41 +20,35 @@ pub enum HolidayScope {
     Country(String),
 }
 
-/// Parse `next bank holiday` and `holidays in <country>` style queries.
+/// Parse `next bank holiday` and `holidays japan` / `holidays in japan` style queries.
 pub fn parse_query(input: &str) -> Option<HolidayScope> {
-    let squashed = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    if squashed.is_empty() {
+    let trimmed = command_text(input);
+    if trimmed.is_empty() {
         return None;
     }
-    let lower = squashed.to_ascii_lowercase();
+    let lower = normalize_phrase(trimmed).to_ascii_lowercase();
     if matches!(
         lower.as_str(),
         "next bank holiday" | "next public holiday" | "next holiday"
     ) {
         return Some(HolidayScope::Local);
     }
-    for prefix in [
-        "next bank holiday in ",
-        "next public holiday in ",
-        "next holiday in ",
-        "public holidays in ",
-        "bank holidays in ",
-        "holidays in ",
-        "public holidays for ",
-        "bank holidays for ",
-        "holidays for ",
-        "public holiday in ",
-        "bank holiday in ",
-        "holiday in ",
-    ] {
-        if lower.starts_with(prefix) {
-            let country = squashed[prefix.len()..].trim();
-            if !country.is_empty() {
-                return Some(HolidayScope::Country(country.to_owned()));
-            }
-        }
-    }
-    None
+    let matched = split_keyword_arg(
+        trimmed,
+        &[
+            "next public holiday",
+            "next bank holiday",
+            "next holiday",
+            "public holidays",
+            "bank holidays",
+            "holidays",
+            "public holiday",
+            "bank holiday",
+            "holiday",
+        ],
+        &["in", "for"],
+    )?;
+    Some(HolidayScope::Country(normalize_phrase(matched.arg)))
 }
 
 pub fn country_for_code(code: &str) -> Option<Country> {
@@ -1086,9 +1081,25 @@ mod tests {
             parse_query("next bank holiday in the UK"),
             Some(HolidayScope::Country("the UK".to_owned()))
         );
+        assert_eq!(
+            parse_query("holidays Japan"),
+            Some(HolidayScope::Country("Japan".to_owned()))
+        );
+        assert_eq!(
+            parse_query("public holidays São Paulo?"),
+            Some(HolidayScope::Country("São Paulo".to_owned()))
+        );
+        assert_eq!(
+            parse_query("next bank holiday Japan"),
+            Some(HolidayScope::Country("Japan".to_owned()))
+        );
+        assert_eq!(
+            parse_query("bank holiday tomorrow"),
+            Some(HolidayScope::Country("tomorrow".to_owned()))
+        );
         assert_eq!(parse_query("holidays in"), None);
         assert_eq!(parse_query("holidays"), None);
-        assert_eq!(parse_query("bank holiday tomorrow"), None);
+        assert_eq!(parse_query("holidaymaker Japan"), None);
     }
 
     #[test]

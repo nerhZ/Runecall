@@ -1,7 +1,7 @@
 //! Pre-emptive autocomplete predictions for evaluation engine commands.
 //!
 //! Surfaces up to 2 compact suggestions when the user types a partial eval keyword (for example
-//! `wea` -> `weather`, `con` -> `contrast <fg> on <bg>`, `tim` -> `time in <city>`).
+//! `wea` -> `weather`, `con` -> `contrast <fg> on <bg>`, `tim` -> `time <city>`).
 
 use crate::eval::{EngineConfig, EngineContext, EvalModule};
 
@@ -81,10 +81,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Weather,
-        trigger: "weather in",
+        trigger: "weather ",
         min_chars: 3,
-        title: "weather in <city>",
-        fill: "weather in ",
+        title: "weather <city>",
+        fill: "weather ",
         subtitle: "Live forecast for any city",
         live_preview: false,
         prefer_top: true,
@@ -92,32 +92,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Weather,
-        trigger: "weather for",
-        min_chars: 8,
-        title: "weather for <city>",
-        fill: "weather for ",
-        subtitle: "Live forecast for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: weather_on,
-    },
-    Template {
-        module: EvalModule::Weather,
-        trigger: "forecast in",
-        min_chars: 9,
-        title: "forecast in <city>",
-        fill: "forecast in ",
-        subtitle: "Today's forecast for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: weather_on,
-    },
-    Template {
-        module: EvalModule::Weather,
-        trigger: "forecast for",
-        min_chars: 9,
-        title: "forecast for <city>",
-        fill: "forecast for ",
+        trigger: "forecast ",
+        min_chars: 3,
+        title: "forecast <city>",
+        fill: "forecast ",
         subtitle: "Today's forecast for any city",
         live_preview: false,
         prefer_top: true,
@@ -149,10 +127,10 @@ const TEMPLATES: &[Template] = &[
     // Dates, times & time zones.
     Template {
         module: EvalModule::DateTime,
-        trigger: "time in",
+        trigger: "time ",
         min_chars: 3,
-        title: "time in <city, state, or country>",
-        fill: "time in ",
+        title: "time <city, state, or country>",
+        fill: "time ",
         subtitle: "Look up time in Tokyo, Minnesota, London…",
         live_preview: false,
         prefer_top: true,
@@ -237,10 +215,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::DateTime,
-        trigger: "workhours in",
+        trigger: "workhours ",
         min_chars: 3,
-        title: "workhours in <year>",
-        fill: "workhours in ",
+        title: "workhours <year>",
+        fill: "workhours ",
         subtitle: "Weekday work hours in a year",
         live_preview: false,
         prefer_top: true,
@@ -248,10 +226,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::DateTime,
-        trigger: "workdays in",
+        trigger: "workdays ",
         min_chars: 3,
-        title: "workdays in <year>",
-        fill: "workdays in ",
+        title: "workdays <year>",
+        fill: "workdays ",
         subtitle: "Weekday count in a year",
         live_preview: false,
         prefer_top: false,
@@ -371,10 +349,10 @@ const TEMPLATES: &[Template] = &[
     // Travel time (keyless Nominatim + OSRM).
     Template {
         module: EvalModule::Travel,
-        trigger: "travel time from",
+        trigger: "travel time ",
         min_chars: 3,
-        title: "travel time from <a> to <b>",
-        fill: "travel time from ",
+        title: "travel time <a> to <b>",
+        fill: "travel time ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -382,10 +360,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "travel from",
+        trigger: "travel ",
         min_chars: 7,
-        title: "travel from <a> to <b>",
-        fill: "travel from ",
+        title: "travel <a> to <b>",
+        fill: "travel ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -393,10 +371,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "drive time from",
+        trigger: "drive time ",
         min_chars: 8,
-        title: "drive time from <a> to <b>",
-        fill: "drive time from ",
+        title: "drive time <a> to <b>",
+        fill: "drive time ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -404,10 +382,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "drive from",
+        trigger: "drive ",
         min_chars: 3,
-        title: "drive from <a> to <b>",
-        fill: "drive from ",
+        title: "drive <a> to <b>",
+        fill: "drive ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -415,10 +393,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "route from",
+        trigger: "route ",
         min_chars: 5,
-        title: "route from <a> to <b>",
-        fill: "route from ",
+        title: "route <a> to <b>",
+        fill: "route ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -426,10 +404,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "distance from",
+        trigger: "distance ",
         min_chars: 3,
-        title: "distance from <a> to <b>",
-        fill: "distance from ",
+        title: "distance <a> to <b>",
+        fill: "distance ",
         subtitle: "Driving distance & route ETA",
         live_preview: false,
         prefer_top: true,
@@ -437,10 +415,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Travel,
-        trigger: "directions from",
+        trigger: "directions ",
         min_chars: 8,
-        title: "directions from <a> to <b>",
-        fill: "directions from ",
+        title: "directions <a> to <b>",
+        fill: "directions ",
         subtitle: "Driving ETA & distance with Maps link",
         live_preview: false,
         prefer_top: true,
@@ -460,21 +438,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Sun,
-        trigger: "sunrise in",
+        trigger: "sunrise ",
         min_chars: 3,
-        title: "sunrise in <city>",
-        fill: "sunrise in ",
-        subtitle: "Sunrise time for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: sun_on,
-    },
-    Template {
-        module: EvalModule::Sun,
-        trigger: "sunrise for",
-        min_chars: 8,
-        title: "sunrise for <city>",
-        fill: "sunrise for ",
+        title: "sunrise <city>",
+        fill: "sunrise ",
         subtitle: "Sunrise time for any city",
         live_preview: false,
         prefer_top: true,
@@ -493,21 +460,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Sun,
-        trigger: "sunset in",
+        trigger: "sunset ",
         min_chars: 3,
-        title: "sunset in <city>",
-        fill: "sunset in ",
-        subtitle: "Sunset time for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: sun_on,
-    },
-    Template {
-        module: EvalModule::Sun,
-        trigger: "sunset for",
-        min_chars: 7,
-        title: "sunset for <city>",
-        fill: "sunset for ",
+        title: "sunset <city>",
+        fill: "sunset ",
         subtitle: "Sunset time for any city",
         live_preview: false,
         prefer_top: true,
@@ -526,21 +482,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Sun,
-        trigger: "golden hour in",
+        trigger: "golden hour ",
         min_chars: 3,
-        title: "golden hour in <city>",
-        fill: "golden hour in ",
-        subtitle: "Golden hour windows for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: sun_on,
-    },
-    Template {
-        module: EvalModule::Sun,
-        trigger: "golden hour for",
-        min_chars: 12,
-        title: "golden hour for <city>",
-        fill: "golden hour for ",
+        title: "golden hour <city>",
+        fill: "golden hour ",
         subtitle: "Golden hour windows for any city",
         live_preview: false,
         prefer_top: true,
@@ -560,21 +505,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::AirQuality,
-        trigger: "aqi in",
+        trigger: "aqi ",
         min_chars: 2,
-        title: "aqi in <city>",
-        fill: "aqi in ",
-        subtitle: "Air quality for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: air_on,
-    },
-    Template {
-        module: EvalModule::AirQuality,
-        trigger: "aqi for",
-        min_chars: 4,
-        title: "aqi for <city>",
-        fill: "aqi for ",
+        title: "aqi <city>",
+        fill: "aqi ",
         subtitle: "Air quality for any city",
         live_preview: false,
         prefer_top: true,
@@ -593,21 +527,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::AirQuality,
-        trigger: "air quality in",
+        trigger: "air quality ",
         min_chars: 3,
-        title: "air quality in <city>",
-        fill: "air quality in ",
-        subtitle: "Air quality for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: air_on,
-    },
-    Template {
-        module: EvalModule::AirQuality,
-        trigger: "air quality for",
-        min_chars: 12,
-        title: "air quality for <city>",
-        fill: "air quality for ",
+        title: "air quality <city>",
+        fill: "air quality ",
         subtitle: "Air quality for any city",
         live_preview: false,
         prefer_top: true,
@@ -626,10 +549,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Uv,
-        trigger: "uv in",
+        trigger: "uv ",
         min_chars: 2,
-        title: "uv in <city>",
-        fill: "uv in ",
+        title: "uv <city>",
+        fill: "uv ",
         subtitle: "UV index for any city",
         live_preview: false,
         prefer_top: true,
@@ -637,32 +560,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Uv,
-        trigger: "uv for",
-        min_chars: 4,
-        title: "uv for <city>",
-        fill: "uv for ",
-        subtitle: "UV index for any city",
-        live_preview: false,
-        prefer_top: true,
-        enabled: air_on,
-    },
-    Template {
-        module: EvalModule::Uv,
-        trigger: "uv index in",
+        trigger: "uv index ",
         min_chars: 10,
-        title: "uv index in <city>",
-        fill: "uv index in ",
-        subtitle: "UV index for any city",
-        live_preview: false,
-        prefer_top: false,
-        enabled: air_on,
-    },
-    Template {
-        module: EvalModule::Uv,
-        trigger: "uv index for",
-        min_chars: 11,
-        title: "uv index for <city>",
-        fill: "uv index for ",
+        title: "uv index <city>",
+        fill: "uv index ",
         subtitle: "UV index for any city",
         live_preview: false,
         prefer_top: false,
@@ -693,10 +594,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "next bank holiday in",
+        trigger: "next bank holiday ",
         min_chars: 17,
-        title: "next bank holiday in <country>",
-        fill: "next bank holiday in ",
+        title: "next bank holiday <country>",
+        fill: "next bank holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -704,10 +605,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "next public holiday in",
+        trigger: "next public holiday ",
         min_chars: 19,
-        title: "next public holiday in <country>",
-        fill: "next public holiday in ",
+        title: "next public holiday <country>",
+        fill: "next public holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -715,10 +616,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "next holiday in",
+        trigger: "next holiday ",
         min_chars: 13,
-        title: "next holiday in <country>",
-        fill: "next holiday in ",
+        title: "next holiday <country>",
+        fill: "next holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -726,10 +627,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "public holidays in",
+        trigger: "public holidays ",
         min_chars: 13,
-        title: "public holidays in <country>",
-        fill: "public holidays in ",
+        title: "public holidays <country>",
+        fill: "public holidays ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -737,10 +638,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "bank holidays in",
+        trigger: "bank holidays ",
         min_chars: 11,
-        title: "bank holidays in <country>",
-        fill: "bank holidays in ",
+        title: "bank holidays <country>",
+        fill: "bank holidays ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -748,32 +649,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "public holidays for",
-        min_chars: 14,
-        title: "public holidays for <country>",
-        fill: "public holidays for ",
-        subtitle: "Upcoming public holidays by country",
-        live_preview: false,
-        prefer_top: true,
-        enabled: holidays_on,
-    },
-    Template {
-        module: EvalModule::Holiday,
-        trigger: "bank holidays for",
-        min_chars: 12,
-        title: "bank holidays for <country>",
-        fill: "bank holidays for ",
-        subtitle: "Upcoming public holidays by country",
-        live_preview: false,
-        prefer_top: true,
-        enabled: holidays_on,
-    },
-    Template {
-        module: EvalModule::Holiday,
-        trigger: "holidays in",
+        trigger: "holidays ",
         min_chars: 3,
-        title: "holidays in <country>",
-        fill: "holidays in ",
+        title: "holidays <country>",
+        fill: "holidays ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -781,21 +660,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "holidays for",
-        min_chars: 8,
-        title: "holidays for <country>",
-        fill: "holidays for ",
-        subtitle: "Upcoming public holidays by country",
-        live_preview: false,
-        prefer_top: true,
-        enabled: holidays_on,
-    },
-    Template {
-        module: EvalModule::Holiday,
-        trigger: "public holiday in",
+        trigger: "public holiday ",
         min_chars: 12,
-        title: "public holiday in <country>",
-        fill: "public holiday in ",
+        title: "public holiday <country>",
+        fill: "public holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -803,10 +671,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "bank holiday in",
+        trigger: "bank holiday ",
         min_chars: 10,
-        title: "bank holiday in <country>",
-        fill: "bank holiday in ",
+        title: "bank holiday <country>",
+        fill: "bank holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -814,10 +682,10 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::Holiday,
-        trigger: "holiday in",
+        trigger: "holiday ",
         min_chars: 8,
-        title: "holiday in <country>",
-        fill: "holiday in ",
+        title: "holiday <country>",
+        fill: "holiday ",
         subtitle: "Upcoming public holidays by country",
         live_preview: false,
         prefer_top: true,
@@ -1176,6 +1044,9 @@ pub fn suggest_detailed_with_typo(
             if rest.trim().is_empty() {
                 continue;
             }
+            if tpl.fill == "time " && !crate::eval::datetime::location_arg_prefix_ok(rest) {
+                continue;
+            }
             partial.push((tpl, tpl.fill.chars().count()));
         }
         if let Some(max_len) = partial.iter().map(|(_, len)| *len).max() {
@@ -1198,13 +1069,30 @@ pub fn suggest_detailed_with_typo(
             if lower == tpl.trigger || lower == tpl.fill.trim_end() {
                 continue;
             }
-            let trigger_chars = tpl.trigger.chars().count();
-            if trigger_chars < 4 {
+            let base = tpl.trigger.trim_end();
+            let base_chars = base.chars().count();
+            if base_chars < 4 {
                 continue;
             }
-            let max_len = query_chars.max(trigger_chars);
-            let limit = if max_len >= 10 { 2 } else { 1 };
-            if let Some(distance) = near_typo_distance(&lower, tpl.trigger, limit) {
+            let limit = if query_chars.max(base_chars) >= 10 {
+                2
+            } else {
+                1
+            };
+            let mut best = near_typo_distance(&lower, base, limit)
+                .map(|distance| (distance, base_chars.max(query_chars)));
+            if tpl.fill.ends_with(' ') && lower.contains(' ') {
+                for connector in ["in", "for", "at", "from"] {
+                    let candidate = format!("{base} {connector}");
+                    if let Some(distance) = near_typo_distance(&lower, &candidate, limit) {
+                        let max_len = query_chars.max(candidate.chars().count());
+                        if best.is_none_or(|(best_distance, _)| distance < best_distance) {
+                            best = Some((distance, max_len));
+                        }
+                    }
+                }
+            }
+            if let Some((distance, max_len)) = best {
                 let similarity = 1.0 - distance as f32 / max_len as f32;
                 let boost = if tpl.prefer_top { 0.05 } else { 0.0 };
                 matches.push((tpl, similarity + boost));
@@ -1361,7 +1249,7 @@ fn soft_omission(chars: &[char], index: usize) -> bool {
 }
 
 /// Return related follow-up options to display directly underneath an active default `eval_card`
-/// (e.g. `weather in <city>` below the local weather card on `wea` / `weather`).
+/// (e.g. `weather <city>` below the local weather card on `wea` / `weather`).
 pub fn related_for(
     active: &crate::eval::EvaluationResult,
     config: &EngineConfig,
@@ -1370,7 +1258,7 @@ pub fn related_for(
     let mut out = Vec::new();
     match active.module {
         EvalModule::Weather => {
-            if config.enable_weather && !lower.contains(" in ") && !lower.contains(" for ") {
+            if config.enable_weather {
                 let is_bare = matches!(
                     lower.as_str(),
                     "wea"
@@ -1387,8 +1275,8 @@ pub fn related_for(
                 if is_bare {
                     out.push(EvalPrediction {
                         module: EvalModule::Weather,
-                        title: "weather in <city>".to_owned(),
-                        fill: "weather in ".to_owned(),
+                        title: "weather <city>".to_owned(),
+                        fill: "weather ".to_owned(),
                         subtitle: "Live forecast for any city".to_owned(),
                         score: 1.0,
                     });
@@ -1399,8 +1287,8 @@ pub fn related_for(
             "time" | "now" | "tim" => {
                 out.push(EvalPrediction {
                     module: EvalModule::DateTime,
-                    title: "time in <location>".to_owned(),
-                    fill: "time in ".to_owned(),
+                    title: "time <location>".to_owned(),
+                    fill: "time ".to_owned(),
                     subtitle: "Look up time in Tokyo, Minnesota, London…".to_owned(),
                     score: 1.0,
                 });
@@ -1500,7 +1388,7 @@ pub fn related_for(
             }
         }
         EvalModule::AirQuality => {
-            if config.enable_air_quality && !lower.contains(" in ") && !lower.contains(" for ") {
+            if config.enable_air_quality && matches!(lower.as_str(), "aqi" | "air quality") {
                 out.push(EvalPrediction {
                     module: EvalModule::Uv,
                     title: "uv".to_owned(),
@@ -1511,7 +1399,7 @@ pub fn related_for(
             }
         }
         EvalModule::Uv => {
-            if config.enable_air_quality && !lower.contains(" in ") && !lower.contains(" for ") {
+            if config.enable_air_quality && matches!(lower.as_str(), "uv" | "uv index") {
                 out.push(EvalPrediction {
                     module: EvalModule::AirQuality,
                     title: "aqi".to_owned(),
@@ -1556,7 +1444,7 @@ mod tests {
         let (preds, top) = suggest("wea", &ctx);
         assert!(top);
         assert_eq!(preds[0].fill, "weather");
-        assert!(preds.iter().any(|p| p.fill == "weather in "));
+        assert!(preds.iter().any(|p| p.fill == "weather "));
 
         // Complete keyword should not duplicate itself as a prediction.
         let (done, _) = suggest("weather", &ctx);
@@ -1596,19 +1484,19 @@ mod tests {
         );
         let rel = related_for(&wx, &cfg);
         assert_eq!(rel.len(), 1);
-        assert_eq!(rel[0].fill, "weather in ");
+        assert_eq!(rel[0].fill, "weather ");
 
         // New live-data templates appear for partial prefixes.
         let (sun, _) = suggest("sunr", &ctx);
         assert!(sun.iter().any(|p| p.fill == "sunrise"));
-        assert!(sun.iter().any(|p| p.fill == "sunrise in "));
+        assert!(sun.iter().any(|p| p.fill == "sunrise "));
         assert_eq!(suggest("gold", &ctx).0[0].fill, "golden hour");
         let (aqi, _) = suggest("aq", &ctx);
         assert_eq!(aqi[0].fill, "aqi");
-        assert!(aqi.iter().any(|p| p.fill == "aqi in "));
-        assert!(suggest("uv", &ctx).0.iter().any(|p| p.fill == "uv in "));
+        assert!(aqi.iter().any(|p| p.fill == "aqi "));
+        assert!(suggest("uv", &ctx).0.iter().any(|p| p.fill == "uv "));
         assert_eq!(suggest("next bank", &ctx).0[0].fill, "next bank holiday");
-        assert_eq!(suggest("holid", &ctx).0[0].fill, "holidays in ");
+        assert_eq!(suggest("holid", &ctx).0[0].fill, "holidays ");
         assert_eq!(suggest("dn", &ctx).0[0].fill, "dns ");
 
         let off_live = EngineConfig {
@@ -1673,14 +1561,14 @@ mod tests {
 
         let (time_in, top) = suggest("time in", &ctx);
         assert!(top);
-        assert_eq!(time_in[0].fill, "time in ");
-        assert_eq!(time_in[0].title, "time in <city, state, or country>");
+        assert_eq!(time_in[0].fill, "time ");
+        assert_eq!(time_in[0].title, "time <city, state, or country>");
 
         // Argument-taking hints stay visible while the argument is being typed.
         let (partial, top) = suggest("time in mi", &ctx);
         assert!(top);
-        assert_eq!(partial[0].fill, "time in ");
-        assert_eq!(partial[0].title, "time in <city, state, or country>");
+        assert_eq!(partial[0].fill, "time ");
+        assert_eq!(partial[0].title, "time <city, state, or country>");
         let (decode_partial, _) = suggest("base64 decode aGVs", &ctx);
         assert_eq!(decode_partial.len(), 1);
         assert_eq!(decode_partial[0].fill, "base64 decode ");
@@ -1714,7 +1602,7 @@ mod tests {
 
         // Near spellings and adjacent swaps resolve to the closest command template.
         let (typo, _) = suggest("tiem in", &ctx);
-        assert_eq!(typo[0].fill, "time in ");
+        assert_eq!(typo[0].fill, "time ");
         assert!(suggest_detailed("tiem in", &ctx).typo);
         assert!(!suggest_detailed("time in", &ctx).typo);
         let (weather_typo, _) = suggest("weathr", &ctx);

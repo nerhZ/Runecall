@@ -326,17 +326,15 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
                     holidays::HolidayScope::Local => {
                         let code = pending.locale.country_code.trim();
                         if code.is_empty() {
-                            Err(
-                                "Could not determine your country; try holidays in <country>"
-                                    .to_owned(),
-                            )
+                            Err("Could not determine your country; try holidays <country>"
+                                .to_owned())
                         } else {
                             holidays::country_for_code(code)
                                 .ok_or_else(|| format!("No public holiday data for {code}"))
                         }
                     }
                     holidays::HolidayScope::Country(name) => holidays::resolve_country(name)
-                        .ok_or_else(|| format!("Unknown country `{name}`; try holidays in Japan")),
+                        .ok_or_else(|| format!("Unknown country `{name}`; try holidays Japan")),
                 };
                 country.and_then(|country| {
                     holidays::fetch_next_holiday(&pending.query, country, holidays::today_local())

@@ -5,6 +5,7 @@
 //! async live resolvers (Weather, Travel Time, Public IP, Sun, Air Quality/UV, Holidays, DNS).
 
 pub mod color;
+mod concise;
 pub mod currency;
 pub mod datetime;
 pub mod dev;

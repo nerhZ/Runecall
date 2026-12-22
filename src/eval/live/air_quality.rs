@@ -1,5 +1,6 @@
 //! Keyless air quality (US/EU AQI) and UV index lookups via Open-Meteo.
 
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult};
 
@@ -19,36 +20,29 @@ impl AirKind {
 }
 
 /// Parse an AQI or UV query. Returns `Some((kind, city))` where an empty city means
-/// "user location".
+/// "user location". Accepts `aqi london` as well as `aqi in london` / `aqi for london`.
 pub fn parse_query(input: &str) -> Option<(AirKind, String)> {
-    let squashed = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    if squashed.is_empty() {
+    let trimmed = command_text(input);
+    if trimmed.is_empty() {
         return None;
     }
-    let lower = squashed.to_ascii_lowercase();
+    let lower = normalize_phrase(trimmed).to_ascii_lowercase();
     match lower.as_str() {
         "aqi" | "air quality" => return Some((AirKind::Aqi, String::new())),
         "uv" | "uv index" => return Some((AirKind::Uv, String::new())),
         _ => {}
     }
-    for (prefix, kind) in [
-        ("air quality in ", AirKind::Aqi),
-        ("air quality for ", AirKind::Aqi),
-        ("aqi in ", AirKind::Aqi),
-        ("aqi for ", AirKind::Aqi),
-        ("uv index in ", AirKind::Uv),
-        ("uv index for ", AirKind::Uv),
-        ("uv in ", AirKind::Uv),
-        ("uv for ", AirKind::Uv),
-    ] {
-        if lower.starts_with(prefix) {
-            let city = squashed[prefix.len()..].trim();
-            if !city.is_empty() {
-                return Some((kind, city.to_owned()));
-            }
-        }
-    }
-    None
+    let matched = split_keyword_arg(
+        trimmed,
+        &["air quality", "uv index", "aqi", "uv"],
+        &["in", "for"],
+    )?;
+    let kind = match matched.keyword {
+        "air quality" | "aqi" => AirKind::Aqi,
+        "uv index" | "uv" => AirKind::Uv,
+        _ => return None,
+    };
+    Some((kind, normalize_phrase(matched.arg)))
 }
 
 /// Fetch current air quality and UV data from Open-Meteo (keyless).
@@ -207,8 +201,27 @@ mod tests {
             parse_query("uv index for New York"),
             Some((AirKind::Uv, "New York".to_owned()))
         );
+        assert_eq!(
+            parse_query("aqi London"),
+            Some((AirKind::Aqi, "London".to_owned()))
+        );
+        assert_eq!(
+            parse_query("air quality São Paulo?"),
+            Some((AirKind::Aqi, "São Paulo".to_owned()))
+        );
+        assert_eq!(
+            parse_query("uv Lisbon"),
+            Some((AirKind::Uv, "Lisbon".to_owned()))
+        );
+        assert_eq!(
+            parse_query("uv index New York"),
+            Some((AirKind::Uv, "New York".to_owned()))
+        );
         assert_eq!(parse_query("aqi in"), None);
-        assert_eq!(parse_query("uv please"), None);
+        assert_eq!(
+            parse_query("uv please"),
+            Some((AirKind::Uv, "please".to_owned()))
+        );
         assert_eq!(parse_query("uva"), None);
         assert_eq!(parse_query("air"), None);
     }

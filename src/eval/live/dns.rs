@@ -1,5 +1,6 @@
 //! Keyless DNS record lookups via Google Public DNS JSON (DoH).
 
+use crate::eval::concise::{command_text, normalize_phrase};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult};
 
@@ -69,7 +70,8 @@ pub struct DnsQuery {
 
 /// Parse `dns <domain>`, `dns <type> <domain>`, or `<type> <domain>` queries.
 pub fn parse_query(input: &str) -> Option<DnsQuery> {
-    let tokens: Vec<&str> = input.split_whitespace().collect();
+    let normalized = normalize_phrase(command_text(input));
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
     if tokens.is_empty() {
         return None;
     }

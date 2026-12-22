@@ -1,21 +1,20 @@
 //! Keyless weather lookup using Open-Meteo geocoding + forecast and GeoJS auto-location.
 
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult, LocaleFormat, VisualMetadata};
 
 /// Parse a weather query. Returns `Some(city_override)` where empty string means "user location".
 ///
-/// Also accepts unambiguous shortened prefixes (`wea`..`weather`, `fore`..`forecast`) so the
-/// local default forecast loads pre-emptively without needing to finish the word or hit Enter.
+/// Accepts `weather tokyo`, `weather in tokyo`, `weather for tokyo`, and `forecast ...` forms,
+/// plus unambiguous shortened keywords (`wea`..`weather`, `fore`..`forecast`) so the local
+/// default forecast loads pre-emptively without needing to finish the word or hit Enter.
 pub fn parse_query(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "weather in" | "weather for" | "forecast in" | "forecast for"
-    ) {
+    let trimmed = command_text(input);
+    if trimmed.is_empty() {
         return None;
     }
+    let lower = normalize_phrase(trimmed).to_ascii_lowercase();
     if matches!(
         lower.as_str(),
         "wea"
@@ -31,22 +30,8 @@ pub fn parse_query(input: &str) -> Option<String> {
     ) {
         return Some(String::new());
     }
-    for prefix in [
-        "weather in ",
-        "forecast in ",
-        "weather for ",
-        "forecast for ",
-        "weather ",
-        "forecast ",
-    ] {
-        if let Some(rest) = lower.strip_prefix(prefix) {
-            let city = trimmed[prefix.len()..].trim();
-            if !city.is_empty() && !rest.trim().is_empty() {
-                return Some(city.to_owned());
-            }
-        }
-    }
-    None
+    let matched = split_keyword_arg(trimmed, &["forecast", "weather"], &["in", "for"])?;
+    Some(normalize_phrase(matched.arg))
 }
 
 /// Geo-locate the user's approximate city/lat/lon via keyless GeoJS.
@@ -239,6 +224,11 @@ mod tests {
         assert_eq!(parse_query("fore"), Some(String::new()));
         assert_eq!(parse_query("for"), None);
         assert_eq!(parse_query("weather in London"), Some("London".to_owned()));
+        assert_eq!(parse_query("weather Tokyo"), Some("Tokyo".to_owned()));
+        assert_eq!(
+            parse_query("forecast New   York?"),
+            Some("New York".to_owned())
+        );
         assert_eq!(
             parse_query("forecast for London"),
             Some("London".to_owned())
