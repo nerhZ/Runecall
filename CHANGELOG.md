@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.10.2
 
 - Concise commands: keyword-led commands now accept the shortest filler-free form across the app, including `time japan`, `current time japan`, `local time japan`, `time diff japan`, `time brisbane + 4 hours`, `workhours 2026`, `workdays 2026`, `sunrise tokyo`, `sunset tokyo`, `golden hour tokyo`, `aqi london`, `air quality london`, `uv lisbon`, `uv index lisbon`, `holidays japan`, `public holidays japan`, `bank holidays japan`, `next bank holiday japan`, `drive bristol to bath`, `route bristol to bath`, `distance bristol to bath`, and `travel time bristol to bath`, while keeping every legacy `in` / `for` / `at` / `from` form. Shared grammar handles optional connectors, hints advertise the concise forms, live lookups keep treating keyword plus text as a valid location lookup, and window snaps now accept `snap left`/`right`/`top`/`bottom` directly. Argument-taking command hints are now staged across all command families: while an argument is still incomplete or ambiguous they stay visible as the second result directly below the strongest local match and then promote to Top Result once recognized (for example `time m` / `time mi` -> `time min`), without flashing hints for ordinary prose. Mid-conversion `ALMOST` hints use the same second-result placement when a local result is present.
 
