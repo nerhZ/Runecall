@@ -129,10 +129,13 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
     if !rem.is_finite() || !(4.0..=128.0).contains(&rem) {
         return Err("Backup evaluation.rem_base_px must be between 4 and 128".to_owned());
     }
-    if !(60..=100).contains(&settings.panel_opacity) {
+    if !(crate::theme::PANEL_OPACITY_MIN..=crate::theme::PANEL_OPACITY_MAX)
+        .contains(&settings.panel_opacity)
+    {
         return Err("Backup settings panel_opacity must be between 60 and 100".to_owned());
     }
-    if !(80..=140).contains(&settings.font_scale) {
+    if !(crate::theme::FONT_SCALE_MIN..=crate::theme::FONT_SCALE_MAX).contains(&settings.font_scale)
+    {
         return Err("Backup settings font_scale must be between 80 and 140".to_owned());
     }
     Ok(())

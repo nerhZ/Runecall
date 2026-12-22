@@ -1,7 +1,7 @@
 //! Visual tokens and full theme palettes for the Runecall command deck.
 //!
 //! Warm Carbon is the default dark palette (lymbery.dev charcoal surfaces, solar orange,
-//! terminal mint-green). Paper is the light theme, with Ocean, Violet, Rose, and OLED
+//! terminal mint-green). Paper is the light theme, with Ocean, Violet, Rose, Forest, and OLED
 //! (pure black and monochrome white) as full alternate palettes. Rune `Color` stores
 //! linear-light sRGB; hex values are decoded through `from_srgb8`.
 
@@ -191,10 +191,22 @@ pub fn canonical_theme_key(raw: &str) -> Option<&'static str> {
         "ocean" | "blue" => Some("ocean"),
         "violet" | "purple" => Some("violet"),
         "rose" | "pink" => Some("rose"),
+        "forest" | "green" | "emerald" => Some("forest"),
         "oled" | "black" | "pure black" | "pureblack" => Some("oled"),
         _ => None,
     }
 }
+
+/// Lower and upper bounds for panel opacity and font scale, shared by config, backup, and UI.
+pub const PANEL_OPACITY_MIN: u8 = 60;
+pub const PANEL_OPACITY_MAX: u8 = 100;
+pub const FONT_SCALE_MIN: u8 = 80;
+pub const FONT_SCALE_MAX: u8 = 140;
+/// Highest font scale the Appearance stepper exposes; above this the Settings tab bar clips.
+pub const FONT_SCALE_UI_MAX: u8 = 120;
+/// Defaults restored by the appearance Defaults button and fresh installs.
+pub const DEFAULT_PANEL_OPACITY: u8 = 92;
+pub const DEFAULT_FONT_SCALE: u8 = 100;
 
 /// Selectable full themes. Warm Carbon is the default dark theme; Paper is the light theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,16 +216,18 @@ pub enum ThemePreset {
     Ocean,
     Violet,
     Rose,
+    Forest,
     Oled,
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 6] = [
+    pub const ALL: [ThemePreset; 7] = [
         ThemePreset::Warm,
         ThemePreset::Paper,
         ThemePreset::Ocean,
         ThemePreset::Violet,
         ThemePreset::Rose,
+        ThemePreset::Forest,
         ThemePreset::Oled,
     ];
 
@@ -224,6 +238,7 @@ impl ThemePreset {
             ThemePreset::Ocean => "ocean",
             ThemePreset::Violet => "violet",
             ThemePreset::Rose => "rose",
+            ThemePreset::Forest => "forest",
             ThemePreset::Oled => "oled",
         }
     }
@@ -235,6 +250,7 @@ impl ThemePreset {
             ThemePreset::Ocean => "Ocean",
             ThemePreset::Violet => "Violet",
             ThemePreset::Rose => "Rose",
+            ThemePreset::Forest => "Forest",
             ThemePreset::Oled => "OLED",
         }
     }
@@ -246,6 +262,7 @@ impl ThemePreset {
             ThemePreset::Ocean => "Dark, deep navy and azure",
             ThemePreset::Violet => "Dark, indigo and violet",
             ThemePreset::Rose => "Dark, berry and rose",
+            ThemePreset::Forest => "Dark, deep forest green and emerald",
             ThemePreset::Oled => "Dark, pure black with carbon green prompts",
         }
     }
@@ -260,6 +277,7 @@ impl ThemePreset {
             Some("ocean") => ThemePreset::Ocean,
             Some("violet") => ThemePreset::Violet,
             Some("rose") => ThemePreset::Rose,
+            Some("forest") => ThemePreset::Forest,
             Some("oled") => ThemePreset::Oled,
             _ => ThemePreset::Warm,
         }
@@ -737,6 +755,99 @@ impl ThemePreset {
                     ],
                 }
             }
+            ThemePreset::Forest => {
+                let ink = rgb(0xE6F2EA);
+                let accent = rgb(0x4FD68A);
+                Palette {
+                    ink,
+                    muted: rgb(0x92AD9D),
+                    faint: rgb(0x566E60),
+                    keycap_text: rgb(0xA8C2B2),
+                    accent,
+                    accent_soft: rgb(0x8CEAB4),
+                    green: rgb(0x45C7B8),
+                    green_soft: rgb(0x7FE3D4),
+                    prompt_green: rgb(0x46B083),
+                    iris: rgb(0x45C7B8),
+                    iris_soft: rgb(0x7FE3D4),
+                    violet: rgb(0xB18BFF),
+                    mint: rgb(0x45C7B8),
+                    amber: rgb(0xF2B45E),
+                    rose: rgb(0xFF667E),
+                    cyan: rgb(0x63DBD6),
+                    warning_text: rgb(0xFFD18A),
+                    error_text: rgb(0xFFA3AE),
+                    panel: rgb(0x09150E),
+                    inset: rgba(0x050E08, 0.90),
+                    surface_raised: rgba(0x11261A, 0.98),
+                    surface_soft: rgb(0x0B1A11),
+                    surface_selected: rgb(0x0E2116),
+                    surface_hover: rgb(0x12291B),
+                    thumbnail_fill: rgba(0x0D2015, 0.92),
+                    preview_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    },
+                    media_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    editor_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.15,
+                    },
+                    editor_fill_focused: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.22,
+                    },
+                    tab_active_fill: rgb(0x123021),
+                    tab_active_border: rgb(0x1E4D35),
+                    selection_tint: rgb(0x0E2618),
+                    selection_border: rgb(0x21523A),
+                    border_faint: ink.alpha(0.09),
+                    border_soft: ink.alpha(0.14),
+                    dialog_fill: rgba(0x09150E, 0.985),
+                    footer_fill: rgba(0x030A06, 0.42),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.50,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.58,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.45,
+                    },
+                    overlay: Color::WHITE,
+                    selected_ink: rgb(0xF0FBF4),
+                    selected_muted: rgb(0xB6D2C1),
+                    dialog_primary_text: Color::WHITE,
+                    tile_colors: [
+                        rgb(0x92AD9D),
+                        accent,
+                        rgb(0x46B083),
+                        rgb(0xA8C2B2),
+                        rgb(0x8CEAB4),
+                        rgb(0x92AD9D),
+                    ],
+                }
+            }
             ThemePreset::Oled => {
                 let ink = rgb(0xF7F7F7);
                 let accent = rgb(0xF5F5F5);
@@ -890,8 +1001,8 @@ impl AppearanceState {
         Self {
             theme,
             palette: theme.palette(),
-            panel_opacity: panel_opacity.clamp(60, 100),
-            font_scale: font_scale.clamp(80, 140),
+            panel_opacity: panel_opacity.clamp(PANEL_OPACITY_MIN, PANEL_OPACITY_MAX),
+            font_scale: font_scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX),
             acrylic,
         }
     }
@@ -899,7 +1010,12 @@ impl AppearanceState {
 
 impl Default for AppearanceState {
     fn default() -> Self {
-        Self::new(ThemePreset::Warm, 92, 100, true)
+        Self::new(
+            ThemePreset::Warm,
+            DEFAULT_PANEL_OPACITY,
+            DEFAULT_FONT_SCALE,
+            true,
+        )
     }
 }
 
@@ -1326,8 +1442,11 @@ mod tests {
         assert_eq!(canonical_theme_key(" Warm Carbon "), Some("warm"));
         assert_eq!(canonical_theme_key("daylight"), Some("paper"));
         assert_eq!(canonical_theme_key("blue"), Some("ocean"));
+        assert_eq!(canonical_theme_key("green"), Some("forest"));
+        assert_eq!(canonical_theme_key("emerald"), Some("forest"));
         assert_eq!(canonical_theme_key("pure black"), Some("oled"));
         assert_eq!(canonical_theme_key("neon"), None);
+        assert!(relative_luminance(ThemePreset::Forest.palette().panel) < 0.05);
         assert!(relative_luminance(ThemePreset::Oled.palette().panel) < 0.001);
     }
 

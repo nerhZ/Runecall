@@ -81,7 +81,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
@@ -139,7 +139,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
@@ -521,19 +521,23 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                     "warm".to_owned()
                 }
             };
-            if !(60..=100).contains(&settings.panel_opacity) {
+            if !(crate::theme::PANEL_OPACITY_MIN..=crate::theme::PANEL_OPACITY_MAX)
+                .contains(&settings.panel_opacity)
+            {
                 issues.push(format!(
                     "{}: panel_opacity must be between 60 and 100; using 92",
                     file_label(path, "config.toml")
                 ));
-                settings.panel_opacity = 92;
+                settings.panel_opacity = crate::theme::DEFAULT_PANEL_OPACITY;
             }
-            if !(80..=140).contains(&settings.font_scale) {
+            if !(crate::theme::FONT_SCALE_MIN..=crate::theme::FONT_SCALE_MAX)
+                .contains(&settings.font_scale)
+            {
                 issues.push(format!(
                     "{}: font_scale must be between 80 and 140; using 100",
                     file_label(path, "config.toml")
                 ));
-                settings.font_scale = 100;
+                settings.font_scale = crate::theme::DEFAULT_FONT_SCALE;
             }
             if !settings.clipboard_hotkey.is_empty() {
                 let clip_invalid = match settings.clipboard_hotkey.parse::<rune::Shortcut>() {

@@ -1064,7 +1064,7 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
     pub auto_update: bool,
-    /// Theme key (`warm`, `paper`, `ocean`, `violet`, `rose`). Legacy configs may use `accent`.
+    /// Theme key (`warm`, `paper`, `ocean`, `violet`, `rose`, `forest`, `oled`). Legacy configs may use `accent`.
     #[serde(alias = "accent")]
     pub theme: String,
     /// Panel background opacity percentage (60 to 100).
@@ -1094,8 +1094,8 @@ impl Default for Settings {
             reduced_motion: false,
             auto_update: true,
             theme: "warm".to_owned(),
-            panel_opacity: 92,
-            font_scale: 100,
+            panel_opacity: crate::theme::DEFAULT_PANEL_OPACITY,
+            font_scale: crate::theme::DEFAULT_FONT_SCALE,
             acrylic_material: true,
             evaluation: crate::eval::EngineConfig::default(),
         }

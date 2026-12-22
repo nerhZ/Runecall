@@ -4601,27 +4601,123 @@ fn settings_appearance_tab(s: &AppState) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(8.0)
                 .flex_wrap()
-                .child(settings_action_button(
+                .child(appearance_stepper(
                     "appearance-panel-opacity",
-                    format!("Panel opacity: {}%", s.settings.panel_opacity),
-                    false,
-                    |s, tx| s.cycle_panel_opacity(tx),
+                    "Panel opacity",
+                    s.settings.panel_opacity,
+                    theme::PANEL_OPACITY_MIN,
+                    theme::PANEL_OPACITY_MAX,
+                    |s, tx| s.adjust_panel_opacity(-1, tx),
+                    |s, tx| s.adjust_panel_opacity(1, tx),
+                ))
+                .child(appearance_stepper(
+                    "appearance-font-scale",
+                    "Font scale",
+                    s.settings.font_scale,
+                    theme::FONT_SCALE_MIN,
+                    theme::FONT_SCALE_UI_MAX,
+                    |s, tx| s.adjust_font_scale(-1, tx),
+                    |s, tx| s.adjust_font_scale(1, tx),
                 ))
                 .child(settings_action_button(
-                    "appearance-font-scale",
-                    format!("Font scale: {}%", s.settings.font_scale),
+                    "appearance-defaults",
+                    "Defaults",
                     false,
-                    |s, tx| s.cycle_font_scale(tx),
+                    |s, tx| s.reset_appearance_sizes(tx),
                 )),
         )
         .child(
-            text("Panel opacity cycles 70, 80, 88, 92, and 96%. Font scale cycles 90, 100, 110, and 120%.")
+            text("Arrow buttons adjust panel opacity (60 to 100%) and font scale (80 to 120%) in 1% steps. Defaults restores 92% and 100%.")
                 .font(theme::style(11.0, 450.0))
                 .color(theme::muted())
                 .wrap(),
         )
+}
+
+fn appearance_stepper(
+    key: &'static str,
+    label: &'static str,
+    value: u8,
+    min: u8,
+    max: u8,
+    on_dec: fn(&mut AppState, &mut Tx),
+    on_inc: fn(&mut AppState, &mut Tx),
+) -> El {
+    let dec_key = format!("{key}-dec");
+    let inc_key = format!("{key}-inc");
+    row()
+        .key(key)
+        .h(29.0)
+        .padding(1.0)
+        .gap(1.0)
+        .center_y()
+        .radius(8.0)
+        .fill(theme::veil(0.045))
+        .border(1.0, theme::border_soft())
+        .child(appearance_step_arrow(
+            dec_key,
+            "‹",
+            format!("Decrease {label}, currently {value}%"),
+            value <= min,
+            on_dec,
+        ))
+        .child(
+            row().h(27.0).px(5.0).center_y().child(
+                text(format!("{label}: {value}%"))
+                    .font(theme::style(11.5, 600.0))
+                    .color(theme::ink()),
+            ),
+        )
+        .child(appearance_step_arrow(
+            inc_key,
+            "›",
+            format!("Increase {label}, currently {value}%"),
+            value >= max,
+            on_inc,
+        ))
+}
+
+fn appearance_step_arrow(
+    key: String,
+    glyph: &'static str,
+    a11y_label: String,
+    at_bound: bool,
+    action: fn(&mut AppState, &mut Tx),
+) -> El {
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(a11y_label)
+        .aria_disabled(at_bound)
+        .focusable(true)
+        .h(27.0)
+        .w(27.0)
+        .center()
+        .radius(6.0)
+        .hover_fill(if at_bound {
+            Color::TRANSPARENT
+        } else {
+            theme::veil(0.10)
+        })
+        .focus_fill(theme::alpha(theme::accent(), 0.16))
+        .focus_border(theme::alpha(theme::accent(), 0.70))
+        .no_focus_ring()
+        .child(
+            text(glyph)
+                .font(theme::style(15.0, 650.0))
+                .color(if at_bound {
+                    theme::faint()
+                } else {
+                    theme::ink()
+                }),
+        );
+    if at_bound {
+        button
+    } else {
+        button.on_press(action)
+    }
 }
 
 fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
@@ -4658,7 +4754,7 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         ))
         .a11y_selected(selected)
         .focusable(true)
-        .w(142.0)
+        .w(120.0)
         .padding(8.0)
         .gap(4.0)
         .radius(9.0)

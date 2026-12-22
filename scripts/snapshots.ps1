@@ -15,6 +15,7 @@ $readmeScenes = @(
     "settings",
     "theme-paper",
     "theme-ocean",
+    "theme-forest",
     "theme-rose",
     "theme-oled"
 )
@@ -43,6 +44,7 @@ $allScenes = @(
     "theme-ocean",
     "theme-violet",
     "theme-rose",
+    "theme-forest",
     "theme-oled",
     "theme-paper-settings",
     "theme-paper-confirm",

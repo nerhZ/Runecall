@@ -55,17 +55,18 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Discoverable Help & Guide** - Type `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, or `how to` to open the in-app Guide above other results.
 - **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
-- **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Ocean, Violet, Rose, and OLED (pure black), plus Windows Acrylic, panel opacity, and font scale. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
+- **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Ocean, Violet, Rose, Forest, and OLED (pure black), plus Windows Acrylic and arrow-stepped panel opacity and font scale with a Defaults button. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
 
 ## Themes
 
-Six full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, Ocean, Rose, and OLED; Warm Carbon is shown above and Violet is also available.
+Seven full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, Ocean, Forest, Rose, and OLED; Warm Carbon is shown above and Violet is also available.
 
 <p align="center">
-  <img src="docs/images/theme-paper.png" width="24%" alt="Paper light theme" />
-  <img src="docs/images/theme-ocean.png" width="24%" alt="Ocean theme" />
-  <img src="docs/images/theme-rose.png" width="24%" alt="Rose theme" />
-  <img src="docs/images/theme-oled.png" width="24%" alt="OLED pure black theme" />
+  <img src="docs/images/theme-paper.png" width="19%" alt="Paper light theme" />
+  <img src="docs/images/theme-ocean.png" width="19%" alt="Ocean theme" />
+  <img src="docs/images/theme-forest.png" width="19%" alt="Forest deep green theme" />
+  <img src="docs/images/theme-rose.png" width="19%" alt="Rose theme" />
+  <img src="docs/images/theme-oled.png" width="19%" alt="OLED pure black theme" />
 </p>
 
 ## Quick Start

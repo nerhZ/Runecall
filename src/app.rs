@@ -6966,27 +6966,48 @@ impl AppState {
         self.persist_appearance_change(tx);
     }
 
-    pub fn cycle_panel_opacity(&mut self, tx: &mut Tx) {
-        const STEPS: [u8; 5] = [70, 80, 88, 92, 96];
-        let current = self.settings.panel_opacity;
-        let next = STEPS
-            .iter()
-            .copied()
-            .find(|step| *step > current)
-            .unwrap_or(STEPS[0]);
+    pub fn adjust_panel_opacity(&mut self, delta: i16, tx: &mut Tx) {
+        let next = i16::from(self.settings.panel_opacity)
+            .saturating_add(delta)
+            .clamp(
+                i16::from(crate::theme::PANEL_OPACITY_MIN),
+                i16::from(crate::theme::PANEL_OPACITY_MAX),
+            ) as u8;
+        if next == self.settings.panel_opacity {
+            return;
+        }
         self.settings.panel_opacity = next;
         self.persist_appearance_change(tx);
     }
 
-    pub fn cycle_font_scale(&mut self, tx: &mut Tx) {
-        const STEPS: [u8; 4] = [90, 100, 110, 120];
-        let current = self.settings.font_scale;
-        let next = STEPS
-            .iter()
-            .copied()
-            .find(|step| *step > current)
-            .unwrap_or(STEPS[0]);
+    pub fn adjust_font_scale(&mut self, delta: i16, tx: &mut Tx) {
+        // A config value above the UI ceiling only steps back into the exposed range on decrement.
+        if delta > 0 && self.settings.font_scale > crate::theme::FONT_SCALE_UI_MAX {
+            return;
+        }
+        let next = i16::from(self.settings.font_scale)
+            .saturating_add(delta)
+            .clamp(
+                i16::from(crate::theme::FONT_SCALE_MIN),
+                i16::from(crate::theme::FONT_SCALE_UI_MAX),
+            ) as u8;
+        if next == self.settings.font_scale {
+            return;
+        }
         self.settings.font_scale = next;
+        self.persist_appearance_change(tx);
+    }
+
+    pub fn reset_appearance_sizes(&mut self, tx: &mut Tx) {
+        let defaults = (
+            crate::theme::DEFAULT_PANEL_OPACITY,
+            crate::theme::DEFAULT_FONT_SCALE,
+        );
+        if (self.settings.panel_opacity, self.settings.font_scale) == defaults {
+            return;
+        }
+        self.settings.panel_opacity = defaults.0;
+        self.settings.font_scale = defaults.1;
         self.persist_appearance_change(tx);
     }
 

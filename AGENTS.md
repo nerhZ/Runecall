@@ -11,13 +11,13 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Never commit temporary scratch outputs in `target/`.
 
 ## Docs & Screenshots
-- Keep `README.md` short, attractive, and user-focused (with the 6 feature screenshots plus 4 theme previews under `docs/images/`).
+- Keep `README.md` short, attractive, and user-focused (with the 6 feature screenshots plus 5 theme previews under `docs/images/`).
 - Put technical details, config schemas, architecture notes, testing instructions, and limitations in `DOCS.md`. Update both when adding or changing user-visible features or config keys.
 - When UI changes visibly, regenerate screenshots with the **debug** binary (release uses `windows_subsystem = "windows"`) after every round of changes, before reporting done:
   - Refresh the README screenshots in `docs\images\`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build` (omit `-Build` if the debug binary is already current).
   - Single scene: `target\debug\runecall.exe --scene <name> --snap docs\images\<name>.png --size 960x608 --scale 2`
-  - Full verification set (55 scenes → `target\snapshots`): `scripts\snapshots.ps1`
-- README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`, `theme-paper`, `theme-ocean`, `theme-rose`, `theme-oled`. Visually inspect regenerated PNGs before committing.
+  - Full verification set (56 scenes → `target\snapshots`): `scripts\snapshots.ps1`
+- README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`, `theme-paper`, `theme-ocean`, `theme-forest`, `theme-rose`, `theme-oled`. Visually inspect regenerated PNGs before committing.
 
 ## Architecture & Safety Boundaries
 - `#![deny(unsafe_code)]` outside `src/platform/windows/*` (all `src/platform/linux/*` modules are pure safe Rust). Every `unsafe` block needs a clear `// SAFETY:` comment.
@@ -36,6 +36,6 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Rune `Color` stores linear-light sRGB, not raw sRGB; use pre-decoded constants or `theme::from_srgb8`.
 
 ## Product & UX Conventions
-- Warm Carbon remains the default palette (`src/theme.rs`): ~92% warm charcoal/off-white/grey anchored to lymbery.dev (`#0E0D0C`, `#ECEAE5`, `#A6A29A`, `#2C2A27`), warm orange (`#EB7B3E`) secondary, muted green accents. Full alternate themes are Paper (light), Ocean, Violet, Rose, and OLED (pure black with monochrome white and carbon green prompts).
+- Warm Carbon remains the default palette (`src/theme.rs`): ~92% warm charcoal/off-white/grey anchored to lymbery.dev (`#0E0D0C`, `#ECEAE5`, `#A6A29A`, `#2C2A27`), warm orange (`#EB7B3E`) secondary, muted green accents. Full alternate themes are Paper (light), Ocean, Violet, Rose, Forest (deep green), and OLED (pure black with monochrome white and carbon green prompts).
 - UI-first Settings: never nudge users to manually edit `.toml` files in normal UI screens.
 - Search ordering: `Section::Fallbacks` (web search) comes **above** `Section::Clipboard` (last in query results). Bare domains (e.g. `youtube.com`) and `web <domain>` open directly; `web `, `g `, and `search ` launch the default browser's configured search engine (`--search` on Gecko/Firefox/Zen).

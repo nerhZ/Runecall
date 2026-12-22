@@ -8981,7 +8981,7 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
         assert_eq!(rt.state.subview, Some(SubView::Settings));
         assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
         assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
-        for key in ["warm", "paper", "ocean", "violet", "rose", "oled"] {
+        for key in ["warm", "paper", "ocean", "violet", "rose", "forest", "oled"] {
             assert!(
                 rt.find(&format!("appearance-theme-{key}")).is_some(),
                 "missing {key} theme card for query {query}"
@@ -10401,6 +10401,9 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     rt.update(|s, tx| s.set_theme_preset("ocean", tx));
     assert_eq!(rt.state.settings.theme, "ocean");
     assert_eq!(theme::accent(), theme::ThemePreset::Ocean.palette().accent);
+    rt.update(|s, tx| s.set_theme_preset("green", tx));
+    assert_eq!(rt.state.settings.theme, "forest");
+    assert_eq!(theme::accent(), theme::ThemePreset::Forest.palette().accent);
     rt.update(|s, tx| s.set_theme_preset("paper", tx));
     assert_eq!(rt.state.settings.theme, "paper");
     assert!(theme::theme_is_light());
@@ -10410,12 +10413,12 @@ fn appearance_tab_updates_theme_and_persists_settings() {
         theme::panel_tint().r > 0.7,
         "Paper should use a light panel"
     );
-    rt.update(|s, tx| s.cycle_panel_opacity(tx));
-    assert_eq!(rt.state.settings.panel_opacity, 96);
-    assert_eq!(theme::panel_opacity_percent(), 96);
-    rt.update(|s, tx| s.cycle_font_scale(tx));
-    assert_eq!(rt.state.settings.font_scale, 110);
-    assert_eq!(theme::font_scale_percent(), 110);
+    rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
+    assert_eq!(rt.state.settings.panel_opacity, 93);
+    assert_eq!(theme::panel_opacity_percent(), 93);
+    rt.update(|s, tx| s.adjust_font_scale(1, tx));
+    assert_eq!(rt.state.settings.font_scale, 101);
+    assert_eq!(theme::font_scale_percent(), 101);
 
     // Acrylic is a no-op on light themes and preserves the stored dark-theme preference.
     rt.update(|s, tx| s.toggle_acrylic_material(tx));
@@ -10433,17 +10436,79 @@ fn appearance_tab_updates_theme_and_persists_settings() {
 
     let saved = std::fs::read_to_string(&settings_path).unwrap();
     assert!(saved.contains("theme = \"paper\""), "{saved}");
-    assert!(saved.contains("panel_opacity = 96"), "{saved}");
-    assert!(saved.contains("font_scale = 110"), "{saved}");
+    assert!(saved.contains("panel_opacity = 93"), "{saved}");
+    assert!(saved.contains("font_scale = 101"), "{saved}");
     assert!(saved.contains("acrylic_material = false"), "{saved}");
 
-    // Values cycle and wrap around the supported steps.
-    rt.update(|s, tx| s.cycle_panel_opacity(tx));
-    assert_eq!(rt.state.settings.panel_opacity, 70);
-    rt.update(|s, tx| s.cycle_font_scale(tx));
+    // Steppers clamp at the supported bounds and Defaults restores both values.
+    rt.update(|s, tx| s.adjust_panel_opacity(-100, tx));
+    assert_eq!(rt.state.settings.panel_opacity, 60);
+    rt.update(|s, tx| s.adjust_panel_opacity(-1, tx));
+    assert_eq!(rt.state.settings.panel_opacity, 60);
+    rt.update(|s, tx| s.adjust_panel_opacity(1000, tx));
+    assert_eq!(rt.state.settings.panel_opacity, 100);
+    rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
+    assert_eq!(rt.state.settings.panel_opacity, 100);
+    rt.update(|s, tx| s.adjust_font_scale(-1000, tx));
+    assert_eq!(rt.state.settings.font_scale, 80);
+    rt.update(|s, tx| s.adjust_font_scale(-1, tx));
+    assert_eq!(rt.state.settings.font_scale, 80);
+    rt.update(|s, tx| s.adjust_font_scale(1000, tx));
     assert_eq!(rt.state.settings.font_scale, 120);
-    rt.update(|s, tx| s.cycle_font_scale(tx));
-    assert_eq!(rt.state.settings.font_scale, 90);
+    rt.update(|s, tx| s.adjust_font_scale(1, tx));
+    assert_eq!(rt.state.settings.font_scale, 120);
+    // A font_scale loaded from config above the UI ceiling only steps down into range.
+    rt.update(|s, _| s.settings.font_scale = 140);
+    rt.update(|s, tx| s.adjust_font_scale(1, tx));
+    assert_eq!(rt.state.settings.font_scale, 140);
+    rt.update(|s, tx| s.adjust_font_scale(-1, tx));
+    assert_eq!(rt.state.settings.font_scale, 120);
+    rt.update(|s, tx| s.reset_appearance_sizes(tx));
+    assert_eq!(rt.state.settings.panel_opacity, 92);
+    assert_eq!(rt.state.settings.font_scale, 100);
+    assert_eq!(theme::panel_opacity_percent(), 92);
+    assert_eq!(theme::font_scale_percent(), 100);
+    let saved = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(saved.contains("panel_opacity = 92"), "{saved}");
+    assert!(saved.contains("font_scale = 100"), "{saved}");
+
+    theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn appearance_steppers_work_from_the_keyboard_and_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.paths.settings = Some(settings_path.clone()));
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+
+    // Right moves focus from the decrement arrow to the increment arrow; Enter repeats in place.
+    rt.update(|_, tx| tx.focus("appearance-panel-opacity-dec", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("appearance-panel-opacity-inc")
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.panel_opacity, 93);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("appearance-panel-opacity-inc")
+    );
+
+    tap_key(&mut rt, "appearance-font-scale-inc");
+    assert_eq!(rt.state.settings.font_scale, 101);
+    assert_eq!(theme::font_scale_percent(), 101);
+
+    tap_key(&mut rt, "appearance-defaults");
+    assert_eq!(rt.state.settings.panel_opacity, 92);
+    assert_eq!(rt.state.settings.font_scale, 100);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-defaults"));
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
 
     theme::set_appearance("warm", 92, 100, true);
 }
