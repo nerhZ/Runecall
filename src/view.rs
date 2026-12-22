@@ -665,7 +665,7 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
     let mut bar = row()
         .key("quicklink-args")
         .role("group")
-        .label("Quicklink arguments")
+        .label("Arguments")
         .w_full()
         .h(34.0)
         .px(16.0)
@@ -2119,6 +2119,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 target: LaunchTarget::Url(_),
                 ..
             } => ("↗".into(), CYAN),
+            Action::Launch {
+                target: LaunchTarget::Workflow(_),
+                ..
+            } => ("WF".into(), VIOLET),
             _ => (
                 theme::monogram(&row_data.title),
                 theme::tile_color(&row_data.id),
@@ -4960,15 +4964,15 @@ fn settings_library_tab(s: &AppState) -> El {
                     ))
                     .child(lib_input_box(
                         "lib-extra",
-                        "Keyword (optional)",
-                        ";sig",
+                        "Keyword or pattern (optional)",
+                        ";sig or ;sig {name} {role}",
                         &s.lib_extra,
                         |s| &mut s.lib_extra,
                     ))
                     .child(lib_input_box(
                         "lib-target",
-                        "Text ({date}, {time}, {clipboard}, {cursor})",
-                        "Best, Alex{cursor}",
+                        "Text ({date}, {time}, {clipboard}, {uuid}, {random:8}, {datetime:iso}, {cursor})",
+                        "Best, {name}{cursor}",
                         &s.lib_target,
                         |s| &mut s.lib_target,
                     ));
@@ -5012,11 +5016,23 @@ fn settings_library_tab(s: &AppState) -> El {
     } else {
         for (i, cmd) in s.catalog.commands.iter().enumerate() {
             let id = cmd.id.clone();
-            let detail = cmd
-                .quicklink
-                .as_ref()
-                .map(|q| format!("{} → {}", q.pattern, q.url_template))
-                .unwrap_or_else(|| cmd.subtitle.clone());
+            let detail = if let Some(q) = &cmd.quicklink {
+                format!("{} → {}", q.pattern, q.url_template)
+            } else if let crate::model::LaunchTarget::Workflow(workflow) = &cmd.target {
+                format!(
+                    "Workflow · {} step{} · {}",
+                    workflow.steps.len(),
+                    if workflow.steps.len() == 1 { "" } else { "s" },
+                    workflow
+                        .steps
+                        .iter()
+                        .map(crate::model::WorkflowStep::summary)
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                )
+            } else {
+                cmd.subtitle.clone()
+            };
             cmd_list = cmd_list.child(
                 row()
                     .key(format!("lib-cmd-{i}"))

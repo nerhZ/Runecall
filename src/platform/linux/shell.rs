@@ -369,6 +369,9 @@ pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
             }
             spawn_detached(cmd)
         }
+        LaunchTarget::Workflow(_) => {
+            Err("Workflows run through Runecall, not the shell".to_owned())
+        }
     }
 }
 

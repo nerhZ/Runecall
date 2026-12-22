@@ -137,6 +137,18 @@ keywords = ["deploy"]
 action = { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "deploy.ps1", "{env}", "{query}"], cwd = "C:/dev/blog", pattern = "deploy {env} {query}", output = "panel" }
 
 [[commands]]
+name = "Morning setup"
+subtitle = "Open docs, snap, and start a timer"
+keywords = ["morning"]
+action = { type = "workflow", on_error = "stop", steps = [
+  { type = "url", url = "https://example.com" },
+  { type = "wait", ms = 300 },
+  { type = "app", path = "notepad.exe", args = [] },
+  { type = "snap", action = "top right" },
+  { type = "timer", duration = "15m", label = "tea" }
+] }
+
+[[commands]]
 name = "Notepad"
 keywords = ["notes"]
 action = { type = "app", path = "C:/Windows/System32/notepad.exe", args = [] }
@@ -160,6 +172,11 @@ text = "{date}"
 name = "Email sign-off"
 keyword = ";sig"
 text = "Best,\nAlex{cursor}"
+
+[[snippets]]
+name = "Intro"
+pattern = ";intro {name} {role}"
+text = "Hi {name}, the {role}! {uuid}"
 ```
 
 - **`url`** accepts `http://` and `https://` only.
@@ -172,7 +189,9 @@ text = "Best,\nAlex{cursor}"
   - Captured runs keep up to 32 KiB per stream (stdout/stderr, UTF-8 lossy) and flag truncation. Captured scripts run inside a Windows Job Object with kill-on-close; cancellation and completion terminate descendants that inherited stdout/stderr pipes. Elevated shell script arguments reject cmd metacharacters including quotes, `!`, `(`, and `)`. Worker/process startup failures stay in the overlay as error notices. Optional `pattern` gives script commands the same named-placeholder argument flow as quicklinks (`pattern = "deploy {env} {query}"` with args referencing `{env}` / `{query}`); every pattern placeholder must appear in args and every arg placeholder must appear in the pattern. Script output views count as a `SubView` (`ScriptOutput`), so `Esc` returns to the query.
 - **`quicklink`** accepts `http(s)` templates or absolute local paths (ASCII drive letter plus separator, or a UNC server/share; device namespaces and other schemes such as `file://` are rejected). Patterns are `<keyword>` optionally followed by named placeholders such as `ghrepo {owner} {repo} {query}`. Each placeholder except the last consumes one whitespace-delimited token; the final placeholder consumes the remaining text (preserving the legacy `{query}` behaviour, including spaces). URL template placeholders must match the pattern; each value is URL-encoded for web URLs and kept as a single safe filename component for local paths (separators, `..`, colons, reserved device names, invalid characters, and trailing dots/spaces are rejected). `{clipboard}` is also allowed in the template and expands to the latest text clip (URL-encoded for web URLs, component-validated for local paths). The Settings Library form validates quicklinks through the same parser before saving.
 - While a parameterised quicklink or script command is selected, an inline argument bar appears below the header. `Tab` / `Shift+Tab` selects the next/previous argument range in the query field (creating the separating space for a missing argument when needed), and clicking a pill selects that argument. Pressing `Enter` with missing arguments focuses the first missing value instead of launching an incomplete URL or template; selecting such a command by title jumps to `<keyword> ` to start filling arguments. `Esc` still clears/closes in the usual unwind order.
-- **`[[snippets]]`** support `{date}` (`YYYY-MM-DD`), `{time}` (`HH:MM`), `{clipboard}`, and `{cursor}` (places the caret after pasting). Escape literal braces with `{{` / `}}`.
+- **`workflow`** runs a fixed-vocabulary sequence of 1 to 32 steps in order: `app` (`path`, optional `args`), `url`, `script` (`program`, `args`, optional `cwd`; scripts run silently), `snap` (`action` accepts `left`, `right`, `top`, `bottom`, corners, `left third`, `center third`/`centre third`, `right third`, `maximize`, `center`, `always on top`, `next display`, `previous display`), `timer` (`duration` such as `15m` plus optional `label`), and `wait` (`ms`; 5000 ms total wait per workflow). `on_error` defaults to `"stop"` (stop at the first failed step and reopen with the failing step and reason) or `"continue"` (run remaining steps and report a failure summary). Workflows hide the overlay first, restore the previous foreground window on the first launch step, and work with custom hotkeys. Unknown step types, extra fields, and out-of-range values are reported as config issues.
+- **`[[snippets]]`** support `{date}` (`YYYY-MM-DD`), `{time}` (`HH:MM`), `{clipboard}`, `{cursor}` (places the caret after pasting), `{uuid}` (v4), `{random}` / `{random:N}` (1 to 256 secure alphanumeric characters, default 12), and `{datetime}` / `{datetime:...}` (`iso`, `date`, `time`, `unix`, `unix_ms`, or a strftime format such as `%Y-%m-%d %H:%M`). Escape literal braces with `{{` / `}}`.
+- **Snippet arguments:** an optional `pattern = ";intro {name} {role}"` gives a snippet the same inline argument bar and `Tab` / `Shift+Tab` navigation as quicklinks and script commands; argument values fill `{name}` / `{role}` in the text. Every pattern placeholder must appear in the text, reserved placeholder names cannot be used as arguments, and a custom hotkey for a parameterised snippet opens the overlay prefilled for its first argument. The Library snippet form accepts either a keyword or a pattern in its keyword field.
 
 ---
 

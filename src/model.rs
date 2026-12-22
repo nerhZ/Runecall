@@ -373,6 +373,60 @@ impl SystemAction {
         }
     }
 
+    /// Canonical workflow step name for window snap actions.
+    pub const fn workflow_name(self) -> Option<&'static str> {
+        match self {
+            SystemAction::SnapLeft => Some("left"),
+            SystemAction::SnapRight => Some("right"),
+            SystemAction::SnapTop => Some("top"),
+            SystemAction::SnapBottom => Some("bottom"),
+            SystemAction::SnapTopLeft => Some("top left"),
+            SystemAction::SnapTopRight => Some("top right"),
+            SystemAction::SnapBottomLeft => Some("bottom left"),
+            SystemAction::SnapBottomRight => Some("bottom right"),
+            SystemAction::SnapLeftThird => Some("left third"),
+            SystemAction::SnapCenterThird => Some("center third"),
+            SystemAction::SnapRightThird => Some("right third"),
+            SystemAction::MaximizeWindow => Some("maximize"),
+            SystemAction::CenterWindow => Some("center"),
+            SystemAction::ToggleAlwaysOnTop => Some("always on top"),
+            SystemAction::NextDisplay => Some("next display"),
+            SystemAction::PreviousDisplay => Some("previous display"),
+            _ => None,
+        }
+    }
+
+    /// Parse a workflow `snap` action name (accepts common spelling variants).
+    pub fn from_workflow_name(raw: &str) -> Option<Self> {
+        let key = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
+        let action = match key.as_str() {
+            "left" | "left half" => SystemAction::SnapLeft,
+            "right" | "right half" => SystemAction::SnapRight,
+            "top" | "top half" => SystemAction::SnapTop,
+            "bottom" | "bottom half" => SystemAction::SnapBottom,
+            "top left" | "top left quarter" => SystemAction::SnapTopLeft,
+            "top right" | "top right quarter" => SystemAction::SnapTopRight,
+            "bottom left" | "bottom left quarter" => SystemAction::SnapBottomLeft,
+            "bottom right" | "bottom right quarter" => SystemAction::SnapBottomRight,
+            "left third" => SystemAction::SnapLeftThird,
+            "center third" | "centre third" | "middle third" => SystemAction::SnapCenterThird,
+            "right third" => SystemAction::SnapRightThird,
+            "maximize" | "maximise" | "max" => SystemAction::MaximizeWindow,
+            "center" | "centre" => SystemAction::CenterWindow,
+            "always on top" | "topmost" | "pin" => SystemAction::ToggleAlwaysOnTop,
+            "next display" | "next monitor" => SystemAction::NextDisplay,
+            "previous display" | "previous monitor" | "prev display" => {
+                SystemAction::PreviousDisplay
+            }
+            _ => return None,
+        };
+        Some(action)
+    }
+
     pub const fn is_window_snap(self) -> bool {
         matches!(
             self,
@@ -573,6 +627,79 @@ pub enum LaunchTarget {
     },
     /// An `http`/`https` URL passed to the default browser.
     Url(String),
+    /// A fixed multi-step sequence run by the app in order.
+    Workflow(Workflow),
+}
+
+/// How a workflow reacts when a step fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WorkflowOnError {
+    /// Stop at the first failed step (default).
+    #[default]
+    Stop,
+    /// Keep running remaining steps and report failures at the end.
+    Continue,
+}
+
+impl WorkflowOnError {
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            WorkflowOnError::Stop => "stop",
+            WorkflowOnError::Continue => "continue",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "stop" | "fail" | "fail-fast" => Some(WorkflowOnError::Stop),
+            "continue" => Some(WorkflowOnError::Continue),
+            _ => None,
+        }
+    }
+}
+
+/// One fixed-vocabulary step in a workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkflowStep {
+    App {
+        path: PathBuf,
+        args: Vec<String>,
+    },
+    Url(String),
+    Script {
+        program: String,
+        args: Vec<String>,
+        cwd: Option<PathBuf>,
+    },
+    Snap(SystemAction),
+    Timer {
+        duration_secs: u64,
+        label: String,
+    },
+    Wait {
+        ms: u64,
+    },
+}
+
+impl WorkflowStep {
+    pub fn summary(&self) -> String {
+        match self {
+            WorkflowStep::App { path, .. } => {
+                format!("app {}", path.display())
+            }
+            WorkflowStep::Url(url) => format!("url {url}"),
+            WorkflowStep::Script { program, .. } => format!("script {program}"),
+            WorkflowStep::Snap(action) => format!("snap {}", action.title()),
+            WorkflowStep::Timer { label, .. } => format!("timer {label}"),
+            WorkflowStep::Wait { ms } => format!("wait {ms}ms"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Workflow {
+    pub steps: Vec<WorkflowStep>,
+    pub on_error: WorkflowOnError,
 }
 
 impl LaunchTarget {
@@ -725,7 +852,7 @@ impl Action {
     pub fn primary_verb(&self) -> &'static str {
         match self {
             Action::Launch { target, .. } => match target {
-                LaunchTarget::Script { .. } => "Run",
+                LaunchTarget::Script { .. } | LaunchTarget::Workflow(_) => "Run",
                 _ => "Open",
             },
             Action::FocusWindow { .. } => "Switch",
@@ -1026,6 +1153,8 @@ pub struct SnippetEntry {
     pub id: String,
     pub name: String,
     pub keyword: Option<String>,
+    /// Optional invocation pattern such as `;sig {name} {role}` for Tab-navigable arguments.
+    pub pattern: Option<String>,
     pub text: String,
     pub hotkey: String,
 }

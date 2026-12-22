@@ -131,7 +131,7 @@ fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn random_below(bound: usize) -> Result<usize, String> {
+pub(crate) fn random_below(bound: usize) -> Result<usize, String> {
     if bound <= 1 {
         return Ok(0);
     }
@@ -183,6 +183,26 @@ fn uuid_v4() -> Result<String, String> {
     arr[6] = (arr[6] & 0x0f) | 0x40;
     arr[8] = (arr[8] & 0x3f) | 0x80;
     Ok(format_uuid(*arr))
+}
+
+/// Generate a random UUID v4 using OS randomness (shared with snippet placeholders).
+pub(crate) fn generate_uuid_v4() -> Result<String, String> {
+    uuid_v4()
+}
+
+const ALPHANUMERIC: &[u8; 62] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// Generate `len` random alphanumeric characters using OS randomness without modulo bias.
+pub(crate) fn random_alphanumeric(len: usize) -> Result<String, String> {
+    if len > 256 {
+        return Err("random length is limited to 256 characters".to_owned());
+    }
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        let index = random_below(ALPHANUMERIC.len())?;
+        out.push(ALPHANUMERIC[index] as char);
+    }
+    Ok(out)
 }
 
 static UUID_V7_STATE: Mutex<Option<(u64, u16)>> = Mutex::new(None);

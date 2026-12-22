@@ -508,6 +508,19 @@ pub fn parse_query(input: &str) -> Option<TimerQuery> {
     None
 }
 
+/// Parse a standalone duration string like `15m`, `1h30m`, or `90s` (1 second to 24 hours).
+pub fn parse_duration(input: &str) -> Option<u64> {
+    let tokens: Vec<&str> = input.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut total = 0u64;
+    for token in tokens {
+        total = total.saturating_add(parse_duration_token(token)?);
+    }
+    (total > 0 && total <= 24 * 3600).then_some(total)
+}
+
 fn parse_timer_request(rest: &str) -> TimerQuery {
     let mut total = 0u64;
     let mut consumed = 0usize;

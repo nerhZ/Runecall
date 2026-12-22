@@ -2556,6 +2556,7 @@ fn snippet_paste_expands_placeholders_and_moves_cursor() {
             id: "snippet:greeting".into(),
             name: "Greeting".into(),
             keyword: Some(";hi".into()),
+            pattern: None,
             text: "Hello {cursor}world on {date}".into(),
             hotkey: String::new(),
         });
@@ -2571,6 +2572,220 @@ fn snippet_paste_expands_placeholders_and_moves_cursor() {
     assert_eq!(host.pasted().len(), 1);
     assert_eq!(host.pasted()[0].0, *copied);
     assert_eq!(host.pasted()[0].1, copied.len() - "Hello ".len());
+}
+
+#[test]
+fn parameterised_snippets_cycle_arguments_and_expand_placeholders() {
+    let (mut rt, host) = runtime();
+    let snippet = crate::config::build_snippet_entry(
+        "Intro",
+        None,
+        Some(";intro {name} {role}"),
+        "Hi {name} ({role}) {uuid}",
+        "",
+    )
+    .unwrap();
+    rt.update(|s, _| {
+        s.catalog.snippets.push(snippet);
+        s.invalidate_snapshot();
+        s.set_query_text(";intro");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    assert!(rt.find("quicklink-args").is_some());
+    assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
+
+    send(&mut rt, key(Key::Enter));
+    assert!(host.pasted().is_empty());
+    assert_eq!(rt.state.query.text, ";intro ");
+    assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
+
+    paste(&mut rt, "Alex");
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.query.text, ";intro Alex ");
+    paste(&mut rt, "Engineer");
+    assert_eq!(
+        rt.state.invocation_context().unwrap().input.values,
+        vec!["Alex", "Engineer"]
+    );
+    send(&mut rt, key(Key::Enter));
+    let copied = &host.copied()[0];
+    assert!(
+        copied.starts_with("Hi Alex (Engineer) "),
+        "copied: {copied}"
+    );
+    assert_eq!(copied.len(), "Hi Alex (Engineer) ".len() + 36);
+    assert!(!copied.contains("{uuid}"));
+    assert_eq!(host.pasted()[0].0, *copied);
+}
+
+#[test]
+fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
+    let (mut rt, host) = runtime();
+    let snippet = crate::config::build_snippet_entry(
+        "Formal intro",
+        None,
+        Some(";intro {name} {role}"),
+        "Hi {name} ({role})",
+        "",
+    )
+    .unwrap();
+    rt.update(|s, _| {
+        s.catalog.snippets.push(snippet);
+        s.invalidate_snapshot();
+        s.set_query_text("formal intro");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    send(&mut rt, key(Key::Enter));
+    assert!(host.pasted().is_empty());
+    assert_eq!(rt.state.query.text, ";intro ");
+    assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
+
+    // Ctrl+Enter copy-only also routes into the argument flow while arguments are missing.
+    rt.update(|s, _| s.set_query_text("formal intro"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert!(host.copied().is_empty());
+    assert_eq!(rt.state.query.text, ";intro ");
+
+    // A keyword-only snippet must not claim arbitrary trailing text.
+    rt.update(|s, _| {
+        s.catalog.snippets.push(crate::model::SnippetEntry {
+            id: "snippet:plain-hi".into(),
+            name: "Plain greeting".into(),
+            keyword: Some(";hi".into()),
+            pattern: None,
+            text: "Hello".into(),
+            hotkey: String::new(),
+        });
+        s.invalidate_snapshot();
+        s.set_query_text(";hi there");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.id != "snippet:plain-hi"),
+        "keyword-only snippet should not match arbitrary trailing text"
+    );
+}
+
+#[test]
+fn workflows_run_steps_in_order() {
+    let (mut rt, host) = runtime();
+    let workflow = crate::model::Workflow {
+        on_error: crate::model::WorkflowOnError::Stop,
+        steps: vec![
+            crate::model::WorkflowStep::Url("https://example.com/".into()),
+            crate::model::WorkflowStep::Wait { ms: 1 },
+            crate::model::WorkflowStep::Snap(crate::model::SystemAction::SnapLeft),
+            crate::model::WorkflowStep::Timer {
+                duration_secs: 900,
+                label: "tea".into(),
+            },
+        ],
+    };
+    rt.update(|s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:morning".into(),
+            name: "Morning setup".into(),
+            subtitle: String::new(),
+            keywords: vec!["morning".into()],
+            target: LaunchTarget::Workflow(workflow),
+            quicklink: None,
+            hotkey: String::new(),
+        });
+        s.invalidate_snapshot();
+        s.set_query_text("morning");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Morning setup");
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    let launches = host.launches();
+    assert_eq!(launches.len(), 1);
+    assert!(matches!(
+        &launches[0],
+        LaunchTarget::Url(url) if url == "https://example.com/"
+    ));
+    assert_eq!(
+        host.system_actions(),
+        vec![crate::model::SystemAction::SnapLeft]
+    );
+    assert_eq!(rt.state.timers.timers.len(), 1);
+    assert_eq!(rt.state.timers.timers[0].label, "tea");
+    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
+}
+
+#[test]
+fn workflow_fail_fast_and_continue_modes() {
+    let (mut rt, host) = runtime();
+    host.set_launch_error(Some("boom"));
+    let stop = crate::model::Workflow {
+        on_error: crate::model::WorkflowOnError::Stop,
+        steps: vec![
+            crate::model::WorkflowStep::Url("https://example.com/".into()),
+            crate::model::WorkflowStep::Timer {
+                duration_secs: 60,
+                label: "never".into(),
+            },
+        ],
+    };
+    let cont = crate::model::Workflow {
+        on_error: crate::model::WorkflowOnError::Continue,
+        steps: vec![
+            crate::model::WorkflowStep::Url("https://example.com/".into()),
+            crate::model::WorkflowStep::Timer {
+                duration_secs: 60,
+                label: "started".into(),
+            },
+        ],
+    };
+    rt.update(|s, _| {
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:stopflow".into(),
+            name: "Stop flow".into(),
+            subtitle: String::new(),
+            keywords: vec!["stopflow".into()],
+            target: LaunchTarget::Workflow(stop),
+            quicklink: None,
+            hotkey: String::new(),
+        });
+        s.catalog.commands.push(CommandEntry {
+            id: "cmd:contflow".into(),
+            name: "Continue flow".into(),
+            subtitle: String::new(),
+            keywords: vec!["contflow".into()],
+            target: LaunchTarget::Workflow(cont),
+            quicklink: None,
+            hotkey: String::new(),
+        });
+        s.invalidate_snapshot();
+        s.set_query_text("stopflow");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    let notice = rt.state.notice.as_ref().expect("failure notice");
+    assert!(notice.text.contains("stopped at step 1"), "{}", notice.text);
+    assert!(notice.text.contains("boom"), "{}", notice.text);
+    assert!(rt.state.timers.timers.is_empty());
+
+    rt.update(|s, _| s.set_query_text("contflow"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    let notice = rt.state.notice.as_ref().expect("failure summary");
+    assert!(
+        notice.text.contains("finished with errors"),
+        "{}",
+        notice.text
+    );
+    assert!(notice.text.contains("boom"), "{}", notice.text);
+    assert_eq!(rt.state.timers.timers.len(), 1);
+    assert_eq!(rt.state.timers.timers[0].label, "started");
 }
 
 #[test]
@@ -8835,6 +9050,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
             id: "snippet:sig".into(),
             name: "Sign off".into(),
             keyword: None,
+            pattern: None,
             text: "Best,{cursor}".into(),
             hotkey: "ctrl+alt+s".into(),
         });
@@ -9197,6 +9413,7 @@ fn saving_library_entries_preserves_existing_hotkeys() {
             id: "snippet:signoff".into(),
             name: "Signoff".into(),
             keyword: None,
+            pattern: None,
             text: "Old".into(),
             hotkey: "ctrl+alt+s".into(),
         });

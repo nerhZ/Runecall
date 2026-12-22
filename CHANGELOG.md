@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Snippets: optional `pattern = ";sig {name} {role}"` gives snippets the same Tab-navigable argument bar as quicklinks and scripts, and snippet text now supports `{uuid}`, `{random:N}`, and `{datetime:...}` placeholders.
+- Workflows: `type = "workflow"` commands run ordered app, URL, script, snap, timer, and short wait steps with fail-fast or continue error handling.
 - System status: `memory` / `ram` / `free memory` shows available and total RAM with used percentage on Windows and Linux.
 - Clipboard transforms: **Sort Lines Naturally** sorts case-insensitively with digit-aware ordering (`file2` before `file10`).
 - Window management: **Window: Left Third**, **Window: Centre Third**, and **Window: Right Third** snap the active window to thirds on Windows, Hyprland, Sway, and X11.

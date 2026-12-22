@@ -118,6 +118,7 @@ pub fn demo_catalog() -> Catalog {
                 id: "snippet:todays-date".into(),
                 name: "Today's date".into(),
                 keyword: Some(";date".into()),
+                pattern: None,
                 text: "{date}".into(),
                 hotkey: String::new(),
             },
@@ -125,6 +126,7 @@ pub fn demo_catalog() -> Catalog {
                 id: "snippet:email-sign-off".into(),
                 name: "Email sign-off".into(),
                 keyword: Some(";sig".into()),
+                pattern: None,
                 text: "Best,\nAlex{cursor}".into(),
                 hotkey: String::new(),
             },
@@ -132,6 +134,7 @@ pub fn demo_catalog() -> Catalog {
                 id: "snippet:meeting-notes".into(),
                 name: "Meeting notes".into(),
                 keyword: Some(";notes".into()),
+                pattern: None,
                 text: "## Meeting notes - {date}\n\nAttendees:\n- \n\nAction items:\n- {cursor}"
                     .into(),
                 hotkey: String::new(),

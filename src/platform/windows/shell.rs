@@ -504,6 +504,9 @@ pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
             }
             spawn_detached(OsStr::new(program), args, cwd.as_deref())
         }
+        LaunchTarget::Workflow(_) => {
+            Err("Workflows run through Runecall, not the shell".to_owned())
+        }
     }
 }
 
@@ -532,6 +535,9 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
                 params.as_deref(),
                 cwd.as_deref(),
             )
+        }
+        LaunchTarget::Workflow(_) => {
+            Err("Workflows cannot be launched as administrator".to_owned())
         }
         LaunchTarget::Url(_) => Err("URLs cannot be opened as administrator".to_owned()),
     }

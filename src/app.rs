@@ -224,6 +224,10 @@ fn command_invocation_pattern(command: &crate::model::CommandEntry) -> Option<&s
     }
 }
 
+fn snippet_invocation_pattern(snippet: &crate::model::SnippetEntry) -> Option<&str> {
+    snippet.pattern.as_deref()
+}
+
 /// Lifecycle state of a captured script shown in the output detail view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScriptRunStatus {
@@ -1499,15 +1503,26 @@ impl AppState {
         self.results.get(self.selected)
     }
 
-    /// Active invocation-pattern argument context for the selected quicklink or parameterised
-    /// script command whose keyword begins the current query.
+    /// Active invocation-pattern argument context for the selected quicklink, parameterised
+    /// script command, or parameterised snippet whose keyword begins the current query.
     pub fn invocation_context(&self) -> Option<InvocationContext> {
         let row = self.selected_row()?;
-        if !matches!(row.kind, RowKind::Quicklink | RowKind::Command) {
-            return None;
-        }
-        let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
-        let pattern = crate::quicklink::parse_pattern(command_invocation_pattern(command)?).ok()?;
+        let pattern_str = match row.kind {
+            RowKind::Quicklink | RowKind::Command => {
+                let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
+                command_invocation_pattern(command)?
+            }
+            RowKind::Snippet => {
+                let snippet = self
+                    .catalog
+                    .snippets
+                    .iter()
+                    .find(|snippet| snippet.id == row.id)?;
+                snippet_invocation_pattern(snippet)?
+            }
+            _ => return None,
+        };
+        let pattern = crate::quicklink::parse_pattern(pattern_str).ok()?;
         if !pattern.has_arguments() {
             return None;
         }
@@ -1598,14 +1613,32 @@ impl AppState {
         let Some(row) = self.selected_row() else {
             return false;
         };
-        if !matches!(row.kind, RowKind::Quicklink | RowKind::Command) {
-            return false;
-        }
-        let Some(command) = self.catalog.commands.iter().find(|cmd| cmd.id == row.id) else {
-            return false;
-        };
-        let Some(pattern_str) = command_invocation_pattern(command) else {
-            return false;
+        let pattern_str = match row.kind {
+            RowKind::Quicklink | RowKind::Command => {
+                let Some(command) = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)
+                else {
+                    return false;
+                };
+                let Some(pattern) = command_invocation_pattern(command) else {
+                    return false;
+                };
+                pattern
+            }
+            RowKind::Snippet => {
+                let Some(snippet) = self
+                    .catalog
+                    .snippets
+                    .iter()
+                    .find(|snippet| snippet.id == row.id)
+                else {
+                    return false;
+                };
+                let Some(pattern) = snippet_invocation_pattern(snippet) else {
+                    return false;
+                };
+                pattern
+            }
+            _ => return false,
         };
         let Ok(pattern) = crate::quicklink::parse_pattern(pattern_str) else {
             return false;
@@ -2625,9 +2658,13 @@ impl AppState {
                         let text = text.clone();
                         self.copy_clipboard_item(&id, &text, "Copied", tx);
                     }
-                    Action::PasteSnippet { text, .. } => {
-                        let (expanded, _) = self.expand_snippet(text);
-                        self.copy_with_hud(&expanded, "Copied snippet", tx);
+                    Action::PasteSnippet { id, text, .. } => {
+                        if let Some(args) = self.snippet_args_complete(id) {
+                            let (expanded, _) = self.expand_snippet(text, &args);
+                            self.copy_with_hud(&expanded, "Copied snippet", tx);
+                        } else {
+                            self.handle_incomplete_invocation_submit(tx);
+                        }
                     }
                     Action::PasteEmoji { ch, .. } => {
                         let ch = ch.clone();
@@ -3220,9 +3257,13 @@ impl AppState {
                 self.copy_clipboard_item(&id, &text, "Copied", tx);
                 true
             }
-            Action::PasteSnippet { text, .. } => {
-                let (expanded, _) = self.expand_snippet(&text);
-                self.copy_with_hud(&expanded, "Copied snippet", tx);
+            Action::PasteSnippet { id, text, .. } => {
+                if let Some(args) = self.snippet_args_complete(&id) {
+                    let (expanded, _) = self.expand_snippet(&text, &args);
+                    self.copy_with_hud(&expanded, "Copied snippet", tx);
+                } else {
+                    self.handle_incomplete_invocation_submit(tx);
+                }
                 true
             }
             Action::CopyCalculator {
@@ -3263,7 +3304,9 @@ impl AppState {
         match action {
             Action::Launch { name, target } => {
                 self.record_usage(&row_id);
-                if matches!(
+                if let LaunchTarget::Workflow(workflow) = target {
+                    self.run_workflow(name, workflow, tx);
+                } else if matches!(
                     target,
                     LaunchTarget::Script { output, .. } if output.captures_output()
                 ) {
@@ -3384,8 +3427,12 @@ impl AppState {
                     }
                 }
             }
-            Action::PasteSnippet { text, .. } => {
-                let (expanded, cursor_left) = self.expand_snippet(&text);
+            Action::PasteSnippet { id, text, .. } => {
+                let Some(args) = self.snippet_args_complete(&id) else {
+                    self.handle_incomplete_invocation_submit(tx);
+                    return;
+                };
+                let (expanded, cursor_left) = self.expand_snippet(&text, &args);
                 match self.host.copy_text(&expanded) {
                     Ok(()) => {
                         let restore_previous = self.visible;
@@ -4555,7 +4602,33 @@ impl AppState {
         }
     }
 
-    fn expand_snippet(&self, text: &str) -> (String, usize) {
+    /// Named argument values for a parameterised snippet from the current query.
+    /// Returns `None` when the snippet has a pattern but the query does not yet supply every
+    /// argument, so callers route into the argument flow instead of pasting placeholders.
+    fn snippet_args_complete(&self, snippet_id: &str) -> Option<Vec<(String, String)>> {
+        let Some(snippet) = self
+            .catalog
+            .snippets
+            .iter()
+            .find(|snippet| snippet.id == snippet_id)
+        else {
+            return Some(Vec::new());
+        };
+        let Some(pattern_str) = snippet_invocation_pattern(snippet) else {
+            return Some(Vec::new());
+        };
+        let pattern = crate::quicklink::parse_pattern(pattern_str).ok()?;
+        if !pattern.has_arguments() {
+            return Some(Vec::new());
+        }
+        let input = crate::quicklink::parse_input_with(&pattern, &self.query.text)?;
+        if !input.is_complete() {
+            return None;
+        }
+        Some(pattern.placeholders.into_iter().zip(input.values).collect())
+    }
+
+    fn expand_snippet(&self, text: &str, args: &[(String, String)]) -> (String, usize) {
         let (date, time) = local_date_time();
         let clipboard_text = self
             .clipboard
@@ -4569,8 +4642,101 @@ impl AppState {
             date,
             time,
             clipboard: clipboard_text,
+            args: args.to_vec(),
         };
         crate::snippets::expand_snippet(text, &ctx)
+    }
+
+    // ---- Workflows -------------------------------------------------------------------------
+
+    /// Run a fixed-vocabulary workflow in order, hiding the overlay first. The first launch
+    /// restores the previous foreground window; later launches keep the new focus. A `wait` step
+    /// sleeps briefly (capped at 5 seconds by config validation) to let apps settle.
+    fn run_workflow(&mut self, name: String, workflow: crate::model::Workflow, tx: &mut Tx) {
+        use crate::model::{WorkflowOnError, WorkflowStep};
+        let restore_previous = self.visible;
+        self.hide(tx);
+        let mut first_launch = true;
+        let mut failures: Vec<String> = Vec::new();
+        for (index, step) in workflow.steps.iter().enumerate() {
+            let step_number = index + 1;
+            let result: Result<(), String> = match step {
+                WorkflowStep::Wait { ms } => {
+                    if *ms > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(*ms));
+                    }
+                    Ok(())
+                }
+                WorkflowStep::App { path, args } => {
+                    let target = LaunchTarget::App {
+                        path: path.clone(),
+                        args: args.clone(),
+                    };
+                    let restore = restore_previous && first_launch;
+                    first_launch = false;
+                    self.host.launch(&target, restore)
+                }
+                WorkflowStep::Url(url) => {
+                    let target = LaunchTarget::Url(url.clone());
+                    let restore = restore_previous && first_launch;
+                    first_launch = false;
+                    self.host.launch(&target, restore)
+                }
+                WorkflowStep::Script { program, args, cwd } => {
+                    let target = LaunchTarget::Script {
+                        program: program.clone(),
+                        args: args.clone(),
+                        cwd: cwd.clone(),
+                        output: ScriptOutputMode::Silent,
+                        pattern: None,
+                    };
+                    let restore = restore_previous && first_launch;
+                    first_launch = false;
+                    self.host.launch(&target, restore)
+                }
+                WorkflowStep::Snap(action) => self.host.run_system_action(*action).map(|_| ()),
+                WorkflowStep::Timer {
+                    duration_secs,
+                    label,
+                } => {
+                    self.refresh_clock();
+                    let now = self.now;
+                    if self
+                        .timers
+                        .start_countdown(label.clone(), *duration_secs, now)
+                        .is_some()
+                    {
+                        self.sync_timer_worker();
+                        self.persist_timers();
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Timers are limited to {} active timers",
+                            crate::timers::MAX_TIMERS
+                        ))
+                    }
+                }
+            };
+            if let Err(err) = result {
+                let message = format!("step {step_number} ({}): {err}", step.summary());
+                if workflow.on_error == WorkflowOnError::Stop {
+                    self.reopen_with_error(format!("Workflow “{name}” stopped at {message}"), tx);
+                    return;
+                }
+                failures.push(message);
+            }
+        }
+        if !failures.is_empty() {
+            let summary = if failures.len() == 1 {
+                failures[0].clone()
+            } else {
+                format!("{} (and {} more)", failures[0], failures.len() - 1)
+            };
+            self.reopen_with_error(
+                format!("Workflow “{name}” finished with errors: {summary}"),
+                tx,
+            );
+        }
     }
 
     fn run_builtin(&mut self, action: BuiltinAction, tx: &mut Tx) {
@@ -5277,6 +5443,17 @@ impl AppState {
             .find(|snippet| snippet.id == entry_id)
             .cloned()
         {
+            if let Some(pattern_str) = snippet_invocation_pattern(&snippet)
+                && let Ok(pattern) = crate::quicklink::parse_pattern(pattern_str)
+                && pattern.has_arguments()
+            {
+                if !self.visible {
+                    self.show(tx);
+                }
+                let starter = format!("{} ", pattern.keyword);
+                self.apply_query_prefix(&starter, tx);
+                return;
+            }
             self.run_action(
                 snippet.id.clone(),
                 Action::PasteSnippet {
@@ -5765,14 +5942,22 @@ impl AppState {
                     .find(|s| s.id == id)
                     .map(|s| s.hotkey.clone())
                     .unwrap_or_default();
+                let is_pattern = extra.contains(char::is_whitespace) || extra.contains(['{', '}']);
+                let snippet = match crate::config::build_snippet_entry(
+                    &name,
+                    (!is_pattern && !extra.is_empty()).then_some(extra.as_str()),
+                    is_pattern.then_some(extra.as_str()),
+                    &target,
+                    &hotkey,
+                ) {
+                    Ok(snippet) => snippet,
+                    Err(err) => {
+                        self.notice = Some(Notice::error(err));
+                        return;
+                    }
+                };
                 self.catalog.snippets.retain(|s| s.id != id);
-                self.catalog.snippets.push(crate::model::SnippetEntry {
-                    id,
-                    name: name.clone(),
-                    keyword: (!extra.is_empty()).then_some(extra),
-                    text: target,
-                    hotkey,
-                });
+                self.catalog.snippets.push(snippet);
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
@@ -8798,7 +8983,7 @@ fn is_uninstallable_app_target(target: &LaunchTarget) -> bool {
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("url")),
         LaunchTarget::App { .. } | LaunchTarget::PackagedApp { .. } => true,
-        LaunchTarget::Url(_) | LaunchTarget::Script { .. } => false,
+        LaunchTarget::Url(_) | LaunchTarget::Script { .. } | LaunchTarget::Workflow(_) => false,
     }
 }
 
@@ -8819,7 +9004,7 @@ fn app_uninstall_request(name: &str, target: &LaunchTarget) -> Option<AppUninsta
             shortcut_path: None,
             packaged_id: Some(app_id.clone()),
         }),
-        LaunchTarget::Url(_) | LaunchTarget::Script { .. } => None,
+        LaunchTarget::Url(_) | LaunchTarget::Script { .. } | LaunchTarget::Workflow(_) => None,
     }
 }
 

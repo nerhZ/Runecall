@@ -731,14 +731,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 Some(0.0)
             } else if exact_alias {
                 Some(2_000.0)
+            } else if let Some(prefix) = snippet_prefix_score(snippet, raw_query) {
+                Some(prefix * input.usage.boost(&snippet.id, input.now))
             } else {
                 snippet_match(snippet, needle, &mut matcher)
                     .map(|s| s * input.usage.boost(&snippet.id, input.now))
             };
             if let Some(score) = matched {
                 let pinned = input.pinned.iter().any(|p| p == &snippet.id);
-                let mut row = snippet_row(snippet, false)
-                    .with_alias(alias_for(input, &snippet.id).or_else(|| snippet.keyword.clone()));
+                let mut row =
+                    snippet_row(snippet, false)
+                        .with_alias(alias_for(input, &snippet.id).or_else(|| {
+                            snippet_keywords(snippet).first().map(|s| (*s).to_owned())
+                        }));
                 row.pinned = pinned;
                 row.section = if exact_alias {
                     Section::Top
@@ -4064,12 +4069,50 @@ fn command_match(
     Some(score * input.usage.boost(&command.id, input.now))
 }
 
+/// Invocation keywords for a snippet: the pattern's first token and the stored keyword.
+fn snippet_keywords(snippet: &crate::model::SnippetEntry) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    if let Some(keyword) = snippet
+        .pattern
+        .as_deref()
+        .and_then(|pattern| pattern.split_whitespace().next())
+    {
+        out.push(keyword);
+    }
+    if let Some(keyword) = snippet.keyword.as_deref()
+        && !out.iter().any(|seen| seen.eq_ignore_ascii_case(keyword))
+    {
+        out.push(keyword);
+    }
+    out
+}
+
+/// Strong match when the raw query starts with a parameterised snippet's keyword (with
+/// arguments following). Keyword-only snippets never match arbitrary trailing text.
+fn snippet_prefix_score(snippet: &crate::model::SnippetEntry, raw_query: &str) -> Option<f32> {
+    snippet.pattern.as_ref()?;
+    let trimmed = raw_query.trim_start();
+    for keyword in snippet_keywords(snippet) {
+        let prefix_matches = trimmed.len() >= keyword.len()
+            && trimmed.is_char_boundary(keyword.len())
+            && trimmed[..keyword.len()].eq_ignore_ascii_case(keyword)
+            && (trimmed.len() == keyword.len()
+                || trimmed[keyword.len()..].starts_with(char::is_whitespace));
+        if !prefix_matches {
+            continue;
+        }
+        let rest = &trimmed[keyword.len()..];
+        let weight = if rest.trim().is_empty() { 0.92 } else { 1.0 };
+        return Some(1_200.0 * weight);
+    }
+    None
+}
+
 fn snippet_match(
     snippet: &crate::model::SnippetEntry,
     needle: &str,
     matcher: &mut Matcher,
 ) -> Option<f32> {
-    let keyword = snippet.keyword.as_deref();
     let collapsed: String = snippet
         .text
         .split_whitespace()
@@ -4083,11 +4126,11 @@ fn snippet_match(
         needle,
         matcher,
     );
-    if let Some(keyword) = keyword
-        && let Some(s) = fuzzy_score(keyword, needle, matcher)
-    {
-        let weighted = s as f32;
-        score = Some(score.map_or(weighted, |b| b.max(weighted)));
+    for keyword in snippet_keywords(snippet) {
+        if let Some(s) = fuzzy_score(keyword, needle, matcher) {
+            let weighted = s as f32;
+            score = Some(score.map_or(weighted, |b| b.max(weighted)));
+        }
     }
     score
 }

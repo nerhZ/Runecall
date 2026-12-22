@@ -637,6 +637,23 @@ pub fn save_commands_file(
                     }
                     out.push_str(&format!("action = {{ {} }}\n", fields.join(", ")));
                 }
+                LaunchTarget::Workflow(workflow) => {
+                    let mut fields = vec!["type = \"workflow\"".to_owned()];
+                    if workflow.on_error != crate::model::WorkflowOnError::Stop {
+                        fields.push(format!(
+                            "on_error = {}",
+                            ts(workflow.on_error.config_name())
+                        ));
+                    }
+                    let steps = workflow
+                        .steps
+                        .iter()
+                        .map(workflow_step_toml)
+                        .collect::<Result<Vec<_>, _>>()?
+                        .join(", ");
+                    fields.push(format!("steps = [{steps}]"));
+                    out.push_str(&format!("action = {{ {} }}\n", fields.join(", ")));
+                }
                 LaunchTarget::Shortcut(path) => {
                     out.push_str(&format!(
                         "action = {{ type = \"app\", path = {} }}\n",
@@ -655,7 +672,9 @@ pub fn save_commands_file(
     for sn in snippets {
         out.push_str("\n[[snippets]]\n");
         out.push_str(&format!("name = {}\n", ts(&sn.name)));
-        if let Some(kw) = &sn.keyword {
+        if let Some(pattern) = &sn.pattern {
+            out.push_str(&format!("pattern = {}\n", ts(pattern)));
+        } else if let Some(kw) = &sn.keyword {
             out.push_str(&format!("keyword = {}\n", ts(kw)));
         }
         if !sn.hotkey.is_empty() {
@@ -920,6 +939,8 @@ struct RawSnippet {
     #[serde(default)]
     keyword: Option<String>,
     #[serde(default)]
+    pattern: Option<String>,
+    #[serde(default)]
     hotkey: Option<String>,
     text: String,
 }
@@ -939,26 +960,103 @@ fn validate_entry_hotkey(raw: Option<String>) -> Result<String, String> {
 }
 
 fn validate_snippet(raw: RawSnippet) -> Result<crate::model::SnippetEntry, String> {
-    let name = raw.name.trim().to_owned();
+    build_snippet_entry(
+        &raw.name,
+        raw.keyword.as_deref(),
+        raw.pattern.as_deref(),
+        &raw.text,
+        raw.hotkey.as_deref().unwrap_or(""),
+    )
+}
+
+const RESERVED_SNIPPET_PLACEHOLDERS: &[&str] = &[
+    "date",
+    "time",
+    "clipboard",
+    "cursor",
+    "uuid",
+    "random",
+    "datetime",
+];
+
+/// Validate and build a snippet entry shared by `commands.toml` loading and the Library form.
+pub fn build_snippet_entry(
+    name: &str,
+    keyword: Option<&str>,
+    pattern: Option<&str>,
+    text: &str,
+    hotkey: &str,
+) -> Result<crate::model::SnippetEntry, String> {
+    let name = name.trim().to_owned();
     if name.is_empty() {
         return Err("name cannot be empty".to_owned());
     }
-    if raw.text.trim().is_empty() {
+    if text.trim().is_empty() {
         return Err("text cannot be empty".to_owned());
     }
-    if raw.text.chars().count() > 64_000 {
+    if text.chars().count() > 64_000 {
         return Err("text is too long (64,000 characters max)".to_owned());
     }
-    let keyword = raw
-        .keyword
+    let mut keyword = keyword
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty());
-    let hotkey = validate_entry_hotkey(raw.hotkey)?;
+    let pattern = pattern
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty());
+    let mut normalized_pattern = None;
+    if let Some(raw_pattern) = pattern {
+        let parsed = crate::quicklink::parse_pattern(&raw_pattern)
+            .map_err(|err| err.replace("quicklink pattern", "snippet pattern"))?;
+        if !parsed.has_arguments() {
+            return Err(
+                "snippet.pattern must include at least one placeholder like `{query}`".to_owned(),
+            );
+        }
+        for placeholder in &parsed.placeholders {
+            if RESERVED_SNIPPET_PLACEHOLDERS
+                .iter()
+                .any(|reserved| reserved.eq_ignore_ascii_case(placeholder))
+            {
+                return Err(format!(
+                    "snippet.pattern cannot use reserved placeholder `{{{placeholder}}}`"
+                ));
+            }
+        }
+        if let Some(existing) = &keyword
+            && !existing.eq_ignore_ascii_case(&parsed.keyword)
+        {
+            return Err(format!(
+                "snippet keyword `{existing}` must match the first word of pattern (`{}`)",
+                parsed.keyword
+            ));
+        }
+        let used = crate::snippets::placeholder_names(text);
+        for placeholder in &parsed.placeholders {
+            if !used.iter().any(|name| name == placeholder) {
+                return Err(format!(
+                    "snippet text must use {{{placeholder}}} when it is in the pattern"
+                ));
+            }
+        }
+        normalized_pattern = Some(format!(
+            "{} {}",
+            parsed.keyword,
+            parsed
+                .placeholders
+                .iter()
+                .map(|name| format!("{{{name}}}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ));
+        keyword = Some(parsed.keyword);
+    }
+    let hotkey = validate_entry_hotkey((!hotkey.trim().is_empty()).then(|| hotkey.to_owned()))?;
     Ok(crate::model::SnippetEntry {
         id: format!("snippet:{}", slugify(&name)),
         name,
         keyword,
-        text: raw.text,
+        pattern: normalized_pattern,
+        text: text.to_owned(),
         hotkey,
     })
 }
@@ -995,6 +1093,37 @@ struct RawAction {
     pattern: Option<String>,
     #[serde(default)]
     output: Option<String>,
+    #[serde(default)]
+    steps: Option<Vec<RawWorkflowStep>>,
+    #[serde(default)]
+    on_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWorkflowStep {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    program: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    duration: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    ms: Option<u64>,
 }
 
 fn is_local_quicklink_template(template: &str) -> bool {
@@ -1139,6 +1268,288 @@ pub fn build_quicklink(
     })
 }
 
+fn validate_workflow(
+    steps: Option<Vec<RawWorkflowStep>>,
+    on_error: Option<&str>,
+) -> Result<crate::model::Workflow, String> {
+    use crate::model::{Workflow, WorkflowOnError};
+    let on_error = match on_error {
+        None => WorkflowOnError::Stop,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(
+                    "workflow.on_error must be \"stop\" or \"continue\" (got empty value)"
+                        .to_owned(),
+                );
+            }
+            WorkflowOnError::parse(trimmed).ok_or_else(|| {
+                format!("workflow.on_error must be \"stop\" or \"continue\" (got `{trimmed}`)")
+            })?
+        }
+    };
+    let raw_steps = steps.unwrap_or_default();
+    if raw_steps.is_empty() {
+        return Err("workflow.steps must include at least one step".to_owned());
+    }
+    if raw_steps.len() > 32 {
+        return Err("workflow.steps is limited to 32 steps".to_owned());
+    }
+    let mut parsed = Vec::with_capacity(raw_steps.len());
+    for (index, step) in raw_steps.into_iter().enumerate() {
+        let position = index + 1;
+        parsed.push(
+            validate_workflow_step(step)
+                .map_err(|err| format!("workflow step #{position}: {err}"))?,
+        );
+    }
+    let total_wait: u64 = parsed
+        .iter()
+        .map(|step| match step {
+            crate::model::WorkflowStep::Wait { ms } => *ms,
+            _ => 0,
+        })
+        .sum();
+    if total_wait > 5_000 {
+        return Err("workflow total wait is limited to 5000 ms".to_owned());
+    }
+    Ok(Workflow {
+        steps: parsed,
+        on_error,
+    })
+}
+
+fn validate_workflow_step(step: RawWorkflowStep) -> Result<crate::model::WorkflowStep, String> {
+    use crate::model::{ScriptOutputMode, SystemAction, WorkflowStep};
+    let RawWorkflowStep {
+        kind,
+        path,
+        args,
+        url,
+        program,
+        cwd,
+        output,
+        action,
+        duration,
+        label,
+        ms,
+    } = step;
+    let kind = kind.trim().to_ascii_lowercase();
+    let allowed: &[&str] = match kind.as_str() {
+        "app" => &["path", "args"],
+        "url" => &["url"],
+        "script" => &["program", "args", "cwd", "output"],
+        "snap" => &["action"],
+        "timer" => &["duration", "label"],
+        "wait" => &["ms"],
+        other => {
+            return Err(format!(
+                "unknown step type `{other}` (expected `app`, `url`, `script`, `snap`, `timer`, or `wait`)"
+            ));
+        }
+    };
+    let mut present = Vec::new();
+    if path.is_some() {
+        present.push("path");
+    }
+    if !args.is_empty() {
+        present.push("args");
+    }
+    if url.is_some() {
+        present.push("url");
+    }
+    if program.is_some() {
+        present.push("program");
+    }
+    if cwd.is_some() {
+        present.push("cwd");
+    }
+    if output.is_some() {
+        present.push("output");
+    }
+    if action.is_some() {
+        present.push("action");
+    }
+    if duration.is_some() {
+        present.push("duration");
+    }
+    if label.is_some() {
+        present.push("label");
+    }
+    if ms.is_some() {
+        present.push("ms");
+    }
+    let extra: Vec<&str> = present
+        .into_iter()
+        .filter(|field| !allowed.contains(field))
+        .collect();
+    if !extra.is_empty() {
+        return Err(format!(
+            "`{kind}` steps do not accept {}",
+            extra
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    match kind.as_str() {
+        "app" => {
+            let raw_path = path.unwrap_or_default().trim().to_owned();
+            if raw_path.is_empty() {
+                return Err("path is required".to_owned());
+            }
+            let path = PathBuf::from(&raw_path);
+            if raw_path.contains(['/', '\\']) && !path.exists() {
+                return Err(format!("app path does not exist: {raw_path}"));
+            }
+            Ok(WorkflowStep::App { path, args })
+        }
+        "url" => {
+            let raw_url = url.unwrap_or_default().trim().to_owned();
+            if raw_url.is_empty() {
+                return Err("url is required".to_owned());
+            }
+            let parsed =
+                Url::parse(&raw_url).map_err(|err| format!("invalid url `{raw_url}`: {err}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!(
+                    "url must start with http:// or https:// (got `{}`)",
+                    parsed.scheme()
+                ));
+            }
+            if parsed.host_str().is_none() {
+                return Err(format!("url `{raw_url}` has no host"));
+            }
+            Ok(WorkflowStep::Url(parsed.to_string()))
+        }
+        "script" => {
+            let program = program.unwrap_or_default().trim().to_owned();
+            if program.is_empty() {
+                return Err("program is required".to_owned());
+            }
+            let cwd_raw = cwd.unwrap_or_default().trim().to_owned();
+            let cwd = if cwd_raw.is_empty() {
+                None
+            } else {
+                let dir = PathBuf::from(&cwd_raw);
+                if !dir.is_dir() {
+                    return Err(format!("script.cwd is not a directory: {cwd_raw}"));
+                }
+                Some(dir)
+            };
+            let output_raw = output.unwrap_or_default();
+            let mode = ScriptOutputMode::parse(&output_raw).ok_or_else(|| {
+                format!(
+                    "script.output must be \"silent\", \"toast\", or \"panel\" (got `{}`)",
+                    output_raw.trim()
+                )
+            })?;
+            if mode != ScriptOutputMode::Silent {
+                return Err("workflow script steps run silently (output = \"silent\")".to_owned());
+            }
+            Ok(WorkflowStep::Script { program, args, cwd })
+        }
+        "snap" => {
+            let raw_action = action.unwrap_or_default().trim().to_owned();
+            if raw_action.is_empty() {
+                return Err("action is required (for example \"left\" or \"top right\")".to_owned());
+            }
+            let parsed = SystemAction::from_workflow_name(&raw_action).ok_or_else(|| {
+                format!(
+                    "unknown snap action `{raw_action}` (try left, right, top, bottom, top left, left third, center, maximize, always on top)"
+                )
+            })?;
+            Ok(WorkflowStep::Snap(parsed))
+        }
+        "timer" => {
+            let duration = duration.unwrap_or_default().trim().to_owned();
+            if duration.is_empty() {
+                return Err("duration is required (for example \"15m\")".to_owned());
+            }
+            let duration_secs = crate::timers::parse_duration(&duration).ok_or_else(|| {
+                format!("invalid timer duration `{duration}` (use 15m, 1h30m, or 90s; max 24h)")
+            })?;
+            let label = label.unwrap_or_default().trim().to_owned();
+            if label.chars().count() > 80 {
+                return Err("timer label is limited to 80 characters".to_owned());
+            }
+            Ok(WorkflowStep::Timer {
+                duration_secs,
+                label,
+            })
+        }
+        "wait" => {
+            let ms = ms.ok_or_else(|| "ms is required (0 to 5000)".to_owned())?;
+            if ms > 5_000 {
+                return Err("wait is limited to 5000 ms".to_owned());
+            }
+            Ok(WorkflowStep::Wait { ms })
+        }
+        _ => unreachable!("workflow step kind validated above"),
+    }
+}
+
+fn workflow_step_toml(step: &crate::model::WorkflowStep) -> Result<String, String> {
+    use crate::model::WorkflowStep;
+    let q = |s: &str| toml::Value::String(s.to_owned()).to_string();
+    let list =
+        |items: &[String]| -> String { items.iter().map(|s| q(s)).collect::<Vec<_>>().join(", ") };
+    let out = match step {
+        WorkflowStep::App { path, args } => format!(
+            "{{ type = \"app\", path = {}, args = [{}] }}",
+            q(&path.to_string_lossy()),
+            list(args)
+        ),
+        WorkflowStep::Url(url) => format!("{{ type = \"url\", url = {} }}", q(url)),
+        WorkflowStep::Script { program, args, cwd } => {
+            let mut fields = vec![
+                "type = \"script\"".to_owned(),
+                format!("program = {}", q(program)),
+                format!("args = [{}]", list(args)),
+            ];
+            if let Some(cwd) = cwd {
+                fields.push(format!("cwd = {}", q(&cwd.to_string_lossy())));
+            }
+            format!("{{ {} }}", fields.join(", "))
+        }
+        WorkflowStep::Snap(action) => {
+            let name = action.workflow_name().ok_or_else(|| {
+                format!(
+                    "workflow step `{}` cannot be saved as a workflow snap action",
+                    action.title()
+                )
+            })?;
+            format!("{{ type = \"snap\", action = {} }}", q(name))
+        }
+        WorkflowStep::Timer {
+            duration_secs,
+            label,
+        } => {
+            let mut fields = vec![
+                "type = \"timer\"".to_owned(),
+                format!("duration = {}", q(&workflow_duration(*duration_secs))),
+            ];
+            if !label.is_empty() {
+                fields.push(format!("label = {}", q(label)));
+            }
+            format!("{{ {} }}", fields.join(", "))
+        }
+        WorkflowStep::Wait { ms } => format!("{{ type = \"wait\", ms = {ms} }}"),
+    };
+    Ok(out)
+}
+
+fn workflow_duration(secs: u64) -> String {
+    if secs > 0 && secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs > 0 && secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
 fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
     let RawCommand {
         name: raw_name,
@@ -1157,6 +1568,8 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         cwd,
         pattern,
         output,
+        steps,
+        on_error,
     } = action;
     let name = raw_name.trim().to_owned();
     if name.is_empty() {
@@ -1196,6 +1609,8 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         cwd: cwd.as_deref(),
                         pattern: pattern.as_deref(),
                         output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
                     },
                     &["url", "pattern"],
                 ),
@@ -1227,6 +1642,8 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         cwd: cwd.as_deref(),
                         pattern: pattern.as_deref(),
                         output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
                     },
                     &["url"],
                 ),
@@ -1260,6 +1677,8 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         cwd: cwd.as_deref(),
                         pattern: pattern.as_deref(),
                         output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
                     },
                     &["path", "args"],
                 ),
@@ -1287,6 +1706,8 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         cwd: cwd.as_deref(),
                         pattern: pattern.as_deref(),
                         output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
                     },
                     &["program", "args", "cwd", "pattern", "output"],
                 ),
@@ -1368,9 +1789,30 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                 pattern,
             }
         }
+        "workflow" => {
+            reject_extra(
+                extra_action_fields(
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
+                    },
+                    &["steps", "on_error"],
+                ),
+                "workflow",
+            )?;
+            let workflow = validate_workflow(steps, on_error.as_deref())?;
+            LaunchTarget::Workflow(workflow)
+        }
         other => {
             return Err(format!(
-                "unknown action.type `{other}` (expected `app`, `url`, `script`, or `quicklink`)"
+                "unknown action.type `{other}` (expected `app`, `url`, `script`, `quicklink`, or `workflow`)"
             ));
         }
     };
@@ -1396,6 +1838,8 @@ struct ActionFieldValues<'a> {
     cwd: Option<&'a str>,
     pattern: Option<&'a str>,
     output: Option<&'a str>,
+    has_steps: bool,
+    on_error: Option<&'a str>,
 }
 
 fn extra_action_fields(fields: ActionFieldValues<'_>, allowed: &[&str]) -> Vec<&'static str> {
@@ -1420,6 +1864,12 @@ fn extra_action_fields(fields: ActionFieldValues<'_>, allowed: &[&str]) -> Vec<&
     }
     if fields.output.is_some() && !allowed.contains(&"output") {
         extra.push("output");
+    }
+    if fields.has_steps && !allowed.contains(&"steps") {
+        extra.push("steps");
+    }
+    if fields.on_error.is_some() && !allowed.contains(&"on_error") {
+        extra.push("on_error");
     }
     extra
 }
@@ -1995,6 +2445,186 @@ text = "   "
         assert!(joined.contains("quicklink url") || joined.contains("http:// or https://"));
         assert!(joined.contains("quicklink pattern"));
         assert!(joined.contains("snippet #3") && joined.contains("text cannot be empty"));
+    }
+
+    #[test]
+    fn snippet_patterns_and_placeholders_validate_and_roundtrip() {
+        let raw = r#"
+[[snippets]]
+name = "Intro"
+pattern = ";intro {name} {role}"
+text = "Hi {name}, the {role}! {uuid} {random:8} {datetime:iso}"
+
+[[snippets]]
+name = "Unused arg"
+pattern = ";unused {name}"
+text = "No placeholder here"
+
+[[snippets]]
+name = "Reserved arg"
+pattern = ";res {date}"
+text = "{date}"
+
+[[snippets]]
+name = "Keyword mismatch"
+keyword = ";other"
+pattern = ";mismatch {name}"
+text = "{name}"
+
+[[snippets]]
+name = "No args"
+pattern = ";plain"
+text = "plain"
+
+[[snippets]]
+name = "Missing placeholder"
+pattern = ";miss {name} {role}"
+text = "{name}"
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.snippets.len(), 1, "issues: {:?}", parsed.issues);
+        let snippet = &parsed.snippets[0];
+        assert_eq!(snippet.keyword.as_deref(), Some(";intro"));
+        assert_eq!(snippet.pattern.as_deref(), Some(";intro {name} {role}"));
+        let joined = parsed.issues.join("\n");
+        assert!(joined.contains("must use {name}"), "{joined}");
+        assert!(joined.contains("reserved placeholder `{date}`"), "{joined}");
+        assert!(joined.contains("must match the first word"), "{joined}");
+        assert!(
+            joined.contains("must include at least one placeholder"),
+            "{joined}"
+        );
+        assert!(joined.contains("must use {role}"), "{joined}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("pattern = \";intro {name} {role}\""));
+        assert!(!saved.contains("keyword = "));
+        let reloaded = parse_commands(&saved);
+        assert!(reloaded.issues.is_empty(), "{:?}", reloaded.issues);
+        assert_eq!(reloaded.snippets, parsed.snippets);
+    }
+
+    #[test]
+    fn workflow_commands_validate_and_roundtrip() {
+        let raw = r#"
+[[commands]]
+name = "Morning setup"
+subtitle = "Open docs, snap, and start a timer"
+action = { type = "workflow", on_error = "continue", steps = [
+    { type = "url", url = "https://example.com" },
+    { type = "app", path = "notepad.exe", args = ["--new"] },
+    { type = "script", program = "pwsh", args = ["-NoProfile", "-File", "setup.ps1"], cwd = "." },
+    { type = "snap", action = "top right" },
+    { type = "snap", action = "left third" },
+    { type = "timer", duration = "15m", label = "tea" },
+    { type = "wait", ms = 250 }
+] }
+
+[[commands]]
+name = "Empty workflow"
+action = { type = "workflow", steps = [] }
+
+[[commands]]
+name = "Bad on_error"
+action = { type = "workflow", on_error = "explode", steps = [{ type = "url", url = "https://example.com" }] }
+
+[[commands]]
+name = "Bad step type"
+action = { type = "workflow", steps = [{ type = "shell", program = "pwsh" }] }
+
+[[commands]]
+name = "Bad snap"
+action = { type = "workflow", steps = [{ type = "snap", action = "diagonal" }] }
+
+[[commands]]
+name = "Too long wait"
+action = { type = "workflow", steps = [{ type = "wait", ms = 9000 }] }
+
+[[commands]]
+name = "Captured script"
+action = { type = "workflow", steps = [{ type = "script", program = "pwsh", output = "panel" }] }
+
+[[commands]]
+name = "Bad timer"
+action = { type = "workflow", steps = [{ type = "timer", duration = "99h" }] }
+
+[[commands]]
+name = "Extra step field"
+action = { type = "workflow", steps = [{ type = "url", url = "https://example.com", path = "x" }] }
+
+[[commands]]
+name = "Extra action field"
+action = { type = "workflow", url = "https://example.com", steps = [{ type = "wait", ms = 1 }] }
+
+[[commands]]
+name = "Too many steps"
+action = { type = "workflow", steps = [
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 },
+    { type = "wait", ms = 1 }, { type = "wait", ms = 1 }, { type = "wait", ms = 1 }
+] }
+"#;
+        let parsed = parse_commands(raw);
+        assert_eq!(parsed.commands.len(), 1, "issues: {:?}", parsed.issues);
+        let crate::model::LaunchTarget::Workflow(workflow) = &parsed.commands[0].target else {
+            panic!("expected workflow target");
+        };
+        assert_eq!(workflow.on_error, crate::model::WorkflowOnError::Continue);
+        assert_eq!(workflow.steps.len(), 7);
+        assert!(matches!(
+            &workflow.steps[3],
+            crate::model::WorkflowStep::Snap(crate::model::SystemAction::SnapTopRight)
+        ));
+        assert!(matches!(
+            &workflow.steps[4],
+            crate::model::WorkflowStep::Snap(crate::model::SystemAction::SnapLeftThird)
+        ));
+        assert!(matches!(
+            &workflow.steps[5],
+            crate::model::WorkflowStep::Timer { duration_secs: 900, label } if label == "tea"
+        ));
+        let joined = parsed.issues.join("\n");
+        assert!(
+            joined.contains("must include at least one step"),
+            "{joined}"
+        );
+        assert!(joined.contains("on_error must be"), "{joined}");
+        assert!(joined.contains("unknown step type `shell`"), "{joined}");
+        assert!(
+            joined.contains("unknown snap action `diagonal`"),
+            "{joined}"
+        );
+        assert!(joined.contains("limited to 5000 ms"), "{joined}");
+        assert!(joined.contains("run silently"), "{joined}");
+        assert!(joined.contains("invalid timer duration `99h`"), "{joined}");
+        assert!(
+            joined.contains("`url` steps do not accept `path`"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("`workflow` actions do not accept `url`"),
+            "{joined}"
+        );
+        assert!(joined.contains("limited to 32 steps"), "{joined}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let reloaded = parse_commands(&saved);
+        assert!(reloaded.issues.is_empty(), "{:?}\n{saved}", reloaded.issues);
+        assert_eq!(reloaded.commands, parsed.commands);
     }
 
     #[test]
