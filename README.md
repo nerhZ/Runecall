@@ -59,14 +59,15 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 ## Themes
 
-Seven full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, Ocean, Forest, Rose, and OLED; Warm Carbon is shown above and Violet is also available.
+Seven full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, OLED, Forest, and Rose; Warm Carbon is shown above, and Ocean and Violet are also available.
 
 <p align="center">
-  <img src="docs/images/theme-paper.png" width="19%" alt="Paper light theme" />
-  <img src="docs/images/theme-ocean.png" width="19%" alt="Ocean theme" />
-  <img src="docs/images/theme-forest.png" width="19%" alt="Forest deep green theme" />
-  <img src="docs/images/theme-rose.png" width="19%" alt="Rose theme" />
-  <img src="docs/images/theme-oled.png" width="19%" alt="OLED pure black theme" />
+  <img src="docs/images/theme-paper.png" width="49%" alt="Paper light theme" />
+  <img src="docs/images/theme-oled.png" width="49%" alt="OLED pure black theme" />
+</p>
+<p align="center">
+  <img src="docs/images/theme-forest.png" width="49%" alt="Forest deep green theme" />
+  <img src="docs/images/theme-rose.png" width="49%" alt="Rose theme" />
 </p>
 
 ## Quick Start
