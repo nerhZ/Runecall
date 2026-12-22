@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.10.0
 
 - Clock-time reminders: `remind 17:00 standup` (also `reminder` / `reminders`), `remind tomorrow 08:00 gym`, `remind daily 09:00 standup`, `remind weekdays 09:00 standup`, and `remind weekly mon 09:00 standup`; bare `remind` lists active reminders and Enter cancels one. Reminders persist in `timers.json`, fire notifications while hidden, remove one-shots, and reschedule repeats.
 - Backup & restore: Settings -> General **Export…** and **Import…** save or restore a versioned JSON bundle of settings, `commands.toml` entries, and aliases, with full validation and confirmation before import.
