@@ -268,7 +268,6 @@ impl ThemePreset {
     pub fn palette(self) -> Palette {
         match self {
             ThemePreset::Warm => Palette {
-                is_light: false,
                 ink: INK,
                 muted: MUTED,
                 faint: FAINT,
@@ -319,6 +318,30 @@ impl ThemePreset {
                     b: 0.030,
                     a: 0.92,
                 },
+                preview_fill: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.24,
+                },
+                media_fill: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.28,
+                },
+                editor_fill: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.15,
+                },
+                editor_fill_focused: Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.22,
+                },
                 tab_active_fill: TAB_ACTIVE_FILL,
                 tab_active_border: TAB_ACTIVE_BORDER,
                 selection_tint: SELECTION_TINT,
@@ -365,7 +388,6 @@ impl ThemePreset {
                 let ink = rgb(0x1F1B16);
                 let accent = rgb(0xC75A20);
                 Palette {
-                    is_light: true,
                     ink,
                     muted: rgb(0x6C6256),
                     faint: rgb(0x857A6C),
@@ -391,6 +413,10 @@ impl ThemePreset {
                     surface_selected: rgb(0xFDF6EA),
                     surface_hover: rgb(0xF9F1E3),
                     thumbnail_fill: rgba(0xE6DED1, 0.95),
+                    preview_fill: rgba(0xEAE2D4, 0.96),
+                    media_fill: rgba(0xE5DCCD, 0.96),
+                    editor_fill: rgba(0xEEE7DA, 0.96),
+                    editor_fill_focused: rgba(0xE8DFD0, 0.96),
                     tab_active_fill: rgb(0xE8DFD0),
                     tab_active_border: rgb(0xC9BBA5),
                     selection_tint: rgb(0xF5E7D7),
@@ -420,6 +446,7 @@ impl ThemePreset {
                     overlay: ink,
                     selected_ink: rgb(0x1A1612),
                     selected_muted: rgb(0x5F5549),
+                    // Dark red stays readable on the pale rose primary dialog button tint.
                     dialog_primary_text: rgb(0xA61B2B),
                     tile_colors: [
                         rgb(0x6C6256),
@@ -435,7 +462,6 @@ impl ThemePreset {
                 let ink = rgb(0xE2EEF6);
                 let accent = rgb(0x3D9EFF);
                 Palette {
-                    is_light: false,
                     ink,
                     muted: rgb(0x8FA7B8),
                     faint: rgb(0x526B7D),
@@ -461,6 +487,30 @@ impl ThemePreset {
                     surface_selected: rgb(0x0A1E2D),
                     surface_hover: rgb(0x0C2232),
                     thumbnail_fill: rgba(0x0A1A27, 0.92),
+                    preview_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    },
+                    media_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    editor_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.15,
+                    },
+                    editor_fill_focused: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.22,
+                    },
                     tab_active_fill: rgb(0x0F2A3B),
                     tab_active_border: rgb(0x1C4560),
                     selection_tint: rgb(0x0B2232),
@@ -505,7 +555,6 @@ impl ThemePreset {
                 let ink = rgb(0xEFE8FA);
                 let accent = rgb(0x9C6BFF);
                 Palette {
-                    is_light: false,
                     ink,
                     muted: rgb(0xAC9FC2),
                     faint: rgb(0x655A7A),
@@ -531,6 +580,30 @@ impl ThemePreset {
                     surface_selected: rgb(0x171026),
                     surface_hover: rgb(0x1B132B),
                     thumbnail_fill: rgba(0x130E20, 0.92),
+                    preview_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    },
+                    media_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    editor_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.15,
+                    },
+                    editor_fill_focused: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.22,
+                    },
                     tab_active_fill: rgb(0x1F1630),
                     tab_active_border: rgb(0x352654),
                     selection_tint: rgb(0x1B132B),
@@ -575,7 +648,6 @@ impl ThemePreset {
                 let ink = rgb(0xFAE9EE);
                 let accent = rgb(0xFF5C7A);
                 Palette {
-                    is_light: false,
                     ink,
                     muted: rgb(0xC09AA6),
                     faint: rgb(0x77535F),
@@ -601,6 +673,30 @@ impl ThemePreset {
                     surface_selected: rgb(0x26121A),
                     surface_hover: rgb(0x2B151E),
                     thumbnail_fill: rgba(0x200F16, 0.92),
+                    preview_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.24,
+                    },
+                    media_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    editor_fill: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.15,
+                    },
+                    editor_fill_focused: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.22,
+                    },
                     tab_active_fill: rgb(0x2E1620),
                     tab_active_border: rgb(0x4C2434),
                     selection_tint: rgb(0x2A141D),
@@ -645,7 +741,6 @@ impl ThemePreset {
                 let ink = rgb(0xF7F7F7);
                 let accent = rgb(0xF5F5F5);
                 Palette {
-                    is_light: false,
                     ink,
                     muted: rgb(0xA6A6A6),
                     faint: rgb(0x6E6E6E),
@@ -671,6 +766,10 @@ impl ThemePreset {
                     surface_selected: rgb(0x0E0E0E),
                     surface_hover: rgb(0x111111),
                     thumbnail_fill: rgba(0x0A0A0A, 0.95),
+                    preview_fill: rgba(0x0E0E0E, 0.96),
+                    media_fill: rgba(0x111111, 0.96),
+                    editor_fill: rgba(0x0B0B0B, 0.96),
+                    editor_fill_focused: rgba(0x141414, 0.96),
                     tab_active_fill: rgb(0x141414),
                     tab_active_border: rgb(0x3A3A3A),
                     selection_tint: rgb(0x121212),
@@ -718,7 +817,6 @@ impl ThemePreset {
 /// Complete colour palette for the active theme.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
-    pub is_light: bool,
     pub ink: Color,
     pub muted: Color,
     pub faint: Color,
@@ -744,6 +842,10 @@ pub struct Palette {
     pub surface_selected: Color,
     pub surface_hover: Color,
     pub thumbnail_fill: Color,
+    pub preview_fill: Color,
+    pub media_fill: Color,
+    pub editor_fill: Color,
+    pub editor_fill_focused: Color,
     pub tab_active_fill: Color,
     pub tab_active_border: Color,
     pub selection_tint: Color,
@@ -821,12 +923,13 @@ fn with_palette<R>(f: impl FnOnce(&Palette) -> R) -> R {
     APPEARANCE.with(|cell| f(&cell.get().palette))
 }
 
+#[cfg(test)]
 pub fn theme_key() -> &'static str {
     APPEARANCE.with(|cell| cell.get().theme.key())
 }
 
 pub fn theme_is_light() -> bool {
-    with_palette(|p| p.is_light)
+    APPEARANCE.with(|cell| cell.get().theme.is_light())
 }
 
 pub fn ink() -> Color {
@@ -925,6 +1028,22 @@ pub fn thumbnail_fill() -> Color {
     with_palette(|p| p.thumbnail_fill)
 }
 
+pub fn preview_fill() -> Color {
+    with_palette(|p| p.preview_fill)
+}
+
+pub fn media_fill() -> Color {
+    with_palette(|p| p.media_fill)
+}
+
+pub fn editor_fill() -> Color {
+    with_palette(|p| p.editor_fill)
+}
+
+pub fn editor_fill_focused() -> Color {
+    with_palette(|p| p.editor_fill_focused)
+}
+
 pub fn tab_active_fill() -> Color {
     with_palette(|p| p.tab_active_fill)
 }
@@ -1001,7 +1120,7 @@ pub fn font_scale_percent() -> u8 {
 pub fn acrylic_enabled() -> bool {
     APPEARANCE.with(|cell| {
         let state = cell.get();
-        state.acrylic && !state.palette.is_light
+        state.acrylic && !state.theme.is_light()
     })
 }
 
@@ -1189,7 +1308,6 @@ mod tests {
                 theme.key()
             );
             assert_eq!(theme.is_light(), theme == ThemePreset::Paper);
-            assert_eq!(palette.is_light, theme == ThemePreset::Paper);
         }
         panels.sort_unstable();
         panels.dedup();
@@ -1200,6 +1318,11 @@ mod tests {
 
         assert!(relative_luminance(ThemePreset::Warm.palette().panel) < 0.05);
         assert!(relative_luminance(ThemePreset::Paper.palette().panel) > 0.7);
+        assert!(relative_luminance(ThemePreset::Paper.palette().preview_fill) > 0.5);
+        assert!(
+            relative_luminance(ThemePreset::Oled.palette().media_fill)
+                > relative_luminance(ThemePreset::Oled.palette().panel)
+        );
         assert_eq!(canonical_theme_key(" Warm Carbon "), Some("warm"));
         assert_eq!(canonical_theme_key("daylight"), Some("paper"));
         assert_eq!(canonical_theme_key("blue"), Some("ocean"));

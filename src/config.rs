@@ -447,6 +447,17 @@ fn write_new_file(path: &Path, content: &str) -> io::Result<()> {
 }
 
 /// Load `config.toml`, falling back to defaults with a readable issue when it is invalid.
+fn parse_settings_toml(raw: &str) -> Result<Settings, toml::de::Error> {
+    let mut value: toml::Value = toml::from_str(raw)?;
+    if let Some(table) = value.as_table_mut()
+        && table.contains_key("theme")
+    {
+        // Prefer the new key when a user has both `theme` and the legacy `accent` alias.
+        table.remove("accent");
+    }
+    value.try_into()
+}
+
 pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
     let raw = match fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -467,7 +478,7 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
             return Settings::default();
         }
     };
-    match toml::from_str::<Settings>(&raw) {
+    match parse_settings_toml(&raw) {
         Ok(mut settings) => {
             settings.hotkey = settings.hotkey.trim().to_owned();
             let fallback = Settings::default().hotkey;
@@ -2922,6 +2933,13 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         assert!(!raw.contains("accent ="), "{raw}");
 
         fs::write(&path, "theme = \"paper\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(settings.theme, "paper");
+
+        // When both the new and legacy keys exist, `theme` wins without a duplicate-field error.
+        fs::write(&path, "accent = \"ocean\"\ntheme = \"paper\"\n").unwrap();
         let mut issues = Vec::new();
         let settings = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");

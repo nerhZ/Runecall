@@ -160,28 +160,6 @@ const TEMPLATES: &[Template] = &[
     },
     Template {
         module: EvalModule::DateTime,
-        trigger: "what is the time in",
-        min_chars: 4,
-        title: "what is the time in <location>",
-        fill: "what is the time in ",
-        subtitle: "Natural-language time lookup for any city, state, or country",
-        live_preview: false,
-        prefer_top: false,
-        enabled: always,
-    },
-    Template {
-        module: EvalModule::DateTime,
-        trigger: "what time is it in",
-        min_chars: 4,
-        title: "what time is it in <location>",
-        fill: "what time is it in ",
-        subtitle: "Natural-language time lookup for any city, state, or country",
-        live_preview: false,
-        prefer_top: false,
-        enabled: always,
-    },
-    Template {
-        module: EvalModule::DateTime,
         trigger: "time diff",
         min_chars: 3,
         title: "time diff <city>",
@@ -1719,10 +1697,6 @@ mod tests {
             suggest("percentage difference between", &ctx).0[0].fill,
             "percentage difference between "
         );
-        assert_eq!(
-            suggest("what is the time in san franc", &ctx).0[0].fill,
-            "what is the time in "
-        );
         assert_eq!(suggest("age", &ctx).0[0].fill, "age ");
         assert_eq!(suggest("days s", &ctx).0[0].fill, "days since ");
         assert_eq!(suggest("workdays b", &ctx).0[0].fill, "workdays between ");
@@ -1747,8 +1721,9 @@ mod tests {
         assert_eq!(weather_typo[0].fill, "weather");
         let (tomorrow_typo, _) = suggest("tomorow", &ctx);
         assert_eq!(tomorrow_typo[0].fill, "tomorrow");
-        let (whats_typo, _) = suggest("whats the time in", &ctx);
-        assert_eq!(whats_typo[0].fill, "what is the time in ");
+        assert!(suggest("what is the time in", &ctx).0.is_empty());
+        assert!(suggest("what time is it in", &ctx).0.is_empty());
+        assert!(suggest("whats the time in", &ctx).0.is_empty());
         let (json_typo, _) = suggest("jsno", &ctx);
         assert_eq!(json_typo[0].fill, "json ");
 

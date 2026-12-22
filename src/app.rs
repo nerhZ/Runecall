@@ -5744,7 +5744,10 @@ impl AppState {
     pub(crate) fn settings_initial_focus_key(&self) -> String {
         match self.settings_tab {
             SettingsTab::General => "toggle-startup".to_owned(),
-            SettingsTab::Appearance => format!("appearance-theme-{}", crate::theme::theme_key()),
+            SettingsTab::Appearance => format!(
+                "appearance-theme-{}",
+                crate::theme::ThemePreset::from_key(&self.settings.theme).key()
+            ),
             SettingsTab::Hotkeys => "hotkey-main-record".to_owned(),
             SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
@@ -6988,6 +6991,10 @@ impl AppState {
     }
 
     pub fn toggle_acrylic_material(&mut self, tx: &mut Tx) {
+        // Light themes always render a solid tint; keep the stored preference for dark themes.
+        if crate::theme::ThemePreset::from_key(&self.settings.theme).is_light() {
+            return;
+        }
         self.settings.acrylic_material = !self.settings.acrylic_material;
         self.persist_appearance_change(tx);
     }

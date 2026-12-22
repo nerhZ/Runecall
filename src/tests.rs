@@ -2989,12 +2989,12 @@ fn mid_command_hints_persist_and_transition_to_eval_cards() {
     ));
 
     let (mut rt, _host) = runtime();
-    paste(&mut rt, "what  is the local time in mi");
+    paste(&mut rt, "time  at mi");
     assert_eq!(rt.state.results[0].id, "eval-hint:datetime-location");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "what  is the local time in mi");
+    assert_eq!(rt.state.query.text, "time  at mi");
     paste(&mut rt, "x");
-    assert_eq!(rt.state.query.text, "what  is the local time in mix");
+    assert_eq!(rt.state.query.text, "time  at mix");
 
     for query in [
         "10 km to",
@@ -10416,9 +10416,19 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     rt.update(|s, tx| s.cycle_font_scale(tx));
     assert_eq!(rt.state.settings.font_scale, 110);
     assert_eq!(theme::font_scale_percent(), 110);
+
+    // Acrylic is a no-op on light themes and preserves the stored dark-theme preference.
+    rt.update(|s, tx| s.toggle_acrylic_material(tx));
+    assert!(rt.state.settings.acrylic_material);
+    assert!(!theme::acrylic_enabled());
+    assert!(rt.state.notice.is_none());
+
+    // Back on a dark theme the toggle updates the setting again.
+    rt.update(|s, tx| s.set_theme_preset("ocean", tx));
     rt.update(|s, tx| s.toggle_acrylic_material(tx));
     assert!(!rt.state.settings.acrylic_material);
     assert!(!theme::acrylic_enabled());
+    rt.update(|s, tx| s.set_theme_preset("paper", tx));
     assert!(rt.state.notice.is_none());
 
     let saved = std::fs::read_to_string(&settings_path).unwrap();

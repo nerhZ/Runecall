@@ -24,7 +24,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   - **Maths:** `52% of 900`, `20% off 80`, `square root of 625`, `3.14159 to nearest hundredth`, `255 to hex`, trig (`sin`, `cot`, `asin`, `sinh`…)
   - **Units, CSS & print:** `10 km to mi`, `23C to F`, `2rem in px`, `2 inches in px at 72 ppi`
   - **Currency & crypto:** `100 usd in gbp`, `USD1K`, `5 btc in gbp`, `8 dollars/hour in gbp`, or just `40 usd` to convert into your local currency
-  - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in Minnesota`, `what is the time in London`, `3pm to minnesota`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
+  - **Dates & time zones:** `tod`, `now`, `time in São Paulo`, `time in Minnesota`, `time at London`, `3pm to minnesota`, `5pm ldn in sf`, `days until 31 Mar`, `145 mins to timespan`, `workhours in 2026`
   - **Colours & WCAG contrast:** `#ff6363`, `purple`, `yellow green` / `yellowgreen`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`; run `show colours` or `all colours` to browse every CSS named colour with swatches, arrow-key selection, and Enter or click to copy hex
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR maths (`192.168.1.10/24`)
   - **Developer one-liners:** `base64 hello`, `base64 decode aGVsbG8=`, `urlencode ...`, `jwt <token>`, `json {"a":1}`, `unicode U+1F600` / `unicode snowman`, and `1994 to roman` / `roman MCMXCIV`
@@ -56,6 +56,17 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
 - **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Ocean, Violet, Rose, and OLED (pure black), plus Windows Acrylic, panel opacity, and font scale. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
+
+## Themes
+
+Six full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, Ocean, Rose, and OLED; Warm Carbon is shown above and Violet is also available.
+
+<p align="center">
+  <img src="docs/images/theme-paper.png" width="24%" alt="Paper light theme" />
+  <img src="docs/images/theme-ocean.png" width="24%" alt="Ocean theme" />
+  <img src="docs/images/theme-rose.png" width="24%" alt="Rose theme" />
+  <img src="docs/images/theme-oled.png" width="24%" alt="OLED pure black theme" />
+</p>
 
 ## Quick Start
 
@@ -195,7 +206,7 @@ Try typing any of these directly into Runecall:
 | `10ft in m` | `3.048 m` (with `Swap Units` in the Action Panel) |
 | `contrast #fff on #12F999` | Exact WCAG 2.1 ratio + `AAA`/`AA`/`Fail` badge |
 | `tod` | Today's date + `tomorrow` and `days until <date>` |
-| `time in minnesota` / `what is the time in london` | Current time for a city, US state, Canadian province, or country |
+| `time in minnesota` / `time at london` | Current time for a city, US state, Canadian province, or country |
 | `3pm to minnesota` | Convert a local time to another location's timezone (`3pm london to minnesota` works too) |
 | `timer 15m tea` | Start a named countdown; `stopwatch` and `pomodoro 25/5` work the same way |
 | `brightness` / `brightness 50` | Show or set the display under the pointer; `brightness up` / `brightness down` adjust by 10% |

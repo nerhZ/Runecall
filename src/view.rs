@@ -1099,7 +1099,7 @@ fn file_preview_pane(s: &AppState) -> El {
                 .min_h(0.0)
                 .radius(9.0)
                 .clip_rounded(9.0)
-                .fill(Color::BLACK.alpha(0.24))
+                .fill(theme::preview_fill())
                 .border(1.0, theme::border_faint())
                 .scroll(ScrollSpec::default())
                 .scroll_margin(6.0)
@@ -1125,7 +1125,7 @@ fn file_preview_pane(s: &AppState) -> El {
                     .min_h(0.0)
                     .radius(10.0)
                     .clip_rounded(10.0)
-                    .fill(Color::BLACK.alpha(0.28))
+                    .fill(theme::media_fill())
                     .border(1.0, theme::border_faint())
                     .padding(10.0)
                     .child(
@@ -1142,7 +1142,7 @@ fn file_preview_pane(s: &AppState) -> El {
                     .grow(1.0)
                     .min_h(0.0)
                     .radius(10.0)
-                    .fill(Color::BLACK.alpha(0.28))
+                    .fill(theme::media_fill())
                     .border(1.0, theme::border_faint())
                     .center()
                     .gap(6.0)
@@ -2398,7 +2398,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .min_h(0.0)
                 .radius(9.0)
                 .clip_rounded(9.0)
-                .fill(Color::BLACK.alpha(0.24))
+                .fill(theme::preview_fill())
                 .border(1.0, theme::border_faint())
                 .child(scroll);
             let preview_top_fade = if s.preview_fade_top { 0.07 } else { 0.0 };
@@ -2472,7 +2472,7 @@ fn clipboard_preview(s: &AppState) -> El {
                     .min_h(0.0)
                     .radius(10.0)
                     .clip_rounded(10.0)
-                    .fill(Color::BLACK.alpha(0.28))
+                    .fill(theme::media_fill())
                     .border(1.0, theme::border_faint())
                     .padding(10.0)
                     .child(
@@ -2489,7 +2489,7 @@ fn clipboard_preview(s: &AppState) -> El {
                     .grow(1.0)
                     .min_h(0.0)
                     .radius(10.0)
-                    .fill(Color::BLACK.alpha(0.28))
+                    .fill(theme::media_fill())
                     .border(1.0, theme::border_faint())
                     .center()
                     .gap(6.0)
@@ -2532,7 +2532,7 @@ fn clipboard_preview(s: &AppState) -> El {
                                 .min_h(0.0)
                                 .radius(9.0)
                                 .clip_rounded(9.0)
-                                .fill(Color::BLACK.alpha(0.24))
+                                .fill(theme::preview_fill())
                                 .border(1.0, theme::border_faint())
                                 .scroll(ScrollSpec::default())
                                 .child(
@@ -2569,7 +2569,7 @@ fn clipboard_preview(s: &AppState) -> El {
                 .min_h(0.0)
                 .gap(4.0)
                 .radius(9.0)
-                .fill(Color::BLACK.alpha(0.24))
+                .fill(theme::preview_fill())
                 .border(1.0, theme::border_faint())
                 .scroll(ScrollSpec::default())
                 .padding(10.0);
@@ -3429,9 +3429,9 @@ fn notes_view(s: &AppState) -> El {
             .radius(10.0)
             .clip_rounded(10.0)
             .fill(if focus == NotesFocus::Body {
-                Color::BLACK.alpha(0.22)
+                theme::editor_fill_focused()
             } else {
-                Color::BLACK.alpha(0.15)
+                theme::editor_fill()
             })
             .border(
                 1.0,
@@ -4595,7 +4595,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
             } else {
                 "Use the Windows 11 popover material behind the panel and HUD. Light themes always use a solid tint."
             },
-            s.settings.acrylic_material,
+            !light_theme && s.settings.acrylic_material,
             |s, tx| s.toggle_acrylic_material(tx),
         ))
         .child(

@@ -5266,9 +5266,14 @@ mod tests {
             "eval-predict:percentage difference between "
         );
         assert!(long_exact.rows[0].almost);
-        let long_partial = f.run("what is the time in san franc", Scope::All);
-        assert_eq!(long_partial.rows[0].id, "eval-predict:what is the time in ");
-        assert!(long_partial.rows[0].almost);
+        let verbose = f.run("what is the time in london", Scope::All);
+        assert!(
+            verbose
+                .rows
+                .iter()
+                .all(|row| !row.id.starts_with("eval-predict:") && row.kind != RowKind::Calculator),
+            "verbose what-is time phrase must not produce an eval hint or card"
+        );
 
         let typo = f.run("tiem in", Scope::All);
         assert_eq!(typo.rows[0].id, "eval-predict:time in ");
@@ -5384,11 +5389,6 @@ mod tests {
                 "3pm to <timezone>",
             ),
             ("now to", "eval-hint:datetime-epoch", "now to <format>"),
-            (
-                "what is the local time in",
-                "eval-hint:datetime-location",
-                "what is the local time in <location>",
-            ),
             ("255 to", "eval-hint:math-base", "255 to <base>"),
             (
                 "3.14159 to nearest",
@@ -5459,16 +5459,13 @@ mod tests {
             assert_eq!(out.rows[0].kind, RowKind::Calculator, "query {query}");
             assert!(!out.rows[0].almost, "query {query}");
         }
-        let spaced = f.run("what  is the local time in mi", Scope::All);
+        let spaced = f.run("time  at mi", Scope::All);
         assert_eq!(spaced.rows[0].id, "eval-hint:datetime-location");
         assert!(matches!(
             &spaced.rows[0].action,
-            Action::CompleteQuery { query } if query == "what  is the local time in mi"
+            Action::CompleteQuery { query } if query == "time  at mi"
         ));
-        assert_eq!(
-            spaced.rows[0].title,
-            "what  is the local time in <location>"
-        );
+        assert_eq!(spaced.rows[0].title, "time  at <location>");
         for query in [
             "hello in",
             "45 yen in extra words",
@@ -6501,12 +6498,20 @@ mod tests {
     #[test]
     fn state_time_lookups_and_clock_conversions_render_cards() {
         let f = Fixture::default();
-        let phrase = f.run("what is the time in minnesota", Scope::All);
-        assert_eq!(phrase.rows[0].kind, RowKind::Calculator);
+        let verbose = f.run("what is the time in minnesota", Scope::All);
         assert!(
-            phrase.rows[0].title.contains("CST"),
+            verbose
+                .rows
+                .iter()
+                .all(|row| row.kind != RowKind::Calculator),
+            "verbose what-is time phrase should not render a card"
+        );
+        let minnesota = f.run("time in minnesota", Scope::All);
+        assert_eq!(minnesota.rows[0].kind, RowKind::Calculator);
+        assert!(
+            minnesota.rows[0].title.contains("CST"),
             "{:?}",
-            phrase.rows[0].title
+            minnesota.rows[0].title
         );
         let california = f.run("time in california", Scope::All);
         assert!(california.rows[0].title.contains("PST"));

@@ -45,6 +45,17 @@ pub fn serialize_bundle(bundle: &BackupBundle) -> Result<String, String> {
     serde_json::to_string_pretty(bundle).map_err(|err| format!("Could not encode backup: {err}"))
 }
 
+fn parse_backup_bundle(raw: &str) -> Result<BackupBundle, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(raw)?;
+    if let Some(settings) = value.get_mut("settings").and_then(|v| v.as_object_mut())
+        && settings.contains_key("theme")
+    {
+        // Prefer the new key when both `theme` and the legacy `accent` alias are present.
+        settings.remove("accent");
+    }
+    serde_json::from_value(value)
+}
+
 /// Parse and fully validate a backup JSON string before anything is applied.
 pub fn validate_bundle_json(raw: &str) -> Result<ValidatedBackup, String> {
     if raw.len() > MAX_BACKUP_BYTES {
@@ -54,7 +65,7 @@ pub fn validate_bundle_json(raw: &str) -> Result<ValidatedBackup, String> {
         ));
     }
     let bundle: BackupBundle =
-        serde_json::from_str(raw).map_err(|err| format!("Invalid backup file: {err}"))?;
+        parse_backup_bundle(raw).map_err(|err| format!("Invalid backup file: {err}"))?;
     if bundle.version == 0 || bundle.version > BACKUP_VERSION {
         return Err(format!(
             "Unsupported backup version {} (this build supports up to v{BACKUP_VERSION})",
@@ -191,6 +202,14 @@ mod tests {
             .unwrap()
             .replace("\"theme\"", "\"accent\"");
         let validated = validate_bundle_json(&legacy).unwrap();
+        assert_eq!(validated.settings.theme, "ocean");
+
+        // When both keys exist, `theme` wins instead of failing as a duplicate field.
+        let both = serialize_bundle(&bundle).unwrap().replace(
+            "\"theme\": \"ocean\",",
+            "\"theme\": \"ocean\",\n    \"accent\": \"violet\",",
+        );
+        let validated = validate_bundle_json(&both).unwrap();
         assert_eq!(validated.settings.theme, "ocean");
     }
 

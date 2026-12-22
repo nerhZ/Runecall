@@ -12,7 +12,11 @@ $readmeScenes = @(
     "clipboard",
     "calc",
     "action-panel",
-    "settings"
+    "settings",
+    "theme-paper",
+    "theme-ocean",
+    "theme-rose",
+    "theme-oled"
 )
 
 $allScenes = @(

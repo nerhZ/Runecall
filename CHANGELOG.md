@@ -19,6 +19,7 @@
 - Appearance: **Settings -> Appearance** now offers six full themes - Warm Carbon, Paper (light), Ocean, Violet, Rose, and OLED (pure black with monochrome white and carbon green prompts) - each changing surfaces, borders, text, status colours, and highlights, plus a Windows Acrylic material toggle for dark themes, panel opacity steps (70, 80, 88, 92, 96%), and font scale steps (90, 100, 110, 120%), applied live and saved to `config.toml`. Typing `appearance` or `theme` opens the Appearance tab directly, and legacy `accent` config/backup values migrate to `theme`.
 - First-run onboarding: fresh installs show a welcome modal on first summon with a live main-hotkey test; dismissing it persists `onboarding_complete` in `state.json`, while existing installs are migrated silently.
 - Signed updates: release artifacts and `latest.json` are signed with Minisign in the release workflow, and the updater verifies `latest.json.minisig` before parsing the manifest and each artifact's `.minisig` before trusting its SHA-256 digest.
+- Time lookups: removed the verbose `what is the time in ...`, `what time is it in ...`, and `what is the local time in ...` phrases; concise `time in`, `time at`, `current time in`, and `local time in` forms remain.
 
 ## 0.9.0
 

@@ -282,24 +282,7 @@ fn split_ci<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
 
 const EPOCH_TARGETS: &[&str] = &["date", "utc", "local", "iso", "unix", "time", "timestamp"];
 
-const TIME_LOCATION_PREFIXES: &[&str] = &[
-    "what is the time at ",
-    "what is the local time in ",
-    "what is the current time in ",
-    "what's the local time in ",
-    "what's the current time in ",
-    "what time is it right now in ",
-    "what time is it in ",
-    "what time is it at ",
-    "what is the time in ",
-    "what's the time in ",
-    "whats the time in ",
-    "what is time in ",
-    "current local time in ",
-    "current time in ",
-    "local time in ",
-    "time at ",
-];
+const TIME_LOCATION_PREFIXES: &[&str] = &["current time in ", "local time in ", "time at "];
 
 fn normalize_time_query(input: &str) -> String {
     let apostrophes = input.replace(['\u{2019}', '\u{2018}'], "'");
@@ -1448,16 +1431,36 @@ mod tests {
     fn resolves_states_regions_countries_and_natural_time_phrases() {
         assert!(run("time in minnesota").contains("06:00"));
         assert!(run("time in minnesota").contains("CST"));
-        assert!(run("what is the time in minnesota").contains("06:00"));
-        assert!(run("what's the time in london").contains("12:00"));
-        assert!(run("what time is it in tokyo").contains("21:00"));
-        assert!(run("what is the local time in minnesota").contains("06:00"));
         assert!(run("current time in california").contains("04:00"));
+        assert!(run("local time in california").contains("04:00"));
         assert!(run("time in california").contains("PST"));
         assert!(run("time in ontario").contains("EST"));
         assert!(run("time in japan").contains("JST"));
         assert!(run("time at minnesota").contains("CST"));
         assert!(run("time diff minnesota").contains("h"));
+
+        let verbose_cfg = EngineConfig::default();
+        let verbose_rates = CurrencyRates::default();
+        let verbose_locale = LocaleFormat::for_tag("en-GB");
+        let verbose_ctx = EngineContext {
+            config: &verbose_cfg,
+            now_unix: 1_767_268_800,
+            currency: &verbose_rates,
+            locale: &verbose_locale,
+        };
+        for query in [
+            "what is the time in minnesota",
+            "what's the time in london",
+            "what time is it in tokyo",
+            "what is the local time in minnesota",
+            "what time is it right now in tokyo",
+            "current local time in california",
+        ] {
+            assert!(
+                evaluate(query, &verbose_ctx).is_none(),
+                "verbose time phrase {query:?} should no longer be a command"
+            );
+        }
 
         let utc_cfg = EngineConfig {
             default_time_zone: "UTC".to_owned(),
@@ -1512,7 +1515,6 @@ mod tests {
             locale: &locale,
         };
         assert!(evaluate("time in atlantis", &unknown).is_none());
-        assert!(evaluate("what is the time in atlantis", &unknown).is_none());
         assert!(evaluate("3pm to atlantis", &unknown).is_none());
     }
 
@@ -1559,23 +1561,18 @@ mod tests {
             incomplete("1700000000 to un", &ctx).unwrap().title,
             "1700000000 to <format>"
         );
-        assert_eq!(
-            incomplete("what is the local time in", &ctx).unwrap().title,
-            "what is the local time in <location>"
+        assert!(
+            incomplete("what is the local time in", &ctx).is_none(),
+            "verbose what-is time hint should be removed"
         );
-        assert_eq!(
-            incomplete("what is the local time in mi", &ctx)
-                .unwrap()
-                .title,
-            "what is the local time in <location>"
+        assert!(
+            incomplete("what is the time in", &ctx).is_none(),
+            "verbose what-is time hint should be removed"
         );
         assert_eq!(
             incomplete("time at min", &ctx).unwrap().title,
             "time at <location>"
         );
-        let spaced = incomplete("what  is the local time in mi", &ctx).unwrap();
-        assert_eq!(spaced.title, "what  is the local time in <location>");
-        assert_eq!(spaced.fill, "what  is the local time in ");
         assert!(incomplete("3pm", &ctx).is_none());
         assert!(incomplete("hello to", &ctx).is_none());
         for query in [
