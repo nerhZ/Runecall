@@ -1,6 +1,6 @@
 //! Keyless air quality (US/EU AQI) and UV index lookups via Open-Meteo.
 
-use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_choice};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult};
 
@@ -19,6 +19,13 @@ impl AirKind {
     }
 }
 
+const KEYWORDS: &[(&str, AirKind)] = &[
+    ("air quality", AirKind::Aqi),
+    ("aqi", AirKind::Aqi),
+    ("uv index", AirKind::Uv),
+    ("uv", AirKind::Uv),
+];
+
 /// Parse an AQI or UV query. Returns `Some((kind, city))` where an empty city means
 /// "user location". Accepts `aqi london` as well as `aqi in london` / `aqi for london`.
 pub fn parse_query(input: &str) -> Option<(AirKind, String)> {
@@ -27,22 +34,11 @@ pub fn parse_query(input: &str) -> Option<(AirKind, String)> {
         return None;
     }
     let lower = normalize_phrase(trimmed).to_ascii_lowercase();
-    match lower.as_str() {
-        "aqi" | "air quality" => return Some((AirKind::Aqi, String::new())),
-        "uv" | "uv index" => return Some((AirKind::Uv, String::new())),
-        _ => {}
+    if let Some((_, kind)) = KEYWORDS.iter().find(|(keyword, _)| lower == *keyword) {
+        return Some((*kind, String::new()));
     }
-    let matched = split_keyword_arg(
-        trimmed,
-        &["air quality", "uv index", "aqi", "uv"],
-        &["in", "for"],
-    )?;
-    let kind = match matched.keyword {
-        "air quality" | "aqi" => AirKind::Aqi,
-        "uv index" | "uv" => AirKind::Uv,
-        _ => return None,
-    };
-    Some((kind, normalize_phrase(matched.arg)))
+    let (kind, city) = split_keyword_choice(trimmed, KEYWORDS, &["in", "for"])?;
+    Some((kind, normalize_phrase(city)))
 }
 
 /// Fetch current air quality and UV data from Open-Meteo (keyless).

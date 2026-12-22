@@ -62,6 +62,21 @@ pub fn country_for_code(code: &str) -> Option<Country> {
         .find(|country| country.code.eq_ignore_ascii_case(code))
 }
 
+/// Whether `input` is a prefix of a known country name, alias, or ISO 3166-1 alpha-2 code.
+pub(crate) fn country_prefix_plausible(input: &str) -> bool {
+    let key = normalize_key(input);
+    if key.is_empty() {
+        return false;
+    }
+    ALIASES
+        .iter()
+        .any(|(alias, _)| normalize_key(alias).starts_with(&key))
+        || COUNTRIES.iter().any(|country| {
+            normalize_key(country.name).starts_with(&key)
+                || country.code.to_ascii_lowercase().starts_with(&key)
+        })
+}
+
 /// Resolve a country name, common alias, or ISO 3166-1 alpha-2 code.
 pub fn resolve_country(input: &str) -> Option<Country> {
     let key = normalize_key(input);
@@ -1086,6 +1101,10 @@ mod tests {
             Some(HolidayScope::Country("Japan".to_owned()))
         );
         assert_eq!(
+            parse_query("holidays AT"),
+            Some(HolidayScope::Country("AT".to_owned()))
+        );
+        assert_eq!(
             parse_query("public holidays São Paulo?"),
             Some(HolidayScope::Country("São Paulo".to_owned()))
         );
@@ -1107,6 +1126,7 @@ mod tests {
         assert_eq!(resolve_country("Japan").unwrap().code, "JP");
         assert_eq!(resolve_country("  japan ").unwrap().code, "JP");
         assert_eq!(resolve_country("jp").unwrap().code, "JP");
+        assert_eq!(resolve_country("AT").unwrap().code, "AT");
         assert_eq!(resolve_country("UK").unwrap().code, "GB");
         assert_eq!(resolve_country("United Kingdom").unwrap().code, "GB");
         assert_eq!(resolve_country("USA").unwrap().code, "US");
@@ -1118,6 +1138,9 @@ mod tests {
         assert_eq!(resolve_country("Côte d'Ivoire").unwrap().code, "CI");
         assert_eq!(resolve_country("Guinea-Bissau").unwrap().code, "GW");
         assert_eq!(resolve_country("South Korea").unwrap().code, "KR");
+        assert!(country_prefix_plausible("jap"));
+        assert!(country_prefix_plausible("south k"));
+        assert!(!country_prefix_plausible("zzz"));
         assert_eq!(resolve_country("Atlantis"), None);
         assert_eq!(country_for_code("gb").unwrap().name, "United Kingdom");
         assert_eq!(country_for_code("ZZ"), None);

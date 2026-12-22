@@ -21,6 +21,42 @@ pub(crate) fn normalize_phrase(input: &str) -> String {
     input.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Common one/two-letter English words that should not flash command hints while an argument
+/// is still only one or two characters long.
+pub(crate) fn is_short_prose_token(input: &str) -> bool {
+    matches!(
+        input.trim().to_ascii_lowercase().as_str(),
+        "a" | "i"
+            | "am"
+            | "an"
+            | "as"
+            | "at"
+            | "be"
+            | "by"
+            | "do"
+            | "go"
+            | "he"
+            | "hi"
+            | "if"
+            | "in"
+            | "is"
+            | "it"
+            | "me"
+            | "my"
+            | "no"
+            | "of"
+            | "oh"
+            | "ok"
+            | "on"
+            | "or"
+            | "so"
+            | "to"
+            | "up"
+            | "us"
+            | "we"
+    )
+}
+
 fn words_with_offsets(input: &str) -> Vec<(&str, usize, usize)> {
     let mut out = Vec::new();
     let mut pos = 0;
@@ -46,17 +82,70 @@ fn matches_keyword(tokens: &[(&str, usize, usize)], keyword: &str) -> bool {
             .all(|(word, (token, _, _))| token.eq_ignore_ascii_case(word))
 }
 
-fn longest_keyword<'a>(
+fn keyword_rank(keyword: &str) -> (usize, usize) {
+    (keyword.split_whitespace().count(), keyword.len())
+}
+
+fn longest_keyword(
     tokens: &[(&str, usize, usize)],
-    keywords: &[&'a str],
-) -> Option<(&'a str, usize)> {
-    keywords
+    keywords: &[&'static str],
+) -> Option<(&'static str, usize)> {
+    let keyword = keywords
         .iter()
+        .copied()
         .filter(|keyword| matches_keyword(tokens, keyword))
-        .map(|keyword| (*keyword, keyword.split_whitespace().count()))
-        .max_by(|(a, a_words), (b, b_words)| {
-            a_words.cmp(b_words).then_with(|| a.len().cmp(&b.len()))
+        .max_by_key(|keyword| keyword_rank(keyword))?;
+    Some((keyword, keyword_rank(keyword).0))
+}
+
+fn longest_choice<T: Copy>(
+    tokens: &[(&str, usize, usize)],
+    choices: &[(&'static str, T)],
+) -> Option<(T, usize)> {
+    let (keyword, value) = choices
+        .iter()
+        .copied()
+        .filter(|(keyword, _)| matches_keyword(tokens, keyword))
+        .max_by_key(|(keyword, _)| keyword_rank(keyword))?;
+    Some((value, keyword_rank(keyword).0))
+}
+
+fn keyword_rest<'a>(
+    tokens: &[(&str, usize, usize)],
+    trimmed: &'a str,
+    keyword_words: usize,
+    connectors: &[&str],
+) -> Option<&'a str> {
+    if tokens.len() <= keyword_words {
+        return None;
+    }
+    let mut arg_index = keyword_words;
+    let has_connector = tokens.get(arg_index).is_some_and(|(token, _, _)| {
+        connectors.iter().any(|connector| {
+            token.eq_ignore_ascii_case(connector)
+                && (tokens.len() > arg_index + 1 || *token == *connector)
         })
+    });
+    if has_connector {
+        arg_index += 1;
+    }
+    let first = tokens.get(arg_index)?;
+    Some(&trimmed[first.1..])
+}
+
+fn keyword_prefix<'a, T>(
+    input: &'a str,
+    connectors: &[&str],
+    pick: impl FnOnce(&[(&str, usize, usize)]) -> Option<(T, usize)>,
+) -> Option<(T, &'a str)> {
+    let trimmed = command_text(input);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tokens = words_with_offsets(trimmed);
+    let (value, keyword_words) = pick(&tokens)?;
+    let arg = keyword_rest(&tokens, trimmed, keyword_words, connectors)?;
+    Some((value, arg))
 }
 
 /// Match a whole keyword at the start of `input`, optionally consume one connector token, and
@@ -69,27 +158,19 @@ pub(crate) fn split_keyword_arg<'a>(
     keywords: &[&'static str],
     connectors: &[&str],
 ) -> Option<KeywordArg<'a>> {
-    let trimmed = command_text(input);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let tokens = words_with_offsets(trimmed);
-    let (keyword, keyword_words) = longest_keyword(&tokens, keywords)?;
-    if tokens.len() <= keyword_words {
-        return None;
-    }
-    let mut arg_index = keyword_words;
-    if connectors.iter().any(|connector| {
-        tokens
-            .get(arg_index)
-            .is_some_and(|(token, _, _)| token.eq_ignore_ascii_case(connector))
-    }) {
-        arg_index += 1;
-    }
-    let first = tokens.get(arg_index)?;
-    let last = tokens.last()?;
-    let arg = &trimmed[first.1..last.2];
-    (!arg.is_empty()).then_some(KeywordArg { keyword, arg })
+    let (keyword, arg) = keyword_prefix(input, connectors, |tokens| {
+        longest_keyword(tokens, keywords)
+    })?;
+    Some(KeywordArg { keyword, arg })
+}
+
+/// Match a keyword from `choices` and return its mapped value with the remaining argument.
+pub(crate) fn split_keyword_choice<'a, T: Copy>(
+    input: &'a str,
+    choices: &[(&'static str, T)],
+    connectors: &[&str],
+) -> Option<(T, &'a str)> {
+    keyword_prefix(input, connectors, |tokens| longest_choice(tokens, choices))
 }
 
 /// Match a route keyword such as `drive` or `travel time`, optionally consume `from`, and split
@@ -98,24 +179,7 @@ pub(crate) fn split_route<'a>(
     input: &'a str,
     keywords: &[&'static str],
 ) -> Option<(&'a str, &'a str)> {
-    let trimmed = command_text(input);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let tokens = words_with_offsets(trimmed);
-    let (_, keyword_words) = longest_keyword(&tokens, keywords)?;
-    if tokens.len() <= keyword_words {
-        return None;
-    }
-    let mut arg_index = keyword_words;
-    if tokens
-        .get(arg_index)
-        .is_some_and(|(token, _, _)| token.eq_ignore_ascii_case("from"))
-    {
-        arg_index += 1;
-    }
-    let first = tokens.get(arg_index)?;
-    let arg = &trimmed[first.1..];
+    let (_, arg) = keyword_prefix(input, &["from"], |tokens| longest_keyword(tokens, keywords))?;
     split_on_word(arg, "to")
 }
 
@@ -126,12 +190,14 @@ pub(crate) fn split_route_body(input: &str) -> Option<(&str, &str)> {
 
 fn split_on_word<'a>(input: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
     let tokens = words_with_offsets(input);
-    let (_, start, end) = tokens
+    tokens
         .iter()
-        .find(|(token, _, _)| token.eq_ignore_ascii_case(word))?;
-    let left = input[..*start].trim();
-    let right = input[*end..].trim();
-    (!left.is_empty() && !right.is_empty()).then_some((left, right))
+        .filter(|(token, _, _)| token.eq_ignore_ascii_case(word))
+        .find_map(|(_, start, end)| {
+            let left = input[..*start].trim();
+            let right = input[*end..].trim();
+            (!left.is_empty() && !right.is_empty()).then_some((left, right))
+        })
 }
 
 #[cfg(test)]
@@ -172,6 +238,39 @@ mod tests {
             split_keyword_arg("holidaymaker japan", keywords, connectors),
             None
         );
+        // Uppercase `IN` is kept as a country code argument, while lowercase `in` stays incomplete.
+        assert_eq!(
+            split_keyword_arg("holiday IN", keywords, connectors),
+            Some(KeywordArg {
+                keyword: "holiday",
+                arg: "IN",
+            })
+        );
+        assert_eq!(
+            split_keyword_arg("holiday IN Japan", keywords, connectors),
+            Some(KeywordArg {
+                keyword: "holiday",
+                arg: "Japan",
+            })
+        );
+
+        let choices = [("golden hour", 1_u8), ("sunrise", 2)];
+        assert_eq!(
+            split_keyword_choice("Golden Hour for Lisbon?", &choices, connectors),
+            Some((1, "Lisbon"))
+        );
+        assert_eq!(
+            split_keyword_choice("sunrise in Tokyo", &choices, connectors),
+            Some((2, "Tokyo"))
+        );
+        assert_eq!(
+            split_keyword_choice("sunrise in", &choices, connectors),
+            None
+        );
+        assert_eq!(
+            split_keyword_choice("sunny Tokyo", &choices, connectors),
+            None
+        );
     }
 
     #[test]
@@ -188,6 +287,10 @@ mod tests {
         assert_eq!(
             split_route("travel time New York to Los Angeles", keywords),
             Some(("New York", "Los Angeles"))
+        );
+        assert_eq!(
+            split_route("drive To Kwa Wan to Central", keywords),
+            Some(("To Kwa Wan", "Central"))
         );
         assert_eq!(split_route("drive from Bristol", keywords), None);
         assert_eq!(split_route("drive to Bath", keywords), None);

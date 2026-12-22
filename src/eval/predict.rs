@@ -15,6 +15,9 @@ pub struct EvalPrediction {
     pub subtitle: String,
     /// Exact prefix-match strength (higher ranks first).
     pub score: f32,
+    /// True while the argument is still incomplete or not yet locally valid. Provisional hints
+    /// stay visible below the strongest local result until they can be promoted to `Top Result`.
+    pub provisional: bool,
 }
 
 /// Detailed prediction result for search callers that need to distinguish typo-origin hints.
@@ -93,7 +96,7 @@ const TEMPLATES: &[Template] = &[
     Template {
         module: EvalModule::Weather,
         trigger: "forecast ",
-        min_chars: 3,
+        min_chars: 4,
         title: "forecast <city>",
         fill: "forecast ",
         subtitle: "Today's forecast for any city",
@@ -361,7 +364,7 @@ const TEMPLATES: &[Template] = &[
     Template {
         module: EvalModule::Travel,
         trigger: "travel ",
-        min_chars: 7,
+        min_chars: 6,
         title: "travel <a> to <b>",
         fill: "travel ",
         subtitle: "Driving ETA & distance with Maps link",
@@ -561,7 +564,7 @@ const TEMPLATES: &[Template] = &[
     Template {
         module: EvalModule::Uv,
         trigger: "uv index ",
-        min_chars: 10,
+        min_chars: 8,
         title: "uv index <city>",
         fill: "uv index ",
         subtitle: "UV index for any city",
@@ -617,7 +620,7 @@ const TEMPLATES: &[Template] = &[
     Template {
         module: EvalModule::Holiday,
         trigger: "next holiday ",
-        min_chars: 13,
+        min_chars: 12,
         title: "next holiday <country>",
         fill: "next holiday ",
         subtitle: "Upcoming public holidays by country",
@@ -683,7 +686,7 @@ const TEMPLATES: &[Template] = &[
     Template {
         module: EvalModule::Holiday,
         trigger: "holiday ",
-        min_chars: 8,
+        min_chars: 7,
         title: "holiday <country>",
         fill: "holiday ",
         subtitle: "Upcoming public holidays by country",
@@ -1007,7 +1010,7 @@ pub fn suggest_detailed_with_typo(
     }
     let lower = trimmed.to_ascii_lowercase();
     let query_chars = lower.chars().count();
-    let mut matches: Vec<(&Template, f32)> = Vec::new();
+    let mut matches: Vec<(&Template, f32, bool)> = Vec::new();
     for tpl in TEMPLATES {
         if !(tpl.enabled)(ctx.config) {
             continue;
@@ -1023,17 +1026,18 @@ pub fn suggest_detailed_with_typo(
                 continue;
             }
             let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
-            matches.push((tpl, 1.0 + boost));
+            // Exact keyword with no argument yet is still an incomplete command hint.
+            matches.push((tpl, 1.0 + boost, true));
         } else if tpl.trigger.starts_with(&lower) {
             let ratio = query_chars as f32 / tpl.trigger.chars().count().max(1) as f32;
             let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
-            matches.push((tpl, ratio + boost));
+            matches.push((tpl, ratio + boost, false));
         }
     }
     // Keep argument-taking hints visible while the user is still typing the argument. Pick the
     // most specific matching template so `base64 decode xyz` does not also show generic `base64`.
     if matches.is_empty() {
-        let mut partial: Vec<(&Template, usize)> = Vec::new();
+        let mut partial: Vec<(&Template, usize, bool)> = Vec::new();
         for tpl in TEMPLATES {
             if !(tpl.enabled)(ctx.config) || !tpl.fill.ends_with(' ') {
                 continue;
@@ -1044,16 +1048,24 @@ pub fn suggest_detailed_with_typo(
             if rest.trim().is_empty() {
                 continue;
             }
-            if tpl.fill == "time " && !crate::eval::datetime::location_arg_prefix_ok(rest) {
+            let Some(original_rest) = trimmed.get(tpl.fill.len()..) else {
+                continue;
+            };
+            let stage = partial_argument_stage(tpl, trimmed, original_rest, ctx);
+            if stage == ArgStage::Rejected {
                 continue;
             }
-            partial.push((tpl, tpl.fill.chars().count()));
+            partial.push((
+                tpl,
+                tpl.fill.chars().count(),
+                stage == ArgStage::Provisional,
+            ));
         }
-        if let Some(max_len) = partial.iter().map(|(_, len)| *len).max() {
-            for (tpl, len) in partial {
+        if let Some(max_len) = partial.iter().map(|(_, len, _)| *len).max() {
+            for (tpl, len, provisional) in partial {
                 if len == max_len {
                     let boost = if tpl.prefer_top { 0.1 } else { 0.0 };
-                    matches.push((tpl, 1.0 + boost));
+                    matches.push((tpl, 1.0 + boost, provisional));
                 }
             }
         }
@@ -1074,18 +1086,23 @@ pub fn suggest_detailed_with_typo(
             if base_chars < 4 {
                 continue;
             }
-            let limit = if query_chars.max(base_chars) >= 10 {
-                2
-            } else {
-                1
+            let typo_limit = |target_chars: usize| {
+                if query_chars.max(target_chars) >= 10 {
+                    2
+                } else {
+                    1
+                }
             };
-            let mut best = near_typo_distance(&lower, base, limit)
-                .map(|distance| (distance, base_chars.max(query_chars)));
-            if tpl.fill.ends_with(' ') && lower.contains(' ') {
-                for connector in ["in", "for", "at", "from"] {
+            let mut best = near_typo_distance(&lower, base, typo_limit(base_chars))
+                .map(|distance| (distance, query_chars.max(base_chars)));
+            if tpl.fill.ends_with(' ') {
+                for &connector in legacy_template_connectors(tpl) {
                     let candidate = format!("{base} {connector}");
-                    if let Some(distance) = near_typo_distance(&lower, &candidate, limit) {
-                        let max_len = query_chars.max(candidate.chars().count());
+                    let candidate_chars = candidate.chars().count();
+                    if let Some(distance) =
+                        near_typo_distance(&lower, &candidate, typo_limit(candidate_chars))
+                    {
+                        let max_len = query_chars.max(candidate_chars);
                         if best.is_none_or(|(best_distance, _)| distance < best_distance) {
                             best = Some((distance, max_len));
                         }
@@ -1095,7 +1112,7 @@ pub fn suggest_detailed_with_typo(
             if let Some((distance, max_len)) = best {
                 let similarity = 1.0 - distance as f32 / max_len as f32;
                 let boost = if tpl.prefer_top { 0.05 } else { 0.0 };
-                matches.push((tpl, similarity + boost));
+                matches.push((tpl, similarity + boost, false));
                 typo = true;
             }
         }
@@ -1112,7 +1129,7 @@ pub fn suggest_detailed_with_typo(
     let prefer_top = matches[0].0.prefer_top;
     let predictions = matches
         .into_iter()
-        .map(|(tpl, score)| {
+        .map(|(tpl, score, provisional)| {
             let subtitle = if tpl.live_preview
                 && let Some(preview) = crate::eval::evaluate(tpl.fill, ctx)
             {
@@ -1126,6 +1143,7 @@ pub fn suggest_detailed_with_typo(
                 fill: tpl.fill.to_owned(),
                 subtitle,
                 score,
+                provisional,
             }
         })
         .collect();
@@ -1133,6 +1151,170 @@ pub fn suggest_detailed_with_typo(
         predictions,
         prefer_top,
         typo,
+    }
+}
+
+/// Connector tokens that formed legacy trigger variants before concise forms.
+fn legacy_template_connectors(tpl: &Template) -> &'static [&'static str] {
+    match (tpl.module, tpl.fill) {
+        (
+            EvalModule::Weather
+            | EvalModule::Sun
+            | EvalModule::AirQuality
+            | EvalModule::Uv
+            | EvalModule::Holiday,
+            _,
+        ) => &["in", "for"],
+        (EvalModule::Travel, _) => &["from"],
+        (EvalModule::DateTime, "time ") => &["in", "at"],
+        (EvalModule::DateTime, "workhours " | "workdays ") => &["in"],
+        _ => &[],
+    }
+}
+
+/// Readiness of an argument-taking command hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArgStage {
+    Ready,
+    Provisional,
+    Rejected,
+}
+
+fn parse_argument_stage(parsed: bool) -> ArgStage {
+    if parsed {
+        ArgStage::Ready
+    } else {
+        ArgStage::Provisional
+    }
+}
+
+/// Classify a non-empty partial argument so every argument-taking command either stays hidden,
+/// shows a provisional hint below local results, or is promoted to its normal priority.
+fn partial_argument_stage(
+    tpl: &Template,
+    raw_query: &str,
+    rest: &str,
+    ctx: &EngineContext<'_>,
+) -> ArgStage {
+    match tpl.fill {
+        "time " | "time diff " | "diff " => {
+            if crate::eval::datetime::location_arg_prefix_ok(rest) {
+                ArgStage::Ready
+            } else if crate::eval::datetime::location_arg_provisional_ok(rest) {
+                ArgStage::Provisional
+            } else {
+                ArgStage::Rejected
+            }
+        }
+        "workhours " | "workdays " => year_argument_stage(rest),
+        "travel time " | "travel " | "drive time " | "drive " | "route " | "distance "
+        | "directions " => travel_argument_stage(raw_query),
+        "dns " => parse_argument_stage(crate::eval::live::dns::parse_query(raw_query).is_some()),
+        "days until " | "days since " | "age " | "workdays between " => {
+            evaluated_argument_stage(raw_query, ctx)
+        }
+        "remind " | "remind daily " | "remind weekdays " | "remind weekly " => {
+            reminder_argument_stage(raw_query, ctx)
+        }
+        "weather " | "forecast " | "sunrise " | "sunset " | "golden hour " | "aqi "
+        | "air quality " | "uv " | "uv index " => {
+            live_location_argument_stage(tpl, raw_query, rest)
+        }
+        _ if tpl.module == EvalModule::Holiday => holiday_argument_stage(rest),
+        _ => evaluated_argument_stage(raw_query, ctx),
+    }
+}
+
+fn evaluated_argument_stage(raw_query: &str, ctx: &EngineContext<'_>) -> ArgStage {
+    parse_argument_stage(crate::eval::evaluate(raw_query, ctx).is_some())
+}
+
+fn travel_argument_stage(raw_query: &str) -> ArgStage {
+    parse_argument_stage(crate::eval::live::travel::parse_query(raw_query).is_some())
+}
+
+fn live_location_argument_stage(tpl: &Template, raw_query: &str, rest: &str) -> ArgStage {
+    let lower = rest.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "in" | "for") {
+        return ArgStage::Ready;
+    }
+    let parsed = match tpl.module {
+        EvalModule::Weather => crate::eval::live::weather::parse_query(raw_query).is_some(),
+        EvalModule::Sun => crate::eval::live::sun::parse_query(raw_query).is_some(),
+        EvalModule::AirQuality | EvalModule::Uv => {
+            crate::eval::live::air_quality::parse_query(raw_query).is_some()
+        }
+        _ => return ArgStage::Ready,
+    };
+    parse_argument_stage(parsed)
+}
+
+fn holiday_argument_stage(rest: &str) -> ArgStage {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return ArgStage::Rejected;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "in" | "for") {
+        return ArgStage::Ready;
+    }
+    let country = if lower.starts_with("in ") || lower.starts_with("for ") {
+        trimmed.get(3..).unwrap_or("").trim()
+    } else {
+        trimmed
+    };
+    if country.is_empty() {
+        return ArgStage::Ready;
+    }
+    if crate::eval::live::holidays::resolve_country(country).is_some() {
+        return ArgStage::Ready;
+    }
+    if !crate::eval::live::holidays::country_prefix_plausible(country) {
+        return ArgStage::Rejected;
+    }
+    if country.chars().count() >= 3 {
+        ArgStage::Ready
+    } else if crate::eval::concise::is_short_prose_token(country) {
+        ArgStage::Rejected
+    } else {
+        ArgStage::Provisional
+    }
+}
+
+fn year_argument_stage(rest: &str) -> ArgStage {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return ArgStage::Rejected;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if "in".starts_with(lower.as_str()) {
+        return ArgStage::Provisional;
+    }
+    let digits = lower
+        .strip_prefix("in ")
+        .map_or(lower.as_str(), str::trim_start);
+    if digits.is_empty() {
+        return ArgStage::Provisional;
+    }
+    if !digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return ArgStage::Rejected;
+    }
+    match digits.len() {
+        1..=3 => ArgStage::Provisional,
+        4 => match digits.parse::<i32>() {
+            Ok(year) if (1900..=2200).contains(&year) => ArgStage::Ready,
+            _ => ArgStage::Rejected,
+        },
+        _ => ArgStage::Rejected,
+    }
+}
+
+fn reminder_argument_stage(raw_query: &str, ctx: &EngineContext<'_>) -> ArgStage {
+    match crate::timers::parse_reminder_query(raw_query, ctx.now_unix) {
+        Some(crate::timers::ReminderQuery::Add(_) | crate::timers::ReminderQuery::List) => {
+            ArgStage::Ready
+        }
+        Some(crate::timers::ReminderQuery::Invalid(_)) | None => ArgStage::Provisional,
     }
 }
 
@@ -1279,6 +1461,7 @@ pub fn related_for(
                         fill: "weather ".to_owned(),
                         subtitle: "Live forecast for any city".to_owned(),
                         score: 1.0,
+                        provisional: false,
                     });
                 }
             }
@@ -1291,6 +1474,7 @@ pub fn related_for(
                     fill: "time ".to_owned(),
                     subtitle: "Look up time in Tokyo, Minnesota, London…".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
                 out.push(EvalPrediction {
                     module: EvalModule::DateTime,
@@ -1298,6 +1482,7 @@ pub fn related_for(
                     fill: "time diff ".to_owned(),
                     subtitle: "Compare local time with another city".to_owned(),
                     score: 0.9,
+                    provisional: false,
                 });
             }
             "today" | "tod" => {
@@ -1307,6 +1492,7 @@ pub fn related_for(
                     fill: "tomorrow".to_owned(),
                     subtitle: "Tomorrow's date".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
                 out.push(EvalPrediction {
                     module: EvalModule::DateTime,
@@ -1314,6 +1500,7 @@ pub fn related_for(
                     fill: "days until ".to_owned(),
                     subtitle: "Countdown (e.g. days until 31 Mar)".to_owned(),
                     score: 0.9,
+                    provisional: false,
                 });
             }
             "tomorrow" | "tom" => {
@@ -1323,6 +1510,7 @@ pub fn related_for(
                     fill: "days until ".to_owned(),
                     subtitle: "Countdown (e.g. days until 31 Mar)".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
             }
             "yesterday" | "yes" => {
@@ -1332,6 +1520,7 @@ pub fn related_for(
                     fill: "today".to_owned(),
                     subtitle: "Today's date".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
             }
             _ => {}
@@ -1349,6 +1538,7 @@ pub fn related_for(
                     fill: format!("contrast {raw} on "),
                     subtitle: "Check WCAG 2.1 contrast ratio".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
                 out.push(EvalPrediction {
                     module: EvalModule::Color,
@@ -1356,6 +1546,7 @@ pub fn related_for(
                     fill: format!("{raw} to oklch"),
                     subtitle: "Convert to perceptually uniform OKLCH".to_owned(),
                     score: 0.9,
+                    provisional: false,
                 });
             }
         }
@@ -1383,6 +1574,7 @@ pub fn related_for(
                         fill: (*fill).to_owned(),
                         subtitle: (*subtitle).to_owned(),
                         score: 1.0 - index as f32 * 0.1,
+                        provisional: false,
                     });
                 }
             }
@@ -1395,6 +1587,7 @@ pub fn related_for(
                     fill: "uv".to_owned(),
                     subtitle: "Check the local UV index".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
             }
         }
@@ -1406,6 +1599,7 @@ pub fn related_for(
                     fill: "aqi".to_owned(),
                     subtitle: "Check the local air quality index".to_owned(),
                     score: 1.0,
+                    provisional: false,
                 });
             }
         }
@@ -1563,6 +1757,74 @@ mod tests {
         assert!(top);
         assert_eq!(time_in[0].fill, "time ");
         assert_eq!(time_in[0].title, "time <city, state, or country>");
+        assert_eq!(suggest("time at", &ctx).0[0].fill, "time ");
+        assert_eq!(suggest("time jap", &ctx).0[0].fill, "time ");
+        assert_eq!(suggest("time Europe/Lo", &ctx).0[0].fill, "time ");
+        assert_eq!(suggest("uv index", &ctx).0[0].fill, "uv index ");
+
+        // Short plausible arguments show provisional hints, then promote once recognized.
+        for query in ["time m", "time mi"] {
+            let (preds, _) = suggest(query, &ctx);
+            assert_eq!(preds[0].fill, "time ", "{query}");
+            assert!(preds[0].provisional, "{query} should be provisional");
+        }
+        for query in ["time min", "time man", "time jap"] {
+            let (preds, _) = suggest(query, &ctx);
+            assert_eq!(preds[0].fill, "time ", "{query}");
+            assert!(!preds[0].provisional, "{query} should be ready");
+        }
+        for query in [
+            "time is",
+            "time to",
+            "time to go",
+            "time i ran",
+            "time management",
+        ] {
+            assert!(suggest(query, &ctx).0.is_empty(), "{query}");
+        }
+        let (work_partial, _) = suggest("workhours 202", &ctx);
+        assert_eq!(work_partial[0].fill, "workhours ");
+        assert!(work_partial[0].provisional);
+        let (work_ready, _) = suggest("workhours 2026", &ctx);
+        assert_eq!(work_ready[0].fill, "workhours ");
+        assert!(!work_ready[0].provisional);
+        let (route_partial, _) = suggest("drive Bristol", &ctx);
+        assert_eq!(route_partial[0].fill, "drive ");
+        assert!(route_partial[0].provisional);
+        let (route_ready, _) = suggest("drive Bristol to Bath", &ctx);
+        assert_eq!(route_ready[0].fill, "drive ");
+        assert!(!route_ready[0].provisional);
+        let (holiday_partial, _) = suggest("holidays j", &ctx);
+        assert_eq!(holiday_partial[0].fill, "holidays ");
+        assert!(holiday_partial[0].provisional);
+        let (holiday_ready, _) = suggest("holidays jap", &ctx);
+        assert_eq!(holiday_ready[0].fill, "holidays ");
+        assert!(!holiday_ready[0].provisional);
+        assert!(suggest("holidays zzz", &ctx).0.is_empty());
+        assert!(suggest("holidays in xyz", &ctx).0.is_empty());
+        assert!(!suggest("holidays in jap", &ctx).0[0].provisional);
+        let (travel_exact, _) = suggest("travel", &ctx);
+        assert_eq!(travel_exact[0].fill, "travel ");
+        assert!(travel_exact[0].provisional);
+        let (dns_partial, _) = suggest("dns exa", &ctx);
+        assert_eq!(dns_partial[0].fill, "dns ");
+        assert!(dns_partial[0].provisional);
+        let (dns_ready, _) = suggest("dns example.com", &ctx);
+        assert_eq!(dns_ready[0].fill, "dns ");
+        assert!(!dns_ready[0].provisional);
+        let (contrast_partial, _) = suggest("contrast #fff", &ctx);
+        assert_eq!(contrast_partial[0].fill, "contrast ");
+        assert!(contrast_partial[0].provisional);
+        let (contrast_ready, _) = suggest("contrast #fff on #000", &ctx);
+        assert_eq!(contrast_ready[0].fill, "contrast ");
+        assert!(!contrast_ready[0].provisional);
+        for tpl in TEMPLATES {
+            assert!(
+                tpl.min_chars <= tpl.trigger.trim_end().chars().count(),
+                "{} min_chars exceeds trigger",
+                tpl.title
+            );
+        }
 
         // Argument-taking hints stay visible while the argument is being typed.
         let (partial, top) = suggest("time in mi", &ctx);
@@ -1607,11 +1869,18 @@ mod tests {
         assert!(!suggest_detailed("time in", &ctx).typo);
         let (weather_typo, _) = suggest("weathr", &ctx);
         assert_eq!(weather_typo[0].fill, "weather");
+        assert_eq!(suggest("timein", &ctx).0[0].fill, "time ");
+        assert_eq!(suggest("weatherin", &ctx).0[0].fill, "weather ");
+        assert_eq!(suggest("weathrin", &ctx).0[0].fill, "weather ");
+        assert_eq!(suggest("sunrisen", &ctx).0[0].fill, "sunrise ");
         let (tomorrow_typo, _) = suggest("tomorow", &ctx);
         assert_eq!(tomorrow_typo[0].fill, "tomorrow");
         assert!(suggest("what is the time in", &ctx).0.is_empty());
         assert!(suggest("what time is it in", &ctx).0.is_empty());
         assert!(suggest("whats the time in", &ctx).0.is_empty());
+        // Directional connectors are only near-spellings for route templates, not `time`.
+        assert!(suggest("time for", &ctx).0.is_empty());
+        assert!(suggest("time from", &ctx).0.is_empty());
         let (json_typo, _) = suggest("jsno", &ctx);
         assert_eq!(json_typo[0].fill, "json ");
 

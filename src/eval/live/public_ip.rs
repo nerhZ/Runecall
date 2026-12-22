@@ -57,6 +57,9 @@ mod tests {
         assert!(parse_query("  public   ip  "));
         assert!(parse_query("My IP"));
         assert!(parse_query("what is my ip"));
+        assert!(parse_query("what's my ip?"));
+        assert!(parse_query("What's  My IP"));
+        assert!(parse_query("whats my ip"));
         assert!(!parse_query("ip"));
         assert!(!parse_query("local ip"));
         let res = parse_response("public ip", r#"{"ip":"203.0.113.7"}"#).unwrap();

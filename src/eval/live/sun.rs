@@ -2,7 +2,7 @@
 
 use chrono::{Duration as ChronoDuration, NaiveDateTime};
 
-use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_choice};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult};
 
@@ -23,6 +23,14 @@ impl SunKind {
     }
 }
 
+const KEYWORDS: &[(&str, SunKind)] = &[
+    ("golden hour", SunKind::GoldenHour),
+    ("sunrise", SunKind::Sunrise),
+    ("sun up", SunKind::Sunrise),
+    ("sunset", SunKind::Sunset),
+    ("sun down", SunKind::Sunset),
+];
+
 /// Parse a sunrise, sunset, or golden hour query.
 ///
 /// Returns `Some((kind, city))` where an empty city means "user location". Accepts both
@@ -33,24 +41,11 @@ pub fn parse_query(input: &str) -> Option<(SunKind, String)> {
         return None;
     }
     let lower = normalize_phrase(trimmed).to_ascii_lowercase();
-    match lower.as_str() {
-        "sunrise" | "sun up" => return Some((SunKind::Sunrise, String::new())),
-        "sunset" | "sun down" => return Some((SunKind::Sunset, String::new())),
-        "golden hour" => return Some((SunKind::GoldenHour, String::new())),
-        _ => {}
+    if let Some((_, kind)) = KEYWORDS.iter().find(|(keyword, _)| lower == *keyword) {
+        return Some((*kind, String::new()));
     }
-    let matched = split_keyword_arg(
-        trimmed,
-        &["golden hour", "sunrise", "sunset", "sun up", "sun down"],
-        &["in", "for"],
-    )?;
-    let kind = match matched.keyword {
-        "golden hour" => SunKind::GoldenHour,
-        "sunrise" | "sun up" => SunKind::Sunrise,
-        "sunset" | "sun down" => SunKind::Sunset,
-        _ => return None,
-    };
-    Some((kind, normalize_phrase(matched.arg)))
+    let (kind, city) = split_keyword_choice(trimmed, KEYWORDS, &["in", "for"])?;
+    Some((kind, normalize_phrase(city)))
 }
 
 /// Fetch today's sunrise, sunset, and golden hour times from Open-Meteo (keyless).

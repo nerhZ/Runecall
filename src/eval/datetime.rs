@@ -6,7 +6,7 @@ use chrono::{
 };
 use chrono_tz::Tz;
 
-use crate::eval::concise::{command_text, split_keyword_arg};
+use crate::eval::concise::{command_text, normalize_phrase, split_keyword_arg};
 use crate::eval::grammar::{ConversionSpec, prefix_matches};
 use crate::eval::{EngineContext, EvalHint, EvalModule, EvaluationResult, ResultAction};
 
@@ -62,12 +62,132 @@ const FIXED_ZONES: &[(&[&str], i32, &str)] = &[
     (&["nzdt"], 780, "NZDT"),
 ];
 
-fn parse_zone(raw: &str) -> Option<Zone> {
-    let folded = fold_accents(raw.trim());
-    let compact: String = folded
+/// Compact location keys whose usual written forms contain whitespace. Multi-word `time`
+/// arguments must match one of these keys so prose such as `time to go` or `time i ran` cannot
+/// collapse into a single-word country alias.
+const MULTIWORD_ZONE_KEYS: &[&str] = &[
+    "abudhabi",
+    "addisababa",
+    "alaskatime",
+    "americansamoa",
+    "atlantictime",
+    "bosniaandherzegovina",
+    "britishcolumbia",
+    "buenosaires",
+    "burkinafaso",
+    "capeverde",
+    "capetown",
+    "centralafricanrepublic",
+    "centraltime",
+    "coloradosprings",
+    "costarica",
+    "cotedivoire",
+    "czechrepublic",
+    "democraticrepublicofthecongo",
+    "districtofcolumbia",
+    "dominicanrepublic",
+    "drcongo",
+    "easterntime",
+    "elsalvador",
+    "europeancentraltime",
+    "falklandislands",
+    "faroeislands",
+    "frenchguiana",
+    "frenchpolynesia",
+    "georgiacountry",
+    "greatbritain",
+    "hawaiitime",
+    "hochiminh",
+    "hochiminhcity",
+    "hongkong",
+    "isleofman",
+    "ivorycoast",
+    "kansascity",
+    "kualalumpur",
+    "lapaz",
+    "lasvegas",
+    "losangeles",
+    "mexicocity",
+    "mountaintime",
+    "newbrunswick",
+    "newcaledonia",
+    "newfoundlandandlabrador",
+    "newfoundlandtime",
+    "newhampshire",
+    "newjersey",
+    "newmexico",
+    "neworleans",
+    "newyork",
+    "newzealand",
+    "northcarolina",
+    "northdakota",
+    "northernireland",
+    "northernmarianaislands",
+    "northkorea",
+    "northmacedonia",
+    "northwestterritories",
+    "novascotia",
+    "oklahomacity",
+    "pacifictime",
+    "panamacity",
+    "papuanewguinea",
+    "phnompenh",
+    "princeedwardisland",
+    "puertorico",
+    "quebeccity",
+    "rhodeisland",
+    "riodejaneiro",
+    "saintlouis",
+    "saintpaul",
+    "saltlakecity",
+    "sanantonio",
+    "sandiego",
+    "sanfrancisco",
+    "sanjose",
+    "sanmarino",
+    "santafe",
+    "saopaulo",
+    "sierraleone",
+    "solomonislands",
+    "southafrica",
+    "southcarolina",
+    "southdakota",
+    "southkorea",
+    "southsudan",
+    "srilanka",
+    "stjohns",
+    "stlouis",
+    "stpaul",
+    "telaviv",
+    "trinidadandtobago",
+    "unitedarabemirates",
+    "unitedkingdom",
+    "unitedstates",
+    "unitedstatesofamerica",
+    "usvirginislands",
+    "vaticancity",
+    "washingtondc",
+    "washingtonstate",
+    "westvirginia",
+];
+
+fn compact_location(raw: &str) -> String {
+    fold_accents(raw.trim())
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '/' || *c == '_')
-        .collect();
+        .collect()
+}
+
+fn parse_location_with_spaces(raw: &str) -> Option<Zone> {
+    let key = compact_location(raw);
+    if raw.split_whitespace().count() > 1 && !MULTIWORD_ZONE_KEYS.contains(&key.as_str()) {
+        return None;
+    }
+    parse_zone(raw)
+}
+
+fn parse_zone(raw: &str) -> Option<Zone> {
+    let compact = compact_location(raw);
     if let Some((_, minutes, label)) = FIXED_ZONES
         .iter()
         .find(|(aliases, _, _)| aliases.contains(&compact.as_str()))
@@ -201,26 +321,42 @@ pub(crate) fn location_arg_prefix_ok(raw: &str) -> bool {
     }
     let trimmed = raw.trim_end_matches('?');
     let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "in" | "at") {
-        return true;
-    }
-    if lower.starts_with("in ") || lower.starts_with("at ") {
+    if matches!(lower.as_str(), "in" | "at") || lower.starts_with("in ") || lower.starts_with("at ")
+    {
         return true;
     }
     trimmed.chars().count() >= 3 && zone_prefix_plausible(trimmed)
 }
 
+/// A short, promising location prefix that should show a provisional hint until more characters
+/// confirm (or rule out) the location. Avoids flashing hints for prose such as `time is`/`time to`.
+pub(crate) fn location_arg_provisional_ok(raw: &str) -> bool {
+    if raw.is_empty() || raw.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let trimmed = raw.trim_end_matches('?').trim();
+    if trimmed.is_empty()
+        || trimmed.split_whitespace().count() != 1
+        || crate::eval::concise::is_short_prose_token(trimmed)
+    {
+        return false;
+    }
+    (1..=2).contains(&trimmed.chars().count()) && zone_prefix_plausible(trimmed)
+}
+
 fn zone_prefix_plausible(raw: &str) -> bool {
-    if parse_zone(raw).is_some() {
+    if parse_location_with_spaces(raw).is_some() {
         return true;
     }
-    let folded = fold_accents(raw.trim());
-    let compact: String = folded
-        .chars()
-        .filter(|ch| ch.is_alphanumeric() || *ch == '/' || *ch == '_')
-        .collect();
-    let compact = compact.to_lowercase();
+    let compact = compact_location(raw).to_lowercase();
     if compact.is_empty() {
+        return false;
+    }
+    if raw.split_whitespace().count() > 1
+        && !MULTIWORD_ZONE_KEYS
+            .iter()
+            .any(|key| key.starts_with(&compact))
+    {
         return false;
     }
     FIXED_ZONES
@@ -302,65 +438,83 @@ const EPOCH_TARGETS: &[&str] = &["date", "utc", "local", "iso", "unix", "time", 
 
 const TIME_LOCATION_PREFIXES: &[&str] = &["current time in ", "local time in ", "time at "];
 
-fn time_rest_is_relative_or_location(rest: &str) -> bool {
-    if parse_duration_secs(rest).is_some() {
-        return true;
-    }
-    if let Some((city, offset)) = rest.split_once(" + ").or_else(|| rest.split_once('+'))
-        && parse_zone(city.trim()).is_some()
-        && parse_duration_secs(offset).is_some()
-    {
-        return true;
-    }
-    if let Some((city, offset)) = rest.split_once(" - ")
-        && parse_zone(city.trim()).is_some()
-        && parse_duration_secs(offset).is_some()
-    {
-        return true;
-    }
-    if let Some((duration, city)) = split_ci(rest, " in ")
-        && parse_duration_secs(duration).is_some()
-        && parse_zone(city).is_some()
-    {
-        return true;
-    }
-    parse_zone(rest).is_some()
+enum TimeTarget<'a> {
+    ZoneOffset {
+        city: &'a str,
+        zone: Zone,
+        offset: &'a str,
+        secs: i64,
+        plus: bool,
+    },
+    OffsetInZone {
+        duration: &'a str,
+        city: &'a str,
+        zone: Zone,
+        secs: i64,
+    },
+    Offset {
+        duration: &'a str,
+        secs: i64,
+    },
+    Zone(Zone),
 }
 
-/// Resolve the argument after a time keyword (`time`, `current time`, `local time`) with an
-/// optional `in` / `at` connector, accepting both legacy and concise forms.
-fn canonical_time_arg(rest: &str) -> Option<String> {
-    let rest = rest.trim().trim_end_matches('?').trim();
-    if rest.is_empty() {
-        return None;
+/// Parse the argument after `time in ` so validation and evaluation share one relative grammar.
+fn parse_time_target(rest: &str) -> Option<TimeTarget<'_>> {
+    if let Some((city, offset)) = rest.split_once(" + ").or_else(|| rest.split_once('+'))
+        && let Some(zone) = parse_location_with_spaces(city.trim())
+        && let Some((secs, _)) = parse_duration_secs(offset)
+    {
+        return Some(TimeTarget::ZoneOffset {
+            city: city.trim(),
+            zone,
+            offset: offset.trim(),
+            secs,
+            plus: true,
+        });
     }
-    let lower = rest.to_ascii_lowercase();
-    for connector in ["in ", "at "] {
-        if lower.starts_with(connector)
-            && let Some(location) = rest.get(connector.len()..)
-        {
-            let location = location.trim().trim_end_matches('?').trim();
-            if !location.is_empty() && time_rest_is_relative_or_location(location) {
-                return Some(location.to_owned());
-            }
-            return None;
-        }
+    if let Some((city, offset)) = rest.split_once(" - ")
+        && let Some(zone) = parse_location_with_spaces(city.trim())
+        && let Some((secs, _)) = parse_duration_secs(offset)
+    {
+        return Some(TimeTarget::ZoneOffset {
+            city: city.trim(),
+            zone,
+            offset: offset.trim(),
+            secs,
+            plus: false,
+        });
     }
-    time_rest_is_relative_or_location(rest).then(|| rest.to_owned())
+    if let Some((duration, city)) = split_ci(rest, " in ")
+        && let Some((secs, _)) = parse_duration_secs(duration)
+        && let Some(zone) = parse_location_with_spaces(city)
+    {
+        return Some(TimeTarget::OffsetInZone {
+            duration: duration.trim(),
+            city: city.trim(),
+            zone,
+            secs,
+        });
+    }
+    if let Some((secs, _)) = parse_duration_secs(rest) {
+        return Some(TimeTarget::Offset {
+            duration: rest.trim(),
+            secs,
+        });
+    }
+    parse_location_with_spaces(rest).map(TimeTarget::Zone)
 }
 
 fn normalize_time_query(input: &str) -> String {
     let apostrophes = input.replace(['\u{2019}', '\u{2018}'], "'");
-    let compact = apostrophes.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lower = compact.to_ascii_lowercase();
-    for prefix in ["current time ", "local time ", "time "] {
-        if lower.starts_with(prefix)
-            && compact.len() >= prefix.len()
-            && let Some(rest) = compact.get(prefix.len()..)
-            && let Some(location) = canonical_time_arg(rest)
-        {
-            return format!("time in {location}");
-        }
+    let compact = normalize_phrase(&apostrophes);
+    if let Some(matched) = split_keyword_arg(
+        &compact,
+        &["current time", "local time", "time"],
+        &["in", "at"],
+    ) && parse_time_target(matched.arg).is_some()
+    {
+        return format!("time in {}", matched.arg);
     }
     compact
 }
@@ -589,96 +743,89 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
 
     // 6. Relative target offsets (`time in brisbane + 4 hours`, `time in 4 hours in San Francisco`,
     //    `time in 4 hours`).
-    if let Some(rest) = lower.strip_prefix("time in ") {
-        // `time in brisbane + 4 hours` or `- 2 hours`.
-        if let Some((city, off)) = rest.split_once(" + ").or_else(|| rest.split_once('+'))
-            && let Some(zone) = parse_zone(city)
-            && let Some((secs, _)) = parse_duration_secs(off)
-        {
-            let target_utc = now_utc + Duration::seconds(secs);
-            let target = zone_now(target_utc, zone);
-            let label = zone_label(&target, zone, city);
-            let fmt = target.format("%H:%M %a %d %b").to_string();
-            return Some(EvaluationResult::new(
-                EvalModule::DateTime,
-                input,
-                format!("{label} + {}", off.trim()),
-                fmt.clone(),
-                fmt,
-                None,
-                Vec::new(),
-            ));
-        }
-        if let Some((city, off)) = rest.split_once(" - ")
-            && let Some(zone) = parse_zone(city)
-            && let Some((secs, _)) = parse_duration_secs(off)
-        {
-            let target_utc = now_utc - Duration::seconds(secs);
-            let target = zone_now(target_utc, zone);
-            let label = zone_label(&target, zone, city);
-            let fmt = target.format("%H:%M %a %d %b").to_string();
-            return Some(EvaluationResult::new(
-                EvalModule::DateTime,
-                input,
-                format!("{label} - {}", off.trim()),
-                fmt.clone(),
-                fmt,
-                None,
-                Vec::new(),
-            ));
-        }
-        // `time in 4 hours in San Francisco`.
-        if let Some((dur_s, city)) = split_ci(rest, " in ")
-            && let Some((secs, _)) = parse_duration_secs(dur_s)
-            && let Some(zone) = parse_zone(city)
-        {
-            let target_utc = now_utc + Duration::seconds(secs);
-            let target = zone_now(target_utc, zone);
-            let label = zone_label(&target, zone, city);
-            let fmt = target.format("%H:%M %a %d %b").to_string();
-            return Some(EvaluationResult::new(
-                EvalModule::DateTime,
-                input,
-                format!("Now + {dur_s} in {label}"),
-                fmt.clone(),
-                fmt,
-                None,
-                Vec::new(),
-            ));
-        }
-        // `time in 4 hours`.
-        if let Some((secs, _)) = parse_duration_secs(rest) {
-            let target_utc = now_utc + Duration::seconds(secs);
-            let target = match ctx.default_tz() {
-                Some(tz) => target_utc.with_timezone(&tz).fixed_offset(),
-                None => target_utc.with_timezone(&Local).fixed_offset(),
-            };
-            let fmt = target.format("%H:%M · %a %d %b").to_string();
-            return Some(EvaluationResult::new(
-                EvalModule::DateTime,
-                input,
-                format!("Now + {rest}"),
-                fmt.clone(),
-                target.format("%H:%M").to_string(),
-                None,
-                Vec::new(),
-            ));
-        }
-        // Direct city/airport/region lookup: `time in tokyo`, `time in São Paulo`, `time in Minnesota`.
-        let orig_city = canonical[8..].trim();
-        if let Some(zone) = parse_zone(orig_city) {
-            let target = zone_now(now_utc, zone);
-            let label = zone_label(&target, zone, orig_city);
-            let fmt = format!("{} · {label}", target.format("%H:%M · %a %d %b"));
-            return Some(EvaluationResult::new(
-                EvalModule::DateTime,
-                input,
-                format!("Time in {orig_city}"),
-                fmt,
-                target.format("%H:%M").to_string(),
-                None,
-                Vec::new(),
-            ));
+    if lower.starts_with("time in ")
+        && let Some(rest) = canonical.get("time in ".len()..)
+    {
+        match parse_time_target(rest) {
+            Some(TimeTarget::ZoneOffset {
+                city,
+                zone,
+                offset,
+                secs,
+                plus,
+            }) => {
+                let target_utc = if plus {
+                    now_utc + Duration::seconds(secs)
+                } else {
+                    now_utc - Duration::seconds(secs)
+                };
+                let target = zone_now(target_utc, zone);
+                let label = zone_label(&target, zone, city);
+                let fmt = target.format("%H:%M %a %d %b").to_string();
+                let sign = if plus { "+" } else { "-" };
+                return Some(EvaluationResult::new(
+                    EvalModule::DateTime,
+                    input,
+                    format!("{label} {sign} {offset}"),
+                    fmt.clone(),
+                    fmt,
+                    None,
+                    Vec::new(),
+                ));
+            }
+            Some(TimeTarget::OffsetInZone {
+                duration,
+                city,
+                zone,
+                secs,
+            }) => {
+                let target_utc = now_utc + Duration::seconds(secs);
+                let target = zone_now(target_utc, zone);
+                let label = zone_label(&target, zone, city);
+                let fmt = target.format("%H:%M %a %d %b").to_string();
+                return Some(EvaluationResult::new(
+                    EvalModule::DateTime,
+                    input,
+                    format!("Now + {duration} in {label}"),
+                    fmt.clone(),
+                    fmt,
+                    None,
+                    Vec::new(),
+                ));
+            }
+            Some(TimeTarget::Offset { duration, secs }) => {
+                let target_utc = now_utc + Duration::seconds(secs);
+                let target = match ctx.default_tz() {
+                    Some(tz) => target_utc.with_timezone(&tz).fixed_offset(),
+                    None => target_utc.with_timezone(&Local).fixed_offset(),
+                };
+                let fmt = target.format("%H:%M · %a %d %b").to_string();
+                return Some(EvaluationResult::new(
+                    EvalModule::DateTime,
+                    input,
+                    format!("Now + {duration}"),
+                    fmt.clone(),
+                    target.format("%H:%M").to_string(),
+                    None,
+                    Vec::new(),
+                ));
+            }
+            Some(TimeTarget::Zone(zone)) => {
+                let orig_city = rest.trim();
+                let target = zone_now(now_utc, zone);
+                let label = zone_label(&target, zone, orig_city);
+                let fmt = format!("{} · {label}", target.format("%H:%M · %a %d %b"));
+                return Some(EvaluationResult::new(
+                    EvalModule::DateTime,
+                    input,
+                    format!("Time in {orig_city}"),
+                    fmt,
+                    target.format("%H:%M").to_string(),
+                    None,
+                    Vec::new(),
+                ));
+            }
+            None => {}
         }
     }
 
@@ -1503,11 +1650,35 @@ mod tests {
         assert_eq!(run("current time japan"), run("time in japan"));
         assert_eq!(run("local time japan"), run("time in japan"));
         assert_eq!(run("time at japan?"), run("time in japan"));
+        assert!(location_arg_provisional_ok("m"));
+        assert!(location_arg_provisional_ok("mi"));
+        assert!(!location_arg_provisional_ok("is"));
+        assert!(!location_arg_provisional_ok("to"));
+        assert!(!location_arg_prefix_ok("mi"));
+        assert!(location_arg_prefix_ok("min"));
         assert_eq!(
             run("time brisbane + 4 hours"),
             run("time in brisbane + 4 hours")
         );
         assert!(run("time at minnesota").contains("CST"));
+        assert_eq!(run("time new york"), run("time in new york"));
+        assert_eq!(run("time rhode island"), run("time in rhode island"));
+        for key in MULTIWORD_ZONE_KEYS {
+            assert!(parse_zone(key).is_some(), "stale multi-word zone key {key}");
+        }
+        for location in [
+            "Rhode Island",
+            "Vatican City",
+            "Isle of Man",
+            "Faroe Islands",
+            "Phnom Penh",
+            "Georgia Country",
+        ] {
+            assert!(
+                parse_location_with_spaces(location).is_some(),
+                "multi-word location {location} should resolve"
+            );
+        }
         assert!(run("time diff minnesota").contains("h"));
 
         let verbose_cfg = EngineConfig::default();
@@ -1588,6 +1759,8 @@ mod tests {
         assert!(evaluate("time in atlantis", &unknown).is_none());
         assert!(evaluate("time atlantis", &unknown).is_none());
         assert!(evaluate("time management", &unknown).is_none());
+        assert!(evaluate("time to go", &unknown).is_none());
+        assert!(evaluate("time i ran", &unknown).is_none());
         assert!(evaluate("3pm to atlantis", &unknown).is_none());
     }
 

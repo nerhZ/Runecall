@@ -1113,6 +1113,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // exact argument-taking keywords (`time in`), typo-near spellings, and related options directly
     // underneath an active default eval card (`wea` -> card + `weather <city>`).
     let mut hints: Vec<ResultRow> = Vec::new();
+    let mut provisional_rows: Vec<ResultRow> = Vec::new();
     if input.scope == Scope::All && alias_kind.is_none() && !raw_query.is_empty() {
         if let Some(active_eval) = dynamic.first().and_then(|r| r.eval.as_deref()) {
             let related = crate::eval::predict::related_for(active_eval, input.eval_config);
@@ -1153,7 +1154,10 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                             && c.row.title.to_ascii_lowercase().starts_with(&q_lower)
                     });
                 for (idx, pred) in preds.into_iter().enumerate() {
-                    let section = if prefer_top && !has_strong_app {
+                    let provisional = pred.provisional;
+                    let section = if provisional {
+                        Section::Commands
+                    } else if prefer_top && !has_strong_app {
                         Section::Top
                     } else {
                         Section::Commands
@@ -1215,7 +1219,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     .with_alias(Some(pred.module.badge().to_owned()))
                     .with_almost(true);
                     added_prediction = true;
-                    if section == Section::Top {
+                    if provisional {
+                        provisional_rows.push(row);
+                    } else if section == Section::Top {
                         hints.push(row);
                     } else {
                         candidates.push(Candidate {
@@ -1250,7 +1256,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 } else {
                     hint.fill.clone()
                 };
-                hints.push(
+                provisional_rows.push(
                     ResultRow::new(
                         format!("eval-hint:{}", hint.key),
                         RowKind::Action,
@@ -1258,7 +1264,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         hint.subtitle,
                         Action::CompleteQuery { query },
                     )
-                    .in_section(Section::Top)
+                    .in_section(Section::Commands)
                     .with_alias(Some(hint.module.badge().to_owned()))
                     .with_almost(true),
                 );
@@ -1287,13 +1293,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     {
         let query = raw_query.to_owned();
         if input.options.web_fallback {
-            let subtitle = if candidates.is_empty() && hints.is_empty() {
-                "No local matches · Search with browser default"
-            } else if weak && hints.is_empty() {
-                "No strong local match · Search with browser default"
-            } else {
-                "Search with browser default"
-            };
+            let subtitle =
+                if candidates.is_empty() && hints.is_empty() && provisional_rows.is_empty() {
+                    "No local matches · Search with browser default"
+                } else if weak && hints.is_empty() && provisional_rows.is_empty() {
+                    "No strong local match · Search with browser default"
+                } else {
+                    "Search with browser default"
+                };
             fallback_rows.push(
                 ResultRow::new(
                     format!("fallback:web:{query}"),
@@ -1321,9 +1328,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    let remaining = input
-        .max_rows
-        .saturating_sub(hints.len() + dynamic.len() + fallback_rows.len());
+    let remaining = input.max_rows.saturating_sub(hints.len() + dynamic.len());
     let mut non_clipboard_candidates = Vec::new();
     let mut clipboard_candidates = Vec::new();
     for candidate in candidates.into_iter().take(remaining) {
@@ -1338,6 +1343,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     rows.extend(non_clipboard_candidates);
     rows.extend(fallback_rows);
     rows.extend(clipboard_candidates);
+    if !provisional_rows.is_empty() {
+        let first_local = rows
+            .iter()
+            .position(|row| !matches!(row.section, Section::Fallbacks | Section::Clipboard));
+        let insert_at = first_local.map_or(0, |index| index + 1);
+        for (offset, mut row) in provisional_rows.into_iter().enumerate() {
+            if first_local.is_none() {
+                row.section = Section::Top;
+            }
+            rows.insert(insert_at + offset, row);
+        }
+    }
+    rows.truncate(input.max_rows);
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
             row.spans = highlight_spans(&row.title, needle, &mut matcher);
@@ -5287,6 +5305,38 @@ mod tests {
             Action::CompleteQuery { query } if query == "time in zzz "
         ));
 
+        // Provisional hints sit below the strongest local result, then promote to Top Result.
+        let local = Fixture {
+            windows: vec![window(98765, "Time Machine - Movie", "Movie")],
+            ..Default::default()
+        };
+        let provisional = local.run("time m", Scope::All);
+        assert_eq!(provisional.rows[0].section, Section::OpenWindows);
+        assert_eq!(provisional.rows[1].id, "eval-predict:time ");
+        assert_eq!(provisional.rows[1].section, Section::Commands);
+        assert!(provisional.rows[1].almost);
+        assert!(matches!(
+            &provisional.rows[1].action,
+            Action::CompleteQuery { query } if query == "time m"
+        ));
+        assert!(
+            provisional
+                .rows
+                .iter()
+                .any(|row| matches!(row.action, Action::SearchWeb { .. }))
+        );
+        let promoted = local.run("time min", Scope::All);
+        assert_eq!(promoted.rows[0].id, "eval-predict:time ");
+        assert_eq!(promoted.rows[0].section, Section::Top);
+        assert_eq!(promoted.rows[1].section, Section::OpenWindows);
+        let tight = local.run_with_max("time m", Scope::All, 1);
+        assert_eq!(tight.rows.len(), 1);
+        assert_eq!(tight.rows[0].section, Section::OpenWindows);
+        let tight_pair = local.run_with_max("time m", Scope::All, 2);
+        assert_eq!(tight_pair.rows.len(), 2);
+        assert_eq!(tight_pair.rows[0].section, Section::OpenWindows);
+        assert_eq!(tight_pair.rows[1].id, "eval-predict:time ");
+
         // Other exact incomplete hints stay available once their evaluator stops erroring.
         let weather = f.run("weather in", Scope::All);
         assert_eq!(weather.rows[0].id, "eval-predict:weather ");
@@ -5454,10 +5504,32 @@ mod tests {
             ("holiday in", "eval-predict:holiday ", "holiday <country>"),
         ] {
             let out = f.run(query, Scope::All);
-            assert_eq!(out.rows[0].id, id, "query {query}");
-            assert!(out.rows[0].almost, "query {query}");
-            assert_eq!(out.rows[0].section, Section::Top, "query {query}");
-            assert_eq!(out.rows[0].title, title, "query {query}");
+            let pos = out
+                .rows
+                .iter()
+                .position(|row| row.id == id)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "query {query} missing hint {id}; got {:?}",
+                        out.rows
+                            .iter()
+                            .map(|row| row.id.as_str())
+                            .collect::<Vec<_>>()
+                    )
+                });
+            assert!(pos <= 1, "query {query} hint pos {pos}");
+            let hint = &out.rows[pos];
+            assert!(hint.almost, "query {query}");
+            assert_eq!(
+                hint.section,
+                if pos == 0 {
+                    Section::Top
+                } else {
+                    Section::Commands
+                },
+                "query {query}"
+            );
+            assert_eq!(hint.title, title, "query {query}");
             assert!(
                 out.rows
                     .iter()

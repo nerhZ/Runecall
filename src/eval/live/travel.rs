@@ -1,6 +1,6 @@
 //! Keyless travel-time routing via Nominatim + OSRM public demo + Google Maps link.
 
-use crate::eval::concise::{command_text, split_route};
+use crate::eval::concise::{command_text, split_route, split_route_body};
 use crate::eval::live::http;
 use crate::eval::{EvalModule, EvaluationResult, LocaleFormat, ResultAction, VisualMetadata};
 
@@ -19,7 +19,7 @@ pub fn parse_query(input: &str) -> Option<(String, String)> {
             && trimmed[start..].eq_ignore_ascii_case(suffix)
         {
             let body = trimmed[..start].trim();
-            if let Some((origin, destination)) = crate::eval::concise::split_route_body(body) {
+            if let Some((origin, destination)) = split_route_body(body) {
                 return Some((origin.to_owned(), destination.to_owned()));
             }
         }
