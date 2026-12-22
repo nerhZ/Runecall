@@ -312,6 +312,50 @@ const TEMPLATES: &[Template] = &[
         prefer_top: true,
         enabled: always,
     },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "remind",
+        min_chars: 3,
+        title: "remind <HH:MM> <label>",
+        fill: "remind ",
+        subtitle: "One-shot reminder (e.g. remind 17:00 standup)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "remind daily",
+        min_chars: 8,
+        title: "remind daily <HH:MM> <label>",
+        fill: "remind daily ",
+        subtitle: "Repeating reminder every day",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "remind weekdays",
+        min_chars: 10,
+        title: "remind weekdays <HH:MM> <label>",
+        fill: "remind weekdays ",
+        subtitle: "Repeating reminder Monday to Friday",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "remind weekly",
+        min_chars: 10,
+        title: "remind weekly <weekday> <HH:MM> <label>",
+        fill: "remind weekly ",
+        subtitle: "Repeating reminder on a weekday",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
     // Math natural language.
     Template {
         module: EvalModule::Math,
@@ -1682,6 +1726,8 @@ mod tests {
         assert_eq!(suggest("age", &ctx).0[0].fill, "age ");
         assert_eq!(suggest("days s", &ctx).0[0].fill, "days since ");
         assert_eq!(suggest("workdays b", &ctx).0[0].fill, "workdays between ");
+        assert_eq!(suggest("remind", &ctx).0[0].fill, "remind ");
+        assert_eq!(suggest("remind daily", &ctx).0[0].fill, "remind daily ");
         assert_eq!(suggest("inspect", &ctx).0[0].fill, "inspect ");
         assert_eq!(suggest("pass", &ctx).0[0].fill, "passphrase");
         assert_eq!(suggest("dic", &ctx).0[0].fill, "dice");

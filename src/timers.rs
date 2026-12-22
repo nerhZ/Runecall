@@ -11,9 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use chrono::{
+    Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
+    Weekday,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_TIMERS: usize = 16;
+pub const MAX_REMINDERS: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimerKind {
@@ -91,6 +96,387 @@ impl StopwatchState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderRepeat {
+    #[default]
+    Once,
+    Daily,
+    Weekdays,
+    Weekly {
+        /// Monday = 0 through Sunday = 6.
+        weekday: u8,
+    },
+}
+
+impl ReminderRepeat {
+    pub fn label(self) -> String {
+        match self {
+            ReminderRepeat::Once => "One-shot".to_owned(),
+            ReminderRepeat::Daily => "Daily".to_owned(),
+            ReminderRepeat::Weekdays => "Weekdays".to_owned(),
+            ReminderRepeat::Weekly { weekday } => format!("Every {}", weekday_name(weekday)),
+        }
+    }
+}
+
+fn weekday_name(weekday: u8) -> &'static str {
+    match weekday % 7 {
+        0 => "Monday",
+        1 => "Tuesday",
+        2 => "Wednesday",
+        3 => "Thursday",
+        4 => "Friday",
+        5 => "Saturday",
+        _ => "Sunday",
+    }
+}
+
+fn parse_weekday_name(token: &str) -> Option<u8> {
+    Some(match token.trim().to_ascii_lowercase().as_str() {
+        "mon" | "monday" => 0,
+        "tue" | "tues" | "tuesday" => 1,
+        "wed" | "wednesday" => 2,
+        "thu" | "thur" | "thurs" | "thursday" => 3,
+        "fri" | "friday" => 4,
+        "sat" | "saturday" => 5,
+        "sun" | "sunday" => 6,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReminderEntry {
+    pub id: String,
+    pub label: String,
+    pub hour: u8,
+    pub minute: u8,
+    pub repeat: ReminderRepeat,
+    /// Next firing time as a Unix timestamp (local wall clock converted to UTC).
+    pub due_unix: u64,
+}
+
+impl ReminderEntry {
+    pub fn time_text(&self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    pub fn title(&self) -> String {
+        format!("{} at {}", self.label, self.time_text())
+    }
+
+    pub fn status_text(&self, now_unix: u64) -> String {
+        format!(
+            "{} - {}",
+            self.repeat.label(),
+            format_reminder_due(self.due_unix, now_unix)
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReminderSpec {
+    pub label: String,
+    pub hour: u8,
+    pub minute: u8,
+    pub repeat: ReminderRepeat,
+    pub due_unix: u64,
+    /// True when the query carried an explicit date (so a past due time is an error rather than
+    /// rolling forward to the next occurrence).
+    pub explicit_date: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReminderQuery {
+    List,
+    Add(ReminderSpec),
+    Invalid(String),
+}
+
+fn local_timestamp(date: NaiveDate, hour: u8, minute: u8) -> Option<u64> {
+    let time = NaiveTime::from_hms_opt(u32::from(hour), u32::from(minute), 0)?;
+    let naive = NaiveDateTime::new(date, time);
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp().max(0) as u64)
+}
+
+fn next_occurrence(
+    now_unix: u64,
+    hour: u8,
+    minute: u8,
+    repeat: ReminderRepeat,
+) -> Result<u64, String> {
+    let now_local = Local
+        .timestamp_opt(now_unix as i64, 0)
+        .earliest()
+        .ok_or_else(|| "Could not read the local clock".to_owned())?;
+    let today = now_local.date_naive();
+    let max_days = match repeat {
+        ReminderRepeat::Once | ReminderRepeat::Daily => 8,
+        ReminderRepeat::Weekdays => 16,
+        ReminderRepeat::Weekly { .. } => 21,
+    };
+    for offset in 0..=max_days {
+        let date = today + ChronoDuration::days(offset);
+        match repeat {
+            ReminderRepeat::Weekdays if matches!(date.weekday(), Weekday::Sat | Weekday::Sun) => {
+                continue;
+            }
+            ReminderRepeat::Weekly { weekday }
+                if date.weekday().num_days_from_monday() as u8 != weekday % 7 =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(timestamp) = local_timestamp(date, hour, minute)
+            && timestamp > now_unix
+        {
+            return Ok(timestamp);
+        }
+    }
+    Err("Could not schedule that reminder time".to_owned())
+}
+
+fn parse_reminder_time(token: &str) -> Option<(u8, u8)> {
+    let lower = token.trim().to_ascii_lowercase();
+    let (core, meridiem) = if let Some(core) = lower.strip_suffix("am") {
+        (core, Some(false))
+    } else if let Some(core) = lower.strip_suffix("pm") {
+        (core, Some(true))
+    } else {
+        (lower.as_str(), None)
+    };
+    let (hour_s, minute_s) = match core.split_once(':') {
+        Some((hour, minute)) => (hour, minute),
+        None if meridiem.is_some() => (core, "0"),
+        None => return None,
+    };
+    let mut hour: u32 = hour_s.parse().ok()?;
+    let minute: u32 = minute_s.parse().ok()?;
+    if minute > 59 {
+        return None;
+    }
+    match meridiem {
+        Some(pm) => {
+            if hour == 0 || hour > 12 {
+                return None;
+            }
+            if pm && hour < 12 {
+                hour += 12;
+            }
+            if !pm && hour == 12 {
+                hour = 0;
+            }
+        }
+        None => {
+            if hour > 23 {
+                return None;
+            }
+        }
+    }
+    Some((hour as u8, minute as u8))
+}
+
+fn parse_reminder_date(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "today" => return Some(today),
+        "tomorrow" => return Some(today + ChronoDuration::days(1)),
+        _ => {}
+    }
+    for format in [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d %Y",
+        "%B %d %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ] {
+        if let Ok(date) = NaiveDate::parse_from_str(trimmed, format) {
+            return Some(date);
+        }
+    }
+    None
+}
+
+/// Parse a `remind` query at `now_unix`. Returns `None` for unrelated input.
+pub fn parse_reminder_query(input: &str, now_unix: u64) -> Option<ReminderQuery> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "remind" || lower == "reminders" {
+        return Some(ReminderQuery::List);
+    }
+    let rest = lower.strip_prefix("remind ")?;
+    let original_rest = trimmed[trimmed.len() - rest.len()..].trim();
+    Some(parse_reminder_request(original_rest, now_unix))
+}
+
+fn is_meridiem_token(token: &str) -> bool {
+    token.eq_ignore_ascii_case("am") || token.eq_ignore_ascii_case("pm")
+}
+
+fn parse_reminder_request(rest: &str, now_unix: u64) -> ReminderQuery {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let mut found_time = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).copied();
+        let attached_meridiem = {
+            let lower = token.to_ascii_lowercase();
+            lower.ends_with("am") || lower.ends_with("pm")
+        };
+        if let Some(hm) = parse_reminder_time(token) {
+            if !attached_meridiem
+                && let Some(next_token) = next
+                && is_meridiem_token(next_token)
+                && let Some(combined) = parse_reminder_time(&format!("{token}{next_token}"))
+            {
+                found_time = Some((index, combined, true));
+                break;
+            }
+            found_time = Some((index, hm, false));
+            break;
+        }
+        // Bare hour followed by a separate am/pm token, e.g. `remind 5 pm tea`.
+        if token.chars().all(|ch| ch.is_ascii_digit())
+            && let Some(next_token) = next
+            && is_meridiem_token(next_token)
+            && let Some(combined) = parse_reminder_time(&format!("{token}{next_token}"))
+        {
+            found_time = Some((index, combined, true));
+            break;
+        }
+    }
+    let Some((time_index, (hour, minute), consumed_meridiem)) = found_time else {
+        return ReminderQuery::Invalid(
+            "Use remind 17:00 standup, remind daily 09:00 standup, or remind weekdays 09:00 standup."
+                .to_owned(),
+        );
+    };
+    let prefix = &tokens[..time_index];
+    let now_local = match Local.timestamp_opt(now_unix as i64, 0).earliest() {
+        Some(dt) => dt,
+        None => return ReminderQuery::Invalid("Could not read the local clock.".to_owned()),
+    };
+    let today = now_local.date_naive();
+    let (repeat, explicit_date): (ReminderRepeat, Option<NaiveDate>) = match prefix {
+        [] => (ReminderRepeat::Once, None),
+        [one] if one.eq_ignore_ascii_case("daily") => (ReminderRepeat::Daily, None),
+        [a, b] if a.eq_ignore_ascii_case("every") && b.eq_ignore_ascii_case("day") => {
+            (ReminderRepeat::Daily, None)
+        }
+        [one] if one.eq_ignore_ascii_case("weekdays") => (ReminderRepeat::Weekdays, None),
+        [a, b]
+            if a.eq_ignore_ascii_case("every")
+                && (b.eq_ignore_ascii_case("weekday") || b.eq_ignore_ascii_case("weekdays")) =>
+        {
+            (ReminderRepeat::Weekdays, None)
+        }
+        [a, b] if a.eq_ignore_ascii_case("weekly") => match parse_weekday_name(b) {
+            Some(weekday) => (ReminderRepeat::Weekly { weekday }, None),
+            None => {
+                return ReminderQuery::Invalid(format!(
+                    "Unknown weekday `{b}`. Use mon, tue, wed, thu, fri, sat, or sun."
+                ));
+            }
+        },
+        [a, b] if a.eq_ignore_ascii_case("every") => match parse_weekday_name(b) {
+            Some(weekday) => (ReminderRepeat::Weekly { weekday }, None),
+            None => {
+                return ReminderQuery::Invalid(format!(
+                    "Unknown reminder repeat `{b}`. Use daily, weekdays, weekly mon, today, tomorrow, or a date."
+                ));
+            }
+        },
+        _ => {
+            let date_text = prefix.join(" ");
+            match parse_reminder_date(&date_text, today) {
+                Some(date) => (ReminderRepeat::Once, Some(date)),
+                None => {
+                    return ReminderQuery::Invalid(format!(
+                        "Unknown reminder date or repeat `{date_text}`. Use daily, weekdays, weekly mon, today, tomorrow, or YYYY-MM-DD."
+                    ));
+                }
+            }
+        }
+    };
+    let due_unix = if let Some(date) = explicit_date {
+        let Some(timestamp) = local_timestamp(date, hour, minute) else {
+            return ReminderQuery::Invalid(
+                "That local time does not exist on that date.".to_owned(),
+            );
+        };
+        if timestamp <= now_unix {
+            return ReminderQuery::Invalid("That reminder time is in the past.".to_owned());
+        }
+        timestamp
+    } else {
+        match next_occurrence(now_unix, hour, minute, repeat) {
+            Ok(timestamp) => timestamp,
+            Err(message) => return ReminderQuery::Invalid(message),
+        }
+    };
+    let label_start = time_index + 1 + usize::from(consumed_meridiem);
+    let label_raw = tokens[label_start.min(tokens.len())..].join(" ");
+    let label = if label_raw.trim().is_empty() {
+        "Reminder".to_owned()
+    } else {
+        label_raw.trim().chars().take(80).collect()
+    };
+    ReminderQuery::Add(ReminderSpec {
+        label,
+        hour,
+        minute,
+        repeat,
+        due_unix,
+        explicit_date: explicit_date.is_some(),
+    })
+}
+
+/// Next local firing time strictly after `now_unix` for a reminder schedule.
+pub fn next_reminder_due(
+    now_unix: u64,
+    hour: u8,
+    minute: u8,
+    repeat: ReminderRepeat,
+) -> Result<u64, String> {
+    next_occurrence(now_unix, hour, minute, repeat)
+}
+
+/// Short relative description of a reminder's next firing time.
+pub fn format_reminder_due(due_unix: u64, now_unix: u64) -> String {
+    if due_unix <= now_unix {
+        return "due now".to_owned();
+    }
+    let secs = due_unix - now_unix;
+    if secs < 60 {
+        format!("in {secs}s")
+    } else if secs < 3600 {
+        format!("in {}m", secs / 60)
+    } else if secs < 86_400 {
+        let hours = secs / 3600;
+        let mins = (secs % 3600) / 60;
+        if mins > 0 {
+            format!("in {hours}h {mins}m")
+        } else {
+            format!("in {hours}h")
+        }
+    } else {
+        let days = secs / 86_400;
+        let hours = (secs % 86_400) / 3600;
+        if hours > 0 {
+            format!("in {days}d {hours}h")
+        } else {
+            format!("in {days}d")
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimerNotification {
     pub title: String,
@@ -105,6 +491,7 @@ pub struct TimerState {
     pub next_id: u64,
     pub timers: Vec<TimerEntry>,
     pub stopwatch: StopwatchState,
+    pub reminders: Vec<ReminderEntry>,
 }
 
 impl Default for TimerState {
@@ -115,6 +502,7 @@ impl Default for TimerState {
             next_id: 1,
             timers: Vec::new(),
             stopwatch: StopwatchState::default(),
+            reminders: Vec::new(),
         }
     }
 }
@@ -182,6 +570,33 @@ impl TimerState {
             .max()
             .unwrap_or(0);
         state.next_id = state.next_id.max(max_existing.saturating_add(1)).max(1);
+        state.reminders.truncate(MAX_REMINDERS);
+        let mut reminder_ids = std::collections::HashSet::new();
+        state.reminders.retain(|reminder| {
+            !reminder.id.trim().is_empty() && reminder_ids.insert(reminder.id.clone())
+        });
+        for reminder in &mut state.reminders {
+            reminder.label = reminder.label.trim().chars().take(80).collect();
+            if reminder.label.is_empty() {
+                reminder.label = "Reminder".to_owned();
+            }
+            if reminder.hour > 23 {
+                reminder.hour = 0;
+            }
+            if reminder.minute > 59 {
+                reminder.minute = 0;
+            }
+            if let ReminderRepeat::Weekly { weekday } = &mut reminder.repeat {
+                *weekday %= 7;
+            }
+            if reminder.repeat != ReminderRepeat::Once
+                && reminder.due_unix == 0
+                && let Ok(due) =
+                    next_occurrence(now_unix, reminder.hour, reminder.minute, reminder.repeat)
+            {
+                reminder.due_unix = due;
+            }
+        }
         // Running timers continue across restarts.
         if state.saved_at > 0 && now_unix > state.saved_at {
             let elapsed = now_unix - state.saved_at;
@@ -196,6 +611,7 @@ impl TimerState {
         clean.version = 1;
         clean.saved_at = now_unix;
         clean.timers.truncate(MAX_TIMERS);
+        clean.reminders.truncate(MAX_REMINDERS);
         let json = serde_json::to_string_pretty(&clean)
             .map_err(|err| format!("Could not encode timer data: {err}"))?;
         crate::secure_store::write_encrypted(path, json.as_bytes())
@@ -206,7 +622,85 @@ impl TimerState {
     }
 
     pub fn active_count(&self) -> usize {
-        self.timers.len() + usize::from(self.stopwatch.is_active())
+        self.timers.len() + usize::from(self.stopwatch.is_active()) + self.reminders.len()
+    }
+
+    pub fn has_reminders(&self) -> bool {
+        !self.reminders.is_empty()
+    }
+
+    fn next_reminder_id(&mut self) -> String {
+        for _ in 0..=MAX_REMINDERS {
+            let id = format!("reminder-{}", self.next_id);
+            self.next_id = self.next_id.saturating_add(1);
+            if !self.reminders.iter().any(|reminder| reminder.id == id) {
+                return id;
+            }
+            if self.next_id == u64::MAX {
+                break;
+            }
+        }
+        format!("reminder-{}", u64::MAX)
+    }
+
+    pub fn add_reminder(
+        &mut self,
+        spec: ReminderSpec,
+        _now_unix: u64,
+    ) -> Result<ReminderEntry, String> {
+        if self.reminders.len() >= MAX_REMINDERS {
+            return Err(format!(
+                "Reminders are limited to {MAX_REMINDERS} active reminders"
+            ));
+        }
+        let entry = ReminderEntry {
+            id: self.next_reminder_id(),
+            label: if spec.label.trim().is_empty() {
+                "Reminder".to_owned()
+            } else {
+                spec.label.trim().chars().take(80).collect()
+            },
+            hour: spec.hour.min(23),
+            minute: spec.minute.min(59),
+            repeat: spec.repeat,
+            due_unix: spec.due_unix,
+        };
+        self.reminders.insert(0, entry.clone());
+        Ok(entry)
+    }
+
+    pub fn cancel_reminder(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.reminders.iter().position(|reminder| reminder.id == id) {
+            self.reminders.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Fire due reminders at `now_unix`, removing one-shots and rescheduling repeats.
+    pub fn advance_reminders(&mut self, now_unix: u64) -> Vec<TimerNotification> {
+        let mut notifications = Vec::new();
+        let mut remove = Vec::new();
+        for reminder in &mut self.reminders {
+            if reminder.due_unix > now_unix {
+                continue;
+            }
+            notifications.push(TimerNotification {
+                title: "Reminder".to_owned(),
+                body: format!("{} ({})", reminder.label, reminder.time_text()),
+            });
+            match reminder.repeat {
+                ReminderRepeat::Once => remove.push(reminder.id.clone()),
+                repeat => match next_occurrence(now_unix, reminder.hour, reminder.minute, repeat) {
+                    Ok(next) => reminder.due_unix = next,
+                    Err(_) => remove.push(reminder.id.clone()),
+                },
+            }
+        }
+        self.reminders
+            .retain(|reminder| !remove.contains(&reminder.id));
+        notifications
     }
 
     fn next_id(&mut self) -> String {
@@ -443,6 +937,8 @@ pub enum TimerAction {
     Start { duration_secs: u64, label: String },
     StartPomodoro { focus_secs: u64, break_secs: u64 },
     StartStopwatch,
+    AddReminder { spec: ReminderSpec },
+    CancelReminder { id: String },
     Pause { id: String },
     Resume { id: String },
     Reset { id: String },
@@ -455,10 +951,11 @@ impl TimerAction {
             TimerAction::Start { .. }
             | TimerAction::StartPomodoro { .. }
             | TimerAction::StartStopwatch => "Start",
+            TimerAction::AddReminder { .. } => "Set",
             TimerAction::Pause { .. } => "Pause",
             TimerAction::Resume { .. } => "Resume",
             TimerAction::Reset { .. } => "Reset",
-            TimerAction::Cancel { .. } => "Cancel",
+            TimerAction::Cancel { .. } | TimerAction::CancelReminder { .. } => "Cancel",
         }
     }
 
@@ -468,6 +965,7 @@ impl TimerAction {
             | TimerAction::Resume { id }
             | TimerAction::Reset { id }
             | TimerAction::Cancel { id } => Some(id),
+            TimerAction::AddReminder { .. } | TimerAction::CancelReminder { .. } => None,
             _ => None,
         }
     }
@@ -874,6 +1372,7 @@ mod tests {
                 },
             ],
             stopwatch: StopwatchState::default(),
+            reminders: Vec::new(),
         };
         crate::secure_store::write_encrypted(
             &path,
@@ -942,6 +1441,7 @@ mod tests {
                 },
             ],
             stopwatch: StopwatchState::default(),
+            reminders: Vec::new(),
         };
         crate::secure_store::write_encrypted(
             &path,
@@ -1013,5 +1513,214 @@ mod tests {
 
     fn raw_newer_json(state: &TimerState) -> String {
         serde_json::to_string(state).unwrap()
+    }
+
+    fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> u64 {
+        Local
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .unwrap()
+            .timestamp() as u64
+    }
+
+    #[test]
+    fn load_defaults_missing_reminders_field_from_older_timers_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timers.json");
+        let legacy = r#"{"version":1,"saved_at":100,"next_id":3,"timers":[],"stopwatch":{"running":false,"elapsed_secs":12}}"#;
+        crate::secure_store::write_encrypted(&path, legacy.as_bytes()).unwrap();
+        let loaded = TimerState::load_file(&path, 100).unwrap();
+        assert!(loaded.reminders.is_empty());
+        assert_eq!(loaded.stopwatch.elapsed_secs, 12);
+    }
+
+    #[test]
+    fn parses_reminder_queries_with_schedules_and_dates() {
+        let now = local_ts(2026, 1, 1, 12, 0); // Thursday
+        assert_eq!(
+            parse_reminder_query("remind", now),
+            Some(ReminderQuery::List)
+        );
+        assert_eq!(
+            parse_reminder_query("reminders", now),
+            Some(ReminderQuery::List)
+        );
+        let add = |query: &str| match parse_reminder_query(query, now) {
+            Some(ReminderQuery::Add(spec)) => spec,
+            other => panic!("expected reminder add for {query}: {other:?}"),
+        };
+        let invalid = |query: &str| match parse_reminder_query(query, now) {
+            Some(ReminderQuery::Invalid(message)) => message,
+            other => panic!("expected invalid for {query}: {other:?}"),
+        };
+
+        let one = add("remind 17:00 standup");
+        assert_eq!(one.label, "standup");
+        assert_eq!((one.hour, one.minute), (17, 0));
+        assert_eq!(one.repeat, ReminderRepeat::Once);
+        assert_eq!(one.due_unix, local_ts(2026, 1, 1, 17, 0));
+
+        let next_day = add("remind 09:00 standup");
+        assert_eq!(next_day.repeat, ReminderRepeat::Once);
+        assert_eq!(next_day.due_unix, local_ts(2026, 1, 2, 9, 0));
+
+        let default_label = add("remind 17:00");
+        assert_eq!(default_label.label, "Reminder");
+        let twelve_hour = add("remind 5pm tea");
+        assert_eq!((twelve_hour.hour, twelve_hour.minute), (17, 0));
+        assert_eq!(twelve_hour.label, "tea");
+        let spaced_hm = add("remind 5:30 pm tea");
+        assert_eq!((spaced_hm.hour, spaced_hm.minute), (17, 30));
+        assert_eq!(spaced_hm.label, "tea");
+        assert_eq!(spaced_hm.due_unix, local_ts(2026, 1, 1, 17, 30));
+        let spaced_hour = add("remind 5 pm tea");
+        assert_eq!((spaced_hour.hour, spaced_hour.minute), (17, 0));
+        assert_eq!(spaced_hour.label, "tea");
+        let midnight = add("remind 12 am reset");
+        assert_eq!((midnight.hour, midnight.minute), (0, 0));
+        assert_eq!(midnight.label, "reset");
+        assert_eq!(midnight.due_unix, local_ts(2026, 1, 2, 0, 0));
+        let noon = add("remind 12 pm lunch");
+        assert_eq!((noon.hour, noon.minute), (12, 0));
+        assert_eq!(noon.label, "lunch");
+
+        for query in [
+            "remind daily 09:00 standup",
+            "remind every day 09:00 standup",
+        ] {
+            let daily = add(query);
+            assert_eq!(daily.repeat, ReminderRepeat::Daily);
+            assert_eq!(daily.due_unix, local_ts(2026, 1, 2, 9, 0));
+        }
+        let weekdays = add("remind weekdays 09:00 standup");
+        assert_eq!(weekdays.repeat, ReminderRepeat::Weekdays);
+        assert_eq!(weekdays.due_unix, local_ts(2026, 1, 2, 9, 0));
+        let weekly = add("remind weekly mon 09:00 standup");
+        assert_eq!(weekly.repeat, ReminderRepeat::Weekly { weekday: 0 });
+        assert_eq!(weekly.due_unix, local_ts(2026, 1, 5, 9, 0));
+        let weekly_alias = add("remind every fri 08:30 review");
+        assert_eq!(weekly_alias.repeat, ReminderRepeat::Weekly { weekday: 4 });
+        assert_eq!(weekly_alias.due_unix, local_ts(2026, 1, 2, 8, 30));
+
+        let tomorrow = add("remind tomorrow 08:00 gym");
+        assert_eq!(tomorrow.repeat, ReminderRepeat::Once);
+        assert_eq!(tomorrow.due_unix, local_ts(2026, 1, 2, 8, 0));
+        let dated = add("remind 2026-01-03 08:00 gym");
+        assert_eq!(dated.due_unix, local_ts(2026, 1, 3, 8, 0));
+
+        assert!(invalid("remind 2025-01-01 08:00 past").contains("past"));
+        assert!(invalid("remind daily").contains("remind 17:00"));
+        assert!(invalid("remind weekly funday 09:00").contains("weekday"));
+        assert!(invalid("remind someday 09:00").contains("date or repeat"));
+        assert_eq!(parse_reminder_query("reminder 17:00", now), None);
+        assert_eq!(parse_reminder_query("timer 15m", now), None);
+    }
+
+    #[test]
+    fn reminder_state_fires_once_reschedules_repeat_and_persists() {
+        let now = local_ts(2026, 1, 1, 12, 0);
+        let mut state = TimerState::default();
+        let once = state
+            .add_reminder(
+                ReminderSpec {
+                    label: "standup".into(),
+                    hour: 17,
+                    minute: 0,
+                    repeat: ReminderRepeat::Once,
+                    due_unix: now + 60,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(once.id, "reminder-1");
+        assert!(state.has_reminders());
+        assert!(state.advance_reminders(now + 59).is_empty());
+        let fired = state.advance_reminders(now + 60);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].title, "Reminder");
+        assert!(fired[0].body.contains("standup"));
+        assert!(state.reminders.is_empty());
+
+        state
+            .add_reminder(
+                ReminderSpec {
+                    label: "meds".into(),
+                    hour: 9,
+                    minute: 0,
+                    repeat: ReminderRepeat::Daily,
+                    due_unix: now + 60,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap();
+        let fired = state.advance_reminders(now + 60);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(state.reminders.len(), 1);
+        let next = state.reminders[0].due_unix;
+        assert!(next > now + 60);
+        // Catch-up after sleeping for days fires once and schedules the next future occurrence.
+        let fired = state.advance_reminders(next + 5 * 86_400);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(state.reminders.len(), 1);
+        assert!(state.reminders[0].due_unix > next + 5 * 86_400);
+        let id = state.reminders[0].id.clone();
+        assert!(state.cancel_reminder(&id));
+        assert!(!state.cancel_reminder(&id));
+
+        let mut capped = TimerState::default();
+        for index in 0..MAX_REMINDERS {
+            capped
+                .add_reminder(
+                    ReminderSpec {
+                        label: format!("r{index}"),
+                        hour: 9,
+                        minute: 0,
+                        repeat: ReminderRepeat::Daily,
+                        due_unix: now + 60,
+                        explicit_date: false,
+                    },
+                    now,
+                )
+                .unwrap();
+        }
+        let err = capped
+            .add_reminder(
+                ReminderSpec {
+                    label: "overflow".into(),
+                    hour: 9,
+                    minute: 0,
+                    repeat: ReminderRepeat::Daily,
+                    due_unix: now + 60,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap_err();
+        assert!(err.contains("limited to 16"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timers.json");
+        let mut saved = TimerState::default();
+        saved
+            .add_reminder(
+                ReminderSpec {
+                    label: "persist".into(),
+                    hour: 9,
+                    minute: 30,
+                    repeat: ReminderRepeat::Weekdays,
+                    due_unix: now + 3600,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap();
+        saved.save_file(&path, now).unwrap();
+        let loaded = TimerState::load_file(&path, now).unwrap();
+        assert_eq!(loaded.reminders.len(), 1);
+        assert_eq!(loaded.reminders[0].label, "persist");
+        assert_eq!(loaded.reminders[0].repeat, ReminderRepeat::Weekdays);
+        assert_eq!(loaded.reminders[0].due_unix, now + 3600);
+        assert_eq!(loaded.reminders[0].time_text(), "09:30");
     }
 }

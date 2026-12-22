@@ -383,6 +383,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return output;
     }
 
+    // Clock-time reminders: create rows and the active reminder list.
+    if matches!(input.scope, Scope::All | Scope::System)
+        && let Some(output) = reminder_query_output(input, raw_query)
+    {
+        return output;
+    }
+
     // Background file search: `f ` / `file ` prefix searches only the indexed file list.
     // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
     if input.scope == Scope::All && file_index::has_explicit_file_prefix(input.query) {
@@ -528,6 +535,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
         Scope::All if needle.is_empty() && alias_kind.is_none() => {
             let mut rows = active_timer_rows(input);
+            rows.extend(active_reminder_rows(input));
             if !rows.is_empty() {
                 rows.extend(suggestions(input, has_clips));
                 rows.truncate(input.max_rows);
@@ -2090,6 +2098,91 @@ fn active_timer_rows(input: &SearchInput<'_>) -> Vec<ResultRow> {
         rows.push(stopwatch_row(&input.timers.stopwatch));
     }
     rows
+}
+
+fn reminder_row(entry: &crate::timers::ReminderEntry, now: u64) -> ResultRow {
+    ResultRow::new(
+        format!("reminder:{}", entry.id),
+        RowKind::Timer,
+        entry.title(),
+        entry.status_text(now),
+        Action::Timer(TimerAction::CancelReminder {
+            id: entry.id.clone(),
+        }),
+    )
+    .in_section(Section::Timers)
+}
+
+fn active_reminder_rows(input: &SearchInput<'_>) -> Vec<ResultRow> {
+    input
+        .timers
+        .reminders
+        .iter()
+        .take(input.max_rows)
+        .map(|entry| reminder_row(entry, input.now))
+        .collect()
+}
+
+fn reminder_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {
+    let query = crate::timers::parse_reminder_query(raw_query, input.now)?;
+    let mut rows = Vec::new();
+    match query {
+        crate::timers::ReminderQuery::Add(spec) => {
+            let when = crate::timers::format_reminder_due(spec.due_unix, input.now);
+            rows.push(
+                ResultRow::new(
+                    format!("reminder:new:{}:{}:{}", spec.hour, spec.minute, spec.label),
+                    RowKind::Timer,
+                    format!("Set reminder - {}", spec.label),
+                    format!(
+                        "{:02}:{:02} - {} - {when}",
+                        spec.hour,
+                        spec.minute,
+                        spec.repeat.label()
+                    ),
+                    Action::Timer(TimerAction::AddReminder { spec }),
+                )
+                .in_section(Section::Top),
+            );
+            rows.extend(active_reminder_rows(input));
+        }
+        crate::timers::ReminderQuery::List => {
+            rows = active_reminder_rows(input);
+            if rows.is_empty() {
+                rows.push(
+                    ResultRow::new(
+                        "reminder:help",
+                        RowKind::Timer,
+                        "Set a reminder",
+                        "Type remind 17:00 standup, remind daily 09:00 standup, or remind weekdays 09:00 standup",
+                        Action::CompleteQuery {
+                            query: "remind ".to_owned(),
+                        },
+                    )
+                    .in_section(Section::Top),
+                );
+            }
+        }
+        crate::timers::ReminderQuery::Invalid(message) => {
+            rows.push(
+                ResultRow::new(
+                    "reminder:invalid",
+                    RowKind::Timer,
+                    "Reminder",
+                    message,
+                    Action::CompleteQuery {
+                        query: "remind ".to_owned(),
+                    },
+                )
+                .in_section(Section::Top),
+            );
+        }
+    }
+    rows.truncate(input.max_rows);
+    Some(SearchOutput {
+        rows,
+        calc_error: None,
+    })
 }
 
 fn brightness_query_output(input: &SearchInput<'_>, raw_query: &str) -> Option<SearchOutput> {

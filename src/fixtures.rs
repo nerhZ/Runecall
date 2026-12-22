@@ -310,6 +310,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.move_error = None;
     state.save_draft = rune::TextEdit::new("");
     state.save_error = None;
+    state.backup_draft = rune::TextEdit::new("");
+    state.backup_error = None;
     state.reset_file_preview();
     state.ocr_pending.clear();
     state.ocr_failed.clear();

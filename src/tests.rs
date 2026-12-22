@@ -9921,3 +9921,422 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
     assert_eq!(host.compressed_zips().last().unwrap().1, second_zip);
     assert!(second_zip.is_file());
 }
+
+#[test]
+fn clock_reminders_create_list_cancel_and_fire_notifications() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "remind 17:00 standup");
+    assert_eq!(rt.state.results[0].kind, RowKind::Timer);
+    assert_eq!(rt.state.results[0].title, "Set reminder - standup");
+    assert!(rt.state.results[0].subtitle.starts_with("17:00 - One-shot"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.timers.reminders.len(), 1);
+    let reminder = &rt.state.timers.reminders[0];
+    assert_eq!(reminder.label, "standup");
+    assert_eq!((reminder.hour, reminder.minute), (17, 0));
+    assert_eq!(host.huds().last().unwrap().0, "Reminder set");
+    assert!(host.huds().last().unwrap().1.contains("standup"));
+
+    // Bare `remind` lists active reminders and Enter cancels the selected row.
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_query_text("remind");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "standup at 17:00");
+    assert!(rt.state.results[0].subtitle.starts_with("One-shot - "));
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.timers.reminders.is_empty());
+
+    // Repeating reminder row shows its schedule and persists when added.
+    rt.update(|s, _| s.set_query_text("remind daily 09:00 meds"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Set reminder - meds");
+    assert!(rt.state.results[0].subtitle.contains("Daily"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.timers.reminders.len(), 1);
+    assert_eq!(
+        rt.state.timers.reminders[0].repeat,
+        crate::timers::ReminderRepeat::Daily
+    );
+
+    // Due one-shot reminders notify once and are removed.
+    let now = rt.state.now;
+    rt.update(|s, _| {
+        s.timers.reminders.clear();
+        s.timers
+            .add_reminder(
+                crate::timers::ReminderSpec {
+                    label: "ping".into(),
+                    hour: 12,
+                    minute: 0,
+                    repeat: crate::timers::ReminderRepeat::Once,
+                    due_unix: now + 60,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap();
+        s.timers
+            .add_reminder(
+                crate::timers::ReminderSpec {
+                    label: "daily ping".into(),
+                    hour: 12,
+                    minute: 0,
+                    repeat: crate::timers::ReminderRepeat::Daily,
+                    due_unix: now + 60,
+                    explicit_date: false,
+                },
+                now,
+            )
+            .unwrap();
+    });
+    rt.update(|s, tx| {
+        s.now = now + 60;
+        s.advance_timers(0, tx);
+    });
+    let notifications = host.notifications();
+    assert_eq!(notifications.len(), 2);
+    assert_eq!(notifications[0].0, "Reminder");
+    assert!(notifications[0].1.contains("ping"));
+    assert_eq!(rt.state.timers.reminders.len(), 1);
+    assert_eq!(rt.state.timers.reminders[0].label, "daily ping");
+    assert!(rt.state.timers.reminders[0].due_unix > now + 60);
+}
+
+#[test]
+fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
+    use crate::model::BackupMode;
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let commands_path = dir.path().join("commands.toml");
+    let backup_path = dir.path().join("backup.json");
+    let commands_toml = "[[commands]]\nname = \"Docs\"\naction = { type = \"url\", url = \"https://example.com\" }\n";
+    std::fs::write(&commands_path, commands_toml).unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.settings = Some(settings_path.clone());
+        s.paths.commands = Some(commands_path.clone());
+        s.paths.state = Some(dir.path().join("state.json"));
+        s.settings.evaluation.rem_base_px = 20.0;
+        s.settings.reduced_motion = true;
+        s.local.set_alias("app:visual-studio-code", "v");
+        s.local.paste_stack = vec!["keep stack".into()];
+        s.shortcuts_ready = true;
+    });
+
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::Backup {
+            mode: BackupMode::Export
+        }
+    ));
+    assert!(rt.state.backup_draft.text.ends_with(".json"));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(backup_path.is_file());
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Exported backup")
+    );
+    let exported = std::fs::read_to_string(&backup_path).unwrap();
+    let bundle: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    assert_eq!(bundle["version"], 1);
+    assert_eq!(bundle["commands_toml"], commands_toml);
+    assert_eq!(bundle["aliases"]["app:visual-studio-code"], "v");
+
+    // Exporting over an existing file is rejected inline.
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert!(
+        rt.state
+            .backup_error
+            .as_deref()
+            .unwrap()
+            .contains("already exists")
+    );
+    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    rt.update(|s, tx| s.cancel_modal(tx));
+
+    // Mutate everything, then import the backup and confirm.
+    rt.update(|s, _| {
+        s.settings.evaluation.rem_base_px = 16.0;
+        s.settings.reduced_motion = false;
+        s.settings.hotkey = "ctrl+alt+space".into();
+        s.catalog.commands.clear();
+        s.local.aliases.clear();
+        s.catalog.issues = vec!["old issue".into()];
+    });
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert!(matches!(rt.state.modal, Modal::ConfirmImportBackup { .. }));
+    assert!(
+        rt.state.catalog.commands.is_empty(),
+        "not applied before confirm"
+    );
+    rt.update(|s, tx| s.confirm_import_backup(tx));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
+    assert!(rt.state.settings.reduced_motion);
+    assert_eq!(rt.state.catalog.commands.len(), 1);
+    assert_eq!(rt.state.catalog.commands[0].name, "Docs");
+    assert!(rt.state.catalog.issues.is_empty());
+    assert_eq!(
+        rt.state
+            .local
+            .aliases
+            .get("app:visual-studio-code")
+            .map(String::as_str),
+        Some("v")
+    );
+    assert_eq!(rt.state.local.paste_stack, vec!["keep stack"]);
+    assert!(
+        std::fs::read_to_string(&settings_path)
+            .unwrap()
+            .contains("rem_base_px = 20")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&commands_path).unwrap(),
+        commands_toml
+    );
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Main && chord == "alt+space"
+    }));
+    assert_eq!(rt.state.settings.hotkey, "alt+space");
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Imported settings, 1 commands, 0 snippets, and 1 aliases")
+    );
+
+    // Invalid backup files are rejected inline before any confirmation.
+    let bad = dir.path().join("bad.json");
+    std::fs::write(&bad, "not json").unwrap();
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(bad.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    assert!(
+        rt.state
+            .backup_error
+            .as_deref()
+            .unwrap()
+            .contains("Invalid backup")
+    );
+    rt.update(|s, tx| s.cancel_modal(tx));
+}
+
+#[test]
+fn backup_export_validates_commands_and_import_rolls_back_config_failure() {
+    use crate::model::{BackupMode, Settings};
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let commands_path = dir.path().join("commands.toml");
+    let backup_path = dir.path().join("backup.json");
+    std::fs::write(
+        &commands_path,
+        "[[commands]]\nname = \"Bad\"\naction = { type = \"url\", url = \"ftp://example.com\" }\n",
+    )
+    .unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.settings = Some(settings_path.clone());
+        s.paths.commands = Some(commands_path.clone());
+    });
+
+    // Export refuses to create a bundle that import would reject.
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    assert!(
+        rt.state
+            .backup_error
+            .as_deref()
+            .unwrap()
+            .contains("commands.toml has errors")
+    );
+    assert!(!backup_path.exists());
+    rt.update(|s, tx| s.cancel_modal(tx));
+
+    // A commands.toml write failure rolls back the just-written config.toml.
+    let valid_commands = "[[commands]]\nname = \"Docs\"\naction = { type = \"url\", url = \"https://example.com\" }\n";
+    let bundle = crate::backup::build_bundle(
+        &Settings {
+            hotkey: "ctrl+alt+space".into(),
+            ..Settings::default()
+        },
+        valid_commands,
+        &std::collections::BTreeMap::new(),
+    );
+    std::fs::write(
+        &backup_path,
+        crate::backup::serialize_bundle(&bundle).unwrap(),
+    )
+    .unwrap();
+    let old_config = "hotkey = \"alt+space\"\n";
+    std::fs::write(&settings_path, old_config).unwrap();
+    let blocked_commands = dir.path().join("commands-blocked");
+    std::fs::create_dir_all(&blocked_commands).unwrap();
+    rt.update(|s, _| s.paths.commands = Some(blocked_commands));
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    assert!(matches!(rt.state.modal, Modal::ConfirmImportBackup { .. }));
+    rt.update(|s, tx| s.confirm_import_backup(tx));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Could not write commands.toml")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&settings_path).unwrap(),
+        old_config,
+        "config.toml must be restored when commands.toml cannot be written"
+    );
+    assert_eq!(rt.state.settings.hotkey, "alt+space");
+}
+
+#[test]
+fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
+    let (mut rt, _host) = runtime();
+    let now = crate::fixtures::NOW;
+    rt.update(|s, tx| {
+        s.now = now;
+        s.run_timer_action(
+            crate::timers::TimerAction::AddReminder {
+                spec: crate::timers::ReminderSpec {
+                    label: "late".into(),
+                    hour: 9,
+                    minute: 0,
+                    repeat: crate::timers::ReminderRepeat::Once,
+                    due_unix: now - 5,
+                    explicit_date: false,
+                },
+            },
+            tx,
+        );
+    });
+    assert_eq!(rt.state.timers.reminders.len(), 1);
+    assert!(rt.state.timers.reminders[0].due_unix > now);
+
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.now = now;
+        s.run_timer_action(
+            crate::timers::TimerAction::AddReminder {
+                spec: crate::timers::ReminderSpec {
+                    label: "past".into(),
+                    hour: 9,
+                    minute: 0,
+                    repeat: crate::timers::ReminderRepeat::Once,
+                    due_unix: now - 5,
+                    explicit_date: true,
+                },
+            },
+            tx,
+        );
+    });
+    assert!(rt.state.timers.reminders.iter().all(|r| r.label != "past"));
+    assert!(rt.state.notice.as_ref().unwrap().text.contains("past"));
+
+    // An open `remind` compose row refreshes its due time as the clock advances.
+    rt.update(|s, tx| {
+        s.timers.reminders.clear();
+        s.show(tx);
+        s.now = now;
+        s.set_query_text("remind 17:00 standup");
+    });
+    rt.frame(1.0 / 60.0);
+    let due_before = match &rt.state.results[0].action {
+        crate::model::Action::Timer(crate::timers::TimerAction::AddReminder { spec }) => {
+            spec.due_unix
+        }
+        other => panic!("unexpected action {other:?}"),
+    };
+    rt.update(|s, tx| {
+        s.now = due_before + 1;
+        s.advance_timers(0, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let due_after = match &rt.state.results[0].action {
+        crate::model::Action::Timer(crate::timers::TimerAction::AddReminder { spec }) => {
+            spec.due_unix
+        }
+        other => panic!("unexpected action {other:?}"),
+    };
+    assert!(due_after > due_before + 1);
+}
+
+#[test]
+fn backup_import_refreshes_changed_live_eval_cards() {
+    use crate::model::{BackupMode, Settings};
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let commands_path = dir.path().join("commands.toml");
+    let backup_path = dir.path().join("backup.json");
+    std::fs::write(&commands_path, "").unwrap();
+    let bundle = crate::backup::build_bundle(
+        &Settings {
+            evaluation: crate::eval::EngineConfig {
+                default_location: "NewPlace".into(),
+                ..Default::default()
+            },
+            ..Settings::default()
+        },
+        "",
+        &std::collections::BTreeMap::new(),
+    );
+    std::fs::write(
+        &backup_path,
+        crate::backup::serialize_bundle(&bundle).unwrap(),
+    )
+    .unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.settings = Some(settings_path.clone());
+        s.paths.commands = Some(commands_path.clone());
+        s.settings.evaluation.default_location = "OldPlace".into();
+        s.query = rune::TextEdit::new("weather");
+        s.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather {
+            city: String::new(),
+        });
+        s.live_eval = Some(crate::eval::EvaluationResult::new(
+            crate::eval::EvalModule::Weather,
+            "weather",
+            "OldPlace",
+            "Old weather",
+            "Old weather",
+            None,
+            Vec::new(),
+        ));
+    });
+    rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
+    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, tx| s.confirm_backup(tx));
+    rt.update(|s, tx| s.confirm_import_backup(tx));
+    assert_eq!(rt.state.settings.evaluation.default_location, "NewPlace");
+    let refreshed = rt
+        .state
+        .live_eval
+        .as_ref()
+        .expect("live eval should be rescheduled");
+    assert_ne!(refreshed.formatted_output, "Old weather");
+    assert!(refreshed.is_loading());
+}

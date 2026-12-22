@@ -4564,7 +4564,23 @@ fn settings_general_tab(s: &AppState) -> El {
         .pt(4.0)
         .flex_wrap()
         .child(reload_button)
-        .child(update_button);
+        .child(update_button)
+        .child(settings_action_button(
+            "settings-export",
+            "Export…",
+            false,
+            |s: &mut AppState, tx: &mut Tx| {
+                s.open_backup_modal(crate::model::BackupMode::Export, tx)
+            },
+        ))
+        .child(settings_action_button(
+            "settings-import",
+            "Import…",
+            false,
+            |s: &mut AppState, tx: &mut Tx| {
+                s.open_backup_modal(crate::model::BackupMode::Import, tx)
+            },
+        ));
     if !s.clipboard.is_empty() {
         actions = actions.child(settings_action_button(
             "settings-clear-clipboard",
@@ -6252,6 +6268,18 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         Modal::CreateEntry { parent, kind } => Some(create_entry_dialog(s, parent, *kind)),
         Modal::MoveFile { paths, name } => Some(move_dialog(s, paths.len(), name)),
         Modal::SaveImage { .. } => Some(save_image_dialog(s)),
+        Modal::Backup { mode } => Some(backup_dialog(s, *mode)),
+        Modal::ConfirmImportBackup { source } => Some(confirm_dialog(
+            "import-dialog",
+            "Import backup?",
+            &format!(
+                "Replace settings, commands, and aliases from {}? Clipboard history, notes, and timers are not changed.",
+                source.display()
+            ),
+            "modal-import",
+            "Import",
+            |s, tx| s.confirm_import_backup(tx),
+        )),
         Modal::ConfirmRecycle { paths, name } => {
             let body = if cfg!(target_os = "linux") {
                 if paths.len() == 1 {
@@ -7288,6 +7316,154 @@ fn save_image_dialog(s: &AppState) -> El {
                 .font(theme::style(11.5, 450.0))
                 .color(MUTED)
                 .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
+}
+
+fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
+    use crate::model::BackupMode;
+    let exporting = mode == BackupMode::Export;
+    let heading = if exporting {
+        "Export backup"
+    } else {
+        "Import backup"
+    };
+    let input = text_input(&s.backup_draft, theme::style(14.0, 500.0))
+        .key("backup-input")
+        .label(if exporting {
+            "Export backup to file"
+        } else {
+            "Import backup from file"
+        })
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder(
+            if exporting {
+                "Destination file (e.g. C:\\Users\\you\\Documents\\runecall-backup.json)"
+            } else {
+                "Backup file path (e.g. C:\\Users\\you\\Documents\\runecall-backup.json)"
+            },
+            MUTED,
+        )
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.backup_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.backup_error = None)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_backup_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_backup(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let submit_label = if exporting { "Export" } else { "Import" };
+    let save = row()
+        .key("backup-save")
+        .role("button")
+        .label(submit_label)
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_backup(tx))
+        .child(
+            text(submit_label)
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("backup-dialog")
+        .role("dialog")
+        .label(heading)
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
+        .w(470.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(8.0).center_y().child(alias_badge("cfg")).child(
+                text(heading)
+                    .font(theme::style(15.0, 640.0))
+                    .color(INK)
+                    .truncate(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .children(s.backup_error.as_ref().map(|error| {
+            text(error.clone())
+                .font(theme::style(11.5, 520.0))
+                .color(ROSE)
+                .wrap()
+        }))
+        .child(
+            text(if exporting {
+                "Exports settings, commands, snippets, and aliases as JSON. Existing files are never overwritten."
+            } else {
+                "Imports settings, commands, snippets, and aliases from a Runecall backup JSON file. You will be asked to confirm before anything changes."
+            })
+            .font(theme::style(11.5, 450.0))
+            .color(MUTED)
+            .wrap(),
         )
         .child(
             row()

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clock-time reminders: `remind 17:00 standup`, `remind tomorrow 08:00 gym`, `remind daily 09:00 standup`, `remind weekdays 09:00 standup`, and `remind weekly mon 09:00 standup`; bare `remind` lists active reminders and Enter cancels one. Reminders persist in `timers.json`, fire notifications while hidden, remove one-shots, and reschedule repeats.
+- Backup & restore: Settings -> General **Export…** and **Import…** save or restore a versioned JSON bundle of settings, `commands.toml` entries, and aliases, with full validation and confirmation before import.
 - Clipboard images: **Save Image…** opens a path dialog (defaulting to `~/Pictures/runecall-<timestamp>.png`) and saves the decrypted PNG without overwriting existing files.
 - Notes: **Save as Note** on any clipboard text clip creates a note titled from its first non-empty line and saves it immediately.
 - File actions: **Duplicate** in place, **Copy File Contents** (bounded UTF-8 text), and **Compress to ZIP** (streaming deflate archives with entry/size limits).

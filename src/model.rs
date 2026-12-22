@@ -1780,6 +1780,13 @@ pub struct DependencyPrompt {
     pub copy_error: Option<String>,
 }
 
+/// Which direction a settings/commands/aliases backup dialog is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupMode {
+    Export,
+    Import,
+}
+
 /// Modal overlays owned by the app state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Modal {
@@ -1812,6 +1819,12 @@ pub enum Modal {
         name: String,
     },
     SaveImage {
+        source: PathBuf,
+    },
+    Backup {
+        mode: BackupMode,
+    },
+    ConfirmImportBackup {
         source: PathBuf,
     },
     ConfirmRecycle {

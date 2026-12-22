@@ -5,6 +5,7 @@
 
 mod app;
 mod audio;
+mod backup;
 mod brightness;
 mod catalog;
 mod clipboard;
