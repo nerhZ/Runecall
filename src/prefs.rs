@@ -31,13 +31,33 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     prefs.aliases.retain(|_, v| !v.trim().is_empty());
     prefs.patch_notes_seen_version =
         crate::patch_notes::normalize_version(&prefs.patch_notes_seen_version);
+    normalize_paste_stack(&mut prefs.paste_stack);
     Ok(prefs)
+}
+
+fn normalize_paste_stack(stack: &mut Vec<String>) {
+    let mut clean: Vec<String> = Vec::new();
+    for item in stack.drain(..) {
+        let text: String = item
+            .chars()
+            .take(crate::paste_stack::MAX_PASTE_STACK_CHARS)
+            .collect();
+        if text.trim().is_empty() || clean.iter().any(|existing| existing == &text) {
+            continue;
+        }
+        if clean.len() >= crate::paste_stack::MAX_PASTE_STACK_ITEMS {
+            break;
+        }
+        clean.push(text);
+    }
+    *stack = clean;
 }
 
 pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     let mut clean = prefs.clone();
     clean.version = 1;
     clean.pinned.retain(|id| !clean.hidden.contains(id));
+    normalize_paste_stack(&mut clean.paste_stack);
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode local state: {err}"))?;
     crate::secure_store::write_encrypted(path, json.as_bytes())
@@ -96,6 +116,7 @@ mod tests {
             hidden: vec!["b".into()],
             aliases: Default::default(),
             patch_notes_seen_version: "0.4.0".into(),
+            paste_stack: Vec::new(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();
@@ -104,6 +125,43 @@ mod tests {
         assert_eq!(loaded.pinned.len(), 1);
         fs::write(&path, "not json").unwrap();
         assert!(load_file(&path).unwrap_err().contains("Could not parse"));
+    }
+
+    #[test]
+    fn paste_stack_roundtrips_and_normalizes_on_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let prefs = LocalPrefs {
+            paste_stack: vec!["one".into(), "two".into(), "one".into(), "  ".into()],
+            ..LocalPrefs::default()
+        };
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(loaded.paste_stack, vec!["one", "two"]);
+
+        let mut many: Vec<String> = (0..30).map(|i| format!("item {i}")).collect();
+        many.push("x".repeat(crate::paste_stack::MAX_PASTE_STACK_CHARS + 50));
+        crate::secure_store::write_encrypted(
+            &path,
+            serde_json::to_string(&LocalPrefs {
+                paste_stack: many,
+                ..LocalPrefs::default()
+            })
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(
+            loaded.paste_stack.len(),
+            crate::paste_stack::MAX_PASTE_STACK_ITEMS
+        );
+        assert!(
+            loaded
+                .paste_stack
+                .iter()
+                .all(|item| item.chars().count() <= crate::paste_stack::MAX_PASTE_STACK_CHARS)
+        );
     }
 
     #[test]

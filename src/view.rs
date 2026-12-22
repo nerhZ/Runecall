@@ -2179,6 +2179,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                 }
             }
             Some(BuiltinAction::ClearClipboard) => ("-".into(), ROSE),
+            Some(BuiltinAction::PasteStackNext) => ("ST".into(), theme::GREEN_SOFT),
             Some(BuiltinAction::OpenCommands) => ("{ }".into(), IRIS_SOFT),
             Some(BuiltinAction::OpenConfigFolder) => ("[ ]".into(), CYAN),
             Some(BuiltinAction::OpenSettings) => ("=".into(), IRIS_SOFT),
@@ -2252,6 +2253,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                     let glyph = row_data.alias.clone().unwrap_or_else(|| "=".into());
                     (glyph, theme::ORANGE_SOFT)
                 }
+                Action::PasteStackNext => ("ST".into(), theme::GREEN_SOFT),
                 _ => ("?".into(), IRIS_SOFT),
             },
         },
@@ -6249,6 +6251,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
         Modal::RenameFile { name, .. } => Some(rename_dialog(s, name)),
         Modal::CreateEntry { parent, kind } => Some(create_entry_dialog(s, parent, *kind)),
         Modal::MoveFile { paths, name } => Some(move_dialog(s, paths.len(), name)),
+        Modal::SaveImage { .. } => Some(save_image_dialog(s)),
         Modal::ConfirmRecycle { paths, name } => {
             let body = if cfg!(target_os = "linux") {
                 if paths.len() == 1 {
@@ -7154,6 +7157,134 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
             } else {
                 "Enter an absolute destination folder. Items keep their names and existing items are never overwritten."
             })
+                .font(theme::style(11.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(cancel)
+                .child(save),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
+}
+
+fn save_image_dialog(s: &AppState) -> El {
+    let input = text_input(&s.save_draft, theme::style(14.0, 500.0))
+        .key("save-input")
+        .label("Save image to file")
+        .single_line()
+        .w_full()
+        .color(INK)
+        .placeholder(
+            "Destination file (e.g. C:\\Users\\you\\Pictures\\runecall.png)",
+            MUTED,
+        )
+        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .on_edit(|s: &mut AppState| &mut s.save_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.save_error = None)
+        .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.handle_save_image_key(ev, tx)
+        })
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.confirm_save_image(tx));
+    let cancel = dialog_button("modal-cancel", "Cancel", false)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx));
+    let save = row()
+        .key("save-save")
+        .role("button")
+        .label("Save image")
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .radius(9.0)
+        .center()
+        .fill(theme::alpha(theme::PROMPT_GREEN, 0.18))
+        .border(1.0, theme::alpha(theme::PROMPT_GREEN, 0.48))
+        .hover_fill(theme::alpha(theme::PROMPT_GREEN, 0.26))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .press_on_return()
+        .default_button()
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_save_image(tx))
+        .child(
+            text("Save")
+                .font(theme::style(12.5, 600.0))
+                .color(theme::GREEN_SOFT),
+        );
+    let dialog = col()
+        .key("save-dialog")
+        .role("dialog")
+        .label("Save image")
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .directional_focus()
+        .w(460.0)
+        .padding(20.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(8.0).center_y().child(alias_badge("img")).child(
+                text("Save image")
+                    .font(theme::style(15.0, 640.0))
+                    .color(INK)
+                    .truncate(),
+            ),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(INSET_TINT)
+                .border(1.0, BORDER_SOFT)
+                .child(input),
+        )
+        .children(s.save_error.as_ref().map(|error| {
+            text(error.clone())
+                .font(theme::style(11.5, 520.0))
+                .color(ROSE)
+                .wrap()
+        }))
+        .child(
+            text("Enter an absolute file path. Existing files are never overwritten.")
                 .font(theme::style(11.5, 450.0))
                 .color(MUTED)
                 .wrap(),

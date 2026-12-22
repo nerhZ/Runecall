@@ -1189,6 +1189,18 @@ impl UiHost for RealHost {
         }
     }
 
+    fn save_clipboard_image(&self, source: &Path, dest: &Path) -> Result<(), String> {
+        crate::platform::save_clipboard_image_file(source, dest)
+    }
+
+    fn read_text_file(&self, path: &Path, max_bytes: usize) -> Result<String, String> {
+        crate::platform::read_text_file_bounded(path, max_bytes)
+    }
+
+    fn compress_paths(&self, paths: &[PathBuf], dest: &Path) -> Result<(), String> {
+        crate::zip_writer::compress_paths(paths, dest)
+    }
+
     fn show_hud(&self, title: &str, body: &str) {
         self.show_hud_for_duration(title, body, crate::hud::DEFAULT_TOAST_DURATION);
     }

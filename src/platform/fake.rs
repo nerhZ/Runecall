@@ -120,6 +120,8 @@ struct FakeHostInner {
     opened_terminals: RefCell<Vec<String>>,
     opened_paths: RefCell<Vec<String>>,
     copied_images: RefCell<Vec<String>>,
+    saved_clipboard_images: RefCell<Vec<(PathBuf, PathBuf)>>,
+    compressed_zips: RefCell<Vec<(Vec<PathBuf>, PathBuf)>>,
     huds: RefCell<Vec<(String, String)>>,
     hud_durations: RefCell<Vec<std::time::Duration>>,
     notifications: RefCell<Vec<(String, String)>>,
@@ -353,6 +355,14 @@ impl FakeHost {
 
     pub fn copied_images(&self) -> Vec<String> {
         self.inner.copied_images.borrow().clone()
+    }
+
+    pub fn saved_clipboard_images(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.inner.saved_clipboard_images.borrow().clone()
+    }
+
+    pub fn compressed_zips(&self) -> Vec<(Vec<PathBuf>, PathBuf)> {
+        self.inner.compressed_zips.borrow().clone()
     }
 
     pub fn huds(&self) -> Vec<(String, String)> {
@@ -825,6 +835,36 @@ impl UiHost for FakeHost {
             .copied_images
             .borrow_mut()
             .push(path.display().to_string());
+        Ok(())
+    }
+
+    fn save_clipboard_image(&self, source: &Path, dest: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .saved_clipboard_images
+            .borrow_mut()
+            .push((source.to_path_buf(), dest.to_path_buf()));
+        Ok(())
+    }
+
+    fn read_text_file(&self, path: &Path, max_bytes: usize) -> Result<String, String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        crate::platform::read_text_file_bounded(path, max_bytes)
+    }
+
+    fn compress_paths(&self, paths: &[PathBuf], dest: &Path) -> Result<(), String> {
+        if let Some(message) = self.inner.file_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        crate::zip_writer::compress_paths(paths, dest)?;
+        self.inner
+            .compressed_zips
+            .borrow_mut()
+            .push((paths.to_vec(), dest.to_path_buf()));
         Ok(())
     }
 

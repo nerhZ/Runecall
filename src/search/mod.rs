@@ -161,6 +161,7 @@ pub struct SearchInput<'a> {
     pub system_status: &'a SystemStatusInfo,
     pub audio: &'a AudioState,
     pub media: &'a MediaState,
+    pub paste_stack: &'a [String],
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -190,6 +191,7 @@ pub struct SearchSnapshot {
     pub system_status: SystemStatusInfo,
     pub audio: AudioState,
     pub media: MediaState,
+    pub paste_stack: Vec<String>,
 }
 
 impl SearchSnapshot {
@@ -221,6 +223,7 @@ impl SearchSnapshot {
             system_status: &self.system_status,
             audio: &self.audio,
             media: &self.media,
+            paste_stack: &self.paste_stack,
         }
     }
 }
@@ -1890,6 +1893,26 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     // Pinned clipboard entries sort first, preserving recency inside each group, before truncating.
     rows.sort_by_key(|row| std::cmp::Reverse(row.pinned));
     rows.truncate(input.max_rows);
+    if input.max_rows > 0
+        && let Some(next) = input.paste_stack.first()
+    {
+        let remaining = input.paste_stack.len();
+        let row = ResultRow::new(
+            "paste-stack-next",
+            RowKind::Action,
+            format!("Paste Stack · {remaining} left"),
+            format!(
+                "Next: {} - Enter pastes and removes it",
+                crate::paste_stack::preview(next, 52)
+            ),
+            Action::PasteStackNext,
+        )
+        .in_section(Section::Clipboard);
+        if rows.len() >= input.max_rows {
+            rows.truncate(input.max_rows - 1);
+        }
+        rows.insert(0, row);
+    }
     if rows.is_empty()
         && paused
         && let Some(builtin) = builtin_candidates(true, has_clips)
@@ -3474,6 +3497,19 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         }
     };
     out.push(toggle);
+    out.push(BuiltinCandidate {
+        id: "builtin:paste-stack-next".into(),
+        row: ResultRow::new(
+            "builtin:paste-stack-next",
+            RowKind::Action,
+            "Paste Next from Stack",
+            "Paste the next stacked clip and remove it",
+            Action::Builtin(BuiltinAction::PasteStackNext),
+        ),
+        action: BuiltinAction::PasteStackNext,
+        keywords: &["paste", "stack", "queue", "next", "sequential", "clipboard"],
+        alias: None,
+    });
     if has_clips {
         out.push(BuiltinCandidate {
             id: "builtin:clear-clipboard".into(),
@@ -4495,6 +4531,7 @@ mod tests {
                 system_status: &self.system_status,
                 audio: &self.audio,
                 media: &self.media,
+                paste_stack: &[],
             })
         }
     }
@@ -5543,6 +5580,7 @@ mod tests {
             system_status: &f.system_status,
             audio: &f.audio,
             media: &f.media,
+            paste_stack: &[],
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -5685,6 +5723,7 @@ mod tests {
             system_status: f.system_status.clone(),
             audio: f.audio.clone(),
             media: f.media.clone(),
+            paste_stack: Vec::new(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);

@@ -20,6 +20,7 @@ mod hud;
 mod media;
 mod model;
 mod notes;
+mod paste_stack;
 mod patch_notes;
 mod path_browse;
 mod platform;
@@ -38,6 +39,7 @@ mod updater;
 mod usage;
 mod view;
 mod watcher;
+mod zip_writer;
 
 #[cfg(test)]
 mod tests;

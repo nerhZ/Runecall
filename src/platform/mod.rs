@@ -20,6 +20,60 @@ use rune::Tx;
 
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 
+/// Maximum bytes copied by **Copy File Contents**.
+pub const MAX_COPY_FILE_BYTES: usize = 256 * 1024;
+
+/// Read a UTF-8 text file up to `max_bytes`, rejecting binary and non-UTF-8 content.
+pub fn read_text_file_bounded(path: &Path, max_bytes: usize) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .map_err(|err| format!("Could not open {}: {err}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Could not read {}: {err}", path.display()))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "File is too large to copy (limit {} KB)",
+            max_bytes / 1024
+        ));
+    }
+    if bytes.contains(&0) {
+        return Err("Binary files cannot be copied as text".to_owned());
+    }
+    let mut text =
+        String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text".to_owned())?;
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok(text)
+}
+
+/// Decrypt a stored clipboard image and write it to a new PNG file without overwriting.
+pub fn save_clipboard_image_file(source: &Path, dest: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let bytes = crate::secure_store::read_bytes(source)
+        .map_err(|err| format!("Could not read clipboard image: {err}"))?
+        .ok_or_else(|| "Clipboard image file is unavailable".to_owned())?;
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Err("Clipboard image is not a valid PNG".to_owned());
+    }
+    if dest.exists() {
+        return Err(format!("{} already exists", dest.display()));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|err| format!("Could not create {}: {err}", dest.display()))?;
+    if let Err(err) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(dest);
+        return Err(format!("Could not write {}: {err}", dest.display()));
+    }
+    Ok(())
+}
+
 /// Encrypt local data for the current Windows user with DPAPI.
 #[cfg(windows)]
 pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
@@ -347,6 +401,12 @@ pub trait UiHost {
     fn kill_process(&self, pid: u32) -> Result<(), String>;
     /// Copy a PNG clipboard image back to the Windows clipboard.
     fn copy_image(&self, path: &Path) -> Result<(), String>;
+    /// Decrypt a stored clipboard image and write it to a new file without overwriting.
+    fn save_clipboard_image(&self, source: &Path, dest: &Path) -> Result<(), String>;
+    /// Read bounded UTF-8 text from a file, rejecting binary and non-UTF-8 content.
+    fn read_text_file(&self, path: &Path, max_bytes: usize) -> Result<String, String>;
+    /// Compress selected files/folders into a new ZIP archive at `dest`.
+    fn compress_paths(&self, paths: &[PathBuf], dest: &Path) -> Result<(), String>;
     /// Small non-activating feedback toast after the overlay hides.
     fn show_hud(&self, title: &str, body: &str);
     /// Show a HUD toast with a custom display duration.

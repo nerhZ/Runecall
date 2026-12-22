@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clipboard images: **Save Image…** opens a path dialog (defaulting to `~/Pictures/runecall-<timestamp>.png`) and saves the decrypted PNG without overwriting existing files.
+- Notes: **Save as Note** on any clipboard text clip creates a note titled from its first non-empty line and saves it immediately.
+- File actions: **Duplicate** in place, **Copy File Contents** (bounded UTF-8 text), and **Compress to ZIP** (streaming deflate archives with entry/size limits).
+- Paste stack: add/remove text clips in the Action Panel, then paste them sequentially from the Clipboard scope **Paste Stack** row or the **Paste Next from Stack** command; persisted in encrypted `state.json`.
 - Randomness generators: `passphrase [words]`, `dice [NdM]`, `coin flip`, `random <min>-<max>`, and `pick <option> ...` with Regenerate support.
 - URL inspector: `inspect <url>` / `url <url>` shows scheme, host, path, decoded query parameters, and fragment; URL rows gain **Inspect URL** in the Action Panel.
 - Date extras: `age <date>`, `days since <date>`, and `workdays between <start> and <end>`.

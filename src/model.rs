@@ -720,6 +720,7 @@ impl LaunchTarget {
 pub enum BuiltinAction {
     ToggleClipboard,
     ClearClipboard,
+    PasteStackNext,
     OpenCommands,
     OpenConfigFolder,
     OpenSettings,
@@ -809,6 +810,7 @@ pub enum Action {
         name: String,
         text: String,
     },
+    PasteStackNext,
     PasteEmoji {
         ch: String,
         name: String,
@@ -858,6 +860,7 @@ impl Action {
             Action::FocusWindow { .. } => "Switch",
             Action::PasteClipboard { .. }
             | Action::PasteSnippet { .. }
+            | Action::PasteStackNext
             | Action::PasteEmoji { .. } => "Paste",
             Action::Timer(action) => action.primary_verb(),
             Action::Brightness(action) => action.primary_verb(),
@@ -870,6 +873,7 @@ impl Action {
             Action::RunCommand { .. } => "Run",
             Action::CompleteQuery { .. } => "Fill",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
+            Action::Builtin(BuiltinAction::PasteStackNext) => "Paste",
             Action::Builtin(BuiltinAction::OpenGuide) => "Read",
             Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
@@ -1807,6 +1811,9 @@ pub enum Modal {
         paths: Vec<PathBuf>,
         name: String,
     },
+    SaveImage {
+        source: PathBuf,
+    },
     ConfirmRecycle {
         paths: Vec<PathBuf>,
         name: String,
@@ -1952,6 +1959,9 @@ pub enum PanelAction {
     OpenInTerminal,
     CopyPath,
     InspectUrl,
+    SaveImage,
+    SaveAsNote,
+    PasteStackToggle,
     CopyFile,
     CutFile,
     PasteFiles,
@@ -1961,6 +1971,9 @@ pub enum PanelAction {
     PathForward,
     RenameFile,
     MoveFile,
+    DuplicateFile,
+    CopyFileContents,
+    CompressZip,
     RecycleFile,
     ParentFolder,
     PastePlainText,
@@ -2013,6 +2026,9 @@ impl PanelAction {
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::InspectUrl => "Inspect URL".to_owned(),
+            PanelAction::SaveImage => "Save Image…".to_owned(),
+            PanelAction::SaveAsNote => "Save as Note".to_owned(),
+            PanelAction::PasteStackToggle => "Add to Paste Stack".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::CutFile => "Cut File".to_owned(),
             PanelAction::PasteFiles => "Paste Files Here".to_owned(),
@@ -2022,6 +2038,9 @@ impl PanelAction {
             PanelAction::PathForward => "Forward".to_owned(),
             PanelAction::RenameFile => "Rename…".to_owned(),
             PanelAction::MoveFile => "Move To…".to_owned(),
+            PanelAction::DuplicateFile => "Duplicate".to_owned(),
+            PanelAction::CopyFileContents => "Copy File Contents".to_owned(),
+            PanelAction::CompressZip => "Compress to ZIP".to_owned(),
             PanelAction::RecycleFile => "Move to Recycle Bin".to_owned(),
             PanelAction::ParentFolder => "Parent Folder".to_owned(),
             PanelAction::PastePlainText => "Paste as Plain Text".to_owned(),
@@ -2088,6 +2107,11 @@ impl PanelAction {
             PanelAction::InspectUrl => {
                 "inspect url parse breakdown query params host scheme path link"
             }
+            PanelAction::SaveImage => "save image png export file as picture screenshot",
+            PanelAction::SaveAsNote => "save note scratchpad clipboard text",
+            PanelAction::PasteStackToggle => {
+                "paste stack queue add remove sequential multiple clips"
+            }
             PanelAction::CopyFile => "copy file folder clipboard paste actual",
             PanelAction::CutFile => "cut file folder clipboard transfer",
             PanelAction::PasteFiles => "paste files here drop transfer",
@@ -2097,6 +2121,9 @@ impl PanelAction {
             PanelAction::PathForward => "forward next history navigate",
             PanelAction::RenameFile => "rename name",
             PanelAction::MoveFile => "move relocate destination folder file",
+            PanelAction::DuplicateFile => "duplicate copy clone in place file folder",
+            PanelAction::CopyFileContents => "copy file contents text read clipboard",
+            PanelAction::CompressZip => "compress zip archive folder file",
             PanelAction::RecycleFile => "recycle delete remove trash bin",
             PanelAction::ParentFolder => "parent up directory folder navigate",
             PanelAction::PastePlainText => "paste plain unformatted text",
@@ -2183,6 +2210,8 @@ pub struct LocalPrefs {
     pub aliases: BTreeMap<String, String>,
     /// Version whose patch notes the user has dismissed; empty on pre-feature installs.
     pub patch_notes_seen_version: String,
+    /// Sequential clipboard paste stack (bounded text items, oldest first).
+    pub paste_stack: Vec<String>,
 }
 
 impl LocalPrefs {

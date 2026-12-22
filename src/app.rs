@@ -315,6 +315,8 @@ pub struct AppState {
     pub create_error: Option<String>,
     pub move_draft: TextEdit,
     pub move_error: Option<String>,
+    pub save_draft: TextEdit,
+    pub save_error: Option<String>,
     /// Row IDs checked via `Ctrl+Space` for batch path-browser actions.
     pub multi_selected: Vec<String>,
     /// Internal file-manager clipboard populated by Copy/Cut File.
@@ -587,6 +589,8 @@ impl AppState {
             create_error: None,
             move_draft: TextEdit::new(""),
             move_error: None,
+            save_draft: TextEdit::new(""),
+            save_error: None,
             multi_selected: Vec::new(),
             file_clipboard: None,
             path_back: Vec::new(),
@@ -1026,6 +1030,7 @@ impl AppState {
             system_status: self.system_status.clone(),
             audio: self.audio.clone(),
             media: self.media.clone(),
+            paste_stack: self.local.paste_stack.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -1077,6 +1082,8 @@ impl AppState {
         self.lib_name = TextEdit::new("");
         self.lib_target = TextEdit::new("");
         self.lib_extra = TextEdit::new("");
+        self.save_draft = TextEdit::new("");
+        self.save_error = None;
     }
 
     /// Prepare state for a fresh summon: clear the query, reset overlays, reload runtime
@@ -2174,6 +2181,7 @@ impl AppState {
                 match clip.as_ref().map(|clip| clip.kind) {
                     Some(crate::model::ClipKind::Image) => {
                         out.push(PanelAction::CopyImage);
+                        out.push(PanelAction::SaveImage);
                         if clip
                             .as_ref()
                             .and_then(|clip| clip.ocr_text.as_deref())
@@ -2187,6 +2195,8 @@ impl AppState {
                         out.push(PanelAction::CopyOnly);
                         out.push(PanelAction::PastePlainText);
                         out.push(PanelAction::SaveAsSnippet);
+                        out.push(PanelAction::SaveAsNote);
+                        out.push(PanelAction::PasteStackToggle);
                         if let Some(clip) = clip {
                             for tr in crate::transforms::TextTransform::available_for(&clip.text) {
                                 out.push(PanelAction::Transform(tr));
@@ -2207,6 +2217,7 @@ impl AppState {
             Action::PasteEmoji { .. } => {
                 out.push(PanelAction::CopyOnly);
             }
+            Action::PasteStackNext => {}
             Action::Timer(timer_action) => {
                 if timer_action.timer_id().is_some() {
                     out.push(PanelAction::TimerReset);
@@ -2287,12 +2298,17 @@ impl AppState {
                 out.push(PanelAction::OpenInTerminal);
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
+                if !self.file_context_is_batch(row) {
+                    out.push(PanelAction::CopyFileContents);
+                }
                 if path_browsing {
                     out.push(PanelAction::CutFile);
                 }
                 if !self.file_context_is_batch(row) {
                     out.push(PanelAction::RenameFile);
                 }
+                out.push(PanelAction::DuplicateFile);
+                out.push(PanelAction::CompressZip);
                 out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 if path_browsing {
@@ -2344,6 +2360,8 @@ impl AppState {
                 if !self.file_context_is_batch(row) {
                     out.push(PanelAction::RenameFile);
                 }
+                out.push(PanelAction::DuplicateFile);
+                out.push(PanelAction::CompressZip);
                 out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 out.push(PanelAction::TogglePin);
@@ -2442,6 +2460,38 @@ impl AppState {
                     "Move Folder…".to_owned()
                 } else {
                     "Move File…".to_owned()
+                }
+            }
+            PanelAction::PasteStackToggle => {
+                let in_stack = matches!(
+                    &row.action,
+                    Action::PasteClipboard { text, .. }
+                        if crate::paste_stack::contains(&self.local.paste_stack, text)
+                );
+                if in_stack {
+                    "Remove from Paste Stack".to_owned()
+                } else {
+                    "Add to Paste Stack".to_owned()
+                }
+            }
+            PanelAction::DuplicateFile => {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Duplicate {count} Items")
+                } else if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Duplicate Folder".to_owned()
+                } else {
+                    "Duplicate File".to_owned()
+                }
+            }
+            PanelAction::CompressZip => {
+                let count = self.context_paths(row).len();
+                if count > 1 {
+                    format!("Compress {count} Items to ZIP")
+                } else if matches!(row.action, Action::BrowseFolder { .. }) {
+                    "Compress Folder to ZIP".to_owned()
+                } else {
+                    "Compress File to ZIP".to_owned()
                 }
             }
             PanelAction::RecycleFile => {
@@ -2868,6 +2918,61 @@ impl AppState {
                     tx.focus_when_shown("lib-extra", tx.by_keys());
                 }
             }
+            PanelAction::SaveAsNote => {
+                self.panel_open = false;
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    let text = text.clone();
+                    self.refresh_clock();
+                    let now = self.now;
+                    let Some(_) = self.notes.create_note(now) else {
+                        self.notice = Some(Notice::error(format!(
+                            "Notes is limited to {} notes",
+                            crate::notes::MAX_NOTES
+                        )));
+                        return;
+                    };
+                    let title = note_title_from_clip(&text);
+                    self.notes.update_active(&title, &text, now);
+                    self.notes_dirty = true;
+                    self.notes_save_delay = 0;
+                    self.sync_timer_worker();
+                    if self.flush_notes() {
+                        let display = self
+                            .notes
+                            .active()
+                            .map(|note| note.display_title())
+                            .unwrap_or(title);
+                        self.notice = Some(Notice::success(format!("Saved as note “{display}”")));
+                    }
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::PasteStackToggle => {
+                self.panel_open = false;
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    let text = text.clone();
+                    if crate::paste_stack::contains(&self.local.paste_stack, &text) {
+                        crate::paste_stack::remove(&mut self.local.paste_stack, &text);
+                        self.persist_local();
+                        self.notice = Some(Notice::info("Removed from paste stack"));
+                    } else {
+                        match crate::paste_stack::add(&mut self.local.paste_stack, &text) {
+                            Ok(count) => {
+                                self.persist_local();
+                                self.notice = Some(Notice::success(format!(
+                                    "Added to paste stack ({count})"
+                                )));
+                            }
+                            Err(err) => self.notice = Some(Notice::error(err)),
+                        }
+                    }
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                }
+            }
             PanelAction::Transform(tr) => {
                 self.panel_open = false;
                 if let Action::PasteClipboard { text, .. } = &row.action {
@@ -3118,6 +3223,130 @@ impl AppState {
                 self.modal = Modal::MoveFile { paths, name };
                 tx.focus_when_shown("move-input", false);
             }
+            PanelAction::DuplicateFile => {
+                self.panel_open = false;
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to duplicate"));
+                    return;
+                }
+                let mut planned: Vec<PathBuf> = Vec::new();
+                let mut changes = Vec::new();
+                let mut last_name = String::new();
+                for path in &paths {
+                    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        return;
+                    };
+                    let Some(file_name) = path.file_name() else {
+                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        return;
+                    };
+                    let is_dir = self.host.path_is_dir(path);
+                    let target =
+                        unique_copy_target(self.host.as_ref(), parent, file_name, is_dir, &planned);
+                    match self.host.copy_path(path, &target) {
+                        Ok(()) => {
+                            last_name = target
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            planned.push(target.clone());
+                            changes.push((path.clone(), Some(target)));
+                        }
+                        Err(err) => {
+                            if changes.is_empty() {
+                                self.notice =
+                                    Some(Notice::error(format!("Could not duplicate: {err}")));
+                            } else {
+                                self.notice = Some(Notice::error(format!(
+                                    "Duplicated {} of {} items; could not duplicate {}: {err}",
+                                    changes.len(),
+                                    paths.len(),
+                                    path.display()
+                                )));
+                                self.refresh_after_path_changes(&changes, tx);
+                            }
+                            return;
+                        }
+                    }
+                }
+                let count = changes.len();
+                self.notice = Some(Notice::success(if count == 1 {
+                    format!("Duplicated as \"{last_name}\"")
+                } else {
+                    format!("Duplicated {count} items")
+                }));
+                self.refresh_after_path_changes(&changes, tx);
+            }
+            PanelAction::CopyFileContents => {
+                self.panel_open = false;
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file for this item"));
+                    return;
+                };
+                if self.host.path_is_dir(&path) {
+                    self.notice = Some(Notice::error("Folders do not have text contents"));
+                    return;
+                }
+                match self
+                    .host
+                    .read_text_file(&path, crate::platform::MAX_COPY_FILE_BYTES)
+                {
+                    Ok(text) => self.copy_with_hud(&text, "Copied file contents", tx),
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                }
+            }
+            PanelAction::CompressZip => {
+                self.panel_open = false;
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to compress"));
+                    return;
+                }
+                let Some(parent) = paths[0].parent().filter(|p| !p.as_os_str().is_empty()) else {
+                    self.notice = Some(Notice::error("Cannot compress this location"));
+                    return;
+                };
+                if paths.iter().skip(1).any(|path| {
+                    !path
+                        .parent()
+                        .is_some_and(|other| crate::path_browse::same_path(other, parent))
+                }) {
+                    self.notice = Some(Notice::error(
+                        "Select items from the same folder to compress",
+                    ));
+                    return;
+                }
+                let stem = if paths.len() == 1 {
+                    paths[0]
+                        .file_stem()
+                        .or_else(|| paths[0].file_name())
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .filter(|stem| !stem.is_empty())
+                        .unwrap_or_else(|| "archive".to_owned())
+                } else {
+                    parent
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "archive".to_owned())
+                };
+                let target = unique_zip_target(self.host.as_ref(), parent, &stem);
+                match self.host.compress_paths(&paths, &target) {
+                    Ok(()) => {
+                        let name = target
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "archive.zip".to_owned());
+                        self.notice = Some(Notice::success(format!("Created \"{name}\"")));
+                        self.refresh_after_path_changes(&[(target.clone(), Some(target))], tx);
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not compress: {err}")));
+                    }
+                }
+            }
             PanelAction::RecycleFile => {
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
@@ -3173,6 +3402,34 @@ impl AppState {
                     }
                 }
             }
+            PanelAction::SaveImage => {
+                self.panel_open = false;
+                let Some(clip) = self.find_clip_by_text_or_id(&id) else {
+                    return;
+                };
+                let Some(file) = clip.image_file.as_deref() else {
+                    return;
+                };
+                if !crate::clipboard::is_safe_image_filename(file) {
+                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    return;
+                }
+                let Some(dir) = self.paths.clipboard_images.clone() else {
+                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    return;
+                };
+                let default_path = self.default_image_save_path();
+                self.save_draft = TextEdit::new(default_path);
+                self.save_draft.anchor = 0;
+                self.save_draft.focus = self.save_draft.text.len();
+                self.save_draft.focused = true;
+                self.save_error = None;
+                self.notice = None;
+                self.modal = Modal::SaveImage {
+                    source: dir.join(file),
+                };
+                tx.focus_when_shown("save-input", false);
+            }
             PanelAction::CopyOcrText => {
                 self.panel_open = false;
                 let text = self
@@ -3185,6 +3442,108 @@ impl AppState {
                 };
                 self.copy_with_hud(&text, "Copied image text", tx);
             }
+        }
+    }
+
+    fn default_image_save_path(&self) -> String {
+        let stamp = chrono::DateTime::from_timestamp(self.now as i64, 0)
+            .map(|dt| {
+                dt.with_timezone(&chrono::Local)
+                    .format("%Y%m%d-%H%M%S")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "image".to_owned());
+        let dir = directories::UserDirs::new()
+            .and_then(|dirs| dirs.picture_dir().map(Path::to_path_buf))
+            .filter(|dir| dir.is_dir())
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| PathBuf::from("."));
+        dir.join(format!("runecall-{stamp}.png"))
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    pub fn handle_save_image_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::SaveImage { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_save_image(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_save_image(&mut self, tx: &mut Tx) {
+        let Modal::SaveImage { source } = self.modal.clone() else {
+            return;
+        };
+        let raw = self.save_draft.text.trim().to_owned();
+        if raw.is_empty() {
+            self.save_error = Some("Enter a destination file path".to_owned());
+            return;
+        }
+        let Some(parsed) = crate::path_browse::parse_path_query(&raw) else {
+            self.save_error = Some(
+                "Enter an absolute file path (for example C:\\Users\\you\\Pictures\\runecall.png)"
+                    .to_owned(),
+            );
+            return;
+        };
+        let dest = parsed.path;
+        if dest.file_name().is_none() {
+            self.save_error = Some("Enter a file name".to_owned());
+            return;
+        }
+        if self.host.path_is_dir(&dest) {
+            self.save_error = Some("Destination is a folder; enter a file path".to_owned());
+            return;
+        }
+        let Some(parent) = dest
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            self.save_error = Some("Cannot save to this location".to_owned());
+            return;
+        };
+        if !self.host.path_exists(parent) {
+            self.save_error = Some(format!("Folder does not exist: {}", parent.display()));
+            return;
+        }
+        if !self.host.path_is_dir(parent) {
+            self.save_error = Some(format!("Not a folder: {}", parent.display()));
+            return;
+        }
+        if self.host.path_exists(&dest) {
+            let name = dest
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.save_error = Some(format!("A file named \"{name}\" already exists"));
+            return;
+        }
+        match self.host.save_clipboard_image(&source, &dest) {
+            Ok(()) => {
+                self.modal = Modal::None;
+                self.save_error = None;
+                self.notice = Some(Notice::success(format!(
+                    "Saved image to {}",
+                    dest.display()
+                )));
+                tx.focus("query", false);
+            }
+            Err(err) => self.save_error = Some(format!("Could not save image: {err}")),
         }
     }
 
@@ -3466,6 +3825,9 @@ impl AppState {
                         }
                     }
                 }
+            }
+            Action::PasteStackNext => {
+                self.paste_next_stack(tx);
             }
             Action::SearchWeb { query } => {
                 self.hide(tx);
@@ -4451,6 +4813,43 @@ impl AppState {
         }
     }
 
+    fn paste_next_stack(&mut self, tx: &mut Tx) {
+        let Some(text) = crate::paste_stack::next(&self.local.paste_stack).map(str::to_owned)
+        else {
+            self.notice = Some(Notice::info("Paste stack is empty"));
+            self.invalidate_snapshot();
+            self.recompute(false);
+            tx.focus("query", false);
+            return;
+        };
+        self.paste_stack_text(text, tx);
+    }
+
+    fn paste_stack_text(&mut self, text: String, tx: &mut Tx) {
+        match self.host.copy_text(&text) {
+            Ok(()) => {
+                crate::paste_stack::remove(&mut self.local.paste_stack, &text);
+                self.persist_local();
+                self.invalidate_snapshot();
+                let restore_previous = self.visible;
+                self.hide(tx);
+                match self.host.paste_text(&text, 0, restore_previous) {
+                    Ok(()) => self
+                        .host
+                        .show_hud("Pasted from stack", &crate::paste_stack::preview(&text, 60)),
+                    Err(err) => {
+                        self.host.show_hud("Copied - couldn't paste here", &err);
+                    }
+                }
+            }
+            Err(err) => {
+                if !self.open_dependency_for_error("Clipboard", &err, tx) {
+                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                }
+            }
+        }
+    }
+
     fn clipboard_is_image(&self, id: &str) -> bool {
         self.clipboard
             .read()
@@ -4754,6 +5153,7 @@ impl AppState {
         match action {
             BuiltinAction::ToggleClipboard => self.toggle_clipboard(tx),
             BuiltinAction::ClearClipboard => self.open_clear_modal(tx),
+            BuiltinAction::PasteStackNext => self.paste_next_stack(tx),
             BuiltinAction::OpenCommands => {
                 let Some(path) = self.paths.commands.clone() else {
                     self.notice = Some(Notice::error("commands.toml location is unavailable"));
@@ -7831,6 +8231,7 @@ impl AppState {
         self.rename_error = None;
         self.create_error = None;
         self.move_error = None;
+        self.save_error = None;
         if was_delete_note && self.subview == Some(SubView::Notes) {
             let focus = self.notes_focus;
             self.focus_notes(focus, tx);
@@ -9219,6 +9620,34 @@ fn unique_copy_target(
         }
     }
     dest.join(format!("{stem} - Copy{ext}"))
+}
+
+fn note_title_from_clip(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Clipboard");
+    let title: String = line.chars().take(80).collect();
+    if title.is_empty() {
+        "Clipboard".to_owned()
+    } else {
+        title
+    }
+}
+
+fn unique_zip_target(host: &dyn UiHost, dir: &Path, stem: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.zip"));
+    if !host.path_exists(&first) {
+        return first;
+    }
+    for n in 2..=9999u32 {
+        let candidate = dir.join(format!("{stem} ({n}).zip"));
+        if !host.path_exists(&candidate) {
+            return candidate;
+        }
+    }
+    first
 }
 
 fn shortcut_char(ev: &KeyEvent) -> Option<char> {

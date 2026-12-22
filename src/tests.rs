@@ -3431,7 +3431,7 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "copy file");
     assert!(rt.find("panel-filter").is_some());
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
     assert_eq!(host.huds().last().unwrap().0, "Copied file");
@@ -3447,7 +3447,7 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
     });
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "copy folder");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
     assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy Folder");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![folder]]);
@@ -5101,7 +5101,7 @@ fn path_browsing_copy_cut_and_paste_files() {
     assert_eq!(rt.state.results[0].title, "report.txt");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy file");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
     assert!(
@@ -5227,7 +5227,7 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
 
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy 2 items");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyFile]);
+    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files().len(), 1);
     assert_eq!(host.copied_files()[0].len(), 2);
@@ -9555,4 +9555,369 @@ fn saving_library_entries_preserves_existing_hotkeys() {
     assert!(saved.contains("hotkey = \"ctrl+alt+d\""), "{saved}");
     assert!(saved.contains("hotkey = \"ctrl+alt+f\""), "{saved}");
     assert!(saved.contains("hotkey = \"ctrl+alt+s\""), "{saved}");
+}
+
+#[test]
+fn clipboard_image_save_modal_validates_and_records_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let images = dir.path().join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let existing = dir.path().join("existing.png");
+    std::fs::write(&existing, b"keep").unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.clipboard_images = Some(images.clone());
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_image(
+                "clip-img".into(),
+                "img-test.png".into(),
+                10,
+                10,
+                s.now,
+            )]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].id, "clip-img");
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    let save = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::SaveImage)
+        .expect("Save Image action");
+    rt.update(|s, tx| s.activate_panel_index(save, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(matches!(rt.state.modal, Modal::SaveImage { .. }));
+    assert!(rt.find("save-input").is_some());
+    assert!(rt.state.save_draft.text.ends_with(".png"));
+
+    // Existing destinations, missing parents, and empty paths are rejected inline.
+    rt.update(|s, _| s.save_draft = rune::TextEdit::new(existing.display().to_string()));
+    rt.update(|s, tx| s.confirm_save_image(tx));
+    assert!(
+        rt.state
+            .save_error
+            .as_deref()
+            .unwrap()
+            .contains("already exists")
+    );
+    assert!(matches!(rt.state.modal, Modal::SaveImage { .. }));
+    rt.update(|s, _| {
+        s.save_draft = rune::TextEdit::new(
+            dir.path()
+                .join("missing")
+                .join("shot.png")
+                .display()
+                .to_string(),
+        );
+    });
+    rt.update(|s, tx| s.confirm_save_image(tx));
+    assert!(
+        rt.state
+            .save_error
+            .as_deref()
+            .unwrap()
+            .contains("does not exist")
+    );
+    rt.update(|s, _| s.save_draft = rune::TextEdit::new("   "));
+    rt.update(|s, tx| s.confirm_save_image(tx));
+    assert!(
+        rt.state
+            .save_error
+            .as_deref()
+            .unwrap()
+            .contains("destination file path")
+    );
+
+    let dest = dir.path().join("shot.png");
+    rt.update(|s, _| s.save_draft = rune::TextEdit::new(dest.display().to_string()));
+    rt.update(|s, tx| s.confirm_save_image(tx));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(rt.state.save_error.is_none());
+    assert_eq!(
+        host.saved_clipboard_images(),
+        vec![(images.join("img-test.png"), dest)]
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Saved image to")
+    );
+}
+
+#[test]
+fn save_clipboard_as_note_creates_titled_note() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_text(
+                "clip-note".into(),
+                "Meeting notes\nLine two".into(),
+                s.now,
+            )]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].id, "clip-note");
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    let action = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::SaveAsNote)
+        .expect("Save as Note action");
+    rt.update(|s, tx| s.activate_panel_index(action, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.state.notes.notes.len(), 1);
+    let note = &rt.state.notes.notes[0];
+    assert_eq!(note.title, "Meeting notes");
+    assert_eq!(note.body, "Meeting notes\nLine two");
+    assert_eq!(rt.state.notes.active_id.as_deref(), Some(note.id.as_str()));
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Saved as note")
+    );
+}
+
+#[test]
+fn paste_stack_toggles_and_pastes_next_item_sequentially() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.clipboard.replace_all(vec![
+            crate::model::ClipEntry::from_text("clip-a".into(), "first clip".into(), s.now),
+            crate::model::ClipEntry::from_text("clip-b".into(), "second clip".into(), s.now - 10),
+        ]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let toggle = |rt: &mut Runtime<AppState>| {
+        rt.update(|s, tx| {
+            assert!(s.open_panel(tx));
+        });
+        rt.frame(1.0 / 60.0);
+        let index = rt
+            .state
+            .panel_actions
+            .iter()
+            .position(|action| *action == PanelAction::PasteStackToggle)
+            .expect("paste stack toggle");
+        rt.update(|s, tx| s.activate_panel_index(index, tx));
+        rt.frame(1.0 / 60.0);
+    };
+
+    assert_eq!(rt.state.results[0].id, "clip-a");
+    toggle(&mut rt);
+    assert_eq!(rt.state.local.paste_stack, vec!["first clip"]);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Added to paste stack (1)")
+    );
+
+    // Same clip shows the remove label and removes it.
+    rt.update(|s, _| {
+        s.selected = s.results.iter().position(|row| row.id == "clip-a").unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.panel_label(PanelAction::PasteStackToggle),
+        "Remove from Paste Stack"
+    );
+    toggle(&mut rt);
+    assert!(rt.state.local.paste_stack.is_empty());
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Removed from paste stack")
+    );
+
+    // Re-add the first clip, then add the second clip.
+    rt.update(|s, _| {
+        s.selected = s.results.iter().position(|row| row.id == "clip-a").unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+    toggle(&mut rt);
+    assert_eq!(rt.state.local.paste_stack, vec!["first clip"]);
+    rt.update(|s, _| {
+        s.selected = s.results.iter().position(|row| row.id == "clip-b").unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+    toggle(&mut rt);
+    assert_eq!(
+        rt.state.local.paste_stack,
+        vec!["first clip", "second clip"]
+    );
+
+    // Clipboard scope now leads with the stack row.
+    assert_eq!(rt.state.results[0].id, "paste-stack-next");
+    assert_eq!(rt.state.results[0].title, "Paste Stack · 2 left");
+    rt.update(|s, _| s.selected = 0);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied(), vec!["first clip".to_owned()]);
+    assert_eq!(host.pasted()[0].0, "first clip");
+    assert_eq!(rt.state.local.paste_stack, vec!["second clip"]);
+    assert!(!rt.state.visible);
+
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Paste Stack · 1 left");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.pasted()[1].0, "second clip");
+    assert!(rt.state.local.paste_stack.is_empty());
+
+    // The built-in command is discoverable and reports an empty stack.
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_scope(Scope::All, tx);
+        s.set_query_text("paste stack");
+    });
+    rt.frame(1.0 / 60.0);
+    let builtin = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.id == "builtin:paste-stack-next")
+        .expect("paste stack builtin row");
+    rt.update(|s, _| s.selected = builtin);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Paste stack is empty")
+    );
+}
+
+#[test]
+fn file_actions_duplicate_copy_contents_and_compress_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    let binary = dir.path().join("binary.bin");
+    std::fs::write(&file, "hello file").unwrap();
+    std::fs::write(&binary, [0u8, 1, 2, 3]).unwrap();
+    let (mut rt, host) = runtime();
+
+    let open_panel_on = |rt: &mut Runtime<AppState>, title: &str| {
+        rt.update(|s, tx| {
+            s.show(tx);
+            s.set_query_text(&crate::path_browse::dir_query(dir.path()));
+        });
+        rt.frame(1.0 / 60.0);
+        let index = rt
+            .state
+            .results
+            .iter()
+            .position(|row| row.title == title)
+            .unwrap_or_else(|| panic!("row {title} not found"));
+        rt.update(|s, _| s.selected = index);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            assert!(s.open_panel(tx));
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    let activate = |rt: &mut Runtime<AppState>, action: PanelAction| {
+        let index = rt
+            .state
+            .panel_actions
+            .iter()
+            .position(|candidate| *candidate == action)
+            .unwrap_or_else(|| panic!("missing {action:?} in {:?}", rt.state.panel_actions));
+        rt.update(|s, tx| s.activate_panel_index(index, tx));
+        rt.frame(1.0 / 60.0);
+    };
+
+    // Copy File Contents copies UTF-8 text and rejects binary files.
+    open_panel_on(&mut rt, "a.txt");
+    assert!(rt.state.panel_actions.contains(&PanelAction::DuplicateFile));
+    assert!(rt.state.panel_actions.contains(&PanelAction::CompressZip));
+    activate(&mut rt, PanelAction::CopyFileContents);
+    assert_eq!(host.copied(), vec!["hello file".to_owned()]);
+    assert_eq!(host.huds().last().unwrap().0, "Copied file contents");
+    assert!(!rt.state.visible);
+
+    open_panel_on(&mut rt, "binary.bin");
+    activate(&mut rt, PanelAction::CopyFileContents);
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Binary files cannot be copied as text")
+    );
+
+    // Duplicate in place uses - Copy collision naming.
+    open_panel_on(&mut rt, "a.txt");
+    activate(&mut rt, PanelAction::DuplicateFile);
+    assert_eq!(
+        host.copied_paths(),
+        vec![(file.clone(), dir.path().join("a - Copy.txt"))]
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Duplicated as \"a - Copy.txt\"")
+    );
+
+    // Compress to ZIP creates a real archive and avoids overwriting existing zips.
+    open_panel_on(&mut rt, "a.txt");
+    activate(&mut rt, PanelAction::CompressZip);
+    let first_zip = dir.path().join("a.zip");
+    assert_eq!(
+        host.compressed_zips(),
+        vec![(vec![file.clone()], first_zip.clone())]
+    );
+    assert!(first_zip.is_file());
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Created \"a.zip\"")
+    );
+
+    open_panel_on(&mut rt, "a.txt");
+    activate(&mut rt, PanelAction::CompressZip);
+    let second_zip = dir.path().join("a (2).zip");
+    assert_eq!(host.compressed_zips().last().unwrap().1, second_zip);
+    assert!(second_zip.is_file());
 }
