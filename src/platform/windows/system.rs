@@ -158,6 +158,9 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         | SystemAction::SnapTopRight
         | SystemAction::SnapBottomLeft
         | SystemAction::SnapBottomRight
+        | SystemAction::SnapLeftThird
+        | SystemAction::SnapCenterThird
+        | SystemAction::SnapRightThird
         | SystemAction::MaximizeWindow
         | SystemAction::CenterWindow
         | SystemAction::ToggleAlwaysOnTop
@@ -374,14 +377,16 @@ fn local_ipv4() -> Result<String, String> {
     Ok(addr.ip().to_string())
 }
 
-/// Read a bounded snapshot of battery, local drives, uptime, and local IP.
+/// Read a bounded snapshot of battery, local drives, memory, uptime, and local IP.
 pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
     use crate::system_status::{BatteryInfo, BatteryState, DiskInfo, Field, SystemStatusInfo};
     use windows_sys::Win32::Storage::FileSystem::{
         GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW,
     };
     use windows_sys::Win32::System::Power::GetSystemPowerStatus;
-    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    use windows_sys::Win32::System::SystemInformation::{
+        GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    };
 
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
@@ -495,6 +500,21 @@ pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
         }
     };
 
+    let memory = {
+        // SAFETY: MEMORYSTATUSEX is a plain output struct with dwLength set to its size.
+        let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: passes a valid pointer to a stack-local struct with dwLength initialised.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
+            Field::Unavailable("Windows could not read memory status".to_owned())
+        } else {
+            Field::Ready(crate::system_status::MemoryInfo {
+                total_bytes: status.ullTotalPhys,
+                available_bytes: status.ullAvailPhys,
+            })
+        }
+    };
+
     // SAFETY: GetTickCount64 takes no arguments and returns milliseconds since boot.
     let uptime_secs = Field::Ready(unsafe { GetTickCount64() } / 1000);
     let local_ip = match local_ipv4() {
@@ -504,6 +524,7 @@ pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
     SystemStatusInfo {
         battery,
         disks,
+        memory,
         uptime_secs,
         local_ip,
     }

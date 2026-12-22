@@ -3338,6 +3338,54 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             ],
         ),
         system_builtin(
+            SystemAction::SnapLeftThird,
+            "Tile the active window to the left third",
+            &[
+                "snap",
+                "tile",
+                "left",
+                "third",
+                "left third",
+                "snap left third",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SnapCenterThird,
+            "Tile the active window to the centre third",
+            &[
+                "snap",
+                "tile",
+                "center",
+                "centre",
+                "middle",
+                "third",
+                "center third",
+                "centre third",
+                "snap center third",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
+            SystemAction::SnapRightThird,
+            "Tile the active window to the right third",
+            &[
+                "snap",
+                "tile",
+                "right",
+                "third",
+                "right third",
+                "snap right third",
+                "window",
+                "manage",
+                "sys",
+            ],
+        ),
+        system_builtin(
             SystemAction::MaximizeWindow,
             "Maximise the active window",
             &[
@@ -6134,6 +6182,9 @@ mod tests {
         assert_eq!(uptime.rows[0].title, "3d 4h 12m");
         let local = f.run("local ip", Scope::All);
         assert_eq!(local.rows[0].title, "192.168.1.42");
+        let memory = f.run("memory", Scope::All);
+        assert_eq!(memory.rows[0].title, "9.00 GB free of 16.0 GB");
+        assert_eq!(memory.rows[0].kind, RowKind::Calculator);
         let system_scope = f.run("disk", Scope::System);
         assert_eq!(system_scope.rows.len(), 2);
     }
@@ -6146,6 +6197,9 @@ mod tests {
             ("snap top right", SystemAction::SnapTopRight),
             ("snap bottom left", SystemAction::SnapBottomLeft),
             ("snap bottom right", SystemAction::SnapBottomRight),
+            ("snap left third", SystemAction::SnapLeftThird),
+            ("snap center third", SystemAction::SnapCenterThird),
+            ("snap right third", SystemAction::SnapRightThird),
             ("always on top", SystemAction::ToggleAlwaysOnTop),
         ] {
             let out = f.run(query, Scope::All);

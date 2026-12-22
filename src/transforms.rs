@@ -23,6 +23,7 @@ pub enum TextTransform {
     Base64Encode,
     Base64Decode,
     SortLines,
+    SortLinesNatural,
     DedupeLines,
     JwtDecode,
     Sha256,
@@ -55,6 +56,7 @@ impl TextTransform {
             TextTransform::Base64Encode => "Base64 Encode",
             TextTransform::Base64Decode => "Base64 Decode",
             TextTransform::SortLines => "Sort Lines A-Z",
+            TextTransform::SortLinesNatural => "Sort Lines Naturally",
             TextTransform::DedupeLines => "Dedupe Lines",
             TextTransform::JwtDecode => "Decode JWT Header + Payload",
             TextTransform::Sha256 => "Copy SHA-256 Hash",
@@ -87,6 +89,7 @@ impl TextTransform {
             TextTransform::Base64Encode => "Copied Base64",
             TextTransform::Base64Decode => "Copied decoded Base64",
             TextTransform::SortLines => "Copied sorted lines",
+            TextTransform::SortLinesNatural => "Copied naturally sorted lines",
             TextTransform::DedupeLines => "Copied deduped lines",
             TextTransform::JwtDecode => "Copied decoded JWT",
             TextTransform::Sha256 => "Copied SHA-256",
@@ -145,6 +148,7 @@ impl TextTransform {
         let lines: Vec<&str> = text.lines().collect();
         if lines.len() >= 2 {
             out.push(TextTransform::SortLines);
+            out.push(TextTransform::SortLinesNatural);
             let mut seen = HashSet::new();
             if lines.iter().any(|line| !seen.insert(*line)) {
                 out.push(TextTransform::DedupeLines);
@@ -234,6 +238,11 @@ impl TextTransform {
                 });
                 Ok(lines.join("\n"))
             }
+            TextTransform::SortLinesNatural => {
+                let mut lines: Vec<&str> = text.lines().collect();
+                lines.sort_by(|a, b| natural_cmp(a, b).then_with(|| a.cmp(b)));
+                Ok(lines.join("\n"))
+            }
             TextTransform::DedupeLines => {
                 let mut seen = HashSet::new();
                 let mut out = Vec::new();
@@ -273,6 +282,56 @@ impl TextTransform {
             TextTransform::ExtractEmails => Ok(extract_emails(text).join("\n")),
         }
     }
+}
+
+/// Case-insensitive natural comparison: digit runs compare by numeric value so `file2`
+/// sorts before `file10`.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let a_chars: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
+    let b_chars: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a_chars.len() && j < b_chars.len() {
+        if a_chars[i].is_ascii_digit() && b_chars[j].is_ascii_digit() {
+            let a_start = i;
+            while i < a_chars.len() && a_chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let b_start = j;
+            while j < b_chars.len() && b_chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let a_digits = &a_chars[a_start..i];
+            let b_digits = &b_chars[b_start..j];
+            let a_trimmed = trim_leading_zeros(a_digits);
+            let b_trimmed = trim_leading_zeros(b_digits);
+            let ordering = a_trimmed
+                .len()
+                .cmp(&b_trimmed.len())
+                .then_with(|| a_trimmed.cmp(b_trimmed))
+                .then_with(|| a_digits.len().cmp(&b_digits.len()));
+            if ordering != Ordering::Equal {
+                return ordering;
+            }
+            continue;
+        }
+        match a_chars[i].cmp(&b_chars[j]) {
+            Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+            other => return other,
+        }
+    }
+    a_chars.len().cmp(&b_chars.len())
+}
+
+fn trim_leading_zeros(digits: &[char]) -> &[char] {
+    let first_nonzero = digits
+        .iter()
+        .position(|&ch| ch != '0')
+        .unwrap_or(digits.len().saturating_sub(1));
+    &digits[first_nonzero..]
 }
 
 fn html_encode(text: &str) -> String {
@@ -807,8 +866,29 @@ mod tests {
         );
         let available = TextTransform::available_for("b\na\nb");
         assert!(available.contains(&TextTransform::SortLines));
+        assert!(available.contains(&TextTransform::SortLinesNatural));
         assert!(available.contains(&TextTransform::DedupeLines));
         assert!(!TextTransform::available_for("b\na").contains(&TextTransform::DedupeLines));
+    }
+
+    #[test]
+    fn natural_sort_orders_digit_runs_and_ignores_case() {
+        let text = "file10\nFile2\nfile1\nfile02\nfile2b\nfile2a\n";
+        assert_eq!(
+            TextTransform::SortLinesNatural.apply(text).unwrap(),
+            "file1\nFile2\nfile2a\nfile2b\nfile02\nfile10"
+        );
+        let mixed = "item 9\nItem 10\nitem 1\nitem 01\nitem 100\n";
+        assert_eq!(
+            TextTransform::SortLinesNatural.apply(mixed).unwrap(),
+            "item 1\nitem 01\nitem 9\nItem 10\nitem 100"
+        );
+        assert_eq!(
+            TextTransform::SortLinesNatural
+                .apply("v1.10\nv1.2\nv1.9")
+                .unwrap(),
+            "v1.2\nv1.9\nv1.10"
+        );
     }
 
     #[test]

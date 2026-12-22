@@ -501,6 +501,30 @@ pub fn compute_snap_layout(
             rem_h,
             "Snapped bottom right",
         )),
+        SystemAction::SnapLeftThird => {
+            let third_w = full_w / 3;
+            Some((work_left, work_top, third_w, full_h, "Snapped left third"))
+        }
+        SystemAction::SnapCenterThird => {
+            let third_w = full_w / 3;
+            Some((
+                work_left + third_w,
+                work_top,
+                third_w,
+                full_h,
+                "Snapped centre third",
+            ))
+        }
+        SystemAction::SnapRightThird => {
+            let third_w = full_w / 3;
+            Some((
+                work_left + 2 * third_w,
+                work_top,
+                full_w - 2 * third_w,
+                full_h,
+                "Snapped right third",
+            ))
+        }
         SystemAction::CenterWindow => {
             let cw = (full_w * 3) / 4;
             let ch = (full_h * 3) / 4;
@@ -811,6 +835,37 @@ mod tests {
             compute_snap_layout(0, 0, 1000, 800, crate::model::SystemAction::CenterWindow).unwrap();
         assert_eq!(centred, (125, 100, 750, 600, "Centred window"));
         assert!(compute_snap_layout(0, 0, 1000, 800, crate::model::SystemAction::Sleep).is_none());
+
+        let left_third = compute_snap_layout(
+            10,
+            20,
+            1921,
+            1041,
+            crate::model::SystemAction::SnapLeftThird,
+        )
+        .unwrap();
+        assert_eq!(left_third, (10, 20, 640, 1041, "Snapped left third"));
+        let center_third = compute_snap_layout(
+            10,
+            20,
+            1921,
+            1041,
+            crate::model::SystemAction::SnapCenterThird,
+        )
+        .unwrap();
+        assert_eq!(center_third, (650, 20, 640, 1041, "Snapped centre third"));
+        let right_third = compute_snap_layout(
+            10,
+            20,
+            1921,
+            1041,
+            crate::model::SystemAction::SnapRightThird,
+        )
+        .unwrap();
+        assert_eq!(right_third, (1290, 20, 641, 1041, "Snapped right third"));
+        let thirds = [left_third, center_third, right_third];
+        assert_eq!(thirds[0].2 + thirds[1].2 + thirds[2].2, 1921);
+        assert_eq!(thirds[2].0 + thirds[2].2, 10 + 1921);
     }
 
     #[test]

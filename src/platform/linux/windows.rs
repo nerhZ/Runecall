@@ -585,6 +585,18 @@ pub fn compute_snap_rect(
         SystemAction::SnapTopRight => Some((wx + hw, wy, ww - hw, hh)),
         SystemAction::SnapBottomLeft => Some((wx, wy + hh, hw, wh - hh)),
         SystemAction::SnapBottomRight => Some((wx + hw, wy + hh, ww - hw, wh - hh)),
+        SystemAction::SnapLeftThird => {
+            let tw = (ww / 3).max(1);
+            Some((wx, wy, tw, wh))
+        }
+        SystemAction::SnapCenterThird => {
+            let tw = (ww / 3).max(1);
+            Some((wx + tw, wy, tw, wh))
+        }
+        SystemAction::SnapRightThird => {
+            let tw = (ww / 3).max(1);
+            Some((wx + 2 * tw, wy, (ww - 2 * tw).max(0), wh))
+        }
         SystemAction::CenterWindow => {
             let cw = (ww * 2 / 3).max(400).min(ww);
             let ch = (wh * 2 / 3).max(300).min(wh);
@@ -828,6 +840,18 @@ mod tests {
         assert_eq!(
             compute_snap_rect(wa, SystemAction::SnapBottomRight),
             Some((-1720, 1641, 1720, 699))
+        );
+        assert_eq!(
+            compute_snap_rect((0, 0, 1921, 1080), SystemAction::SnapLeftThird),
+            Some((0, 0, 640, 1080))
+        );
+        assert_eq!(
+            compute_snap_rect((0, 0, 1921, 1080), SystemAction::SnapCenterThird),
+            Some((640, 0, 640, 1080))
+        );
+        assert_eq!(
+            compute_snap_rect((0, 0, 1921, 1080), SystemAction::SnapRightThird),
+            Some((1280, 0, 641, 1080))
         );
 
         let wmctrl = "0  * DG: 3440x1440  VP: 0,0  WA: 0,32 3440x1408  Workspace 1\n";

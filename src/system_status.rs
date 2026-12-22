@@ -1,4 +1,4 @@
-//! System status cards: battery, local disks, uptime, and local IP.
+//! System status cards: battery, local disks, memory, uptime, and local IP.
 //!
 //! Host access lives behind `UiHost::read_system_status`; this module is pure for deterministic
 //! parsing, formatting, and card construction.
@@ -37,10 +37,17 @@ pub struct DiskInfo {
     pub free_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryInfo {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemStatusInfo {
     pub battery: Field<Option<BatteryInfo>>,
     pub disks: Field<Vec<DiskInfo>>,
+    pub memory: Field<MemoryInfo>,
     pub uptime_secs: Field<u64>,
     pub local_ip: Field<String>,
 }
@@ -50,6 +57,7 @@ impl Default for SystemStatusInfo {
         Self {
             battery: Field::Unavailable("Battery status has not been read yet".to_owned()),
             disks: Field::Unavailable("Disk information has not been read yet".to_owned()),
+            memory: Field::Unavailable("Memory information has not been read yet".to_owned()),
             uptime_secs: Field::Unavailable("Uptime has not been read yet".to_owned()),
             local_ip: Field::Unavailable("Local IP has not been read yet".to_owned()),
         }
@@ -79,6 +87,10 @@ pub fn sample() -> SystemStatusInfo {
                 free_bytes: 400 * gib,
             },
         ]),
+        memory: Field::Ready(MemoryInfo {
+            total_bytes: 16 * gib,
+            available_bytes: 9 * gib,
+        }),
         uptime_secs: Field::Ready(3 * 86400 + 4 * 3600 + 12 * 60),
         local_ip: Field::Ready("192.168.1.42".to_owned()),
     }
@@ -88,6 +100,7 @@ pub fn sample() -> SystemStatusInfo {
 pub enum StatusQuery {
     Battery,
     Disk,
+    Memory,
     Uptime,
     LocalIp,
 }
@@ -103,6 +116,9 @@ pub fn parse_query(raw: &str) -> Option<StatusQuery> {
         "battery" | "battery status" | "battery level" => Some(StatusQuery::Battery),
         "disk" | "disks" | "drives" | "volumes" | "disk space" | "free space" | "disk usage"
         | "storage" => Some(StatusQuery::Disk),
+        "memory" | "memory usage" | "memory status" | "ram" | "free memory" => {
+            Some(StatusQuery::Memory)
+        }
         "uptime" | "uptime status" => Some(StatusQuery::Uptime),
         "local ip" | "local ip address" | "lan ip" | "private ip" | "my local ip" => {
             Some(StatusQuery::LocalIp)
@@ -122,6 +138,7 @@ pub fn evaluate(
     let results = match kind {
         StatusQuery::Battery => vec![battery_card(raw_query, &status.battery)],
         StatusQuery::Disk => disk_cards(raw_query, &status.disks),
+        StatusQuery::Memory => vec![memory_card(raw_query, &status.memory)],
         StatusQuery::Uptime => vec![uptime_card(raw_query, &status.uptime_secs, now_unix)],
         StatusQuery::LocalIp => vec![local_ip_card(raw_query, &status.local_ip)],
     };
@@ -236,6 +253,39 @@ fn disk_cards(raw_query: &str, disks: &Field<Vec<DiskInfo>>) -> Vec<EvaluationRe
                 result
             })
             .collect(),
+    }
+}
+
+fn memory_card(raw_query: &str, memory: &Field<MemoryInfo>) -> EvaluationResult {
+    match memory {
+        Field::Unavailable(message) => status_result(
+            raw_query,
+            format!("Memory · {message}"),
+            "Memory unavailable".to_owned(),
+            "Memory unavailable".to_owned(),
+        )
+        .without_history(),
+        Field::Ready(info) if info.total_bytes == 0 => status_result(
+            raw_query,
+            "Memory · total size unavailable".to_owned(),
+            "Memory unavailable".to_owned(),
+            "Memory unavailable".to_owned(),
+        )
+        .without_history(),
+        Field::Ready(info) => {
+            let available = info.available_bytes.min(info.total_bytes);
+            let used = used_percent(info.total_bytes, available);
+            let free = format_bytes(available);
+            let total = format_bytes(info.total_bytes);
+            let output = format!("{free} free of {total}");
+            let copy = format!("{free} free of {total} ({used}% used)");
+            status_result(
+                raw_query,
+                format!("{used}% used · {total} RAM"),
+                output,
+                copy,
+            )
+        }
     }
 }
 
@@ -366,6 +416,9 @@ mod tests {
         assert_eq!(parse_query("disk space"), Some(StatusQuery::Disk));
         assert_eq!(parse_query("free space"), Some(StatusQuery::Disk));
         assert_eq!(parse_query("drives"), Some(StatusQuery::Disk));
+        assert_eq!(parse_query("memory"), Some(StatusQuery::Memory));
+        assert_eq!(parse_query(" Free   Memory "), Some(StatusQuery::Memory));
+        assert_eq!(parse_query("ram"), Some(StatusQuery::Memory));
         assert_eq!(parse_query("uptime"), Some(StatusQuery::Uptime));
         assert_eq!(parse_query("local ip"), Some(StatusQuery::LocalIp));
         assert_eq!(parse_query(" LAN IP "), Some(StatusQuery::LocalIp));
@@ -452,6 +505,40 @@ mod tests {
             evaluate("drives", "drives", &empty, 0).unwrap()[0].formatted_output,
             "No local drives detected"
         );
+    }
+
+    #[test]
+    fn builds_memory_card_for_ready_and_unavailable() {
+        let gib = 1024 * 1024 * 1024;
+        let status = SystemStatusInfo {
+            memory: Field::Ready(MemoryInfo {
+                total_bytes: 16 * gib,
+                available_bytes: 9 * gib,
+            }),
+            ..Default::default()
+        };
+        let cards = evaluate("memory", "memory", &status, 0).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].module, EvalModule::System);
+        assert_eq!(cards[0].formatted_output, "9.00 GB free of 16.0 GB");
+        assert_eq!(cards[0].normalized_expression, "44% used · 16.0 GB RAM");
+        assert_eq!(cards[0].copy_value, "9.00 GB free of 16.0 GB (44% used)");
+
+        let clamped = SystemStatusInfo {
+            memory: Field::Ready(MemoryInfo {
+                total_bytes: 8 * gib,
+                available_bytes: 99 * gib,
+            }),
+            ..Default::default()
+        };
+        let cards = evaluate("ram", "ram", &clamped, 0).unwrap();
+        assert_eq!(cards[0].formatted_output, "8.00 GB free of 8.00 GB");
+        assert_eq!(cards[0].normalized_expression, "0% used · 8.00 GB RAM");
+
+        let unavailable = SystemStatusInfo::default();
+        let cards = evaluate("memory", "memory", &unavailable, 0).unwrap();
+        assert_eq!(cards[0].formatted_output, "Memory unavailable");
+        assert!(!cards[0].is_history_eligible());
     }
 
     #[test]

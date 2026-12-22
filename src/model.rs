@@ -312,6 +312,9 @@ pub enum SystemAction {
     SnapTopRight,
     SnapBottomLeft,
     SnapBottomRight,
+    SnapLeftThird,
+    SnapCenterThird,
+    SnapRightThird,
     MaximizeWindow,
     CenterWindow,
     ToggleAlwaysOnTop,
@@ -359,6 +362,9 @@ impl SystemAction {
             SystemAction::SnapTopRight => "Window: Top Right Quarter",
             SystemAction::SnapBottomLeft => "Window: Bottom Left Quarter",
             SystemAction::SnapBottomRight => "Window: Bottom Right Quarter",
+            SystemAction::SnapLeftThird => "Window: Left Third",
+            SystemAction::SnapCenterThird => "Window: Centre Third",
+            SystemAction::SnapRightThird => "Window: Right Third",
             SystemAction::MaximizeWindow => "Window: Maximise",
             SystemAction::CenterWindow => "Window: Centre",
             SystemAction::ToggleAlwaysOnTop => "Window: Always on Top",
@@ -378,6 +384,9 @@ impl SystemAction {
                 | SystemAction::SnapTopRight
                 | SystemAction::SnapBottomLeft
                 | SystemAction::SnapBottomRight
+                | SystemAction::SnapLeftThird
+                | SystemAction::SnapCenterThird
+                | SystemAction::SnapRightThird
                 | SystemAction::MaximizeWindow
                 | SystemAction::CenterWindow
                 | SystemAction::ToggleAlwaysOnTop
@@ -477,6 +486,9 @@ impl SystemAction {
             | SystemAction::SnapTopRight
             | SystemAction::SnapBottomLeft
             | SystemAction::SnapBottomRight
+            | SystemAction::SnapLeftThird
+            | SystemAction::SnapCenterThird
+            | SystemAction::SnapRightThird
             | SystemAction::MaximizeWindow
             | SystemAction::CenterWindow
             | SystemAction::NextDisplay

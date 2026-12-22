@@ -72,12 +72,19 @@ fn local_ip_address() -> Result<String, String> {
     Err("Could not determine local IP address".to_owned())
 }
 
-/// Read a bounded snapshot of battery, local drives, uptime, and local IP.
+/// Read a bounded snapshot of battery, local drives, memory, uptime, and local IP.
 pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
     use crate::system_status::{Field, SystemStatusInfo};
 
     let battery = read_battery();
     let disks = read_disks();
+    let memory = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|raw| parse_meminfo(&raw))
+        .map_or_else(
+            || Field::Unavailable("Could not read /proc/meminfo".to_owned()),
+            Field::Ready,
+        );
     let uptime_secs = std::fs::read_to_string("/proc/uptime")
         .ok()
         .and_then(|raw| raw.split_whitespace().next()?.parse::<f64>().ok())
@@ -94,9 +101,36 @@ pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
     SystemStatusInfo {
         battery,
         disks,
+        memory,
         uptime_secs,
         local_ip,
     }
+}
+
+/// Parse `MemTotal` and `MemAvailable` (kB) from `/proc/meminfo`.
+fn parse_meminfo(output: &str) -> Option<crate::system_status::MemoryInfo> {
+    let mut total_kib = None;
+    let mut available_kib = None;
+    let mut free_kib = None;
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        let Some(value) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        match key {
+            "MemTotal:" => total_kib = Some(value),
+            "MemAvailable:" => available_kib = Some(value),
+            "MemFree:" => free_kib = Some(value),
+            _ => {}
+        }
+    }
+    let total_kib = total_kib.filter(|&v| v > 0)?;
+    let available_kib = available_kib.or(free_kib).unwrap_or(0).min(total_kib);
+    Some(crate::system_status::MemoryInfo {
+        total_bytes: total_kib.saturating_mul(1024),
+        available_bytes: available_kib.saturating_mul(1024),
+    })
 }
 
 fn read_battery() -> crate::system_status::Field<Option<crate::system_status::BatteryInfo>> {
@@ -435,6 +469,9 @@ pub fn run(action: SystemAction) -> Result<String, String> {
         | SystemAction::SnapTopRight
         | SystemAction::SnapBottomLeft
         | SystemAction::SnapBottomRight
+        | SystemAction::SnapLeftThird
+        | SystemAction::SnapCenterThird
+        | SystemAction::SnapRightThird
         | SystemAction::MaximizeWindow
         | SystemAction::CenterWindow
         | SystemAction::ToggleAlwaysOnTop
@@ -647,6 +684,23 @@ mod tests {
             quote_desktop_exec_arg("/home/u/a\\b/runecall"),
             "\"/home/u/a\\\\\\\\b/runecall\""
         );
+    }
+
+    #[test]
+    fn parses_meminfo_total_and_available() {
+        let info = parse_meminfo(
+            "MemTotal:       16384000 kB\nMemFree:         1234567 kB\nMemAvailable:    9437184 kB\n",
+        )
+        .unwrap();
+        assert_eq!(info.total_bytes, 16_384_000 * 1024);
+        assert_eq!(info.available_bytes, 9_437_184 * 1024);
+
+        let fallback = parse_meminfo("MemTotal: 1000 kB\nMemFree: 400 kB\n").unwrap();
+        assert_eq!(fallback.available_bytes, 400 * 1024);
+        let clamped = parse_meminfo("MemTotal: 1000 kB\nMemAvailable: 5000 kB\n").unwrap();
+        assert_eq!(clamped.available_bytes, 1000 * 1024);
+        assert!(parse_meminfo("MemTotal: 0 kB\n").is_none());
+        assert!(parse_meminfo("").is_none());
     }
 
     #[test]
