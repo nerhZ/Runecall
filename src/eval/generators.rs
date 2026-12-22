@@ -1,4 +1,5 @@
-//! Developer generators: UUID, passwords, lorem ipsum, hashes, cron previews, and IPv4 CIDR maths.
+//! Generators and utilities: UUID, passwords, passphrases, dice, coins, random ranges, picks,
+//! lorem ipsum, hashes, cron previews, and IPv4 CIDR maths.
 
 use std::net::Ipv4Addr;
 use std::sync::Mutex;
@@ -38,6 +39,36 @@ pub const CATALOG: &[GeneratorCatalogEntry] = &[
         subtitle: "Strong random password - add a length, for example password 24",
         fill: "password ",
         keywords: "password passcode secret random passphrase",
+    },
+    GeneratorCatalogEntry {
+        title: "Passphrase",
+        subtitle: "Random word passphrase - add a word count, for example passphrase 5",
+        fill: "passphrase ",
+        keywords: "passphrase words dice coin flip pick random",
+    },
+    GeneratorCatalogEntry {
+        title: "Dice roll",
+        subtitle: "Roll dice - for example dice 2d6 or dice d20",
+        fill: "dice ",
+        keywords: "dice roll d6 d20 random",
+    },
+    GeneratorCatalogEntry {
+        title: "Coin flip",
+        subtitle: "Heads or tails",
+        fill: "coin flip",
+        keywords: "coin flip heads tails random",
+    },
+    GeneratorCatalogEntry {
+        title: "Random number",
+        subtitle: "Whole number in a range - for example random 1-100",
+        fill: "random ",
+        keywords: "random number range integer between",
+    },
+    GeneratorCatalogEntry {
+        title: "Pick one",
+        subtitle: "Pick an option at random - for example pick tea coffee water",
+        fill: "pick ",
+        keywords: "pick choose option random list",
     },
     GeneratorCatalogEntry {
         title: "Lorem ipsum",
@@ -393,6 +424,231 @@ pub fn generate_password(options: &PasswordOptions) -> Result<String, String> {
         chars.swap(i, j);
     }
     Ok(chars.into_iter().collect())
+}
+
+// ---- Passphrases, dice, coins, random ranges, and picks ------------------------------------
+
+fn parse_passphrase(query: &str) -> Option<Result<usize, String>> {
+    let lower = query.trim().to_ascii_lowercase();
+    if lower == "passphrase" {
+        return Some(Ok(4));
+    }
+    let rest = lower.strip_prefix("passphrase ")?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some(Ok(4));
+    }
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    if tokens.len() != 1 {
+        return Some(Err(
+            "Use passphrase or passphrase 5 (2 to 12 words).".to_owned()
+        ));
+    }
+    match tokens[0].parse::<usize>() {
+        Ok(count) if (2..=12).contains(&count) => Some(Ok(count)),
+        Ok(_) => Some(Err(
+            "Passphrase word count must be between 2 and 12.".to_owned()
+        )),
+        Err(_) => Some(Err(
+            "Use passphrase or passphrase 5 (2 to 12 words).".to_owned()
+        )),
+    }
+}
+
+fn generate_passphrase(words: usize) -> Result<String, String> {
+    let list = crate::eval::wordlist::WORDS;
+    if list.is_empty() {
+        return Err("Passphrase word list is unavailable.".to_owned());
+    }
+    let mut picked = Vec::with_capacity(words);
+    for _ in 0..words {
+        let index = random_below(list.len())?;
+        picked.push(list[index]);
+    }
+    Ok(picked.join("-"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiceRoll {
+    pub count: usize,
+    pub sides: usize,
+}
+
+fn parse_dice(query: &str) -> Option<Result<DiceRoll, String>> {
+    let lower = query.trim().to_ascii_lowercase();
+    if lower == "dice" || lower == "roll dice" {
+        return Some(Ok(DiceRoll { count: 1, sides: 6 }));
+    }
+    let rest = lower.strip_prefix("dice ")?;
+    let spec = rest.trim();
+    if spec.is_empty() {
+        return Some(Ok(DiceRoll { count: 1, sides: 6 }));
+    }
+    let (count_s, sides_s) = if let Some((count, sides)) = spec.split_once('d') {
+        (if count.is_empty() { "1" } else { count }, sides)
+    } else {
+        ("1", spec)
+    };
+    let count = match count_s.parse::<usize>() {
+        Ok(count) if (1..=20).contains(&count) => count,
+        _ => return Some(Err("Dice count must be between 1 and 20.".to_owned())),
+    };
+    let sides = match sides_s.parse::<usize>() {
+        Ok(sides) if (2..=1000).contains(&sides) => sides,
+        _ => {
+            return Some(Err(
+                "Dice sides must be between 2 and 1000 (try dice 2d6 or dice d20).".to_owned(),
+            ));
+        }
+    };
+    Some(Ok(DiceRoll { count, sides }))
+}
+
+fn roll_dice(roll: DiceRoll) -> Result<(Vec<usize>, usize), String> {
+    let mut values = Vec::with_capacity(roll.count);
+    let mut total = 0usize;
+    for _ in 0..roll.count {
+        let value = random_below(roll.sides)? + 1;
+        values.push(value);
+        total = total.saturating_add(value);
+    }
+    Ok((values, total))
+}
+
+fn parse_coin(query: &str) -> bool {
+    matches!(
+        query.trim().to_ascii_lowercase().as_str(),
+        "coin flip" | "flip a coin" | "flip coin" | "coin"
+    )
+}
+
+fn flip_coin() -> Result<&'static str, String> {
+    Ok(if random_below(2)? == 0 {
+        "Heads"
+    } else {
+        "Tails"
+    })
+}
+
+fn parse_random(query: &str) -> Option<Result<(i64, i64), String>> {
+    let lower = query.trim().to_ascii_lowercase();
+    if lower == "random" {
+        return Some(Err("Use random 1-100.".to_owned()));
+    }
+    let rest = lower.strip_prefix("random ")?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return Some(Err("Use random 1-100.".to_owned()));
+    }
+    let parsed = if let Some((min_s, max_s)) = rest.split_once("..") {
+        min_s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .zip(max_s.trim().parse::<i64>().ok())
+    } else if let Some((min_s, max_s)) = rest.split_once(" to ") {
+        min_s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .zip(max_s.trim().parse::<i64>().ok())
+    } else if let Some((min, tail)) = take_signed_int(rest) {
+        let tail = tail.trim_start();
+        if tail.is_empty() {
+            if min > 0 { Some((1, min)) } else { None }
+        } else if let Some(max_part) = tail.strip_prefix('-') {
+            take_signed_int(max_part)
+                .and_then(|(max, trailing)| trailing.trim().is_empty().then_some((min, max)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some((min, max)) = parsed else {
+        return Some(Err("Use a range like random 1-100.".to_owned()));
+    };
+    if min > max {
+        return Some(Err(format!(
+            "Random range minimum ({min}) must not exceed maximum ({max})."
+        )));
+    }
+    let span = (max as i128 - min as i128 + 1) as u128;
+    if span > 1_000_000_001 {
+        return Some(Err(
+            "Random range is limited to 1,000,000,001 values.".to_owned()
+        ));
+    }
+    Some(Ok((min, max)))
+}
+
+fn take_signed_int(input: &str) -> Option<(i64, &str)> {
+    let s = input.trim_start();
+    let bytes = s.as_bytes();
+    let mut index = 0usize;
+    if matches!(bytes.first(), Some(b'-' | b'+')) {
+        index = 1;
+    }
+    let digits_start = index;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index == digits_start {
+        return None;
+    }
+    let value = s[..index].parse::<i64>().ok()?;
+    Some((value, &s[index..]))
+}
+
+fn generate_random_range(min: i64, max: i64) -> Result<i64, String> {
+    let span = (max as i128 - min as i128 + 1) as u128;
+    let span = usize::try_from(span)
+        .map_err(|_| "Random range is too large for this platform.".to_owned())?;
+    let offset = random_below(span)? as i128;
+    i64::try_from(min as i128 + offset).map_err(|_| "Random result is out of range.".to_owned())
+}
+
+fn parse_pick(query: &str) -> Option<Result<Vec<String>, String>> {
+    let trimmed = query.trim();
+    if trimmed.eq_ignore_ascii_case("pick") {
+        return Some(Err(
+            "Give at least two options, for example pick tea coffee water.".to_owned(),
+        ));
+    }
+    let head = trimmed.get(..5)?;
+    if !head.eq_ignore_ascii_case("pick ") {
+        return None;
+    }
+    let rest = trimmed[5..].trim();
+    if rest.is_empty() {
+        return Some(Err(
+            "Give at least two options, for example pick tea coffee water.".to_owned(),
+        ));
+    }
+    let items: Vec<String> = rest
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if items.len() < 2 {
+        return Some(Err(
+            "Give at least two options, for example pick tea coffee water.".to_owned(),
+        ));
+    }
+    if items.len() > 32 {
+        return Some(Err("Pick supports at most 32 options.".to_owned()));
+    }
+    if items.iter().any(|item| item.chars().count() > 40) {
+        return Some(Err(
+            "Each pick option is limited to 40 characters.".to_owned()
+        ));
+    }
+    Some(Ok(items))
+}
+
+fn pick_one(items: &[String]) -> Result<&str, String> {
+    let index = random_below(items.len())?;
+    Ok(items[index].as_str())
 }
 
 fn parse_lorem(query: &str) -> Option<Result<usize, String>> {
@@ -871,6 +1127,89 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
+    if let Some(parsed) = parse_passphrase(input) {
+        return Some(match parsed {
+            Ok(words) => match generate_passphrase(words) {
+                Ok(phrase) => generator_result(
+                    input,
+                    format!(
+                        "Passphrase ({words} {})",
+                        if words == 1 { "word" } else { "words" }
+                    ),
+                    phrase.clone(),
+                    phrase,
+                    true,
+                )
+                .without_history(),
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_dice(input) {
+        return Some(match parsed {
+            Ok(roll) => match roll_dice(roll) {
+                Ok((values, total)) => {
+                    let label = if roll.count == 1 {
+                        format!("Dice d{} · {}", roll.sides, values[0])
+                    } else {
+                        format!(
+                            "Dice {}d{} · {}",
+                            roll.count,
+                            roll.sides,
+                            values
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" + ")
+                        )
+                    };
+                    generator_result(input, label, total.to_string(), total.to_string(), true)
+                }
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if parse_coin(input) {
+        return Some(match flip_coin() {
+            Ok(result) => generator_result(input, "Coin flip", result, result, true),
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_random(input) {
+        return Some(match parsed {
+            Ok((min, max)) => match generate_random_range(min, max) {
+                Ok(value) => {
+                    let text = value.to_string();
+                    generator_result(
+                        input,
+                        format!("Random {min}-{max}"),
+                        text.clone(),
+                        text,
+                        true,
+                    )
+                }
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
+    if let Some(parsed) = parse_pick(input) {
+        return Some(match parsed {
+            Ok(items) => match pick_one(&items) {
+                Ok(chosen) => generator_result(
+                    input,
+                    format!("Pick one of {} · {}", items.len(), items.join(" / ")),
+                    chosen.to_owned(),
+                    chosen.to_owned(),
+                    true,
+                ),
+                Err(err) => error_result(input, err),
+            },
+            Err(err) => error_result(input, err),
+        });
+    }
     if let Some(parsed) = parse_lorem(input) {
         return Some(match parsed {
             Ok(paragraphs) => match generate_lorem(paragraphs) {
@@ -1121,5 +1460,168 @@ mod tests {
         assert_eq!(&first[14..15], "7");
         assert_eq!(&second[14..15], "7");
         assert!(first < second, "{first} should sort before {second}");
+    }
+
+    #[test]
+    fn passphrase_uses_embedded_words_and_stays_out_of_history() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        let default = run("passphrase", &cfg, &cur, &loc, 1_800_000_000);
+        let words: Vec<&str> = default.copy_value.split('-').collect();
+        assert_eq!(words.len(), 4);
+        assert!(
+            words
+                .iter()
+                .all(|word| crate::eval::wordlist::WORDS.contains(word))
+        );
+        assert!(!default.is_history_eligible());
+        assert!(default.actions.contains(&ResultAction::Regenerate));
+
+        let six = run("passphrase 6", &cfg, &cur, &loc, 1_800_000_000);
+        assert_eq!(six.copy_value.split('-').count(), 6);
+        assert!(six.normalized_expression.contains("6 words"));
+
+        assert!(
+            run("passphrase 1", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("2 and 12")
+        );
+        assert!(
+            run("passphrase 99", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("2 and 12")
+        );
+        assert!(
+            run("passphrase four", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("passphrase 5")
+        );
+    }
+
+    #[test]
+    fn dice_coin_random_and_pick_generate_expected_shapes() {
+        let (cfg, cur, loc) = ctx(1_800_000_000);
+        for query in ["dice", "dice d6", "dice 1d6"] {
+            let result = run(query, &cfg, &cur, &loc, 0);
+            let total: usize = result.copy_value.parse().unwrap();
+            assert!((1..=6).contains(&total), "{query}: {total}");
+            assert!(result.actions.contains(&ResultAction::Regenerate));
+        }
+        let two = run("dice 2d6", &cfg, &cur, &loc, 0);
+        let total: usize = two.copy_value.parse().unwrap();
+        assert!((2..=12).contains(&total), "2d6 total {total}");
+        assert!(two.normalized_expression.starts_with("Dice 2d6 · "));
+        let d20 = run("dice d20", &cfg, &cur, &loc, 0);
+        let total: usize = d20.copy_value.parse().unwrap();
+        assert!((1..=20).contains(&total));
+        assert!(
+            run("dice 0d6", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("1 and 20")
+        );
+        assert!(
+            run("dice 21d6", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("1 and 20")
+        );
+        assert!(
+            run("dice 2d1", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("2 and 1000")
+        );
+        assert!(
+            run("dice 2d1001", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("2 and 1000")
+        );
+
+        for query in ["coin flip", "flip a coin", "coin"] {
+            let result = run(query, &cfg, &cur, &loc, 0);
+            assert!(matches!(
+                result.formatted_output.as_str(),
+                "Heads" | "Tails"
+            ));
+            assert!(result.actions.contains(&ResultAction::Regenerate));
+        }
+
+        for _ in 0..8 {
+            let result = run("random 1-100", &cfg, &cur, &loc, 0);
+            let value: i64 = result.formatted_output.parse().unwrap();
+            assert!((1..=100).contains(&value));
+            assert!(result.actions.contains(&ResultAction::Regenerate));
+        }
+        assert_eq!(run("random 5-5", &cfg, &cur, &loc, 0).formatted_output, "5");
+        assert_eq!(
+            run("random 5..5", &cfg, &cur, &loc, 0).formatted_output,
+            "5"
+        );
+        assert_eq!(
+            run("random 5 to 5", &cfg, &cur, &loc, 0).formatted_output,
+            "5"
+        );
+        let single = run("random 20", &cfg, &cur, &loc, 0);
+        let value: i64 = single.formatted_output.parse().unwrap();
+        assert!((1..=20).contains(&value));
+        for _ in 0..8 {
+            let neg = run("random -10-10", &cfg, &cur, &loc, 0);
+            let value: i64 = neg.formatted_output.parse().unwrap();
+            assert!((-10..=10).contains(&value));
+        }
+        assert!(
+            run("random 100-1", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("must not exceed")
+        );
+        assert!(
+            run("random 1-999999999999", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("limited")
+        );
+        assert!(
+            run("random abc", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("Use a range")
+        );
+        assert!(
+            run("random", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("random 1-100")
+        );
+
+        let options = ["tea", "coffee", "water"];
+        for _ in 0..8 {
+            let picked = run("pick tea coffee water", &cfg, &cur, &loc, 0);
+            assert!(options.contains(&picked.formatted_output.as_str()));
+            assert!(picked.actions.contains(&ResultAction::Regenerate));
+        }
+        let commas = run("pick tea, coffee, water", &cfg, &cur, &loc, 0);
+        assert!(options.contains(&commas.formatted_output.as_str()));
+        assert!(
+            run("pick tea", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("at least two")
+        );
+        assert!(
+            run("pick", &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("at least two")
+        );
+        let many = format!(
+            "pick {}",
+            (0..33)
+                .map(|i| format!("o{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        assert!(
+            run(&many, &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("at most 32")
+        );
+        let long = format!("pick {} b", "a".repeat(41));
+        assert!(
+            run(&long, &cfg, &cur, &loc, 0)
+                .formatted_output
+                .contains("40 characters")
+        );
     }
 }

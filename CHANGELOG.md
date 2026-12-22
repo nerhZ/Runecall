@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Randomness generators: `passphrase [words]`, `dice [NdM]`, `coin flip`, `random <min>-<max>`, and `pick <option> ...` with Regenerate support.
+- URL inspector: `inspect <url>` / `url <url>` shows scheme, host, path, decoded query parameters, and fragment; URL rows gain **Inspect URL** in the Action Panel.
+- Date extras: `age <date>`, `days since <date>`, and `workdays between <start> and <end>`.
 - Snippets: optional `pattern = ";sig {name} {role}"` gives snippets the same Tab-navigable argument bar as quicklinks and scripts, and snippet text now supports `{uuid}`, `{random:N}`, and `{datetime:...}` placeholders.
 - Workflows: `type = "workflow"` commands run ordered app, URL, script, snap, timer, and short wait steps with fail-fast or continue error handling.
 - System status: `memory` / `ram` / `free memory` shows available and total RAM with used percentage on Windows and Linux.

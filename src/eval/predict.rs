@@ -279,6 +279,39 @@ const TEMPLATES: &[Template] = &[
         prefer_top: false,
         enabled: always,
     },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "age",
+        min_chars: 3,
+        title: "age <date>",
+        fill: "age ",
+        subtitle: "Age from a birth date (e.g. age 1990-05-01)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "days since",
+        min_chars: 5,
+        title: "days since <date>",
+        fill: "days since ",
+        subtitle: "Days elapsed since a date (e.g. days since 2020-01-01)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::DateTime,
+        trigger: "workdays between",
+        min_chars: 9,
+        title: "workdays between <start> and <end>",
+        fill: "workdays between ",
+        subtitle: "Count weekdays between two dates",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
     // Math natural language.
     Template {
         module: EvalModule::Math,
@@ -836,7 +869,74 @@ const TEMPLATES: &[Template] = &[
         prefer_top: false,
         enabled: always,
     },
+    // Randomness & utility generators.
+    Template {
+        module: EvalModule::Generator,
+        trigger: "passphrase",
+        min_chars: 3,
+        title: "passphrase [words]",
+        fill: "passphrase",
+        subtitle: "Random word passphrase (default 4 words, 2 to 12)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Generator,
+        trigger: "dice",
+        min_chars: 2,
+        title: "dice [NdM]",
+        fill: "dice",
+        subtitle: "Roll dice (e.g. dice 2d6 or dice d20)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Generator,
+        trigger: "coin",
+        min_chars: 2,
+        title: "coin flip",
+        fill: "coin flip",
+        subtitle: "Flip a coin: Heads or Tails",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Generator,
+        trigger: "random",
+        min_chars: 2,
+        title: "random <min>-<max>",
+        fill: "random ",
+        subtitle: "Random whole number in a range (e.g. random 1-100)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
+    Template {
+        module: EvalModule::Generator,
+        trigger: "pick",
+        min_chars: 2,
+        title: "pick <option> <option> ...",
+        fill: "pick ",
+        subtitle: "Pick one option at random (e.g. pick tea coffee water)",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
     // Developer one-liners.
+    Template {
+        module: EvalModule::Dev,
+        trigger: "inspect",
+        min_chars: 3,
+        title: "inspect <url>",
+        fill: "inspect ",
+        subtitle: "Break down a URL: scheme, host, path, and query params",
+        live_preview: false,
+        prefer_top: true,
+        enabled: always,
+    },
     Template {
         module: EvalModule::Dev,
         trigger: "base64",
@@ -1579,6 +1679,15 @@ mod tests {
             suggest("what is the time in san franc", &ctx).0[0].fill,
             "what is the time in "
         );
+        assert_eq!(suggest("age", &ctx).0[0].fill, "age ");
+        assert_eq!(suggest("days s", &ctx).0[0].fill, "days since ");
+        assert_eq!(suggest("workdays b", &ctx).0[0].fill, "workdays between ");
+        assert_eq!(suggest("inspect", &ctx).0[0].fill, "inspect ");
+        assert_eq!(suggest("pass", &ctx).0[0].fill, "passphrase");
+        assert_eq!(suggest("dic", &ctx).0[0].fill, "dice");
+        assert_eq!(suggest("coi", &ctx).0[0].fill, "coin flip");
+        assert_eq!(suggest("random", &ctx).0[0].fill, "random ");
+        assert_eq!(suggest("pick", &ctx).0[0].fill, "pick ");
 
         // Exact standalone commands stay owned by the evaluator and are not re-suggested.
         assert!(suggest("today", &ctx).0.is_empty());

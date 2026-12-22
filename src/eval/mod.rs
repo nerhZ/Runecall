@@ -18,6 +18,8 @@ pub mod predict;
 pub mod timezone;
 pub mod token;
 pub mod units;
+pub mod url_inspect;
+pub mod wordlist;
 
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -489,6 +491,11 @@ pub fn evaluate(query: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
 
     // 4b. Developer one-liners (Base64, URL encoding, JWT, JSON, Unicode, Roman numerals).
     if let Some(result) = dev::evaluate(trimmed) {
+        return Some(result);
+    }
+
+    // 4c. URL inspector (scheme, host, path, decoded query parameters).
+    if let Some(result) = url_inspect::evaluate(trimmed) {
         return Some(result);
     }
 

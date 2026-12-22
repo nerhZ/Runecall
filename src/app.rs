@@ -2149,6 +2149,7 @@ impl AppState {
                     out.push(PanelAction::CopyPath);
                 } else if matches!(target, LaunchTarget::Url(_)) {
                     out.push(PanelAction::CopyPath);
+                    out.push(PanelAction::InspectUrl);
                 }
                 out.push(PanelAction::TogglePin);
                 out.push(PanelAction::SetAlias);
@@ -2984,6 +2985,16 @@ impl AppState {
                     },
                 };
                 self.copy_with_hud(&text, hud, tx);
+            }
+            PanelAction::InspectUrl => {
+                if let Action::Launch {
+                    target: LaunchTarget::Url(url),
+                    ..
+                } = &row.action
+                {
+                    let url = url.clone();
+                    self.apply_query_prefix(&format!("inspect {url}"), tx);
+                }
             }
             PanelAction::CopyFile => {
                 let paths = self.context_paths(&row);

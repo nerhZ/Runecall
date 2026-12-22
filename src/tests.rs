@@ -2910,6 +2910,15 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
             .iter()
             .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
     );
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "url encode");
+    assert_eq!(rt.state.results[0].id, "eval-predict:url encode ");
+    assert!(rt.state.results[0].almost);
+    assert!(rt.state.results[0].kind != RowKind::Calculator);
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "url decode hello%20world");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title, "hello world");
 
     // Enter on a partial-argument hint preserves trailing whitespace and the typed prefix.
     let (mut rt, _host) = runtime();
@@ -5676,7 +5685,7 @@ fn generator_search_handles_cidr_and_hash_cards() {
 fn gen_catalog_lists_all_generators_and_fills_queries() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "gen");
-    assert_eq!(rt.state.results.len(), 8);
+    assert_eq!(rt.state.results.len(), 13);
     assert!(
         rt.state
             .results
@@ -5696,6 +5705,11 @@ fn gen_catalog_lists_all_generators_and_fills_queries() {
             "UUID v4",
             "UUID v7",
             "Password",
+            "Passphrase",
+            "Dice roll",
+            "Coin flip",
+            "Random number",
+            "Pick one",
             "Lorem ipsum",
             "Hash SHA-256",
             "Hash MD5",
@@ -5724,6 +5738,79 @@ fn gen_catalog_lists_all_generators_and_fills_queries() {
             query: "cron ".to_owned()
         }
     );
+}
+
+#[test]
+fn randomness_generators_and_url_inspector_work_through_search() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "dice 2d6");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    let total: usize = rt.state.results[0].title.parse().unwrap();
+    assert!((2..=12).contains(&total));
+
+    rt.state.set_query_text("coin flip");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(matches!(
+        rt.state.results[0].title.as_str(),
+        "Heads" | "Tails"
+    ));
+
+    rt.state.set_query_text("passphrase 5");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title.split('-').count(), 5);
+
+    rt.state.set_query_text("random 1-1");
+    assert_eq!(rt.state.results[0].title, "1");
+
+    rt.state.set_query_text("pick tea coffee water");
+    assert!(["tea", "coffee", "water"].contains(&rt.state.results[0].title.as_str()));
+
+    rt.state
+        .set_query_text("inspect https://example.com/path?q=hello+world");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title, "q = hello world");
+    assert_eq!(
+        rt.state.results[0].subtitle,
+        "URL · https · example.com/path"
+    );
+}
+
+#[test]
+fn url_action_panel_inspects_typed_urls_and_date_extras_evaluate() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "https://example.com/path?q=hello+world");
+    assert_eq!(rt.state.results[0].kind, RowKind::Url);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let actions = rt.state.panel_actions.clone();
+    assert!(actions.contains(&PanelAction::InspectUrl));
+    let index = actions
+        .iter()
+        .position(|action| *action == PanelAction::InspectUrl)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(
+        rt.state.query.text,
+        "inspect https://example.com/path?q=hello+world"
+    );
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title, "q = hello world");
+
+    rt.state.set_query_text("age 1990-05-01");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(rt.state.results[0].title.contains("years"));
+
+    rt.state.set_query_text("days since 2020-01-01");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(rt.state.results[0].title.ends_with("days"));
+
+    rt.state
+        .set_query_text("workdays between 2026-01-01 and 2026-01-31");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.results[0].title, "22 workdays");
 }
 
 #[test]

@@ -1951,6 +1951,7 @@ pub enum PanelAction {
     OpenFolder,
     OpenInTerminal,
     CopyPath,
+    InspectUrl,
     CopyFile,
     CutFile,
     PasteFiles,
@@ -2011,6 +2012,7 @@ impl PanelAction {
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
+            PanelAction::InspectUrl => "Inspect URL".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::CutFile => "Cut File".to_owned(),
             PanelAction::PasteFiles => "Paste Files Here".to_owned(),
@@ -2083,6 +2085,9 @@ impl PanelAction {
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
             PanelAction::CopyPath => "copy path url title",
+            PanelAction::InspectUrl => {
+                "inspect url parse breakdown query params host scheme path link"
+            }
             PanelAction::CopyFile => "copy file folder clipboard paste actual",
             PanelAction::CutFile => "cut file folder clipboard transfer",
             PanelAction::PasteFiles => "paste files here drop transfer",

@@ -658,6 +658,11 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         ));
     }
 
+    // 7b. Date extras: `age 1990-05-01`, `days since 2020-01-01`, `workdays between ...`.
+    if let Some(res) = try_date_extras(input, local_now.date_naive(), ctx) {
+        return Some(res);
+    }
+
     // 8. Relative weekday: `monday in 3 weeks`, `next friday`.
     if let Some((wd_s, dur_s)) = split_ci(&lower, " in ")
         && let Some(target_wd) = parse_weekday(wd_s)
@@ -785,6 +790,235 @@ fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<Evalu
             input,
             out.clone(),
             out,
+            None,
+            Vec::new(),
+        ));
+    }
+    None
+}
+
+fn strip_ci_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    let trimmed = input.trim();
+    let head = trimmed.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &trimmed[prefix.len()..])
+}
+
+fn parse_full_date(input: &str) -> Option<NaiveDate> {
+    let trimmed = input.trim();
+    for fmt in [
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%b %d %Y",
+        "%B %d %Y",
+        "%b %d, %Y",
+        "%B %d, %Y",
+    ] {
+        if let Ok(date) = NaiveDate::parse_from_str(trimmed, fmt) {
+            return Some(date);
+        }
+    }
+    None
+}
+
+fn date_error_result(input: &str, label: &str, message: String) -> EvaluationResult {
+    EvaluationResult::new(
+        EvalModule::DateTime,
+        input,
+        label,
+        message,
+        String::new(),
+        None,
+        Vec::new(),
+    )
+    .without_history()
+}
+
+fn plural_unit(count: i64, unit: &str) -> String {
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
+fn anniversary(from: NaiveDate, year: i32) -> Option<NaiveDate> {
+    if from.month() == 2 && from.day() == 29 && NaiveDate::from_ymd_opt(year, 2, 29).is_none() {
+        NaiveDate::from_ymd_opt(year, 2, 28)
+    } else {
+        NaiveDate::from_ymd_opt(year, from.month(), from.day())
+    }
+}
+
+fn add_months_clamped(date: NaiveDate, months: i32) -> Option<NaiveDate> {
+    let total = date.year() * 12 + date.month0() as i32 + months;
+    let year = total.div_euclid(12);
+    let month = total.rem_euclid(12) as u32 + 1;
+    let mut day = date.day();
+    loop {
+        if let Some(candidate) = NaiveDate::from_ymd_opt(year, month, day) {
+            return Some(candidate);
+        }
+        if day <= 1 {
+            return None;
+        }
+        day -= 1;
+    }
+}
+
+fn calendar_age(from: NaiveDate, to: NaiveDate) -> (i32, u32, u32) {
+    if from > to {
+        return (0, 0, 0);
+    }
+    let mut years = to.year() - from.year();
+    if anniversary(from, to.year()).is_some_and(|anniversary| anniversary > to) {
+        years -= 1;
+    }
+    let base = anniversary(from, from.year() + years).unwrap_or(from);
+    let mut months = 0i32;
+    while months < 11 {
+        let Some(next) = add_months_clamped(base, months + 1) else {
+            break;
+        };
+        if next <= to {
+            months += 1;
+        } else {
+            break;
+        }
+    }
+    let anchor = add_months_clamped(base, months).unwrap_or(base);
+    let days = (to - anchor).num_days().max(0);
+    (years, months as u32, days as u32)
+}
+
+fn count_weekdays_inclusive(start: NaiveDate, end: NaiveDate) -> u32 {
+    if end < start {
+        return 0;
+    }
+    let total = (end - start).num_days() + 1;
+    let full_weeks = total / 7;
+    let mut count = full_weeks * 5;
+    let remainder = total % 7;
+    let start_weekday = start.weekday().num_days_from_monday();
+    for offset in 0..remainder {
+        if (start_weekday + offset as u32) % 7 < 5 {
+            count += 1;
+        }
+    }
+    count as u32
+}
+
+fn try_date_extras(
+    input: &str,
+    today: NaiveDate,
+    ctx: &EngineContext<'_>,
+) -> Option<EvaluationResult> {
+    if let Some(rest) = strip_ci_prefix(input, "age ") {
+        let raw = rest.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let Some(birth) = parse_full_date(raw) else {
+            return Some(date_error_result(
+                input,
+                "Age",
+                format!("Could not parse date `{raw}`. Try age 1990-05-01."),
+            ));
+        };
+        if birth > today {
+            return Some(date_error_result(
+                input,
+                "Age",
+                "That date is in the future.".to_owned(),
+            ));
+        }
+        let (years, months, days) = calendar_age(birth, today);
+        let out = format!(
+            "{}, {}, {}",
+            plural_unit(i64::from(years), "year"),
+            plural_unit(i64::from(months), "month"),
+            plural_unit(i64::from(days), "day")
+        );
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!("Age · born {}", birth.format("%-d %b %Y")),
+            out.clone(),
+            out,
+            None,
+            Vec::new(),
+        ));
+    }
+    if let Some(rest) = strip_ci_prefix(input, "days since ") {
+        let raw = rest.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let Some(date) = parse_full_date(raw) else {
+            return Some(date_error_result(
+                input,
+                "Days since",
+                format!("Could not parse date `{raw}`. Try days since 2020-01-01."),
+            ));
+        };
+        if date > today {
+            return Some(date_error_result(
+                input,
+                "Days since",
+                "That date is in the future.".to_owned(),
+            ));
+        }
+        let days = (today - date).num_days();
+        let formatted = ctx.locale.format_number(days as f64, 0);
+        let out = format!("{formatted} {}", if days == 1 { "day" } else { "days" });
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!("Days since {}", date.format("%-d %b %Y")),
+            out,
+            days.to_string(),
+            None,
+            Vec::new(),
+        ));
+    }
+    if let Some(rest) = strip_ci_prefix(input, "workdays between ") {
+        let raw = rest.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let Some((start_raw, end_raw)) = split_ci(raw, " and ").or_else(|| split_ci(raw, " to "))
+        else {
+            return Some(date_error_result(
+                input,
+                "Workdays between",
+                "Use workdays between 2026-01-01 and 2026-02-01.".to_owned(),
+            ));
+        };
+        let (Some(start), Some(end)) = (
+            parse_full_date(start_raw.trim()),
+            parse_full_date(end_raw.trim()),
+        ) else {
+            return Some(date_error_result(
+                input,
+                "Workdays between",
+                "Could not parse both dates. Use dates like 2026-01-01.".to_owned(),
+            ));
+        };
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let count = count_weekdays_inclusive(start, end);
+        let out = plural_unit(i64::from(count), "workday");
+        return Some(EvaluationResult::new(
+            EvalModule::DateTime,
+            input,
+            format!(
+                "Workdays between {} and {}",
+                start.format("%-d %b %Y"),
+                end.format("%-d %b %Y")
+            ),
+            out,
+            count.to_string(),
             None,
             Vec::new(),
         ));
@@ -1137,6 +1371,77 @@ mod tests {
         assert_eq!(run("145 mins to timespan"), "2h 25m");
         assert!(run("55h in workdays").contains("6.875 workdays"));
         assert!(run("workhours in 2026").contains("2,088 work hours"));
+    }
+
+    #[test]
+    fn date_extras_handle_age_days_since_and_workdays_between() {
+        let cfg = EngineConfig {
+            default_time_zone: "UTC".to_owned(),
+            ..Default::default()
+        };
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_767_268_800, // 2026-01-01 12:00:00 UTC
+            currency: &rates,
+            locale: &locale,
+        };
+        let result = |q: &str| evaluate(q, &ctx).unwrap();
+
+        let age = result("age 1990-05-01");
+        assert_eq!(age.formatted_output, "35 years, 8 months, 0 days");
+        assert_eq!(age.normalized_expression, "Age · born 1 May 1990");
+        assert!(
+            result("age 1 May 1990")
+                .formatted_output
+                .starts_with("35 years")
+        );
+        assert_eq!(
+            result("age 2000-02-29").formatted_output,
+            "25 years, 10 months, 4 days"
+        );
+        let leap = result("age 2000-02-29");
+        assert_eq!(leap.copy_value, "25 years, 10 months, 4 days");
+        let future = result("age 2030-01-01");
+        assert!(future.formatted_output.contains("future"));
+        assert!(!future.is_history_eligible());
+        let bad = result("age not-a-date");
+        assert!(bad.formatted_output.contains("Could not parse date"));
+        assert!(!bad.is_history_eligible());
+
+        let since = result("days since 2025-12-25");
+        assert_eq!(since.formatted_output, "7 days");
+        assert_eq!(since.copy_value, "7");
+        assert_eq!(since.normalized_expression, "Days since 25 Dec 2025");
+        let one = result("days since 2025-12-31");
+        assert_eq!(one.formatted_output, "1 day");
+        assert!(
+            result("days since 2030-01-01")
+                .formatted_output
+                .contains("future")
+        );
+
+        let workdays = result("workdays between 2026-01-01 and 2026-01-31");
+        assert_eq!(workdays.formatted_output, "22 workdays");
+        assert_eq!(workdays.copy_value, "22");
+        assert_eq!(
+            workdays.normalized_expression,
+            "Workdays between 1 Jan 2026 and 31 Jan 2026"
+        );
+        let swapped = result("workdays between 2026-01-31 to 2026-01-01");
+        assert_eq!(swapped.formatted_output, "22 workdays");
+        assert_eq!(
+            result("workdays between 2026-01-03 and 2026-01-04").formatted_output,
+            "0 workdays"
+        );
+        assert_eq!(
+            result("workdays between 2026-01-05 and 2026-01-05").formatted_output,
+            "1 workday"
+        );
+        let bad_range = result("workdays between 2026-01-01");
+        assert!(bad_range.formatted_output.contains("workdays between"));
+        assert!(!bad_range.is_history_eligible());
     }
 
     #[test]
