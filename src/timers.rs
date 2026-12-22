@@ -306,13 +306,17 @@ fn parse_reminder_date(raw: &str, today: NaiveDate) -> Option<NaiveDate> {
 }
 
 /// Parse a `remind` query at `now_unix`. Returns `None` for unrelated input.
+/// `reminder` and `reminders` are accepted as aliases for `remind`.
 pub fn parse_reminder_query(input: &str, now_unix: u64) -> Option<ReminderQuery> {
     let trimmed = input.trim();
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "remind" || lower == "reminders" {
+    if matches!(lower.as_str(), "remind" | "reminder" | "reminders") {
         return Some(ReminderQuery::List);
     }
-    let rest = lower.strip_prefix("remind ")?;
+    let rest = lower
+        .strip_prefix("remind ")
+        .or_else(|| lower.strip_prefix("reminder "))
+        .or_else(|| lower.strip_prefix("reminders "))?;
     let original_rest = trimmed[trimmed.len() - rest.len()..].trim();
     Some(parse_reminder_request(original_rest, now_unix))
 }
@@ -1544,6 +1548,10 @@ mod tests {
             parse_reminder_query("reminders", now),
             Some(ReminderQuery::List)
         );
+        assert_eq!(
+            parse_reminder_query("reminder", now),
+            Some(ReminderQuery::List)
+        );
         let add = |query: &str| match parse_reminder_query(query, now) {
             Some(ReminderQuery::Add(spec)) => spec,
             other => panic!("expected reminder add for {query}: {other:?}"),
@@ -1555,6 +1563,12 @@ mod tests {
 
         let one = add("remind 17:00 standup");
         assert_eq!(one.label, "standup");
+        let singular = add("reminder 17:00 standup");
+        assert_eq!((singular.hour, singular.minute), (17, 0));
+        assert_eq!(singular.label, "standup");
+        let plural = add("reminders 17:00 standup");
+        assert_eq!((plural.hour, plural.minute), (17, 0));
+        assert_eq!(plural.label, "standup");
         assert_eq!((one.hour, one.minute), (17, 0));
         assert_eq!(one.repeat, ReminderRepeat::Once);
         assert_eq!(one.due_unix, local_ts(2026, 1, 1, 17, 0));
@@ -1611,7 +1625,10 @@ mod tests {
         assert!(invalid("remind daily").contains("remind 17:00"));
         assert!(invalid("remind weekly funday 09:00").contains("weekday"));
         assert!(invalid("remind someday 09:00").contains("date or repeat"));
-        assert_eq!(parse_reminder_query("reminder 17:00", now), None);
+        assert_eq!(
+            parse_reminder_query("reminder", now),
+            Some(ReminderQuery::List)
+        );
         assert_eq!(parse_reminder_query("timer 15m", now), None);
     }
 

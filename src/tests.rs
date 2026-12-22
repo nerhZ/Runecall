@@ -9958,6 +9958,15 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.timers.reminders.is_empty());
 
+    // Singular `reminder` shows the same command hint and creates reminders too.
+    rt.update(|s, _| s.set_query_text("reminder"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].id, "reminder:help");
+    assert_eq!(rt.state.results[0].title, "Set a reminder");
+    rt.update(|s, _| s.set_query_text("reminder 17:00 standup"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Set reminder - standup");
+
     // Repeating reminder row shows its schedule and persists when added.
     rt.update(|s, _| s.set_query_text("remind daily 09:00 meds"));
     rt.frame(1.0 / 60.0);
