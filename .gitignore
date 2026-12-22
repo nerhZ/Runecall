@@ -1,5 +1,7 @@
 /target
 /dist-installer
+/minisign.key
+/minisign.key.b64
 *.pdb
 *.log
 cargo-*.log

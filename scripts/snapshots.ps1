@@ -34,6 +34,8 @@ $allScenes = @(
     "clipboard-image",
     "action-panel",
     "settings",
+    "settings-appearance",
+    "onboarding",
     "hidden-pinned",
     "files",
     "paused",

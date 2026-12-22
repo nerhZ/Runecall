@@ -23,6 +23,7 @@ png = "0.17"
 notify = "8"
 sha2 = "0.10"
 md-5 = "0.10"
+minisign-verify = "0.2"
 flate2 = "1"
 crc32fast = "1"
 

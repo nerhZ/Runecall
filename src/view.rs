@@ -18,10 +18,10 @@ use crate::model::{
     ResultRow, RowKind, Scope, SubView,
 };
 use crate::theme::{
-    self, AMBER, BORDER_FAINT, BORDER_SOFT, CALC_CARD_HEIGHT, CARD_RADIUS, CARD_TINT, CYAN,
-    ENTRANCE_FADE, ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE,
-    INK, INSET_TINT, IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT,
-    SECTION_HEIGHT, SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
+    self, AMBER, BORDER_FAINT, BORDER_SOFT, CALC_CARD_HEIGHT, CARD_RADIUS, CYAN, ENTRANCE_FADE,
+    ENTRANCE_LIFT, ENTRANCE_RISE, FAINT, FOOTER_HEIGHT, HEADER_HEIGHT, ICON_SIZE, INK, INSET_TINT,
+    IRIS, IRIS_SOFT, MINT, MUTED, PANEL_INSET, PANEL_WIDTH, ROSE, ROW_HEIGHT, SECTION_HEIGHT,
+    SPLIT_LIST_WIDTH, TABS_HEIGHT, VIOLET, WINDOW_SIZE,
 };
 
 pub const QUERY_KEY: &str = "query";
@@ -69,7 +69,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // Keyboard-first menus: Return activates the focused control like a click, and every
     // focusable control uses the theme accent ring unless it draws its own highlight.
     cx.press_on_return();
-    cx.focus_ring(2.0, 1.0, theme::ORANGE);
+    cx.focus_ring(2.0, 1.0, theme::accent());
     if !s.visible {
         return el().key("root").w_full().h_full();
     }
@@ -101,13 +101,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(el().h(1.0).w_full().fill(BORDER_FAINT))
         .child(footer(s));
 
-    let card = col()
-        .key("card")
-        .w_full()
-        .h_full()
-        .radius(CARD_RADIUS)
-        .system_material(SystemMaterial::Popover)
-        .fill(CARD_TINT)
+    let mut card = col().key("card").w_full().h_full().radius(CARD_RADIUS);
+    if theme::acrylic_enabled() {
+        card = card.system_material(SystemMaterial::Popover);
+    }
+    let card = card
+        .fill(theme::panel_tint())
         .border(1.0, BORDER_SOFT)
         .motion(spring_or_none(Spring::new(0.22, 0.0)))
         .offset(0.0, lift)
@@ -415,17 +414,17 @@ fn brand_mark(s: &AppState) -> El {
     let dot_color = match s.scope {
         Scope::All => {
             if has_eval {
-                theme::ORANGE_SOFT
+                theme::accent_soft()
             } else {
-                theme::ORANGE
+                theme::accent()
             }
         }
         Scope::Windows | Scope::System => theme::GREEN,
-        Scope::Clipboard | Scope::Emoji => theme::ORANGE_SOFT,
+        Scope::Clipboard | Scope::Emoji => theme::accent_soft(),
         Scope::Files | Scope::Notes | Scope::Commands => CYAN,
     };
     let border_color = if has_eval {
-        theme::alpha(theme::ORANGE, 0.52)
+        theme::alpha(theme::accent(), 0.52)
     } else if typing {
         theme::alpha(theme::PROMPT_GREEN, 0.36)
     } else {
@@ -503,7 +502,7 @@ fn header(s: &AppState) -> El {
             INK
         })
         .placeholder(placeholder_for(s.scope), MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
         .on_input_key(on_query_key)
@@ -691,14 +690,14 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
         let missing = value.is_empty();
         let active = context.active == Some(index);
         let fill = if active {
-            theme::alpha(theme::ORANGE, 0.10)
+            theme::alpha(theme::accent(), 0.10)
         } else if missing {
             Color::WHITE.alpha(0.015)
         } else {
             Color::WHITE.alpha(0.04)
         };
         let border = if active {
-            theme::alpha(theme::ORANGE, 0.62)
+            theme::alpha(theme::accent(), 0.62)
         } else if missing {
             BORDER_FAINT
         } else {
@@ -734,7 +733,7 @@ fn quicklink_arg_bar(s: &AppState) -> Option<El> {
                 text(format!("{{{label}}}"))
                     .font(theme::style(9.5, 650.0))
                     .color(if active {
-                        theme::ORANGE_SOFT
+                        theme::accent_soft()
                     } else if missing {
                         FAINT
                     } else {
@@ -1504,24 +1503,24 @@ fn almost_badge(index: usize) -> El {
         .px(4.5)
         .radius(3.5)
         .center()
-        .fill(theme::alpha(theme::ORANGE, 0.16))
-        .border(1.0, theme::alpha(theme::ORANGE, 0.42))
+        .fill(theme::alpha(theme::accent(), 0.16))
+        .border(1.0, theme::alpha(theme::accent(), 0.42))
         .child(
             text("ALMOST")
                 .font(theme::style(8.5, 720.0))
-                .color(theme::ORANGE_SOFT),
+                .color(theme::accent_soft()),
         )
 }
 
 fn eval_token_color(kind: crate::eval::TokenKind) -> Color {
     match kind {
         crate::eval::TokenKind::Number => Color::WHITE,
-        crate::eval::TokenKind::Operator => theme::ORANGE_SOFT,
+        crate::eval::TokenKind::Operator => theme::accent_soft(),
         crate::eval::TokenKind::Unit => theme::GREEN_SOFT,
         crate::eval::TokenKind::Currency => theme::GREEN,
-        crate::eval::TokenKind::Date => theme::ORANGE_SOFT,
+        crate::eval::TokenKind::Date => theme::accent_soft(),
         crate::eval::TokenKind::Color => theme::GREEN_SOFT,
-        crate::eval::TokenKind::Function => theme::ORANGE,
+        crate::eval::TokenKind::Function => theme::accent(),
         crate::eval::TokenKind::Keyword => theme::KEYCAP_TEXT,
         crate::eval::TokenKind::Punctuation => MUTED,
         crate::eval::TokenKind::Text => INK,
@@ -1574,13 +1573,13 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             let glyph = eval.map(|e| e.module.badge()).unwrap_or("=");
             el().size(28.0, 28.0)
                 .radius(8.0)
-                .fill(theme::alpha(theme::ORANGE, 0.12))
-                .border(1.0, theme::alpha(theme::ORANGE, 0.34))
+                .fill(theme::alpha(theme::accent(), 0.12))
+                .border(1.0, theme::alpha(theme::accent(), 0.34))
                 .center()
                 .child(
                     text(glyph)
                         .font(theme::style(15.0, 760.0))
-                        .color(theme::ORANGE_SOFT),
+                        .color(theme::accent_soft()),
                 )
         }
     };
@@ -1601,14 +1600,14 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         Some(crate::eval::VisualMetadata::Contrast { grade, .. }) => match grade {
             crate::eval::WcagGrade::AAA => Some(("AAA", theme::GREEN_SOFT)),
             crate::eval::WcagGrade::AA => Some(("AA", theme::GREEN)),
-            crate::eval::WcagGrade::AALarge => Some(("AA LARGE", theme::ORANGE_SOFT)),
+            crate::eval::WcagGrade::AALarge => Some(("AA LARGE", theme::accent_soft())),
             crate::eval::WcagGrade::Fail => Some(("FAIL", ROSE)),
         },
         Some(crate::eval::VisualMetadata::CurrencyStatus { live, .. }) => {
             if *live {
                 Some(("LIVE", theme::GREEN_SOFT))
             } else {
-                Some(("EST.", theme::ORANGE_SOFT))
+                Some(("EST.", theme::accent_soft()))
             }
         }
         Some(crate::eval::VisualMetadata::Loading { .. }) => Some(("LOADING", MUTED)),
@@ -1660,7 +1659,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         })
         .border(
             1.0,
-            theme::alpha(theme::ORANGE, if selected { 0.36 } else { 0.18 }),
+            theme::alpha(theme::accent(), if selected { 0.36 } else { 0.18 }),
         )
         .hover_fill(Color {
             r: 0.010,
@@ -1686,7 +1685,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
         .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
-            theme::ORANGE
+            theme::accent()
         } else {
             Color::TRANSPARENT
         }))
@@ -1726,7 +1725,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
     let multi_checked = s.multi_selected.iter().any(|id| id == &row_data.id);
     let destructive = row_data.action.destructive();
-    let accent = if destructive { ROSE } else { theme::ORANGE };
+    let accent = if destructive { ROSE } else { theme::accent() };
     let fill = if selected {
         if destructive {
             theme::alpha(ROSE, 0.14)
@@ -1743,11 +1742,11 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         MUTED
     };
     let highlight = if selected {
-        theme::ORANGE_SOFT
+        theme::accent_soft()
     } else if destructive {
         theme::mix(ROSE, Color::WHITE, 0.25)
     } else {
-        theme::ORANGE
+        theme::accent()
     };
 
     let spans: Vec<Span> = row_data
@@ -1862,12 +1861,12 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                     .px(4.5)
                     .radius(3.5)
                     .center()
-                    .fill(theme::alpha(theme::ORANGE, 0.18))
-                    .border(1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .fill(theme::alpha(theme::accent(), 0.18))
+                    .border(1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         text("✓")
                             .font(theme::style(8.5, 720.0))
-                            .color(theme::ORANGE_SOFT),
+                            .color(theme::accent_soft()),
                     ),
             );
         }
@@ -1954,7 +1953,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
         .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
-            theme::ORANGE
+            theme::accent()
         } else {
             Color::TRANSPARENT
         }))
@@ -2167,9 +2166,9 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             }) => ("I".into(), VIOLET),
             _ => ("V".into(), AMBER),
         },
-        RowKind::Media => ("M".into(), theme::ORANGE_SOFT),
+        RowKind::Media => ("M".into(), theme::accent_soft()),
         RowKind::Note => ("N".into(), CYAN),
-        RowKind::Generator => ("G".into(), theme::ORANGE_SOFT),
+        RowKind::Generator => ("G".into(), theme::accent_soft()),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
                 if row_data.title.starts_with("Resume") {
@@ -2228,14 +2227,14 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
                     if sys.destructive() {
                         ROSE
                     } else {
-                        theme::ORANGE_SOFT
+                        theme::accent_soft()
                     },
                 )
             }
             Some(BuiltinAction::PublicIp) => ("IP".into(), CYAN),
             Some(BuiltinAction::Timer) => ("T".into(), AMBER),
             Some(BuiltinAction::Stopwatch) => ("S".into(), theme::GREEN_SOFT),
-            Some(BuiltinAction::Pomodoro) => ("P".into(), theme::ORANGE_SOFT),
+            Some(BuiltinAction::Pomodoro) => ("P".into(), theme::accent_soft()),
             Some(BuiltinAction::Brightness) => ("BR".into(), AMBER),
             Some(BuiltinAction::AudioOutputs) => ("O".into(), CYAN),
             Some(BuiltinAction::AudioInputs) => ("I".into(), VIOLET),
@@ -2251,7 +2250,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             None => match &row_data.action {
                 Action::CompleteQuery { .. } => {
                     let glyph = row_data.alias.clone().unwrap_or_else(|| "=".into());
-                    (glyph, theme::ORANGE_SOFT)
+                    (glyph, theme::accent_soft())
                 }
                 Action::PasteStackNext => ("ST".into(), theme::GREEN_SOFT),
                 _ => ("?".into(), IRIS_SOFT),
@@ -2259,7 +2258,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
         },
         RowKind::Fallback => match &row_data.action {
             Action::SearchWeb { .. } => ("↗".into(), theme::GREEN_SOFT),
-            _ => (">_".into(), theme::ORANGE_SOFT),
+            _ => (">_".into(), theme::accent_soft()),
         },
     }
 }
@@ -2579,7 +2578,7 @@ fn action_panel(s: &AppState) -> El {
             .min_w(0.0)
             .color(INK)
             .placeholder("Filter actions...", FAINT)
-            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
             .on_edit(|s: &mut AppState| &mut s.panel_filter)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
             .on_input_key(on_panel_filter_key);
@@ -2665,7 +2664,7 @@ fn action_panel(s: &AppState) -> El {
     for (index, action) in s.panel_actions.iter().copied().enumerate() {
         let selected = focused && index == s.panel_selected;
         let destructive = action.destructive();
-        let accent = if destructive { ROSE } else { theme::ORANGE };
+        let accent = if destructive { ROSE } else { theme::accent() };
         let label = s.panel_label(action);
         let fill = if selected {
             if destructive {
@@ -2843,20 +2842,20 @@ fn color_palette_view(s: &AppState) -> El {
                     .radius(8.0)
                     .center_y()
                     .fill(if is_selected {
-                        theme::alpha(theme::ORANGE, 0.16)
+                        theme::alpha(theme::accent(), 0.16)
                     } else {
                         Color::WHITE.alpha(0.025)
                     })
                     .border(
                         1.0,
                         if is_selected {
-                            theme::alpha(theme::ORANGE, 0.58)
+                            theme::alpha(theme::accent(), 0.58)
                         } else {
                             BORDER_FAINT
                         },
                     )
                     .hover_fill(if is_selected {
-                        theme::alpha(theme::ORANGE, 0.18)
+                        theme::alpha(theme::accent(), 0.18)
                     } else {
                         Color::WHITE.alpha(0.06)
                     })
@@ -3122,7 +3121,7 @@ fn notes_view(s: &AppState) -> El {
         .w_full()
         .color(INK)
         .placeholder("Filter notes...", MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.notes_filter)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
             s.notice = None;
@@ -3137,14 +3136,14 @@ fn notes_view(s: &AppState) -> El {
         .radius(8.0)
         .center_y()
         .fill(if focus == NotesFocus::Filter {
-            theme::alpha(theme::ORANGE, 0.08)
+            theme::alpha(theme::accent(), 0.08)
         } else {
             Color::WHITE.alpha(0.03)
         })
         .border(
             1.0,
             if focus == NotesFocus::Filter {
-                theme::alpha(theme::ORANGE, 0.55)
+                theme::alpha(theme::accent(), 0.55)
             } else {
                 BORDER_FAINT
             },
@@ -3300,7 +3299,7 @@ fn notes_view(s: &AppState) -> El {
             .min_w(0.0)
             .color(INK)
             .placeholder("Untitled note", MUTED)
-            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
             .on_edit(|s: &mut AppState| &mut s.notes_title)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
@@ -3315,14 +3314,14 @@ fn notes_view(s: &AppState) -> El {
             .radius(8.0)
             .center_y()
             .fill(if focus == NotesFocus::Title {
-                theme::alpha(theme::ORANGE, 0.07)
+                theme::alpha(theme::accent(), 0.07)
             } else {
                 Color::WHITE.alpha(0.025)
             })
             .border(
                 1.0,
                 if focus == NotesFocus::Title {
-                    theme::alpha(theme::ORANGE, 0.52)
+                    theme::alpha(theme::accent(), 0.52)
                 } else {
                     BORDER_FAINT
                 },
@@ -3342,7 +3341,7 @@ fn notes_view(s: &AppState) -> El {
             .w_full()
             .color(INK)
             .placeholder("Write anything...", MUTED)
-            .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+            .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
             .return_inserts_newline(true)
             .on_edit(|s: &mut AppState| &mut s.notes_body)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
@@ -3365,7 +3364,7 @@ fn notes_view(s: &AppState) -> El {
             .border(
                 1.0,
                 if focus == NotesFocus::Body {
-                    theme::alpha(theme::ORANGE, 0.42)
+                    theme::alpha(theme::accent(), 0.42)
                 } else {
                     BORDER_FAINT
                 },
@@ -3505,8 +3504,8 @@ fn eval_history_view(s: &AppState) -> El {
                     .fill(Color::WHITE.alpha(0.025))
                     .border(1.0, BORDER_FAINT)
                     .hover_fill(Color::WHITE.alpha(0.06))
-                    .focus_fill(theme::alpha(theme::ORANGE, 0.11))
-                    .focus_border(theme::alpha(theme::ORANGE, 0.58))
+                    .focus_fill(theme::alpha(theme::accent(), 0.11))
+                    .focus_border(theme::alpha(theme::accent(), 0.58))
                     .no_focus_ring()
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         s.copy_with_hud(&copy_val, "Copied result", tx);
@@ -3514,12 +3513,12 @@ fn eval_history_view(s: &AppState) -> El {
                     .child(
                         el().size(22.0, 22.0)
                             .radius(6.0)
-                            .fill(theme::alpha(theme::ORANGE, 0.12))
+                            .fill(theme::alpha(theme::accent(), 0.12))
                             .center()
                             .child(
                                 text(entry.module.badge())
                                     .font(theme::style(11.5, 700.0))
-                                    .color(theme::ORANGE_SOFT),
+                                    .color(theme::accent_soft()),
                             ),
                     )
                     .child(
@@ -3613,7 +3612,7 @@ fn script_output_view(s: &AppState) -> El {
     let running = run.status.is_running();
     let (status_label, status_color) = match &run.status {
         ScriptRunStatus::Running if run.cancelling => ("Cancelling...".to_owned(), AMBER),
-        ScriptRunStatus::Running => ("Running".to_owned(), theme::ORANGE_SOFT),
+        ScriptRunStatus::Running => ("Running".to_owned(), theme::accent_soft()),
         ScriptRunStatus::Finished { success: true, .. } => {
             ("Success".to_owned(), theme::GREEN_SOFT)
         }
@@ -3816,7 +3815,7 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         } else {
             Color::WHITE.alpha(0.11)
         })
-        .focus_border(theme::alpha(theme::ORANGE, 0.72))
+        .focus_border(theme::alpha(theme::accent(), 0.72))
         .motion(spring_or_none(theme::CARD_MOTION))
         .child(text(label).font(theme::style(11.5, 600.0)).color(INK))
 }
@@ -3904,8 +3903,8 @@ fn settings_toggle_row(
         .fill(Color::WHITE.alpha(0.025))
         .border(1.0, BORDER_FAINT)
         .hover_fill(Color::WHITE.alpha(0.055))
-        .focus_fill(theme::alpha(theme::ORANGE, 0.11))
-        .focus_border(theme::alpha(theme::ORANGE, 0.62))
+        .focus_fill(theme::alpha(theme::accent(), 0.11))
+        .focus_border(theme::alpha(theme::accent(), 0.62))
         .no_focus_ring()
         .on_press(on_press)
         .child(
@@ -3964,8 +3963,8 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .fill(Color::WHITE.alpha(0.02))
         .border(1.0, BORDER_FAINT)
         .hover_fill(Color::WHITE.alpha(0.055))
-        .focus_fill(theme::alpha(theme::ORANGE, 0.11))
-        .focus_border(theme::alpha(theme::ORANGE, 0.58))
+        .focus_fill(theme::alpha(theme::accent(), 0.11))
+        .focus_border(theme::alpha(theme::accent(), 0.58))
         .no_focus_ring()
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(prefix, tx))
         .child(alias_badge(display))
@@ -4040,8 +4039,8 @@ fn settings_view(s: &AppState) -> El {
                 } else {
                     Color::WHITE.alpha(0.05)
                 })
-                .focus_fill(theme::alpha(theme::ORANGE, 0.14))
-                .focus_border(theme::alpha(theme::ORANGE, 0.62))
+                .focus_fill(theme::alpha(theme::accent(), 0.14))
+                .focus_border(theme::alpha(theme::accent(), 0.62))
                 .no_focus_ring()
                 .motion(spring_or_none(theme::TAB_MOTION))
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
@@ -4055,6 +4054,7 @@ fn settings_view(s: &AppState) -> El {
 
     let content = match s.settings_tab {
         crate::model::SettingsTab::General => settings_general_tab(s),
+        crate::model::SettingsTab::Appearance => settings_appearance_tab(s),
         crate::model::SettingsTab::Hotkeys => settings_hotkeys_tab(s),
         crate::model::SettingsTab::Evaluation => settings_evaluation_tab(s),
         crate::model::SettingsTab::Commands => settings_library_tab(s),
@@ -4161,24 +4161,24 @@ fn settings_hotkey_row(
             .radius(6.0)
             .center()
             .fill(if recording {
-                theme::alpha(theme::ORANGE, 0.16)
+                theme::alpha(theme::accent(), 0.16)
             } else {
                 theme::SURFACE_RAISED
             })
             .border(
                 1.0,
                 if recording {
-                    theme::alpha(theme::ORANGE, 0.55)
+                    theme::alpha(theme::accent(), 0.55)
                 } else {
                     theme::SELECTION_BORDER
                 },
             )
             .hover_fill(if recording {
-                theme::alpha(theme::ORANGE, 0.24)
+                theme::alpha(theme::accent(), 0.24)
             } else {
                 Color::WHITE.alpha(0.09)
             })
-            .focus_border(theme::alpha(theme::ORANGE, 0.78))
+            .focus_border(theme::alpha(theme::accent(), 0.78))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
                 if s.recording_hotkey.as_ref() == Some(&record_target) {
                     s.cancel_recording_hotkey(tx);
@@ -4190,7 +4190,7 @@ fn settings_hotkey_row(
                 text(display)
                     .font(theme::style(11.0, 620.0))
                     .color(if recording {
-                        theme::ORANGE_SOFT
+                        theme::accent_soft()
                     } else if current_chord.is_empty() {
                         FAINT
                     } else {
@@ -4212,12 +4212,12 @@ fn settings_hotkey_row(
         .border(
             1.0,
             if recording {
-                theme::alpha(theme::ORANGE, 0.36)
+                theme::alpha(theme::accent(), 0.36)
             } else {
                 BORDER_FAINT
             },
         )
-        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
+        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
         .child(
             col()
                 .grow(1.0)
@@ -4255,7 +4255,7 @@ fn settings_eval_field(
         .center_y()
         .fill(Color::WHITE.alpha(0.025))
         .border(1.0, BORDER_FAINT)
-        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
+        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
         .child(
             text(label)
                 .font(theme::style(11.5, 560.0))
@@ -4280,7 +4280,7 @@ fn settings_eval_field(
                         .grow(1.0)
                         .color(INK)
                         .placeholder(placeholder, FAINT)
-                        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+                        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
                         .on_edit(on_edit)
                         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                             if ev.key == Key::Escape {
@@ -4467,6 +4467,104 @@ fn settings_evaluation_tab(s: &AppState) -> El {
                         s.open_subview(SubView::EvalHistory, tx);
                     },
                 )),
+        )
+}
+
+fn settings_appearance_tab(s: &AppState) -> El {
+    use crate::theme::AccentPreset;
+    let current = AccentPreset::from_key(&s.settings.accent);
+    let mut accent_row = row().w_full().gap(6.0).flex_wrap();
+    for preset in AccentPreset::ALL {
+        let key = preset.key();
+        accent_row = accent_row.child(
+            accent_preset_button(preset, current == preset)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_accent_preset(key, tx)),
+        );
+    }
+    col()
+        .key("settings-appearance")
+        .w_full()
+        .gap(5.0)
+        .child(section_label("Accent"))
+        .child(
+            text("Presets change highlights, focus rings, and selection tints. Warm Carbon is the default.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(accent_row)
+        .child(section_label("Panel"))
+        .child(settings_toggle_row(
+            "toggle-acrylic-material",
+            "Translucent material (Acrylic)",
+            "Use the Windows 11 popover material behind the panel and HUD; turn off for a solid tint.",
+            s.settings.acrylic_material,
+            |s, tx| s.toggle_acrylic_material(tx),
+        ))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .child(settings_action_button(
+                    "appearance-panel-opacity",
+                    format!("Panel opacity: {}%", s.settings.panel_opacity),
+                    false,
+                    |s, tx| s.cycle_panel_opacity(tx),
+                ))
+                .child(settings_action_button(
+                    "appearance-font-scale",
+                    format!("Font scale: {}%", s.settings.font_scale),
+                    false,
+                    |s, tx| s.cycle_font_scale(tx),
+                )),
+        )
+        .child(
+            text("Panel opacity cycles 70, 80, 88, 92, and 96%. Font scale cycles 90, 100, 110, and 120%.")
+                .font(theme::style(11.0, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+}
+
+fn accent_preset_button(preset: crate::theme::AccentPreset, selected: bool) -> El {
+    let accent = preset.accent();
+    let fill = if selected {
+        theme::alpha(accent, 0.16)
+    } else {
+        Color::WHITE.alpha(0.045)
+    };
+    let border = if selected {
+        theme::alpha(accent, 0.58)
+    } else {
+        BORDER_SOFT
+    };
+    let hover = if selected {
+        theme::alpha(accent, 0.24)
+    } else {
+        Color::WHITE.alpha(0.11)
+    };
+    row()
+        .key(format!("appearance-accent-{}", preset.key()))
+        .role("button")
+        .label(preset.label().to_owned())
+        .focusable(true)
+        .h(29.0)
+        .px(10.0)
+        .radius(7.0)
+        .shrink_by(0.0)
+        .center()
+        .gap(6.0)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(hover)
+        .focus_border(theme::alpha(theme::accent(), 0.72))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .child(el().size(8.0, 8.0).radius(4.0).fill(accent))
+        .child(
+            text(preset.label())
+                .font(theme::style(11.5, 600.0))
+                .color(if selected { preset.soft() } else { INK }),
         )
 }
 
@@ -4777,14 +4875,14 @@ fn settings_guide_tab(s: &AppState) -> El {
                 .fill(Color::WHITE.alpha(0.03))
                 .border(1.0, BORDER_FAINT)
                 .hover_fill(Color::WHITE.alpha(0.07))
-                .focus_fill(theme::alpha(theme::ORANGE, 0.12))
-                .focus_border(theme::alpha(theme::ORANGE, 0.58))
+                .focus_fill(theme::alpha(theme::accent(), 0.12))
+                .focus_border(theme::alpha(theme::accent(), 0.58))
                 .no_focus_ring()
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(example, tx))
                 .child(
                     text(example)
                         .font(theme::style(10.5, 620.0))
-                        .color(theme::ORANGE_SOFT),
+                        .color(theme::accent_soft()),
                 )
                 .child(text(desc).font(theme::style(9.5, 480.0)).color(FAINT)),
         );
@@ -4852,7 +4950,7 @@ fn lib_input_box(
         .w_full()
         .color(INK)
         .placeholder(placeholder, MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(accessor)
         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape {
@@ -4876,7 +4974,7 @@ fn lib_input_box(
                 .center_y()
                 .fill(INSET_TINT)
                 .border(1.0, BORDER_SOFT)
-                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.52))
+                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
                 .child(input),
         )
 }
@@ -5063,7 +5161,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         col()
                             .grow(1.0)
@@ -5123,7 +5221,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         col().grow(1.0).min_w(0.0).gap(1.0).child(title_row).child(
                             text(sn.text.replace('\n', " "))
@@ -5221,7 +5319,7 @@ fn settings_library_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         text(root.clone())
                             .font(theme::style(11.5, 480.0))
@@ -5275,7 +5373,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .center_y()
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(alias_badge(&alias))
                     .child(
                         text(label)
@@ -5331,7 +5429,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .radius(8.0)
                     .fill(Color::WHITE.alpha(0.03))
                     .border(1.0, BORDER_FAINT)
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .center_y()
                     .child(
                         col()
@@ -5568,7 +5666,7 @@ fn hidden_pinned_view(s: &AppState) -> El {
                 .radius(8.0)
                 .fill(Color::WHITE.alpha(0.035))
                 .border(1.0, BORDER_FAINT)
-                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::ORANGE, 0.42))
+                .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                 .center_y()
                 .child(
                     col()
@@ -6107,6 +6205,170 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         )
 }
 
+fn onboarding_dialog(s: &AppState) -> El {
+    let hotkey = crate::config::hotkey_label(&s.settings.hotkey);
+    let tested = s.onboarding_hotkey_ok;
+    let tip = |content: String| {
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(el().size(4.0, 4.0).radius(2.0).fill(theme::accent()))
+            .child(
+                text(content)
+                    .font(theme::style(12.0, 480.0))
+                    .color(MUTED)
+                    .wrap()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+    };
+    let test_card = row()
+        .key("onboarding-hotkey-test")
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .padding(10.0)
+        .radius(10.0)
+        .fill(theme::alpha(
+            if tested {
+                theme::GREEN
+            } else {
+                theme::accent()
+            },
+            0.08,
+        ))
+        .border(
+            1.0,
+            theme::alpha(
+                if tested {
+                    theme::GREEN
+                } else {
+                    theme::accent()
+                },
+                0.34,
+            ),
+        )
+        .child(
+            row()
+                .h(26.0)
+                .px(9.0)
+                .radius(6.0)
+                .center()
+                .fill(Color::WHITE.alpha(0.05))
+                .border(1.0, BORDER_SOFT)
+                .child(
+                    text(hotkey.clone())
+                        .font(theme::style(11.5, 650.0))
+                        .color(theme::accent_soft()),
+                ),
+        )
+        .child(
+            text(if tested {
+                "Hotkey works".to_owned()
+            } else {
+                format!("Press {hotkey} to test it now")
+            })
+            .font(theme::style(11.5, 560.0))
+            .color(if tested { theme::GREEN_SOFT } else { INK })
+            .grow(1.0)
+            .min_w(0.0),
+        )
+        .child(
+            text(if tested { "✓" } else { "•" })
+                .font(theme::style(14.0, 760.0))
+                .color(if tested {
+                    theme::GREEN_SOFT
+                } else {
+                    theme::accent_soft()
+                }),
+        );
+    let dialog = col()
+        .key("onboarding-dialog")
+        .role("dialog")
+        .label("Welcome to Runecall")
+        .focusable(true)
+        .autofocus()
+        .modal_tx(false, |s: &mut AppState, tx: &mut Tx| s.dismiss_onboarding(tx))
+        .directional_focus()
+        .w(460.0)
+        .padding(22.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(Color {
+            r: 0.006,
+            g: 0.007,
+            b: 0.006,
+            a: 0.985,
+        })
+        .border(1.0, BORDER_SOFT)
+        .shadow(
+            18.0,
+            54.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.56,
+            },
+        )
+        .child(
+            row().gap(10.0).center_y().child(alias_badge("hi")).child(
+                text("Welcome to Runecall")
+                    .font(theme::style(17.0, 650.0))
+                    .color(INK),
+            ),
+        )
+        .child(
+            text("A keyboard-first command deck for apps, files, clipboard, calculations, and quick actions.")
+                .font(theme::style(12.5, 450.0))
+                .color(MUTED)
+                .wrap(),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(7.0)
+                .child(tip(format!(
+                    "Press {hotkey} anytime to open or hide Runecall."
+                )))
+                .child(tip(
+                    "Type to search apps and files, run quick maths or conversions, or paste clipboard history."
+                        .to_owned(),
+                ))
+                .child(tip(
+                    "Press Ctrl+K for the Action Panel on any result, and Alt+S for Settings."
+                        .to_owned(),
+                )),
+        )
+        .child(test_card)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0))
+                .child(footer_hint_choices(&["Enter", "Esc"], "Continue")),
+        );
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.46,
+        })
+        .center()
+        .child(dialog)
+}
+
 fn confirm_dialog(
     key: &'static str,
     title: &str,
@@ -6327,6 +6589,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
             "Delete note",
             |s, tx| s.confirm_delete_note(tx),
         )),
+        Modal::Onboarding => Some(onboarding_dialog(s)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),
     }
@@ -6377,13 +6640,13 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
                 .child(
                     el().size(30.0, 30.0)
                         .radius(9.0)
-                        .fill(theme::alpha(theme::ORANGE, 0.18))
-                        .border(1.0, theme::alpha(theme::ORANGE, 0.44))
+                        .fill(theme::alpha(theme::accent(), 0.18))
+                        .border(1.0, theme::alpha(theme::accent(), 0.44))
                         .center()
                         .child(
                             text("!")
                                 .font(theme::style(15.0, 760.0))
-                                .color(theme::ORANGE_SOFT),
+                                .color(theme::accent_soft()),
                         ),
                 )
                 .child(
@@ -6652,7 +6915,7 @@ fn patch_notes_dialog() -> El {
                                 .child(
                                     text("•")
                                         .font(theme::style(11.0, 700.0))
-                                        .color(theme::ORANGE_SOFT),
+                                        .color(theme::accent_soft()),
                                 )
                                 .child(
                                     text(line.clone())
@@ -6819,7 +7082,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .w_full()
         .color(INK)
         .placeholder("New name", MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.rename_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.rename_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -6949,7 +7212,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .w_full()
         .color(INK)
         .placeholder(kind.default_name(), MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.create_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.create_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7097,7 +7360,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
         .w_full()
         .color(INK)
         .placeholder("Destination folder (e.g. C:\\Users\\you\\Documents)", MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.move_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.move_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7229,7 +7492,7 @@ fn save_image_dialog(s: &AppState) -> El {
             "Destination file (e.g. C:\\Users\\you\\Pictures\\runecall.png)",
             MUTED,
         )
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.save_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.save_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7372,7 +7635,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
             },
             MUTED,
         )
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.backup_draft)
         .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.backup_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
@@ -7502,7 +7765,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .w_full()
         .color(INK)
         .placeholder("Short alias (e.g. v, term, cb)", MUTED)
-        .caret(theme::ORANGE, theme::alpha(theme::GREEN, 0.26))
+        .caret(theme::accent(), theme::alpha(theme::GREEN, 0.26))
         .on_edit(|s: &mut AppState| &mut s.alias_draft)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_alias_key(ev, tx)

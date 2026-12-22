@@ -171,10 +171,28 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
+      - name: Prepare release signing key
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MINISIGN_SECRET_KEY}" ]]; then
+            echo "::error::Missing MINISIGN_SECRET_KEY repository secret (base64-encoded minisign.key)"
+            exit 1
+          fi
+          printf '%s' "${MINISIGN_SECRET_KEY}" | base64 -d > minisign.key
+          chmod 600 minisign.key
+
       - name: Write latest.json and SHA256SUMS.txt
         shell: bash
         run: |
           set -euo pipefail
+          trap 'rm -f minisign.key' EXIT
           VERSION="${GITHUB_REF_NAME#v}"
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
@@ -219,6 +237,10 @@ jobs:
           }
           EOF
 
+          for file in release/*-setup.exe release/*.tar.gz release/latest.json; do
+            minisign -S -s minisign.key -m "${file}"
+          done
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -228,5 +250,6 @@ jobs:
           files: |
             release/*-setup.exe
             release/*.tar.gz
+            release/*.minisig
             release/latest.json
             release/SHA256SUMS.txt

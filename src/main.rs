@@ -258,13 +258,23 @@ fn main() {
         } else {
             model::LocalPrefs::default()
         };
-        if let Err(err) = prefs::initialize_patch_notes_seen(
-            &mut local,
-            fresh_install,
-            paths.state.as_deref(),
-            local_writable,
-        ) {
-            eprintln!("runecall: initial local state: {err}");
+        if !headless {
+            if let Err(err) = prefs::initialize_patch_notes_seen(
+                &mut local,
+                fresh_install,
+                paths.state.as_deref(),
+                local_writable,
+            ) {
+                eprintln!("runecall: initial local state: {err}");
+            }
+            if let Err(err) = prefs::initialize_onboarding_seen(
+                &mut local,
+                fresh_install,
+                paths.state.as_deref(),
+                local_writable,
+            ) {
+                eprintln!("runecall: onboarding state: {err}");
+            }
         }
 
         // Load clipboard history from local app data; a corrupt/newer file is left untouched

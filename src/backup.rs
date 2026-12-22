@@ -64,6 +64,14 @@ pub fn validate_bundle_json(raw: &str) -> Result<ValidatedBackup, String> {
     let mut settings = bundle.settings;
     settings.hotkey = settings.hotkey.trim().to_owned();
     settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
+    settings.accent = crate::theme::canonical_accent_key(&settings.accent)
+        .ok_or_else(|| {
+            format!(
+                "Backup settings accent is invalid: `{}`",
+                settings.accent.trim()
+            )
+        })?
+        .to_owned();
     validate_settings(&settings)?;
     let parsed = crate::config::parse_commands(&bundle.commands_toml);
     if parsed.parse_failed {
@@ -110,6 +118,12 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
     if !rem.is_finite() || !(4.0..=128.0).contains(&rem) {
         return Err("Backup evaluation.rem_base_px must be between 4 and 128".to_owned());
     }
+    if !(60..=100).contains(&settings.panel_opacity) {
+        return Err("Backup settings panel_opacity must be between 60 and 100".to_owned());
+    }
+    if !(80..=140).contains(&settings.font_scale) {
+        return Err("Backup settings font_scale must be between 80 and 140".to_owned());
+    }
     Ok(())
 }
 
@@ -130,7 +144,13 @@ mod tests {
 
     #[test]
     fn bundle_roundtrips_and_normalizes_aliases() {
-        let settings = Settings::default();
+        let settings = Settings {
+            accent: "ocean".into(),
+            panel_opacity: 80,
+            font_scale: 110,
+            acrylic_material: false,
+            ..Settings::default()
+        };
         let mut aliases = BTreeMap::new();
         aliases.insert("app:code".into(), " V ".into());
         aliases.insert("app:terminal".into(), "v".into());
@@ -156,13 +176,15 @@ mod tests {
             Some("v")
         );
 
-        // Padded hotkeys and whitespace-only clipboard hotkeys are normalized on validation.
+        // Padded hotkeys, accent aliases, and whitespace-only clipboard hotkeys are normalized.
         let mut padded = bundle;
         padded.settings.hotkey = " alt+space ".into();
         padded.settings.clipboard_hotkey = "   ".into();
+        padded.settings.accent = " Blue ".into();
         let validated = validate_bundle_json(&serialize_bundle(&padded).unwrap()).unwrap();
         assert_eq!(validated.settings.hotkey, "alt+space");
         assert_eq!(validated.settings.clipboard_hotkey, "");
+        assert_eq!(validated.settings.accent, "ocean");
     }
 
     #[test]
@@ -190,6 +212,21 @@ mod tests {
         bad_rem.settings.evaluation.rem_base_px = 2.0;
         let err = validate_bundle_json(&serialize_bundle(&bad_rem).unwrap()).unwrap_err();
         assert!(err.contains("rem_base_px"), "{err}");
+
+        let mut bad_accent = bundle.clone();
+        bad_accent.settings.accent = "neon".into();
+        let err = validate_bundle_json(&serialize_bundle(&bad_accent).unwrap()).unwrap_err();
+        assert!(err.contains("accent is invalid"), "{err}");
+
+        let mut bad_opacity = bundle.clone();
+        bad_opacity.settings.panel_opacity = 10;
+        let err = validate_bundle_json(&serialize_bundle(&bad_opacity).unwrap()).unwrap_err();
+        assert!(err.contains("panel_opacity"), "{err}");
+
+        let mut bad_font = bundle.clone();
+        bad_font.settings.font_scale = 200;
+        let err = validate_bundle_json(&serialize_bundle(&bad_font).unwrap()).unwrap_err();
+        assert!(err.contains("font_scale"), "{err}");
 
         let mut bad_commands = bundle.clone();
         bad_commands.commands_toml =

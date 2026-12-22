@@ -299,6 +299,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
     state.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
+    crate::theme::set_appearance("warm", 92, 100, true);
     state.clipboard.set_pinned(&[]);
     state.paused = false;
     state.paused_signal.store(false, Ordering::SeqCst);
@@ -526,6 +527,27 @@ pub fn scene_settings(state: &mut AppState) {
     state.refresh_overlays();
     state.query.focused = false;
     state.subview = Some(SubView::Settings);
+    state.refresh_overlays();
+}
+
+pub fn scene_settings_appearance(state: &mut AppState) {
+    apply_demo(state);
+    state.settings.accent = "ocean".into();
+    state.settings.panel_opacity = 88;
+    state.settings.font_scale = 110;
+    crate::theme::set_appearance("ocean", 88, 110, true);
+    state.refresh_overlays();
+    state.query.focused = false;
+    state.subview = Some(SubView::Settings);
+    state.settings_tab = crate::model::SettingsTab::Appearance;
+    state.refresh_overlays();
+}
+
+pub fn scene_onboarding(state: &mut AppState) {
+    apply_demo(state);
+    state.local.onboarding_complete = Some(false);
+    state.modal = Modal::Onboarding;
+    state.onboarding_hotkey_ok = false;
     state.refresh_overlays();
 }
 
@@ -879,6 +901,8 @@ pub const SCENES: &[Scene] = &[
     ("clipboard-image", scene_clipboard_image),
     ("action-panel", scene_action_panel),
     ("settings", scene_settings),
+    ("settings-appearance", scene_settings_appearance),
+    ("onboarding", scene_onboarding),
     ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),
     ("empty", scene_empty),

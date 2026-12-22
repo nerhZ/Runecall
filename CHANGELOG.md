@@ -16,6 +16,9 @@
 - System status: `memory` / `ram` / `free memory` shows available and total RAM with used percentage on Windows and Linux.
 - Clipboard transforms: **Sort Lines Naturally** sorts case-insensitively with digit-aware ordering (`file2` before `file10`).
 - Window management: **Window: Left Third**, **Window: Centre Third**, and **Window: Right Third** snap the active window to thirds on Windows, Hyprland, Sway, and X11.
+- Appearance: **Settings -> Appearance** adds Warm Carbon, Ocean, Violet, and Rose accent presets, a Windows Acrylic material toggle, panel opacity steps (70, 80, 88, 92, 96%), and font scale steps (90, 100, 110, 120%), applied live and saved to `config.toml`.
+- First-run onboarding: fresh installs show a welcome modal on first summon with a live main-hotkey test; dismissing it persists `onboarding_complete` in `state.json`, while existing installs are migrated silently.
+- Signed updates: release artifacts and `latest.json` are signed with Minisign in the release workflow, and the updater verifies `latest.json.minisig` before parsing the manifest and each artifact's `.minisig` before trusting its SHA-256 digest.
 
 ## 0.9.0
 

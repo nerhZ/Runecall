@@ -169,8 +169,9 @@ enum SettingsHeaderStop {
     Back,
 }
 
-const SETTINGS_HEADER_STOPS: [SettingsHeaderStop; 9] = [
+const SETTINGS_HEADER_STOPS: [SettingsHeaderStop; 10] = [
     SettingsHeaderStop::Tab(SettingsTab::General),
+    SettingsHeaderStop::Tab(SettingsTab::Appearance),
     SettingsHeaderStop::Tab(SettingsTab::Hotkeys),
     SettingsHeaderStop::Tab(SettingsTab::Evaluation),
     SettingsHeaderStop::Tab(SettingsTab::Commands),
@@ -503,6 +504,10 @@ pub struct AppState {
     pub update_status: Option<String>,
     pub update_manual: bool,
     pub update_installing: bool,
+    /// True for a real fresh install until onboarding is dismissed.
+    pub show_onboarding: bool,
+    /// True once the configured main hotkey has been pressed on the welcome screen.
+    pub onboarding_hotkey_ok: bool,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
@@ -535,6 +540,12 @@ impl AppState {
         visible_signal.store(false, Ordering::Release);
         clipboard.set_pinned(&local.pinned);
         host.set_reduced_motion(settings.reduced_motion);
+        crate::theme::set_appearance(
+            &settings.accent,
+            settings.panel_opacity,
+            settings.font_scale,
+            settings.acrylic_material,
+        );
         let startup_enabled = host.startup_enabled();
         let mut query = TextEdit::new("");
         query.focused = true;
@@ -558,6 +569,7 @@ impl AppState {
             &settings.evaluation.default_currency,
         );
         let rem_base_draft = TextEdit::new(format!("{}", settings.evaluation.rem_base_px));
+        let show_onboarding = local.onboarding_complete == Some(false);
         let eval_currency_draft = TextEdit::new(settings.evaluation.default_currency.clone());
         let eval_locale_draft = TextEdit::new(settings.evaluation.locale.clone());
         let eval_tz_draft = TextEdit::new(settings.evaluation.default_time_zone.clone());
@@ -756,6 +768,8 @@ impl AppState {
             update_status: None,
             update_manual: false,
             update_installing: false,
+            show_onboarding,
+            onboarding_hotkey_ok: false,
             freeze_clock: false,
             now: now_unix(),
         };
@@ -1153,6 +1167,55 @@ impl AppState {
         // before hide/reopen is discarded.
         self.recompute_sync(true);
         self.maybe_show_patch_notes(tx);
+        self.maybe_show_onboarding(tx);
+    }
+
+    fn maybe_show_onboarding(&mut self, tx: &mut Tx) {
+        if self.show_onboarding && self.local.onboarding_complete != Some(true) {
+            self.open_onboarding(tx);
+        }
+    }
+
+    pub fn open_onboarding(&mut self, tx: &mut Tx) {
+        self.modal = Modal::Onboarding;
+        self.onboarding_hotkey_ok = false;
+        self.panel_open = false;
+        self.notice = None;
+        tx.focus_when_shown("onboarding-dialog", true);
+    }
+
+    fn complete_onboarding(&mut self) {
+        self.local.onboarding_complete = Some(true);
+        self.show_onboarding = false;
+        self.onboarding_hotkey_ok = false;
+        self.persist_local();
+    }
+
+    pub fn dismiss_onboarding(&mut self, tx: &mut Tx) {
+        self.complete_onboarding();
+        self.modal = Modal::None;
+        tx.focus("query", false);
+    }
+
+    /// Handle onboarding keys: Enter dismisses, Esc is handled by the modal unwind, and the
+    /// configured main hotkey marks the live hotkey test as passed.
+    fn handle_onboarding_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::Onboarding) {
+            return false;
+        }
+        if ev.key == Key::Enter && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift {
+            self.dismiss_onboarding(tx);
+            return true;
+        }
+        let Some(chord) = shortcut_string_from_event(ev) else {
+            return false;
+        };
+        if chord.eq_ignore_ascii_case(self.settings.hotkey.trim()) {
+            self.onboarding_hotkey_ok = true;
+            self.invalidate_snapshot();
+            return true;
+        }
+        false
     }
 
     fn maybe_show_patch_notes(&mut self, tx: &mut Tx) {
@@ -1212,6 +1275,13 @@ impl AppState {
 
     pub fn toggle(&mut self, tx: &mut Tx) {
         if self.visible {
+            if matches!(self.modal, Modal::Onboarding)
+                && self.local.onboarding_complete != Some(true)
+            {
+                self.onboarding_hotkey_ok = true;
+                self.invalidate_snapshot();
+                return;
+            }
             self.hide(tx);
         } else {
             self.show(tx);
@@ -3801,6 +3871,7 @@ impl AppState {
         self.settings = backup.settings;
         self.hotkey = self.settings.hotkey.clone();
         self.host.set_reduced_motion(self.settings.reduced_motion);
+        self.apply_appearance();
         let paused = !self.settings.clipboard_history;
         self.paused = paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
@@ -5672,6 +5743,10 @@ impl AppState {
     pub(crate) fn settings_initial_focus_key(&self) -> String {
         match self.settings_tab {
             SettingsTab::General => "toggle-startup".to_owned(),
+            SettingsTab::Appearance => format!(
+                "appearance-accent-{}",
+                crate::theme::AccentPreset::from_key(&self.settings.accent).key()
+            ),
             SettingsTab::Hotkeys => "hotkey-main-record".to_owned(),
             SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
@@ -6849,6 +6924,69 @@ impl AppState {
         if let Some(err) = self.persist_settings() {
             self.notice = Some(Notice::error(err));
         }
+    }
+
+    // ---- Appearance -------------------------------------------------------------------------
+
+    fn apply_appearance(&mut self) {
+        crate::theme::set_appearance(
+            &self.settings.accent,
+            self.settings.panel_opacity,
+            self.settings.font_scale,
+            self.settings.acrylic_material,
+        );
+    }
+
+    fn persist_appearance_change(&mut self, tx: &mut Tx) {
+        self.apply_appearance();
+        if let Some(err) = self.persist_settings() {
+            self.notice = Some(Notice::error(format!(
+                "Could not save appearance settings: {err}"
+            )));
+        }
+        self.invalidate_snapshot();
+        self.recompute(false);
+        if self.subview.is_none() {
+            tx.focus("query", false);
+        }
+    }
+
+    pub fn set_accent_preset(&mut self, accent: &str, tx: &mut Tx) {
+        let key = crate::theme::AccentPreset::from_key(accent).key();
+        if self.settings.accent == key {
+            return;
+        }
+        self.settings.accent = key.to_owned();
+        self.persist_appearance_change(tx);
+    }
+
+    pub fn cycle_panel_opacity(&mut self, tx: &mut Tx) {
+        const STEPS: [u8; 5] = [70, 80, 88, 92, 96];
+        let current = self.settings.panel_opacity;
+        let next = STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > current)
+            .unwrap_or(STEPS[0]);
+        self.settings.panel_opacity = next;
+        self.persist_appearance_change(tx);
+    }
+
+    pub fn cycle_font_scale(&mut self, tx: &mut Tx) {
+        const STEPS: [u8; 4] = [90, 100, 110, 120];
+        let current = self.settings.font_scale;
+        let next = STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > current)
+            .unwrap_or(STEPS[0]);
+        self.settings.font_scale = next;
+        self.persist_appearance_change(tx);
+    }
+
+    pub fn toggle_acrylic_material(&mut self, tx: &mut Tx) {
+        self.settings.acrylic_material = !self.settings.acrylic_material;
+        self.persist_appearance_change(tx);
     }
 
     pub fn toggle_auto_update(&mut self) {
@@ -8415,6 +8553,10 @@ impl AppState {
         to_save.close_on_focus_loss = self.settings.close_on_focus_loss;
         to_save.reduced_motion = self.settings.reduced_motion;
         to_save.auto_update = self.settings.auto_update;
+        to_save.accent = self.settings.accent.clone();
+        to_save.panel_opacity = self.settings.panel_opacity;
+        to_save.font_scale = self.settings.font_scale;
+        to_save.acrylic_material = self.settings.acrylic_material;
         to_save.file_search = self.settings.file_search;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
         to_save.ocr_images = self.settings.ocr_images;
@@ -8577,6 +8719,9 @@ impl AppState {
         if matches!(self.modal, Modal::PatchNotes) {
             self.mark_patch_notes_seen();
             self.reset_patch_notes_scroll();
+        }
+        if matches!(self.modal, Modal::Onboarding) {
+            self.complete_onboarding();
         }
         let was_delete_note = matches!(self.modal, Modal::DeleteNote { .. });
         self.modal = Modal::None;
@@ -10149,6 +10294,9 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.recording_hotkey.is_some() {
         return s.handle_hotkey_record_key(ev, tx);
+    }
+    if s.handle_onboarding_key(ev, tx) {
+        return true;
     }
     if s.handle_dependency_modal_shortcut(ev, tx) {
         return true;

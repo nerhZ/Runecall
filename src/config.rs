@@ -80,6 +80,15 @@ reduced_motion = false
 
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
+
+# Accent preset: "warm" (Warm Carbon default), "ocean", "violet", or "rose".
+# accent = "warm"
+# Panel background opacity percentage (60 to 100).
+# panel_opacity = 92
+# Global font scale percentage (80 to 140).
+# font_scale = 100
+# Use the Windows Acrylic popover material behind the panel and HUD.
+# acrylic_material = true
 "#;
 
 #[cfg(target_os = "linux")]
@@ -129,6 +138,15 @@ reduced_motion = false
 
 # Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
+
+# Accent preset: "warm" (Warm Carbon default), "ocean", "violet", or "rose".
+# accent = "warm"
+# Panel background opacity percentage (60 to 100).
+# panel_opacity = 92
+# Global font scale percentage (80 to 140).
+# font_scale = 100
+# Use the Windows Acrylic popover material behind the panel and HUD.
+# acrylic_material = true
 "#;
 
 #[cfg(not(target_os = "linux"))]
@@ -481,6 +499,31 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                 settings.evaluation.rem_base_px = crate::eval::EngineConfig::default().rem_base_px;
             }
             settings.clipboard_hotkey = settings.clipboard_hotkey.trim().to_owned();
+            let accent_raw = settings.accent.trim().to_ascii_lowercase();
+            settings.accent = match crate::theme::canonical_accent_key(&accent_raw) {
+                Some(key) => key.to_owned(),
+                None => {
+                    issues.push(format!(
+                        "{}: unknown accent `{accent_raw}`; using warm",
+                        file_label(path, "config.toml")
+                    ));
+                    "warm".to_owned()
+                }
+            };
+            if !(60..=100).contains(&settings.panel_opacity) {
+                issues.push(format!(
+                    "{}: panel_opacity must be between 60 and 100; using 92",
+                    file_label(path, "config.toml")
+                ));
+                settings.panel_opacity = 92;
+            }
+            if !(80..=140).contains(&settings.font_scale) {
+                issues.push(format!(
+                    "{}: font_scale must be between 80 and 140; using 100",
+                    file_label(path, "config.toml")
+                ));
+                settings.font_scale = 100;
+            }
             if !settings.clipboard_hotkey.is_empty() {
                 let clip_invalid = match settings.clipboard_hotkey.parse::<rune::Shortcut>() {
                     Ok(shortcut) => shortcut.require_modifier().err().map(|err| {
@@ -536,7 +579,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\naccent = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -550,6 +593,10 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.close_on_focus_loss,
         settings.reduced_motion,
         settings.auto_update,
+        toml_string(&settings.accent),
+        settings.panel_opacity,
+        settings.font_scale,
+        settings.acrylic_material,
         eval.syntax_highlighting,
         eval.enable_color_conversion,
         eval.enable_weather,
@@ -2089,6 +2136,10 @@ mod tests {
             close_on_focus_loss: true,
             reduced_motion: true,
             auto_update: false,
+            accent: "ocean".into(),
+            panel_opacity: 80,
+            font_scale: 120,
+            acrylic_material: false,
             evaluation: crate::eval::EngineConfig::default(),
         };
         save_settings(&paths.settings, &changed).unwrap();
@@ -2805,6 +2856,10 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
+            accent: "violet".into(),
+            panel_opacity: 88,
+            font_scale: 110,
+            acrylic_material: false,
             evaluation: crate::eval::EngineConfig {
                 enable_sun: false,
                 enable_air_quality: false,
@@ -2822,6 +2877,37 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         assert!(!loaded.evaluation.enable_air_quality);
         assert!(!loaded.evaluation.enable_holidays);
         assert!(!loaded.evaluation.enable_dns);
+    }
+
+    #[test]
+    fn invalid_appearance_values_fall_back_with_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "accent = \"neon\"\npanel_opacity = 10\nfont_scale = 200\nacrylic_material = false\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert_eq!(settings.accent, "warm");
+        assert_eq!(settings.panel_opacity, 92);
+        assert_eq!(settings.font_scale, 100);
+        assert!(!settings.acrylic_material);
+        assert_eq!(issues.len(), 3, "{issues:?}");
+        assert!(issues.iter().any(|issue| issue.contains("unknown accent")));
+        assert!(issues.iter().any(|issue| issue.contains("panel_opacity")));
+        assert!(issues.iter().any(|issue| issue.contains("font_scale")));
+
+        // Missing appearance keys inherit defaults for older config files.
+        fs::write(&path, "hotkey = \"alt+space\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert!(issues.is_empty());
+        assert_eq!(settings.accent, "warm");
+        assert_eq!(settings.panel_opacity, 92);
+        assert_eq!(settings.font_scale, 100);
+        assert!(settings.acrylic_material);
     }
 
     #[test]

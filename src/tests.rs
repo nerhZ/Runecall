@@ -3984,6 +3984,9 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
 
     // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
     send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
@@ -4026,6 +4029,7 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
         s.paths.commands = Some(dir.path().join("commands.toml"));
     });
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
@@ -4085,6 +4089,9 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
@@ -4192,6 +4199,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
         s.paths.commands = Some(dir.path().join("commands.toml"));
     });
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
@@ -9272,6 +9280,7 @@ fn settings_header_cycle_reaches_patch_notes_and_back() {
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
 
     for expected in [
+        crate::model::SettingsTab::Appearance,
         crate::model::SettingsTab::Hotkeys,
         crate::model::SettingsTab::Evaluation,
         crate::model::SettingsTab::Commands,
@@ -10339,4 +10348,176 @@ fn backup_import_refreshes_changed_live_eval_cards() {
         .expect("live eval should be rescheduled");
     assert_ne!(refreshed.formatted_output, "Old weather");
     assert!(refreshed.is_loading());
+}
+
+#[test]
+fn appearance_tab_updates_theme_and_persists_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.paths.settings = Some(settings_path.clone()));
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-accent-warm"));
+    assert_eq!(theme::accent(), theme::ORANGE);
+    assert_eq!(theme::panel_opacity_percent(), 92);
+    assert_eq!(theme::font_scale_percent(), 100);
+    assert!(theme::acrylic_enabled());
+
+    rt.update(|s, tx| s.set_accent_preset("ocean", tx));
+    assert_eq!(rt.state.settings.accent, "ocean");
+    assert_eq!(theme::accent(), theme::AccentPreset::Ocean.accent());
+    rt.update(|s, tx| s.cycle_panel_opacity(tx));
+    assert_eq!(rt.state.settings.panel_opacity, 96);
+    assert_eq!(theme::panel_opacity_percent(), 96);
+    rt.update(|s, tx| s.cycle_font_scale(tx));
+    assert_eq!(rt.state.settings.font_scale, 110);
+    assert_eq!(theme::font_scale_percent(), 110);
+    rt.update(|s, tx| s.toggle_acrylic_material(tx));
+    assert!(!rt.state.settings.acrylic_material);
+    assert!(!theme::acrylic_enabled());
+    assert!(rt.state.notice.is_none());
+
+    let saved = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(saved.contains("accent = \"ocean\""), "{saved}");
+    assert!(saved.contains("panel_opacity = 96"), "{saved}");
+    assert!(saved.contains("font_scale = 110"), "{saved}");
+    assert!(saved.contains("acrylic_material = false"), "{saved}");
+
+    // Values cycle and wrap around the supported steps.
+    rt.update(|s, tx| s.cycle_panel_opacity(tx));
+    assert_eq!(rt.state.settings.panel_opacity, 70);
+    rt.update(|s, tx| s.cycle_font_scale(tx));
+    assert_eq!(rt.state.settings.font_scale, 120);
+    rt.update(|s, tx| s.cycle_font_scale(tx));
+    assert_eq!(rt.state.settings.font_scale, 90);
+
+    theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.state = Some(state_path.clone());
+        s.local_writable = true;
+        s.local.onboarding_complete = Some(false);
+        s.show_onboarding = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert!(rt.find("onboarding-dialog").is_some());
+    assert!(rt.find("modal-onboarding").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
+
+    // The registered main hotkey keeps the welcome screen open and marks the test passed.
+    rt.update(|s, tx| s.toggle(tx));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert!(rt.state.onboarding_hotkey_ok);
+    rt.frame(1.0 / 60.0);
+
+    // Key events for the configured chord are detected as well (for example in tests or
+    // desktops where the hotkey is delivered to the focused window).
+    rt.update(|s, _| s.onboarding_hotkey_ok = false);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text(" ".into()),
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert!(rt.state.onboarding_hotkey_ok);
+
+    // Enter dismisses the welcome screen and persists the completion flag.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+    assert_eq!(
+        crate::prefs::load_file(&state_path)
+            .unwrap()
+            .onboarding_complete,
+        Some(true)
+    );
+
+    // Reopen to verify Esc also dismisses without any mouse button.
+    rt.update(|s, tx| {
+        s.local.onboarding_complete = Some(false);
+        s.show_onboarding = true;
+        s.open_onboarding(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+    assert_eq!(
+        crate::prefs::load_file(&state_path)
+            .unwrap()
+            .onboarding_complete,
+        Some(true)
+    );
+
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+}
+
+#[test]
+fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let store = Arc::new(ClipboardStore::new(Vec::new()));
+    let paused_signal = Arc::new(AtomicBool::new(false));
+    let visible_signal = Arc::new(AtomicBool::new(false));
+    let state = AppState::new(StateInit {
+        host: Box::new(host.clone()),
+        clipboard: store,
+        paused_signal,
+        visible_signal,
+        catalog: Catalog::default(),
+        usage: Usage::default(),
+        paths: StatePaths::default(),
+        paused: false,
+        startup_warning: None,
+        config_issues: Vec::new(),
+        settings: Settings::default(),
+        local: LocalPrefs {
+            onboarding_complete: Some(false),
+            ..LocalPrefs::default()
+        },
+        search_service: None,
+        live_eval_service: None,
+        icons: HashMap::new(),
+        notes: crate::notes::NoteStore::default(),
+        timers: crate::timers::TimerState::default(),
+        timer_service: None,
+    });
+    assert!(state.show_onboarding);
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.on_key = Some(crate::app::handle_app_key);
+    rt.frame(0.0);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert!(rt.find("onboarding-dialog").is_some());
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
 }

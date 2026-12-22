@@ -1,7 +1,8 @@
 //! Background and on-demand auto-updater backed by GitHub Releases.
 //!
-//! Fetches `latest.json` from the latest stable GitHub release, verifies the
-//! downloaded asset's SHA-256 digest against the manifest, and installs it:
+//! Fetches `latest.json` and its detached Minisign signature from the latest stable GitHub
+//! release, verifies the manifest before parsing it, then verifies each downloaded artifact's
+//! `.minisig` signature and SHA-256 digest against the signed manifest before installing it:
 //! - Windows: runs the NSIS setup installer silently (`/S`) and quits so it can replace and
 //!   relaunch Runecall.
 //! - Linux: stages the verified `.tar.gz`, prepares a same-directory replacement binary, quits,
@@ -19,9 +20,13 @@ use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
+use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 
 const MANIFEST_URL: &str = "https://github.com/nerhZ/Runecall/releases/latest/download/latest.json";
+/// Release signing public key (Minisign Ed25519). The matching secret key signs
+/// `latest.json` and every release artifact in `.github/workflows/release.yml`.
+const UPDATE_PUBLIC_KEY: &str = include_str!("../minisign.pub");
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const PLATFORM_KEY: &str = "windows-x86_64";
@@ -59,6 +64,7 @@ fn install_launch_delay() -> std::time::Duration {
     crate::hud::UPDATE_TOAST_DURATION + INSTALL_TOAST_MARGIN
 }
 const MAX_MANIFEST_BYTES: usize = 512 * 1024;
+const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -344,7 +350,7 @@ fn fetch_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         });
     }
     if output.stdout.len() > max_bytes {
-        return Err(format!("manifest exceeded {max_bytes} byte limit"));
+        return Err(format!("download exceeded {max_bytes} byte limit"));
     }
     Ok(output.stdout)
 }
@@ -384,6 +390,55 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn verify_minisign(data: &[u8], signature_text: &str, public_key_text: &str) -> Result<(), String> {
+    let public_key = PublicKey::decode(public_key_text.trim())
+        .map_err(|err| format!("invalid update public key: {err}"))?;
+    let signature = Signature::decode(signature_text.trim())
+        .map_err(|err| format!("invalid signature: {err}"))?;
+    public_key
+        .verify(data, &signature, true)
+        .map_err(|err| format!("signature check failed: {err}"))
+}
+
+fn verify_manifest_signature(manifest_bytes: &[u8], signature_bytes: &[u8]) -> Result<(), String> {
+    let signature = std::str::from_utf8(signature_bytes)
+        .map_err(|_| "update manifest signature is not valid UTF-8".to_owned())?;
+    verify_minisign(manifest_bytes, signature, UPDATE_PUBLIC_KEY)
+        .map_err(|err| format!("update manifest {err}"))
+}
+
+/// Verify a downloaded release artifact's signature before trusting the manifest SHA-256.
+fn verify_asset_data(
+    bytes: &[u8],
+    signature_bytes: &[u8],
+    expected_sha256: &str,
+) -> Result<(), String> {
+    let signature = std::str::from_utf8(signature_bytes)
+        .map_err(|_| "update artifact signature is not valid UTF-8".to_owned())?;
+    verify_minisign(bytes, signature, UPDATE_PUBLIC_KEY)
+        .map_err(|err| format!("update artifact {err}"))?;
+    let actual = sha256_hex(bytes);
+    if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
+        return Err("update SHA-256 verification failed".to_owned());
+    }
+    Ok(())
+}
+
+fn signature_url(url: &str) -> String {
+    format!("{url}.minisig")
+}
+
+fn verify_asset_bytes(bytes: &[u8], asset: &PlatformAsset) -> Result<(), String> {
+    let signature_url = signature_url(&asset.url);
+    if !allowed_download_url(&signature_url) {
+        return Err("refusing unexpected update signature URL".to_owned());
+    }
+    let signature_bytes = fetch_bytes(&signature_url, MAX_SIGNATURE_BYTES)
+        .map_err(|err| format!("could not download update signature: {err}"))?;
+    verify_asset_data(bytes, &signature_bytes, &asset.sha256)
+}
+
+#[derive(Debug)]
 struct PreparedUpdate {
     version: String,
     /// Windows: downloaded NSIS installer. Linux: extracted staging directory.
@@ -483,10 +538,9 @@ fn prepare_linux_update(
 
     let bytes =
         std::fs::read(&archive).map_err(|err| format!("failed to read update archive: {err}"))?;
-    let actual = sha256_hex(&bytes);
-    if !actual.eq_ignore_ascii_case(asset.sha256.trim()) {
+    if let Err(err) = verify_asset_bytes(&bytes, asset) {
         let _ = std::fs::remove_file(&archive);
-        return Err("update SHA-256 verification failed".to_owned());
+        return Err(err);
     }
     drop(bytes);
 
@@ -696,15 +750,28 @@ fn apply_linux_update(prepared: &PreparedUpdate) -> Result<(), String> {
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug)]
 enum CheckOutcome {
     UpToDate,
     Prepared(PreparedUpdate),
     Unsupported(String),
 }
 
-fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<CheckOutcome, String> {
-    let manifest: LatestManifest = serde_json::from_slice(manifest_bytes)
-        .map_err(|err| format!("failed to parse latest.json: {err}"))?;
+fn parse_verified_manifest(
+    manifest_bytes: &[u8],
+    signature_bytes: &[u8],
+) -> Result<LatestManifest, String> {
+    verify_manifest_signature(manifest_bytes, signature_bytes)?;
+    serde_json::from_slice(manifest_bytes)
+        .map_err(|err| format!("failed to parse latest.json: {err}"))
+}
+
+fn prepare_if_newer(manifest_bytes: &[u8], signature_bytes: &[u8]) -> Result<CheckOutcome, String> {
+    let manifest = parse_verified_manifest(manifest_bytes, signature_bytes)?;
+    prepare_manifest_if_newer(manifest)
+}
+
+fn prepare_manifest_if_newer(manifest: LatestManifest) -> Result<CheckOutcome, String> {
     let current = crate::model::APP_VERSION;
     if !is_newer_version(current, &manifest.version)? {
         return Ok(CheckOutcome::UpToDate);
@@ -728,10 +795,9 @@ fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<CheckOutcome, String> {
 
         let bytes =
             std::fs::read(&temp_path).map_err(|err| format!("failed to read update: {err}"))?;
-        let actual = sha256_hex(&bytes);
-        if !actual.eq_ignore_ascii_case(asset.sha256.trim()) {
+        if let Err(err) = verify_asset_bytes(&bytes, asset) {
             let _ = std::fs::remove_file(&temp_path);
-            return Err("update SHA-256 verification failed".to_owned());
+            return Err(err);
         }
 
         Ok(CheckOutcome::Prepared(PreparedUpdate {
@@ -764,16 +830,27 @@ fn prepare_if_newer(manifest_bytes: &[u8]) -> Result<CheckOutcome, String> {
     }
 }
 
-fn run_check(retry: bool) -> Result<CheckOutcome, String> {
-    let manifest_bytes = match fetch_bytes(MANIFEST_URL, MAX_MANIFEST_BYTES) {
-        Ok(bytes) => bytes,
+fn fetch_manifest(retry: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let fetch = || -> Result<(Vec<u8>, Vec<u8>), String> {
+        let manifest_bytes = fetch_bytes(MANIFEST_URL, MAX_MANIFEST_BYTES)?;
+        let signature_url = signature_url(MANIFEST_URL);
+        let signature_bytes = fetch_bytes(&signature_url, MAX_SIGNATURE_BYTES)
+            .map_err(|err| format!("could not download update manifest signature: {err}"))?;
+        Ok((manifest_bytes, signature_bytes))
+    };
+    match fetch() {
+        Ok(pair) => Ok(pair),
         Err(_) if retry => {
             std::thread::sleep(RETRY_DELAY);
-            fetch_bytes(MANIFEST_URL, MAX_MANIFEST_BYTES)?
+            fetch()
         }
-        Err(err) => return Err(err),
-    };
-    prepare_if_newer(&manifest_bytes)
+        Err(err) => Err(err),
+    }
+}
+
+fn run_check(retry: bool) -> Result<CheckOutcome, String> {
+    let (manifest_bytes, signature_bytes) = fetch_manifest(retry)?;
+    prepare_if_newer(&manifest_bytes, &signature_bytes)
 }
 
 #[cfg(target_os = "windows")]
@@ -978,6 +1055,92 @@ mod tests {
         assert!(rendered.contains("Exec=\"/home/alex/My Apps/runecall\" open\n"));
         assert!(rendered.contains("Icon=runecall\n"));
         assert!(!rendered.contains("Exec=runecall open"));
+    }
+
+    const TEST_PUBLIC_KEY: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const TEST_PREHASHED_SIG: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+    const TEST_LEGACY_SIG: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
+
+    const MANIFEST_FIXTURE: &[u8] = br#"{"version":"0.0.1","platforms":{}}"#;
+    const MANIFEST_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUR6ltBxDpWtV9KZjt1QmNBAR37cphppDEgocT/mW5DXEikVcUARk1Q52HOMnwrRbaQJLPjrde97W45I4aeZNMitKRvY2X3zfQk=\ntrusted comment: timestamp:1797950235\tfile:fixture-manifest.json\thashed\nBDWcukqlUmpv2Ww7KVvne1LydF1F+S+YlnXl+3uyBvJhYIjBQaIjWmpF5iPap26YHjailWiruVQHqGEhMfnNDA==";
+
+    const ARTIFACT_FIXTURE: &[u8] = b"runecall-test-artifact";
+    const ARTIFACT_SIGNATURE: &str = "untrusted comment: signature from minisign secret key\nRUR6ltBxDpWtV0AAN4AZfXDGILMPKHc+FNx93T9siVTD6W946zWC/cyrhRGd+jya5iO+fZLJor5ieFl3DeZLgj4FFuV+viRLLAs=\ntrusted comment: timestamp:1797950235\tfile:fixture-artifact.bin\thashed\nvfO1Og6Qn6c8HZvUsrf4P06Zv8kiBvefRPM57GRv3VL3eI/i8q8h/DkaEnXQHN5azdWpmB1MTtJv9T5slaZ9BQ==";
+    const ARTIFACT_SHA256: &str =
+        "58fdd8e3666c59ab812c734477cc7af4fe621fe36c1a658395cf8134d0d0d7ca";
+
+    #[test]
+    fn embedded_update_public_key_is_valid_minisign() {
+        assert!(PublicKey::decode(UPDATE_PUBLIC_KEY.trim()).is_ok());
+    }
+
+    #[test]
+    fn minisign_verification_accepts_prehashed_and_legacy_signatures() {
+        assert!(verify_minisign(b"test", TEST_PREHASHED_SIG, TEST_PUBLIC_KEY).is_ok());
+        assert!(verify_minisign(b"test", TEST_LEGACY_SIG, TEST_PUBLIC_KEY).is_ok());
+        let err = verify_minisign(b"Test", TEST_PREHASHED_SIG, TEST_PUBLIC_KEY).unwrap_err();
+        assert!(err.contains("signature check failed"), "{err}");
+        assert!(verify_minisign(b"test", "not a signature", TEST_PUBLIC_KEY).is_err());
+    }
+
+    #[test]
+    fn manifest_signature_is_checked_before_parsing() {
+        assert!(matches!(
+            prepare_if_newer(MANIFEST_FIXTURE, MANIFEST_SIGNATURE.as_bytes()),
+            Ok(CheckOutcome::UpToDate)
+        ));
+
+        let tampered = br#"{"version":"9.9.9","platforms":{}}"#;
+        let err = prepare_if_newer(tampered, MANIFEST_SIGNATURE.as_bytes()).unwrap_err();
+        assert!(err.contains("update manifest"), "{err}");
+        assert!(err.contains("signature"), "{err}");
+
+        // Malformed JSON with an invalid signature must fail signature verification before parsing.
+        let err = prepare_if_newer(b"not json", MANIFEST_SIGNATURE.as_bytes()).unwrap_err();
+        assert!(err.contains("signature"), "{err}");
+        assert!(!err.contains("failed to parse"), "{err}");
+
+        let err = prepare_if_newer(MANIFEST_FIXTURE, b"garbage").unwrap_err();
+        assert!(err.contains("update manifest"), "{err}");
+        assert!(err.contains("signature"), "{err}");
+    }
+
+    #[test]
+    fn artifact_signature_is_verified_before_sha256() {
+        assert!(
+            verify_asset_data(
+                ARTIFACT_FIXTURE,
+                ARTIFACT_SIGNATURE.as_bytes(),
+                ARTIFACT_SHA256
+            )
+            .is_ok()
+        );
+
+        // Tampered bytes fail the signature check even before comparing the manifest digest.
+        let mut tampered = ARTIFACT_FIXTURE.to_vec();
+        tampered.push(b'!');
+        let err = verify_asset_data(&tampered, ARTIFACT_SIGNATURE.as_bytes(), ARTIFACT_SHA256)
+            .unwrap_err();
+        assert!(err.contains("update artifact"), "{err}");
+        assert!(err.contains("signature"), "{err}");
+        assert!(!err.contains("SHA-256"), "{err}");
+
+        // A valid signature with a mismatched manifest digest still fails SHA-256 verification.
+        let err =
+            verify_asset_data(ARTIFACT_FIXTURE, ARTIFACT_SIGNATURE.as_bytes(), "0000").unwrap_err();
+        assert_eq!(err, "update SHA-256 verification failed");
+
+        let err =
+            verify_asset_data(ARTIFACT_FIXTURE, b"not a signature", ARTIFACT_SHA256).unwrap_err();
+        assert!(err.contains("update artifact"), "{err}");
+    }
+
+    #[test]
+    fn artifact_signature_url_appends_minisig_suffix() {
+        let url = "https://github.com/nerhZ/Runecall/releases/download/v1.0.0/Runecall_1.0.0_x64-setup.exe";
+        let sig = signature_url(url);
+        assert_eq!(sig, format!("{url}.minisig"));
+        assert!(allowed_download_url(&sig));
     }
 
     #[cfg(target_os = "linux")]

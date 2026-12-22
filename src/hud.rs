@@ -29,20 +29,23 @@ fn title_is_error(title: &str) -> bool {
 pub fn hud_view(s: &HudState, _cx: &mut Cx<HudState>) -> El {
     let is_error = title_is_error(&s.title);
     let badge_accent = if is_error {
-        theme::ORANGE
+        theme::accent()
     } else {
         theme::GREEN
     };
-    let card = row()
+    let mut card = row()
         .key("hud-card")
         .w_full()
         .h_full()
         .px(14.0)
         .gap(10.0)
         .radius(14.0)
-        .center_y()
-        .system_material(SystemMaterial::Popover)
-        .fill(theme::CARD_TINT)
+        .center_y();
+    if theme::acrylic_enabled() {
+        card = card.system_material(SystemMaterial::Popover);
+    }
+    let card = card
+        .fill(theme::panel_tint())
         .border(1.0, theme::BORDER_SOFT)
         .motion(if s.reduced_motion {
             Spring::NONE

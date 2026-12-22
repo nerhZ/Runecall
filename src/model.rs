@@ -1061,6 +1061,14 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
     pub auto_update: bool,
+    /// Accent preset key (`warm`, `ocean`, `violet`, `rose`). Warm Carbon is the default.
+    pub accent: String,
+    /// Panel background opacity percentage (60 to 100).
+    pub panel_opacity: u8,
+    /// Global font scale percentage (80 to 140).
+    pub font_scale: u8,
+    /// Use the Windows Acrylic popover material behind the panel and HUD.
+    pub acrylic_material: bool,
     /// Unified evaluation engine settings (`[evaluation]`).
     pub evaluation: crate::eval::EngineConfig,
 }
@@ -1081,6 +1089,10 @@ impl Default for Settings {
             close_on_focus_loss: !cfg!(target_os = "linux"),
             reduced_motion: false,
             auto_update: true,
+            accent: "warm".to_owned(),
+            panel_opacity: 92,
+            font_scale: 100,
+            acrylic_material: true,
             evaluation: crate::eval::EngineConfig::default(),
         }
     }
@@ -1836,6 +1848,7 @@ pub enum Modal {
         title: String,
     },
     PatchNotes,
+    Onboarding,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     MissingDependencies(DependencyPrompt),
 }
@@ -1896,6 +1909,7 @@ pub fn entry_hotkey_key(id: &str) -> String {
 pub enum SettingsTab {
     #[default]
     General,
+    Appearance,
     Hotkeys,
     Evaluation,
     Commands,
@@ -1905,8 +1919,9 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 7] = [
+    pub const ALL: [SettingsTab; 8] = [
         SettingsTab::General,
+        SettingsTab::Appearance,
         SettingsTab::Hotkeys,
         SettingsTab::Evaluation,
         SettingsTab::Commands,
@@ -1918,6 +1933,7 @@ impl SettingsTab {
     pub const fn label(self) -> &'static str {
         match self {
             SettingsTab::General => "General",
+            SettingsTab::Appearance => "Appearance",
             SettingsTab::Hotkeys => "Hotkeys",
             SettingsTab::Evaluation => "Eval",
             SettingsTab::Commands => "Library",
@@ -2225,6 +2241,11 @@ pub struct LocalPrefs {
     pub patch_notes_seen_version: String,
     /// Sequential clipboard paste stack (bounded text items, oldest first).
     pub paste_stack: Vec<String>,
+    /// `Some(true)` once the welcome/onboarding screen has been dismissed, `Some(false)` on a
+    /// fresh install that has not dismissed it yet, and `None` on legacy installs that predate
+    /// onboarding (migrated to `Some(true)` silently).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onboarding_complete: Option<bool>,
 }
 
 impl LocalPrefs {
