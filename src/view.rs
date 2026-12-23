@@ -4580,7 +4580,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
         .gap(5.0)
         .child(section_label("Theme"))
         .child(
-            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper is the light theme; dark themes support Acrylic.")
+            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper and Blush are the light themes; dark themes support Acrylic.")
                 .font(theme::style(11.0, 450.0))
                 .color(theme::muted())
                 .wrap(),
@@ -4754,7 +4754,7 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         ))
         .a11y_selected(selected)
         .focusable(true)
-        .w(120.0)
+        .w(108.0)
         .padding(8.0)
         .gap(4.0)
         .radius(9.0)

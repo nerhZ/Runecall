@@ -554,6 +554,10 @@ pub fn scene_theme_paper(state: &mut AppState) {
     scene_theme(state, "paper");
 }
 
+pub fn scene_theme_blush(state: &mut AppState) {
+    scene_theme(state, "blush");
+}
+
 pub fn scene_theme_ocean(state: &mut AppState) {
     scene_theme(state, "ocean");
 }
@@ -948,6 +952,7 @@ pub const SCENES: &[Scene] = &[
     ("settings", scene_settings),
     ("settings-appearance", scene_settings_appearance),
     ("theme-paper", scene_theme_paper),
+    ("theme-blush", scene_theme_blush),
     ("theme-ocean", scene_theme_ocean),
     ("theme-violet", scene_theme_violet),
     ("theme-rose", scene_theme_rose),

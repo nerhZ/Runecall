@@ -1064,7 +1064,7 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
     pub auto_update: bool,
-    /// Theme key (`warm`, `paper`, `ocean`, `violet`, `rose`, `forest`, `oled`). Legacy configs may use `accent`.
+    /// Theme key (`warm`, `paper`, `blush`, `ocean`, `violet`, `rose`, `forest`, `oled`). Legacy configs may use `accent`.
     #[serde(alias = "accent")]
     pub theme: String,
     /// Panel background opacity percentage (60 to 100).

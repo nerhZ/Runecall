@@ -8981,7 +8981,9 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
         assert_eq!(rt.state.subview, Some(SubView::Settings));
         assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
         assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
-        for key in ["warm", "paper", "ocean", "violet", "rose", "forest", "oled"] {
+        for key in [
+            "warm", "paper", "blush", "ocean", "violet", "rose", "forest", "oled",
+        ] {
             assert!(
                 rt.find(&format!("appearance-theme-{key}")).is_some(),
                 "missing {key} theme card for query {query}"
@@ -10413,6 +10415,16 @@ fn appearance_tab_updates_theme_and_persists_settings() {
         theme::panel_tint().r > 0.7,
         "Paper should use a light panel"
     );
+    rt.update(|s, tx| s.set_theme_preset("petal", tx));
+    assert_eq!(rt.state.settings.theme, "blush");
+    assert!(theme::theme_is_light());
+    assert!(!theme::acrylic_enabled());
+    assert!(theme::ink().r < 0.1, "Blush should use dark ink");
+    assert!(
+        theme::panel_tint().r > 0.7,
+        "Blush should use a light pink panel"
+    );
+    rt.update(|s, tx| s.set_theme_preset("paper", tx));
     rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
     assert_eq!(rt.state.settings.panel_opacity, 93);
     assert_eq!(theme::panel_opacity_percent(), 93);

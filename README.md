@@ -55,14 +55,18 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Discoverable Help & Guide** - Type `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, or `how to` to open the in-app Guide above other results.
 - **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
 - **UI-first Settings** - Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, custom commands, snippets, file search folders and toggle, and aliases directly inside the app (**Alt+S** / **Ctrl+,** or the header cog).
-- **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Ocean, Violet, Rose, Forest, and OLED (pure black), plus Windows Acrylic and arrow-stepped panel opacity and font scale with a Defaults button. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
+- **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Blush (light pink), Ocean, Violet, Rose, Forest, and OLED (pure black), plus Windows Acrylic and arrow-stepped panel opacity and font scale with a Defaults button. Fresh installs get a welcome screen with a live hotkey test, dismissed once and remembered.
 
 ## Themes
 
-Seven full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, OLED, Forest, and Rose; Warm Carbon is shown above, and Ocean and Violet are also available.
+Eight full themes change the whole palette. Type `appearance` or `theme`, or press `Ctrl+,`, to switch. Previews below show Paper, Blush, Ocean, Forest, Rose, and OLED; Warm Carbon is shown above, and Violet is also available.
 
 <p align="center">
   <img src="docs/images/theme-paper.png" width="49%" alt="Paper light theme" />
+  <img src="docs/images/theme-blush.png" width="49%" alt="Blush light pink theme" />
+</p>
+<p align="center">
+  <img src="docs/images/theme-ocean.png" width="49%" alt="Ocean deep navy theme" />
   <img src="docs/images/theme-oled.png" width="49%" alt="OLED pure black theme" />
 </p>
 <p align="center">

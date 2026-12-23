@@ -81,7 +81,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", "forest", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
@@ -139,7 +139,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "ocean", "violet", "rose", "forest", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92

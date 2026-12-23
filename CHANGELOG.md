@@ -1,5 +1,10 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Themes: added **Blush** (`theme = "blush"`, aliases `petal` / `light pink`), a second light theme with pale reference pink surfaces, side panels matched to the selected-row pink, dark plum ink, deep berry accents, and solid-tint light rendering without Acrylic. The Appearance tab now offers eight theme cards. Blush was requested by my beautiful wife.
+- System commands: `empty recycle bin` / `empty bin` and `windows update` / `system updates` are now consistently searchable on Linux as well as Windows, using platform-neutral built-in keywords.
+
 ## 0.10.2
 
 - Concise commands: keyword-led commands now accept the shortest filler-free form across the app, including `time japan`, `current time japan`, `local time japan`, `time diff japan`, `time brisbane + 4 hours`, `workhours 2026`, `workdays 2026`, `sunrise tokyo`, `sunset tokyo`, `golden hour tokyo`, `aqi london`, `air quality london`, `uv lisbon`, `uv index lisbon`, `holidays japan`, `public holidays japan`, `bank holidays japan`, `next bank holiday japan`, `drive bristol to bath`, `route bristol to bath`, `distance bristol to bath`, and `travel time bristol to bath`, while keeping every legacy `in` / `for` / `at` / `from` form. Shared grammar handles optional connectors, hints advertise the concise forms, live lookups keep treating keyword plus text as a valid location lookup, and window snaps now accept `snap left`/`right`/`top`/`bottom` directly. Argument-taking command hints are now staged across all command families: while an argument is still incomplete or ambiguous they stay visible as the second result directly below the strongest local match and then promote to Top Result once recognized (for example `time m` / `time mi` -> `time min`), without flashing hints for ordinary prose. Mid-conversion `ALMOST` hints use the same second-result placement when a local result is present.

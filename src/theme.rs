@@ -1,9 +1,9 @@
 //! Visual tokens and full theme palettes for the Runecall command deck.
 //!
 //! Warm Carbon is the default dark palette (lymbery.dev charcoal surfaces, solar orange,
-//! terminal mint-green). Paper is the light theme, with Ocean, Violet, Rose, Forest, and OLED
-//! (pure black and monochrome white) as full alternate palettes. Rune `Color` stores
-//! linear-light sRGB; hex values are decoded through `from_srgb8`.
+//! terminal mint-green). Paper and Blush are the light themes, with Ocean, Violet, Rose,
+//! Forest, and OLED (pure black and monochrome white) as full alternate palettes. Rune
+//! `Color` stores linear-light sRGB; hex values are decoded through `from_srgb8`.
 
 use std::cell::Cell;
 
@@ -188,6 +188,7 @@ pub fn canonical_theme_key(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "warm" | "warm carbon" | "carbon" => Some("warm"),
         "paper" | "light" | "daylight" => Some("paper"),
+        "blush" | "petal" | "lightpink" | "light pink" => Some("blush"),
         "ocean" | "blue" => Some("ocean"),
         "violet" | "purple" => Some("violet"),
         "rose" | "pink" => Some("rose"),
@@ -213,6 +214,7 @@ pub const DEFAULT_FONT_SCALE: u8 = 100;
 pub enum ThemePreset {
     Warm,
     Paper,
+    Blush,
     Ocean,
     Violet,
     Rose,
@@ -221,9 +223,10 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 7] = [
+    pub const ALL: [ThemePreset; 8] = [
         ThemePreset::Warm,
         ThemePreset::Paper,
+        ThemePreset::Blush,
         ThemePreset::Ocean,
         ThemePreset::Violet,
         ThemePreset::Rose,
@@ -235,6 +238,7 @@ impl ThemePreset {
         match self {
             ThemePreset::Warm => "warm",
             ThemePreset::Paper => "paper",
+            ThemePreset::Blush => "blush",
             ThemePreset::Ocean => "ocean",
             ThemePreset::Violet => "violet",
             ThemePreset::Rose => "rose",
@@ -247,6 +251,7 @@ impl ThemePreset {
         match self {
             ThemePreset::Warm => "Warm Carbon",
             ThemePreset::Paper => "Paper",
+            ThemePreset::Blush => "Blush",
             ThemePreset::Ocean => "Ocean",
             ThemePreset::Violet => "Violet",
             ThemePreset::Rose => "Rose",
@@ -259,6 +264,7 @@ impl ThemePreset {
         match self {
             ThemePreset::Warm => "Dark, warm charcoal and solar orange",
             ThemePreset::Paper => "Light, warm paper and burnt orange",
+            ThemePreset::Blush => "Light, pale blush pink and deep berry",
             ThemePreset::Ocean => "Dark, deep navy and azure",
             ThemePreset::Violet => "Dark, indigo and violet",
             ThemePreset::Rose => "Dark, berry and rose",
@@ -268,12 +274,13 @@ impl ThemePreset {
     }
 
     pub const fn is_light(self) -> bool {
-        matches!(self, ThemePreset::Paper)
+        matches!(self, ThemePreset::Paper | ThemePreset::Blush)
     }
 
     pub fn from_key(raw: &str) -> Self {
         match canonical_theme_key(raw) {
             Some("paper") => ThemePreset::Paper,
+            Some("blush") => ThemePreset::Blush,
             Some("ocean") => ThemePreset::Ocean,
             Some("violet") => ThemePreset::Violet,
             Some("rose") => ThemePreset::Rose,
@@ -473,6 +480,79 @@ impl ThemePreset {
                         rgb(0x5A5146),
                         rgb(0xA84714),
                         rgb(0x6C6256),
+                    ],
+                }
+            }
+            ThemePreset::Blush => {
+                let ink = rgb(0x2F1722);
+                let accent = rgb(0x9D2548);
+                Palette {
+                    ink,
+                    muted: rgb(0x68424F),
+                    faint: rgb(0x8F6B77),
+                    keycap_text: rgb(0x5F3A47),
+                    accent,
+                    accent_soft: rgb(0x7E1B3A),
+                    green: rgb(0x2D7C5E),
+                    green_soft: rgb(0x236349),
+                    prompt_green: rgb(0x2D7C5E),
+                    iris: rgb(0x2D7C5E),
+                    iris_soft: rgb(0x236349),
+                    violet: rgb(0x72449B),
+                    mint: rgb(0x2D7C5E),
+                    amber: rgb(0x995E1A),
+                    rose: rgb(0xA82042),
+                    cyan: rgb(0x1F6F7C),
+                    warning_text: rgb(0x805010),
+                    error_text: rgb(0x991A33),
+                    panel: rgb(0xF6D0DB),
+                    inset: rgb(0xFBE3EA),
+                    surface_raised: rgba(0xFFF1F5, 0.98),
+                    surface_soft: rgb(0xEFC5D2),
+                    surface_selected: rgb(0xFBE3EA),
+                    surface_hover: rgb(0xF8D9E3),
+                    thumbnail_fill: rgba(0xEBC0CE, 0.95),
+                    preview_fill: rgba(0xF0C5D3, 0.96),
+                    media_fill: rgba(0xEABDCC, 0.96),
+                    editor_fill: rgba(0xF1C2D1, 0.96),
+                    editor_fill_focused: rgba(0xEBB8C9, 0.96),
+                    tab_active_fill: rgb(0xEFC0CF),
+                    tab_active_border: rgb(0xC88EA1),
+                    selection_tint: rgb(0xFBE3EA),
+                    selection_border: rgb(0xC9899D),
+                    border_faint: ink.alpha(0.10),
+                    border_soft: ink.alpha(0.16),
+                    dialog_fill: rgba(0xFFF2F6, 0.985),
+                    footer_fill: rgba(0xEAB9C8, 0.55),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.18,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.14,
+                    },
+                    overlay: ink,
+                    selected_ink: rgb(0x2A1420),
+                    selected_muted: rgb(0x603B48),
+                    dialog_primary_text: rgb(0x7E1B3A),
+                    tile_colors: [
+                        rgb(0x68424F),
+                        accent,
+                        rgb(0x2D7C5E),
+                        rgb(0x5F3A47),
+                        rgb(0x7E1B3A),
+                        rgb(0x68424F),
                     ],
                 }
             }
@@ -1387,6 +1467,14 @@ mod tests {
         assert!(relative_luminance(panel_tint()) > 0.7);
         assert!(relative_luminance(veil(0.25)) < 0.1);
 
+        // Blush is the second light theme: pale pink panel with dark plum ink.
+        set_appearance("petal", 92, 100, true);
+        assert_eq!(theme_key(), "blush");
+        assert!(theme_is_light());
+        assert!(!acrylic_enabled());
+        assert!(relative_luminance(panel_tint()) > 0.6);
+        assert!(ink().r < 0.1);
+
         // Unknown themes and out-of-range values fall back/clamp.
         set_appearance("nonsense", 10, 250, true);
         assert_eq!(theme_key(), "warm");
@@ -1423,7 +1511,10 @@ mod tests {
                 "{} muted contrast too low",
                 theme.key()
             );
-            assert_eq!(theme.is_light(), theme == ThemePreset::Paper);
+            assert_eq!(
+                theme.is_light(),
+                matches!(theme, ThemePreset::Paper | ThemePreset::Blush)
+            );
         }
         panels.sort_unstable();
         panels.dedup();
@@ -1435,12 +1526,28 @@ mod tests {
         assert!(relative_luminance(ThemePreset::Warm.palette().panel) < 0.05);
         assert!(relative_luminance(ThemePreset::Paper.palette().panel) > 0.7);
         assert!(relative_luminance(ThemePreset::Paper.palette().preview_fill) > 0.5);
+        assert!(relative_luminance(ThemePreset::Blush.palette().panel) > 0.6);
+        assert!(relative_luminance(ThemePreset::Blush.palette().preview_fill) > 0.5);
+        assert!(
+            relative_luminance(ThemePreset::Blush.palette().inset)
+                > relative_luminance(ThemePreset::Blush.palette().panel),
+            "Blush side panels should be lighter than the blush background"
+        );
+        assert_eq!(
+            ThemePreset::Blush.palette().inset,
+            ThemePreset::Blush.palette().selection_tint,
+            "Blush side panels should match the selected-row tint exactly"
+        );
         assert!(
             relative_luminance(ThemePreset::Oled.palette().media_fill)
                 > relative_luminance(ThemePreset::Oled.palette().panel)
         );
         assert_eq!(canonical_theme_key(" Warm Carbon "), Some("warm"));
         assert_eq!(canonical_theme_key("daylight"), Some("paper"));
+        assert_eq!(canonical_theme_key("blush"), Some("blush"));
+        assert_eq!(canonical_theme_key("petal"), Some("blush"));
+        assert_eq!(canonical_theme_key("light pink"), Some("blush"));
+        assert_eq!(canonical_theme_key("pink"), Some("rose"));
         assert_eq!(canonical_theme_key("blue"), Some("ocean"));
         assert_eq!(canonical_theme_key("green"), Some("forest"));
         assert_eq!(canonical_theme_key("emerald"), Some("forest"));
