@@ -259,13 +259,13 @@ fn aero_skyline_and_bridge(
         alpha = max(alpha, cliff_m * 0.98);
     }
 
-    let bspan = clamp((uv.x - 0.36) / 0.48, 0.0, 1.0);
-    let deck_y = horizon - 0.005 - 0.092 * pow(bspan, 1.32) - 0.016 * sin(bspan * 3.14159);
-    let in_bridge = smoothstep(0.36, 0.39, uv.x) * (1.0 - smoothstep(0.95, 0.99, uv.x));
-    let deck_h = mix(0.0042, 0.0098, bspan);
+    let bspan = clamp((uv.x - 0.36) / 0.64, 0.0, 1.0);
+    let deck_y = horizon - 0.005 - 0.128 * pow(bspan, 1.15) - 0.016 * sin(bspan * 3.14159);
+    let in_bridge = smoothstep(0.36, 0.39, uv.x);
+    let deck_h = mix(0.0042, 0.0115, bspan);
     let deck_m = (1.0 - smoothstep(deck_h - 0.002, deck_h + 0.002, abs(uv.y - deck_y))) * in_bridge;
     let glass_arch = (1.0 - smoothstep(0.002, 0.013, abs(uv.y - (deck_y - 0.011))))
-        * smoothstep(0.58, 0.65, uv.x) * (1.0 - smoothstep(0.84, 0.90, uv.x));
+        * smoothstep(0.58, 0.65, uv.x);
 
     let pier1 = aero_building(uv, 0.478, 0.0036, 0.0, horizon - 0.018, horizon + 0.014, 0.0, 0.0).x;
     let pier2 = aero_building(uv, 0.542, 0.0044, 0.0, horizon - 0.036, horizon + 0.016, 0.0, 0.0).x;

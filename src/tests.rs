@@ -10661,6 +10661,11 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
         button[1],
         button[1] + button[3]
     );
+    assert!(
+        !rt.state.settings_fades.bottom,
+        "bottom fade should turn off once the bottom controls are in view (offset={}, max={})",
+        rt.state.settings_scroll_offset, rt.state.settings_scroll_max
+    );
 }
 
 #[test]

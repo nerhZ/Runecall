@@ -42,6 +42,10 @@ pub fn local_date_time() -> (String, String) {
     )
 }
 
+/// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
+/// the last interactive row or its label. Shared with `src/view.rs` and `ScrollFades::from_metrics`.
+pub const SCROLL_END_PAD: f32 = 28.0;
+
 /// Scroll-derived fade visibility for a scroll viewport. The view reads only these booleans
 /// while scrolling, so handlers can stay live-only until an edge fade appears or disappears.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,7 +58,10 @@ impl ScrollFades {
     fn from_metrics(measured: bool, offset: f32, max: f32) -> Self {
         Self {
             top: measured && offset > 4.0,
-            bottom: measured && max - offset > 4.0,
+            // Every ScrollFades viewport reserves SCROLL_END_PAD of empty bottom padding, so once
+            // only that padding (plus 4px) remains below the viewport, all real content is already
+            // visible and the bottom fade should turn off.
+            bottom: measured && max - offset > SCROLL_END_PAD + 4.0,
         }
     }
 }

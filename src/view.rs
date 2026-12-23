@@ -27,7 +27,7 @@ use crate::theme::{
 pub const QUERY_KEY: &str = "query";
 /// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
 /// the last interactive row or its label. Pair with `scroll_margin` on the same viewport.
-const SCROLL_END_PAD: f32 = 28.0;
+const SCROLL_END_PAD: f32 = crate::app::SCROLL_END_PAD;
 
 thread_local! {
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
@@ -497,6 +497,11 @@ fn brand_mark(s: &AppState) -> El {
         )
 }
 
+fn text_glow(el: El) -> El {
+    let (radius, color) = theme::text_glow();
+    el.text_shadow(0.0, 0.0, radius, color)
+}
+
 fn header(s: &AppState) -> El {
     let active_key = if s.modal != Modal::None || s.subview.is_some() {
         None
@@ -533,6 +538,9 @@ fn header(s: &AppState) -> El {
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
         .on_input_key(on_query_key)
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit(tx));
+    if !use_highlight_overlay {
+        input = text_glow(input);
+    }
     if s.modal == Modal::None
         && let Some(key) = active_key
     {
@@ -848,21 +856,25 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         .motion(spring_or_none(theme::TAB_MOTION))
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_scope(scope, tx))
-        .child(
-            text(scope.label())
+        .child({
+            let label = text(scope.label())
                 .font(theme::style(12.0, 600.0))
-                .color(label_color),
-        );
+                .color(label_color);
+            if active { label } else { text_glow(label) }
+        });
     if show_count {
-        tab = tab.child(
-            text(count.to_string())
-                .font(theme::style(10.5, 600.0))
-                .color(if active {
-                    theme::keycap_text()
-                } else {
-                    theme::faint()
-                }),
-        );
+        let count_el = text(count.to_string())
+            .font(theme::style(10.5, 600.0))
+            .color(if active {
+                theme::keycap_text()
+            } else {
+                theme::faint()
+            });
+        tab = tab.child(if active {
+            count_el
+        } else {
+            text_glow(count_el)
+        });
     }
     tab
 }
@@ -1118,9 +1130,7 @@ fn file_preview_pane(s: &AppState) -> El {
             truncated,
         } => {
             let is_code = crate::model::looks_like_code(preview_text);
-            let mut body = text(preview_text.clone())
-                .color(theme::alpha(theme::ink(), 0.92))
-                .wrap();
+            let mut body = text(preview_text.clone()).color(theme::ink()).wrap();
             body = if is_code {
                 body.font(theme::style(11.5, 450.0).lh(17.0))
                     .span_family(0..preview_text.len(), SpanFamily::Mono)
@@ -1521,16 +1531,16 @@ fn section_header(s: &AppState, section: crate::model::Section) -> El {
         .role("heading")
         .label(section.label())
         .transition(row_enter_anim(s, 4.0))
-        .child(
+        .child(text_glow(
             text("$")
                 .font(theme::style(10.0, 700.0))
                 .color(theme::prompt_green()),
-        )
-        .child(
+        ))
+        .child(text_glow(
             text(section.label().to_uppercase())
                 .font(theme::style(9.5, 700.0))
                 .color(theme::faint()),
-        );
+        ));
     if let Some(alias) = section.alias() {
         let prefix = format!("{alias} ");
         header = header.child(
@@ -1835,16 +1845,22 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     if !spans.is_empty() {
         title = title.spans(spans);
     }
+    if !selected {
+        title = text_glow(title);
+    }
 
     let mut label_row = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(title);
     if !row_data.subtitle.is_empty() {
-        label_row = label_row.child(
-            text(row_data.subtitle.clone())
-                .font(theme::style(11.0, 450.0))
-                .color(subtitle_color)
-                .truncate_fade()
-                .min_w(0.0),
-        );
+        let subtitle = text(row_data.subtitle.clone())
+            .font(theme::style(11.0, 450.0))
+            .color(subtitle_color)
+            .truncate_fade()
+            .min_w(0.0);
+        label_row = label_row.child(if selected {
+            subtitle
+        } else {
+            text_glow(subtitle)
+        });
     }
 
     let category_color = if selected {
@@ -1940,11 +1956,10 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         {
             row_el = row_el.child(alias_badge(alias));
         }
-        row_el = row_el.child(
-            text(row_data.category())
-                .font(theme::style(10.0, 560.0))
-                .color(category_color),
-        );
+        let cat = text(row_data.category())
+            .font(theme::style(10.0, 560.0))
+            .color(category_color);
+        row_el = row_el.child(if selected { cat } else { text_glow(cat) });
     }
     row_el
 }
@@ -2398,9 +2413,7 @@ fn clipboard_preview(s: &AppState) -> El {
     match clip.kind {
         ClipKind::Text | ClipKind::Url => {
             let is_code = clip.kind == ClipKind::Text && crate::model::looks_like_code(&clip.text);
-            let mut body = text(clip.text.clone())
-                .color(theme::alpha(theme::ink(), 0.92))
-                .wrap();
+            let mut body = text(clip.text.clone()).color(theme::ink()).wrap();
             body = if is_code {
                 body.font(theme::style(11.5, 450.0).lh(17.0))
                     .span_family(0..clip.text.len(), SpanFamily::Mono)
@@ -2575,7 +2588,7 @@ fn clipboard_preview(s: &AppState) -> El {
                                     col().w_full().padding(9.0).child(
                                         text(ocr.to_owned())
                                             .font(theme::style(11.0, 460.0).lh(16.0))
-                                            .color(theme::alpha(theme::ink(), 0.9))
+                                            .color(theme::ink())
                                             .wrap(),
                                     ),
                                 ),
@@ -2624,7 +2637,7 @@ fn clipboard_preview(s: &AppState) -> El {
                         .child(
                             text(file.clone())
                                 .font(theme::style(11.0, 470.0))
-                                .color(theme::alpha(theme::ink(), 0.9))
+                                .color(theme::ink())
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .truncate(),
@@ -3062,11 +3075,11 @@ fn screen_ocr_view(s: &AppState) -> El {
         .center()
         .fill(theme::alpha(status_color, 0.12))
         .border(1.0, theme::alpha(status_color, 0.36))
-        .child(
+        .child(text_glow(
             text(status_label)
                 .font(theme::style(10.0, 650.0))
                 .color(status_color),
-        );
+        ));
 
     let mut actions = row().w_full().gap(6.0).center_y();
     if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
@@ -3126,7 +3139,7 @@ fn screen_ocr_view(s: &AppState) -> El {
             .key(text_key)
             .font(theme::style(11.5, 450.0).lh(17.0))
             .span_family(0..display_text.len(), SpanFamily::Mono)
-            .color(theme::alpha(theme::ink(), 0.92))
+            .color(theme::ink())
             .wrap()
     };
 
@@ -3222,11 +3235,11 @@ fn notes_view(s: &AppState) -> El {
         .center()
         .fill(theme::alpha(status_color, 0.12))
         .border(1.0, theme::alpha(status_color, 0.34))
-        .child(
+        .child(text_glow(
             text(status_text)
                 .font(theme::style(10.0, 620.0))
                 .color(status_color),
-        );
+        ));
 
     let filter_input = text_input(&s.notes_filter, theme::style(12.0, 500.0))
         .key("notes-filter")
@@ -3406,6 +3419,9 @@ fn notes_view(s: &AppState) -> El {
         .h_full()
         .padding(10.0)
         .gap(8.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .border(1.0, theme::border_faint())
         .fill(theme::inset_tint())
         .child(
             row()
@@ -3442,9 +3458,9 @@ fn notes_view(s: &AppState) -> El {
             .radius(8.0)
             .center_y()
             .fill(if focus == NotesFocus::Title {
-                theme::alpha(theme::accent(), 0.07)
+                theme::editor_fill_focused()
             } else {
-                theme::veil(0.025)
+                theme::editor_fill()
             })
             .border(
                 1.0,
@@ -3516,7 +3532,7 @@ fn notes_view(s: &AppState) -> El {
                     .w_full()
                     .gap(8.0)
                     .center_y()
-                    .child(
+                    .child(text_glow(
                         text(format!(
                             "Edited {updated} - {} chars{}",
                             crate::model::format_count(
@@ -3526,13 +3542,13 @@ fn notes_view(s: &AppState) -> El {
                         ))
                         .font(theme::style(9.5, 520.0))
                         .color(theme::faint()),
-                    )
+                    ))
                     .child(el().grow(1.0))
-                    .child(
+                    .child(text_glow(
                         text("Tab / Shift+Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
                             .font(theme::style(9.0, 500.0))
                             .color(theme::faint()),
-                    ),
+                    )),
             )
             .child(body_box)
     } else {
@@ -3769,11 +3785,11 @@ fn script_output_view(s: &AppState) -> El {
         .center()
         .fill(theme::alpha(status_color, 0.12))
         .border(1.0, theme::alpha(status_color, 0.36))
-        .child(
+        .child(text_glow(
             text(status_label)
                 .font(theme::style(10.0, 650.0))
                 .color(status_color),
-        );
+        ));
 
     let command_line = crate::model::format_command_line(&run.program, &run.args);
     let command_box = col()
@@ -3965,11 +3981,11 @@ fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool)
         })
         .focus_border(theme::alpha(theme::accent(), 0.72))
         .motion(spring_or_none(theme::CARD_MOTION))
-        .child(
+        .child(text_glow(
             text(label)
                 .font(theme::style(11.5, 600.0))
                 .color(theme::ink()),
-        )
+        ))
 }
 
 fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
@@ -3977,11 +3993,11 @@ fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(
+        .child(text_glow(
             text(title.to_owned())
                 .font(theme::style(16.0, 680.0))
                 .color(theme::ink()),
-        )
+        ))
         .child(el().grow(1.0));
     if let Some(extra) = extra {
         title_row = title_row.child(extra);
@@ -4021,16 +4037,16 @@ fn section_label(label: &str) -> El {
         .pb(2.0)
         .gap(5.0)
         .center_y()
-        .child(
+        .child(text_glow(
             text("$")
                 .font(theme::style(10.0, 700.0))
                 .color(theme::prompt_green()),
-        )
-        .child(
+        ))
+        .child(text_glow(
             text(label.to_uppercase())
                 .font(theme::style(9.5, 700.0))
                 .color(theme::faint()),
-        )
+        ))
 }
 
 fn settings_toggle_row(
@@ -4213,11 +4229,12 @@ fn settings_view(s: &AppState) -> El {
                 .no_focus_ring()
                 .motion(spring_or_none(theme::TAB_MOTION))
                 .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
-                .child(
-                    text(tab.label())
+                .child({
+                    let label = text(tab.label())
                         .font(theme::style(11.5, 600.0))
-                        .color(if active { theme::ink() } else { theme::muted() }),
-                ),
+                        .color(if active { theme::ink() } else { theme::muted() });
+                    if active { label } else { text_glow(label) }
+                }),
         );
     }
 
@@ -4240,6 +4257,44 @@ fn settings_view(s: &AppState) -> El {
         .child(tab_bar)
         .child(patch_notes_button);
 
+    let settings_body = scroll_fade_wrap(
+        "settings-fade-wrap",
+        col()
+            .key("settings-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(4.0)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(SCROLL_END_PAD)
+            .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                if !s.update_settings_scroll(pos.offset[1], pos.max[1]) {
+                    tx.live_only();
+                }
+            })
+            .child(
+                el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
+                    .w_full()
+                    .pb(SCROLL_END_PAD)
+                    .directional_focus()
+                    .transition(tab_enter_anim(0.0, 3.0))
+                    .child(content),
+            ),
+        s.settings_fades,
+        0.05,
+        0.06,
+    );
+    let settings_glass = col()
+        .key("settings-glass")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(10.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(theme::settings_glass_fill())
+        .border(1.0, theme::settings_glass_border());
+
     col()
         .key("settings-view")
         .w_full()
@@ -4260,33 +4315,7 @@ fn settings_view(s: &AppState) -> El {
             "settings-back",
             Some(header_extra),
         ))
-        .child(scroll_fade_wrap(
-            "settings-fade-wrap",
-            col()
-                .key("settings-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(4.0)
-                .scroll(ScrollSpec::default())
-                .scroll_margin(SCROLL_END_PAD)
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-                    if !s.update_settings_scroll(pos.offset[1], pos.max[1]) {
-                        tx.live_only();
-                    }
-                })
-                .child(
-                    el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
-                        .w_full()
-                        .pb(SCROLL_END_PAD)
-                        .directional_focus()
-                        .transition(tab_enter_anim(0.0, 3.0))
-                        .child(content),
-                ),
-            s.settings_fades,
-            0.05,
-            0.06,
-        ))
+        .child(settings_glass.child(settings_body))
 }
 
 fn settings_hotkey_row(
@@ -5100,7 +5129,7 @@ fn settings_general_tab(s: &AppState) -> El {
                     .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
             )
             .font(theme::style(10.5, 480.0))
-            .color(theme::faint())
+            .color(theme::muted())
             .pt(2.0),
         )
 }

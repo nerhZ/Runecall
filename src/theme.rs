@@ -576,11 +576,11 @@ impl ThemePreset {
                 let accent = rgb(0x0077B6);
                 Palette {
                     ink,
-                    muted: rgb(0x1E4D60),
-                    faint: rgb(0x2E5F72),
-                    keycap_text: rgb(0x164457),
+                    muted: rgb(0x0D2B3B),
+                    faint: rgb(0x183C4E),
+                    keycap_text: rgb(0x0A2636),
                     accent,
-                    accent_soft: rgb(0x00588A),
+                    accent_soft: rgb(0x003B66),
                     green: rgb(0x168A45),
                     green_soft: rgb(0x0F6B35),
                     prompt_green: rgb(0x0F6E38),
@@ -632,7 +632,7 @@ impl ThemePreset {
                     },
                     overlay: ink,
                     selected_ink: rgb(0x041C29),
-                    selected_muted: rgb(0x1D4A5E),
+                    selected_muted: rgb(0x0D2B3B),
                     dialog_primary_text: rgb(0x7F1730),
                     tile_colors: [
                         rgb(0x1C5A73),
@@ -1221,6 +1221,43 @@ pub fn animated_backdrop_enabled() -> bool {
     APPEARANCE.with(|cell| cell.get().theme.uses_animated_backdrop())
 }
 
+/// Soft text halo `(blur_radius, color)` behind floating text for legibility across themes.
+pub fn text_glow() -> (f32, Color) {
+    if animated_backdrop_enabled() {
+        (3.5, from_srgb8([255, 255, 255]).alpha(0.88))
+    } else if theme_is_light() {
+        (3.0, from_srgb8([255, 255, 255]).alpha(0.72))
+    } else {
+        (
+            3.0,
+            Color {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.62,
+            },
+        )
+    }
+}
+
+/// Fill for the framed container around the Settings body across all themes.
+pub fn settings_glass_fill() -> Color {
+    if animated_backdrop_enabled() {
+        from_srgb8([244, 252, 255]).alpha(0.76)
+    } else {
+        inset_tint()
+    }
+}
+
+/// Border for the framed container around the Settings body across all themes.
+pub fn settings_glass_border() -> Color {
+    if animated_backdrop_enabled() {
+        from_srgb8([255, 255, 255]).alpha(0.72)
+    } else {
+        border_faint()
+    }
+}
+
 pub fn ink() -> Color {
     with_palette(|p| p.ink)
 }
@@ -1687,6 +1724,31 @@ mod tests {
         assert_eq!(canonical_theme_key("neon"), None);
         assert!(relative_luminance(ThemePreset::Forest.palette().panel) < 0.05);
         assert!(relative_luminance(ThemePreset::Oled.palette().panel) < 0.001);
+
+        // Text glow and Settings container tokens adapt across Aero, light, and dark themes.
+        set_appearance("aero", 92, 100, true);
+        let (aero_r, aero_c) = text_glow();
+        assert!((aero_r - 3.5).abs() < 1e-6);
+        assert!((aero_c.r - 1.0).abs() < 1e-5 && (aero_c.a - 0.88).abs() < 1e-6);
+        assert!((settings_glass_fill().a - 0.76).abs() < 1e-6);
+        assert!((settings_glass_border().a - 0.72).abs() < 1e-6);
+
+        set_appearance("paper", 92, 100, true);
+        let (paper_r, paper_c) = text_glow();
+        assert!((paper_r - 3.0).abs() < 1e-6);
+        assert!((paper_c.r - 1.0).abs() < 1e-5 && (paper_c.a - 0.72).abs() < 1e-6);
+        assert_eq!(settings_glass_fill(), inset_tint());
+        assert_eq!(settings_glass_border(), border_faint());
+
+        set_appearance("warm", 92, 100, true);
+        let (warm_r, warm_c) = text_glow();
+        assert!((warm_r - 3.0).abs() < 1e-6);
+        assert_eq!(warm_c.r, 0.0);
+        assert_eq!(warm_c.g, 0.0);
+        assert_eq!(warm_c.b, 0.0);
+        assert!((warm_c.a - 0.62).abs() < 1e-6);
+        assert_eq!(settings_glass_fill(), inset_tint());
+        assert_eq!(settings_glass_border(), border_faint());
     }
 
     #[test]
