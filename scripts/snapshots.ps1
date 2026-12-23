@@ -80,6 +80,7 @@ $allScenes = @(
     "commands",
     "notes-scope",
     "notes",
+    "note-zoom",
     "notes-empty"
 )
 

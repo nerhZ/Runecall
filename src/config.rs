@@ -265,6 +265,7 @@ pub struct AppPaths {
     pub file_index: PathBuf,
     pub timers: PathBuf,
     pub notes: PathBuf,
+    pub notes_dir: PathBuf,
     pub pending_update: PathBuf,
 }
 
@@ -309,6 +310,7 @@ impl AppPaths {
             file_index: data_dir.join("file-index.json"),
             timers: data_dir.join("timers.json"),
             notes: data_dir.join("notes.json"),
+            notes_dir: data_dir.join("notes"),
             pending_update: data_dir.join("pending-update.txt"),
             config_dir,
             data_dir,
@@ -328,6 +330,7 @@ impl AppPaths {
             file_index: Some(self.file_index.clone()),
             timers: Some(self.timers.clone()),
             notes: Some(self.notes.clone()),
+            notes_dir: Some(self.notes_dir.clone()),
             pending_update: Some(self.pending_update.clone()),
         }
     }

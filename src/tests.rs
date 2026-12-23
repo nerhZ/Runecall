@@ -98,6 +98,18 @@ fn shift_tab() -> KeyEvent {
     )
 }
 
+fn ctrl_shift_tab() -> KeyEvent {
+    with_mods(
+        Key::Tab,
+        Mods {
+            ctrl: true,
+            cmd: true,
+            shift: true,
+            ..Mods::NONE
+        },
+    )
+}
+
 fn send(rt: &mut Runtime<AppState>, ev: KeyEvent) {
     rt.key(ev);
     rt.frame(1.0 / 60.0);
@@ -3303,8 +3315,8 @@ fn path_browsing_navigates_forward_slash_windows_paths() {
             .collect::<Vec<_>>()
     );
     assert_eq!(rt.state.results[0].title, "nested");
-    // Enter and Tab drill into folders while keeping the forward-slash query style, and Alt+Up
-    // walks back up without switching to backslashes.
+    // Enter and Ctrl+Tab drill into folders while keeping the forward-slash query style, and
+    // Alt+Up walks back up without switching to backslashes.
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
     assert_eq!(rt.state.results.len(), 1);
@@ -3314,7 +3326,7 @@ fn path_browsing_navigates_forward_slash_windows_paths() {
     assert_eq!(rt.state.query.text, query);
     assert_eq!(rt.state.results[0].title, "nested");
 
-    send(&mut rt, key(Key::Tab));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
     assert_eq!(rt.state.results[0].title, "file.txt");
 
@@ -3369,11 +3381,11 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
     );
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
-    // Tab on a folder drills in as well.
+    // Ctrl+Tab on a folder drills in.
     rt.update(|s, tx| s.browse_folder(dir.path(), tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "nested");
-    send(&mut rt, key(Key::Tab));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.results[0].title, "hello.txt");
     assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&nested));
 
@@ -3741,6 +3753,90 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
         let loaded = crate::file_index::load_cache(&cache_path, &roots).expect("cache written");
         assert_eq!(loaded, refreshed);
     });
+}
+
+#[test]
+fn files_tab_lists_indexed_roots_browses_them_and_hides_destructive_root_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Projects");
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("report.txt");
+    std::fs::write(&file, "hello").unwrap();
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.settings.file_search = true;
+        s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
+        s.files = Arc::new(vec![crate::model::FileEntry::from_path(file.clone())]);
+        s.set_scope(Scope::Files, tx);
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.results.iter().all(|row| {
+            !matches!(row.action, crate::model::Action::OpenFile { .. })
+                && matches!(row.action, crate::model::Action::BrowseFolder { .. })
+        }),
+        "empty Files tab lists folders, not the flat file index"
+    );
+    let root_index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| {
+            matches!(
+                &row.action,
+                crate::model::Action::BrowseFolder { path }
+                    if crate::path_browse::same_path(path, &root)
+            )
+        })
+        .expect("custom indexed root row");
+    assert_eq!(rt.state.results[root_index].title, "Projects");
+    assert_eq!(
+        rt.state.results[root_index].subtitle,
+        root.display().to_string()
+    );
+    assert!(
+        rt.find("scope-files").is_some(),
+        "Files tab stays available"
+    );
+
+    // Root rows never expose destructive actions for the whole indexed folder.
+    rt.update(|s, tx| {
+        s.selected = root_index;
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panel_actions.contains(&PanelAction::OpenFolder));
+    assert!(rt.state.panel_actions.contains(&PanelAction::CopyPath));
+    for blocked in [
+        PanelAction::RecycleFile,
+        PanelAction::RenameFile,
+        PanelAction::MoveFile,
+        PanelAction::DuplicateFile,
+        PanelAction::CompressZip,
+    ] {
+        assert!(
+            !rt.state.panel_actions.contains(&blocked),
+            "root row should not offer {blocked:?}"
+        );
+    }
+    rt.update(|s, tx| {
+        s.panel_open = false;
+        s.activate_index(root_index, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scope, Scope::Files);
+    assert!(
+        rt.state.results.iter().any(|row| row.title == "report.txt"
+            && matches!(row.action, crate::model::Action::OpenFile { .. })),
+        "Enter on a root browses its contents"
+    );
+
+    // Typing still searches the flat index from the Files tab.
+    rt.update(|s, _| s.set_query_text("report"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.results[0].title, "report.txt");
 }
 
 #[test]
@@ -5586,11 +5682,18 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
 }
 
 #[test]
-fn named_notes_flow_keyboard_editing_saving_filtering_and_delete() {
+fn notes_view_browses_read_only_files_and_copies_only_contents() {
     let dir = tempfile::tempdir().unwrap();
-    let notes_path = dir.path().join("notes.json");
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Groceries.md"), "oat milk\nlemons").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(notes_dir.join("Ideas.md"), "build a launcher").unwrap();
     let (mut rt, host) = runtime();
-    rt.update(|s, _| s.paths.notes = Some(notes_path.clone()));
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
+    });
 
     paste(&mut rt, "notes");
     assert_eq!(rt.state.results[0].id, "builtin:notes");
@@ -5598,81 +5701,58 @@ fn named_notes_flow_keyboard_editing_saving_filtering_and_delete() {
     assert_eq!(rt.state.subview, Some(SubView::Notes));
     assert!(rt.find("notes-view").is_some());
     assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-
-    // Empty state + Ctrl+N creates a note and focuses its title.
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
-    assert_eq!(rt.state.notes.notes.len(), 1);
-    assert_eq!(rt.presented_focus_key(), Some("notes-title"));
-    paste(&mut rt, "Groceries");
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
-    paste(&mut rt, "oat milk\nlemons");
-    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-    assert_eq!(rt.state.notes.active().unwrap().body, "oat milk\nlemons");
-    assert!(rt.state.notes_dirty);
-    // Debounced save: the first tick arms the delay, the second flushes to disk.
-    rt.update(|s, tx| s.on_background_tick(tx));
-    assert!(rt.state.notes_dirty);
-    rt.update(|s, tx| s.on_background_tick(tx));
-    assert!(!rt.state.notes_dirty);
-    let raw = std::fs::read(&notes_path).unwrap();
-    assert!(crate::secure_store::is_encrypted(&raw));
-    assert_eq!(
-        crate::notes::NoteStore::load_file(&notes_path)
-            .unwrap()
-            .notes
-            .len(),
-        1
-    );
-
-    // Create a second note, edit it, and switch with Alt+Up / Alt+Down.
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
     assert_eq!(rt.state.notes.notes.len(), 2);
-    assert_eq!(rt.presented_focus_key(), Some("notes-title"));
-    paste(&mut rt, "Ideas");
-    send(&mut rt, key(Key::Tab));
-    paste(&mut rt, "build launcher");
     assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+
+    // Ctrl+Enter copies only the body, never the file-name title, and closes the overlay.
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("build a launcher")
+    );
+    assert!(!rt.state.visible);
+
+    // Reopen, switch notes with Alt+Up, and copy the new body.
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_query_text("notes");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
     send(&mut rt, with_mods(Key::Up, Mods::ALT));
     assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-    assert_eq!(rt.state.notes_title.text, "Groceries");
-    assert_eq!(rt.state.notes_body.text, "oat milk\nlemons");
-    send(&mut rt, with_mods(Key::Down, Mods::ALT));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some("oat milk\nlemons")
+    );
 
-    // Tab cycles back to the filter pane; typing filters and arrows select a note.
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-    paste(&mut rt, "Groceries");
-    assert_eq!(rt.state.notes_visible_indices(), vec![1]);
-    send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-
-    // Ctrl+Del opens the keyboard-first delete dialogue.
-    send(&mut rt, with_mods(Key::Delete, ctrl()));
-    assert!(matches!(rt.state.modal, Modal::DeleteNote { .. }));
-    assert_eq!(rt.presented_focus_key(), Some("modal-note-delete"));
+    // Typing filters the list and arrows select a matching file.
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_query_text("notes");
+    });
+    rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.notes.notes.len(), 1);
+    paste(&mut rt, "ideas");
+    assert_eq!(rt.state.notes_visible_indices().len(), 1);
+    send(&mut rt, key(Key::Down));
     assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
+
+    // External edits are picked up the next time the view opens.
+    std::fs::write(notes_dir.join("Ideas.md"), "changed outside").unwrap();
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.notes.active().unwrap().body, "changed outside");
 
     // Esc leaves the notes view and returns focus to the search field.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.visible);
     assert_eq!(rt.presented_focus_key(), Some("query"));
-
-    // Reopen and copy the current note with Ctrl+Enter.
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    assert_eq!(rt.state.notes_title.text, "Ideas");
-    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
-    send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert_eq!(
-        host.copied().last().map(String::as_str),
-        Some("Ideas\nbuild launcher")
-    );
 }
 
 #[test]
@@ -5724,46 +5804,255 @@ fn system_extras_confirm_and_execute_through_fake_host() {
 }
 
 #[test]
-fn notes_flush_immediately_on_escape_hide_and_respect_read_only_files() {
+fn notes_buttons_are_reachable_with_arrows_including_folder_and_empty_state() {
     let dir = tempfile::tempdir().unwrap();
-    let notes_path = dir.path().join("notes.json");
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Groceries.md"), "oat milk").unwrap();
     let (mut rt, _host) = runtime();
-    rt.update(|s, _| s.paths.notes = Some(notes_path.clone()));
-
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
+    });
     rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
-    paste(&mut rt, "Esc flush");
-    assert!(rt.state.notes_dirty);
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    assert!(!rt.state.notes_dirty);
-    let loaded = crate::notes::NoteStore::load_file(&notes_path).unwrap();
-    assert_eq!(loaded.notes[0].title, "Esc flush");
 
-    // Editing then hiding also flushes immediately before the debounce tick.
+    // Right at the end of the empty filter enters the action row.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-copy"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-edit"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-folder"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-copy"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
+
+    // Empty-state Open Notes Folder is reachable and activates.
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore {
+            dir: Some(notes_dir.clone()),
+            ..Default::default()
+        };
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-empty-folder"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("notes-empty-folder"));
+}
+
+#[test]
+fn note_zoom_renders_markdown_cycles_buttons_scrolls_and_copies_without_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    let body = format!(
+        "# Long note\n\n**Bold** and *italic* and `code` with [safe](https://example.com).\n\n- one\n- two\n\n{}\n",
+        (1..=40)
+            .map(|i| format!(
+                "Paragraph {i} with enough text to wrap across several lines in the zoom reader."
+            ))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
+    std::fs::write(notes_dir.join("Long note.md"), &body).unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
+    });
     rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
     rt.frame(1.0 / 60.0);
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
-    paste(&mut rt, "Hide flush");
-    assert!(rt.state.notes_dirty);
-    rt.update(|s, tx| s.hide(tx));
-    assert!(!rt.state.notes_dirty);
-    let loaded = crate::notes::NoteStore::load_file(&notes_path).unwrap();
-    assert_eq!(loaded.notes[0].title, "Hide flush");
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
 
-    // A file marked read-only due to a corrupt/newer load is never overwritten.
-    let sentinel = b"not overwritten";
-    std::fs::write(&notes_path, sentinel).unwrap();
+    // Enter zooms the highlighted note into the scrollable modal.
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
+    assert!(rt.find("note-zoom-dialog").is_some());
+    assert!(rt.find("note-zoom-scroll").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
+    assert!(
+        rt.state.note_zoom_scroll_max > 0.0,
+        "rendered markdown should be scrollable"
+    );
+
+    // Left/Right cycle every action button and wrap.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-edit"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-folder"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-close"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-close"));
+
+    // Scrolling works while a button is focused.
+    send(&mut rt, key(Key::Down));
+    settle(&mut rt);
+    assert!(
+        rt.state.note_zoom_scroll_offset > 0.5,
+        "Down should scroll the note body even with an action button focused"
+    );
+    send(&mut rt, key(Key::Home));
+    settle(&mut rt);
+    assert!(rt.state.note_zoom_scroll_offset < 0.5);
+
+    // Enter on the focused Copy button copies and also keeps the modal open.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some(body.as_str())
+    );
+    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
+
+    // Ctrl+Enter copies the raw body only and keeps the modal open.
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(
+        host.copied().last().map(String::as_str),
+        Some(body.as_str())
+    );
+    assert!(rt.state.visible);
+    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
+    assert!(rt.find("note-zoom-dialog").is_some());
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, _)| title == "Copied note contents")
+    );
+
+    // Esc closes only the zoom modal and restores focus to the filter.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
+    // A second Esc leaves Notes.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+}
+
+#[test]
+fn note_zoom_opens_first_visible_filtered_note_and_ignores_empty_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Alpha.md"), "alpha body").unwrap();
+    std::fs::write(notes_dir.join("Beta.md"), "beta body").unwrap();
+    let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.notes_writable = false;
-        s.notes_dirty = true;
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.notes.set_active("Alpha.md");
+        s.invalidate_snapshot();
     });
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "beta");
+    assert_eq!(rt.state.notes.active().unwrap().id, "Alpha.md");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.modal,
+        Modal::NoteZoom {
+            id: "Beta.md".into()
+        }
+    );
+
+    send(&mut rt, key(Key::Escape));
+    rt.update(|s, _| s.notes_filter = rune::TextEdit::new("zzzz"));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.subview, Some(SubView::Notes));
+}
+
+#[test]
+fn refresh_notes_clears_cache_when_folder_disappears() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Alpha.md"), "alpha body").unwrap();
+    let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.flush_notes();
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.modal = Modal::NoteZoom {
+            id: "Alpha.md".into(),
+        };
     });
-    assert_eq!(std::fs::read(&notes_path).unwrap(), sentinel);
+    std::fs::remove_dir_all(&notes_dir).unwrap();
+    rt.update(|s, _| {
+        assert!(s.refresh_notes());
+    });
+    assert!(rt.state.notes.notes.is_empty());
+    assert_eq!(rt.state.modal, Modal::None);
+}
+
+#[test]
+fn markdown_links_only_launch_safe_urls() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.open_markdown_link("javascript:alert(1)", tx));
+    assert!(rt.state.visible);
+    assert!(host.launches().is_empty());
+    rt.update(|s, tx| s.open_markdown_link("https://example.com/docs", tx));
+    assert!(!rt.state.visible);
+    assert!(matches!(
+        host.launches().last(),
+        Some(crate::model::LaunchTarget::Url(url)) if url == "https://example.com/docs"
+    ));
+}
+
+#[test]
+fn notes_open_in_editor_and_show_folder_use_host_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Groceries.md"), "oat milk").unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
+    });
+    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("notes-copy").is_some());
+    assert!(rt.find("notes-edit").is_some());
+    assert!(rt.find("notes-folder").is_some());
+
+    send(&mut rt, with_mods(Key::Command('e'), ctrl()));
+    assert!(
+        host.opened_editors()
+            .last()
+            .is_some_and(|path| path.ends_with("Groceries.md")),
+        "{:?}",
+        host.opened_editors()
+    );
+    assert!(!rt.state.visible);
+
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_subview(SubView::Notes, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "notes-folder");
+    assert!(
+        host.opened_folders()
+            .iter()
+            .any(|path| std::path::Path::new(path) == notes_dir),
+        "{:?}",
+        host.opened_folders()
+    );
+    assert!(!rt.state.visible);
 }
 
 #[test]
@@ -5930,13 +6219,16 @@ fn url_action_panel_inspects_typed_urls_and_date_extras_evaluate() {
 
 #[test]
 fn notes_scope_after_files_lists_searches_and_opens_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
+    std::fs::write(notes_dir.join("Groceries.md"), "oat milk\nlemons").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(notes_dir.join("Ideas.md"), "build a launcher").unwrap();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        let now = s.now;
-        let _ = s.notes.create_note(now);
-        s.notes.update_active("Groceries", "oat milk\nlemons", now);
-        let _ = s.notes.create_note(now);
-        s.notes.update_active("Ideas", "build a launcher", now);
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
     });
 
     // Alt+8 jumps to the Notes scope after Files.
@@ -5948,12 +6240,12 @@ fn notes_scope_after_files_lists_searches_and_opens_notes() {
     assert_eq!(rt.state.results[1].title, "Ideas");
     assert_eq!(rt.state.results[2].title, "Groceries");
 
-    // Enter on a note opens the editor focused on its body.
+    // Enter on a note opens the read-only Notes viewer with the filter focused.
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Notes));
     assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
-    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
 
     // Esc returns to the Notes scope; searching filters its notes.
     send(&mut rt, key(Key::Escape));
@@ -5966,7 +6258,7 @@ fn notes_scope_after_files_lists_searches_and_opens_notes() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Notes));
     assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-    assert_eq!(rt.presented_focus_key(), Some("notes-body"));
+    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
 }
 
 #[test]
@@ -8220,25 +8512,12 @@ fn manual_click_during_active_auto_check_reports_result() {
 }
 
 #[test]
-fn launched_update_event_flushes_and_quits_when_installer_leaves_app_alive() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_path = dir.path().join("notes.json");
+fn launched_update_event_quits_when_installer_leaves_app_alive() {
     let (mut rt, host) = runtime();
-    rt.update(|s, _| {
-        s.paths.notes = Some(notes_path.clone());
-        s.notes.create_note(10).unwrap();
-        s.notes.update_active("Draft", "Unsaved notes", 11);
-        s.notes_dirty = true;
-    });
     rt.update(|s, tx| {
         s.on_update_event(crate::updater::UpdateCheckEvent::Launched, tx);
     });
     assert!(host.quit_requested());
-    assert!(
-        notes_path.is_file(),
-        "dirty notes should flush before quitting"
-    );
-    assert!(!rt.state.notes_dirty);
 }
 
 #[test]
@@ -8484,25 +8763,33 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
 }
 
 #[test]
-fn notes_edit_invalidates_search_results_when_returning_to_all() {
+fn notes_refresh_invalidates_search_results_when_returning_to_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
+    std::fs::create_dir_all(&notes_dir).unwrap();
     let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
+        s.invalidate_snapshot();
+    });
     paste(&mut rt, "notes");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Notes));
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
-    paste(&mut rt, "notes alpha");
-    send(&mut rt, key(Key::Tab));
-    paste(&mut rt, "unique body text");
+    std::fs::write(notes_dir.join("Alpha.md"), "unique body text").unwrap();
+    rt.update(|s, _| {
+        assert!(s.refresh_notes());
+    });
     send(&mut rt, key(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "notes");
+    rt.update(|s, _| s.set_query_text("unique body"));
+    rt.frame(1.0 / 60.0);
     assert!(
         rt.state
             .results
             .iter()
-            .any(|row| row.kind == RowKind::Note && row.title.contains("notes alpha")),
-        "edited note should be searchable immediately after closing Notes"
+            .any(|row| row.kind == RowKind::Note && row.title == "Alpha"),
+        "refreshed note file should be searchable immediately after closing Notes"
     );
 }
 
@@ -8773,36 +9060,35 @@ fn empty_clipboard_keeps_filter_bar_and_returns_to_all() {
 }
 
 #[test]
-fn failed_note_delete_save_preserves_error_and_retry_backoff() {
-    let dir = tempfile::tempdir().unwrap();
+fn save_as_note_without_notes_folder_reports_error() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
-        // A directory path cannot be overwritten as a file, forcing the save to fail.
-        s.paths.notes = Some(dir.path().to_path_buf());
-        s.open_subview(SubView::Notes, tx);
+        s.clipboard
+            .replace_all(vec![crate::model::ClipEntry::from_text(
+                "clip-note".into(),
+                "Meeting notes".into(),
+                s.now,
+            )]);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
-    send(&mut rt, with_mods(Key::Command('n'), ctrl()));
-    paste(&mut rt, "Doomed");
-    send(&mut rt, with_mods(Key::Delete, ctrl()));
-    send(&mut rt, key(Key::Enter));
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    let action = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::SaveAsNote)
+        .expect("Save as Note action");
+    rt.update(|s, tx| s.activate_panel_index(action, tx));
+    rt.frame(1.0 / 60.0);
     assert!(rt.state.notes.notes.is_empty());
     let notice = rt.state.notice.as_ref().expect("save error notice");
     assert_eq!(notice.tone, NoticeTone::Error);
-    assert!(notice.text.contains("Could not save notes"));
-    assert!(
-        rt.state.notes_dirty,
-        "failed delete save stays dirty for retry"
-    );
-    assert_eq!(rt.state.notes_save_delay, 5);
-    send(&mut rt, key(Key::Escape));
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    assert!(
-        rt.state.notes_dirty,
-        "reopening Notes must not discard a failed save"
-    );
-    assert_eq!(rt.state.notes_save_delay, 5);
+    assert!(notice.text.contains("Could not save note"));
 }
 
 #[test]
@@ -9526,7 +9812,7 @@ fn patch_notes_search_builtin_opens_and_closes_from_query() {
 }
 
 #[test]
-fn folder_tab_and_shift_tab_drill_in_and_go_to_parent() {
+fn folder_ctrl_tab_and_ctrl_shift_tab_drill_in_and_go_to_parent() {
     let dir = tempfile::tempdir().unwrap();
     let sub = dir.path().join("sub");
     std::fs::create_dir(&sub).unwrap();
@@ -9540,15 +9826,22 @@ fn folder_tab_and_shift_tab_drill_in_and_go_to_parent() {
         rt.state.results.first().map(|row| &row.action),
         Some(crate::model::Action::BrowseFolder { .. })
     ));
+    // Plain Tab stays reserved for top tabs even on a highlighted folder.
     send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.query.text, before);
+    rt.update(|s, tx| s.set_scope(Scope::All, tx));
+    rt.frame(1.0 / 60.0);
+
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.query.text, inside);
     assert!(
         rt.state
             .selected_row()
             .is_some_and(|row| matches!(row.action, crate::model::Action::OpenFile { .. })),
-        "drilling in selects a file row, yet Shift+Tab should still go to the parent"
+        "drilling in selects a file row, yet Ctrl+Shift+Tab should still go to the parent"
     );
-    send(&mut rt, shift_tab());
+    send(&mut rt, ctrl_shift_tab());
     assert_eq!(rt.state.query.text, before);
     let empty = dir.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
@@ -9556,7 +9849,7 @@ fn folder_tab_and_shift_tab_drill_in_and_go_to_parent() {
     rt.update(|s, _| s.set_query_text(&empty_query));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.is_path_browsing());
-    send(&mut rt, shift_tab());
+    send(&mut rt, ctrl_shift_tab());
     assert_eq!(rt.state.query.text, before);
 }
 
@@ -9815,9 +10108,13 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
 }
 
 #[test]
-fn save_clipboard_as_note_creates_titled_note() {
+fn save_clipboard_as_note_creates_titled_file_with_raw_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let notes_dir = dir.path().join("notes");
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
+        s.paths.notes_dir = Some(notes_dir.clone());
+        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
         s.clipboard
             .replace_all(vec![crate::model::ClipEntry::from_text(
                 "clip-note".into(),
@@ -9844,16 +10141,21 @@ fn save_clipboard_as_note_creates_titled_note() {
     assert!(!rt.state.panel_open);
     assert_eq!(rt.state.notes.notes.len(), 1);
     let note = &rt.state.notes.notes[0];
+    assert_eq!(note.id, "Meeting notes.md");
     assert_eq!(note.title, "Meeting notes");
     assert_eq!(note.body, "Meeting notes\nLine two");
     assert_eq!(rt.state.notes.active_id.as_deref(), Some(note.id.as_str()));
+    assert_eq!(
+        std::fs::read_to_string(notes_dir.join("Meeting notes.md")).unwrap(),
+        "Meeting notes\nLine two"
+    );
     assert!(
         rt.state
             .notice
             .as_ref()
             .unwrap()
             .text
-            .contains("Saved as note")
+            .contains("Saved note")
     );
 }
 

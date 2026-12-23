@@ -155,6 +155,7 @@ pub struct SearchInput<'a> {
     pub live_eval: Option<&'a crate::eval::EvaluationResult>,
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
+    pub file_roots: &'a [std::path::PathBuf],
     pub timers: &'a TimerState,
     pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
@@ -185,6 +186,7 @@ pub struct SearchSnapshot {
     pub live_eval: Option<crate::eval::EvaluationResult>,
     pub options: SearchOptions,
     pub files: Arc<Vec<FileEntry>>,
+    pub file_roots: Vec<std::path::PathBuf>,
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
@@ -217,6 +219,7 @@ impl SearchSnapshot {
             live_eval: self.live_eval.as_ref(),
             options: &self.options,
             files: &self.files,
+            file_roots: &self.file_roots,
             timers: &self.timers,
             notes: &self.notes,
             brightness: &self.brightness,
@@ -508,6 +511,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             return clipboard_list_output(input, input.paused, has_clips);
         }
         Scope::Files => {
+            if raw_query.trim().is_empty() {
+                return indexed_roots_output(input);
+            }
             return file_search_with_needle(input, raw_query);
         }
         Scope::Emoji => {
@@ -1809,6 +1815,52 @@ fn path_browse_output(
     }
 }
 
+/// Empty Files tab: list the folders that are currently indexed so they can be browsed.
+fn indexed_roots_output(input: &SearchInput<'_>) -> SearchOutput {
+    let defaults = file_index::default_root_entries();
+    let mut rows = Vec::new();
+    for path in input.file_roots {
+        if rows.len() >= input.max_rows {
+            break;
+        }
+        if !path.is_dir() {
+            continue;
+        }
+        let id = FileEntry::from_path(path.clone()).id();
+        if input.hidden.iter().any(|hidden| hidden == &id) {
+            continue;
+        }
+        let pinned = input.pinned.iter().any(|pinned| pinned == &id);
+        let title = defaults
+            .iter()
+            .find(|root| file_index::same_root(&root.path, path))
+            .map(|root| root.label.to_owned())
+            .or_else(|| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| path.display().to_string());
+        let subtitle = path.display().to_string();
+        rows.push(
+            ResultRow::new(
+                id.clone(),
+                RowKind::File,
+                title,
+                subtitle,
+                Action::BrowseFolder { path: path.clone() },
+            )
+            .pinned(pinned)
+            .in_section(Section::Files)
+            .with_alias(alias_for(input, &id)),
+        );
+    }
+    SearchOutput {
+        rows,
+        calc_error: None,
+    }
+}
+
 fn file_search_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
     let raw_needle = file_index::file_query_needle(raw_query).unwrap_or("");
     file_search_with_needle(input, raw_needle)
@@ -1977,7 +2029,7 @@ fn notes_row() -> ResultRow {
         "builtin:notes",
         RowKind::Action,
         "Open Notes",
-        "Scratchpad - named notes saved locally",
+        "Read-only notes saved as files in the notes folder",
         Action::Builtin(BuiltinAction::OpenNotes),
     )
     .in_section(Section::Top)
@@ -3846,7 +3898,7 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             "builtin:notes",
             RowKind::Action,
             "Open Notes",
-            "Scratchpad - named notes saved locally",
+            "Read-only notes saved as files in the notes folder",
             Action::Builtin(BuiltinAction::OpenNotes),
         ),
         action: BuiltinAction::OpenNotes,
@@ -4647,6 +4699,7 @@ mod tests {
         locale: crate::eval::LocaleFormat,
         options: SearchOptions,
         files: Vec<FileEntry>,
+        file_roots: Vec<std::path::PathBuf>,
         timers: crate::timers::TimerState,
         notes: crate::notes::NoteStore,
         brightness: BrightnessState,
@@ -4673,6 +4726,7 @@ mod tests {
                 locale: crate::eval::LocaleFormat::for_tag("en-US"),
                 options: SearchOptions::default(),
                 files: vec![],
+                file_roots: vec![],
                 timers: crate::timers::TimerState::default(),
                 notes: crate::notes::NoteStore::default(),
                 brightness: BrightnessState::Supported(crate::brightness::BrightnessInfo {
@@ -4740,6 +4794,7 @@ mod tests {
                 live_eval: None,
                 options: &self.options,
                 files: &self.files,
+                file_roots: &self.file_roots,
                 timers: &self.timers,
                 notes: &self.notes,
                 brightness: &self.brightness,
@@ -5828,6 +5883,7 @@ mod tests {
             live_eval: None,
             options: &f.options,
             files: &f.files,
+            file_roots: &f.file_roots,
             timers: &f.timers,
             notes: &f.notes,
             brightness: &f.brightness,
@@ -5971,6 +6027,7 @@ mod tests {
             live_eval: None,
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
+            file_roots: f.file_roots.clone(),
             timers: f.timers.clone(),
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
@@ -6350,9 +6407,15 @@ mod tests {
     fn notes_query_keeps_apps_and_saved_notes_below_the_builtin() {
         let mut f = Fixture::default();
         f.catalog.apps.push(app("Notepad"));
-        f.notes.create_note(10).unwrap();
-        f.notes
-            .update_active("Release notes", "ship the release notes", 11);
+        f.notes.notes.push(crate::notes::NoteEntry {
+            id: "Release notes.md".into(),
+            title: "Release notes".into(),
+            body: "ship the release notes".into(),
+            created_at: 10,
+            updated_at: 11,
+            truncated: false,
+        });
+        f.notes.active_id = Some("Release notes.md".into());
         let out = f.run("note", Scope::All);
         assert_eq!(out.rows[0].id, "builtin:notes");
         assert!(
@@ -6369,10 +6432,16 @@ mod tests {
     fn saved_notes_keep_section_isolation_aliases_and_their_own_section() {
         let mut f = Fixture::default();
         f.catalog.apps.push(app("Notepad"));
-        f.notes.create_note(10).unwrap();
+        f.notes.notes.push(crate::notes::NoteEntry {
+            id: "Old archive notes.md".into(),
+            title: "Old archive notes".into(),
+            body: "legacy body mentions notepad".into(),
+            created_at: 10,
+            updated_at: 11,
+            truncated: false,
+        });
+        f.notes.active_id = Some("Old archive notes.md".into());
         let note_id = format!("note:{}", f.notes.notes[0].id);
-        f.notes
-            .update_active("Old archive notes", "legacy body mentions notepad", 11);
 
         let app_only = f.run("app notepad", Scope::All);
         assert!(

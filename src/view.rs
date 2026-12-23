@@ -6,12 +6,11 @@ use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, FocusGroupAxis, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSpec, Span,
-    SpanFamily, Spring, SurfaceFit, SystemMaterial, Transition, Tx, auto_grow, col, el, row, text,
-    text_input,
+    Color, Cx, El, FocusGroupAxis, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span,
+    SpanFamily, Spring, SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
 };
 
-use crate::app::{AppState, ListEntry, NotesFocus};
+use crate::app::{AppState, ListEntry};
 use crate::file_index;
 use crate::file_preview::FilePreviewContent;
 use crate::model::{
@@ -365,8 +364,8 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
-        Scope::Files => "Search indexed files or type a path...",
-        Scope::Notes => "Search notes or press Enter to open the scratchpad...",
+        Scope::Files => "Search indexed files or browse folders...",
+        Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search emojis & symbols (Enter pastes)...",
     }
@@ -802,7 +801,7 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         Scope::System => {
             crate::search::system_command_count(s.paused, s.clipboard_count > 0, &s.local.hidden)
         }
-        Scope::Files => s.files.len(),
+        Scope::Files => 0,
         Scope::Notes => s.notes.notes.len(),
         Scope::Commands => {
             let hidden = &s.local.hidden;
@@ -3209,23 +3208,219 @@ fn screen_ocr_view(s: &AppState) -> El {
         )
 }
 
+fn markdown_inline_el(
+    inlines: &[crate::markdown::Inline],
+    size: f32,
+    weight: f32,
+    line_height: f32,
+    base_color: Color,
+) -> El {
+    let mut content = String::new();
+    let mut spans: Vec<Span> = Vec::new();
+    let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    for inline in inlines {
+        let start = content.len();
+        content.push_str(&inline.text);
+        let end = content.len();
+        if start == end {
+            continue;
+        }
+        let mut span = Span::new(start, end);
+        let mut styled = false;
+        if inline.bold {
+            span.weight = Some((weight + 130.0).min(760.0));
+            styled = true;
+        }
+        if inline.italic {
+            span = span.italic();
+            styled = true;
+        }
+        if inline.code {
+            span = span.mono().bg(theme::veil(0.075), 2.5).color(theme::ink());
+            styled = true;
+        }
+        if inline.muted {
+            span = span.color(theme::faint());
+            styled = true;
+        }
+        if let Some(url) = &inline.link {
+            span = span
+                .color(theme::accent_soft())
+                .underline(theme::accent_soft());
+            links.push((start..end, url.clone()));
+            styled = true;
+        }
+        if inline.strikethrough {
+            strikes.push((start, end, Some(theme::faint())));
+        }
+        if styled {
+            spans.push(span);
+        }
+    }
+    let mut el = text(content)
+        .font(theme::style(size, weight).lh(line_height))
+        .color(base_color)
+        .wrap();
+    if !spans.is_empty() {
+        el = el.spans(spans);
+    }
+    if !strikes.is_empty() {
+        el = el.strikes(strikes);
+    }
+    for (range, url) in links {
+        el = el.link(Link::new(range, url));
+    }
+    el.on_link(|s: &mut AppState, url: &str, tx: &mut Tx| s.open_markdown_link(url, tx))
+}
+
+fn markdown_blocks_el(blocks: &[crate::markdown::Block], indent: f32, muted: bool) -> El {
+    let mut body = col().w_full().gap(7.0).pl(indent);
+    for block in blocks {
+        body = body.child(markdown_block_el(block, muted));
+    }
+    body
+}
+
+fn markdown_block_el(block: &crate::markdown::Block, muted: bool) -> El {
+    use crate::markdown::Block;
+    let base_color = if muted { theme::muted() } else { theme::ink() };
+    match block {
+        Block::Heading { level, inlines } => {
+            let (size, weight, lh) = match level {
+                1 => (20.0, 720.0, 26.0),
+                2 => (17.0, 680.0, 23.0),
+                3 => (14.5, 650.0, 20.0),
+                _ => (12.8, 640.0, 18.5),
+            };
+            markdown_inline_el(inlines, size, weight, lh, base_color)
+        }
+        Block::Paragraph { inlines } => markdown_inline_el(inlines, 12.5, 470.0, 19.0, base_color),
+        Block::ListItem {
+            marker,
+            depth,
+            checked,
+            inlines,
+        } => {
+            let marker_text = match checked {
+                Some(true) => "☑".to_owned(),
+                Some(false) => "☐".to_owned(),
+                None => marker.clone(),
+            };
+            let marker_color = if checked.is_some() {
+                theme::green_soft()
+            } else {
+                theme::accent_soft()
+            };
+            row()
+                .w_full()
+                .gap(8.0)
+                .pl(12.0 * *depth as f32)
+                .child(
+                    el().w(18.0).shrink_by(0.0).child(
+                        text(marker_text)
+                            .font(theme::style(11.0, 650.0))
+                            .color(marker_color),
+                    ),
+                )
+                .child(
+                    markdown_inline_el(inlines, 12.5, 470.0, 19.0, base_color)
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+        }
+        Block::Quote { blocks } => row()
+            .w_full()
+            .gap(8.0)
+            .pl(6.0)
+            .child(
+                el().w(2.0)
+                    .shrink_by(0.0)
+                    .fill(theme::alpha(theme::accent(), 0.48)),
+            )
+            .child(markdown_blocks_el(blocks, 8.0, true).grow(1.0).min_w(0.0)),
+        Block::Code { lang, text: code } => {
+            let mut box_col = col()
+                .w_full()
+                .gap(4.0)
+                .padding(10.0)
+                .radius(8.0)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_faint());
+            if let Some(lang) = lang {
+                box_col = box_col.child(
+                    text(lang.clone())
+                        .font(theme::style(9.0, 650.0))
+                        .color(theme::green_soft()),
+                );
+            }
+            if !code.is_empty() {
+                box_col = box_col.child(
+                    text(code.clone())
+                        .font(theme::style(11.5, 450.0).lh(17.0))
+                        .color(theme::ink())
+                        .wrap()
+                        .span_family(0..code.len(), SpanFamily::Mono)
+                        .mono_tab_columns(NonZeroU8::new(4).unwrap_or(NonZeroU8::MIN)),
+                );
+            }
+            box_col
+        }
+        Block::Rule => el().w_full().h(1.0).fill(theme::border_faint()),
+        Block::Table { header, rows } => {
+            let mut table = col().w_full().gap(4.0);
+            if !header.is_empty() {
+                table = table.child(markdown_table_row(header, true, muted));
+            }
+            for row in rows {
+                table = table.child(markdown_table_row(row, false, muted));
+            }
+            table
+        }
+    }
+}
+
+fn markdown_table_row(cells: &[Vec<crate::markdown::Inline>], header: bool, muted: bool) -> El {
+    let mut row_el = row().w_full().gap(10.0).items_start();
+    for cell in cells {
+        let weight = if header { 640.0 } else { 470.0 };
+        row_el = row_el.child(
+            markdown_inline_el(
+                cell,
+                if header { 11.5 } else { 12.0 },
+                weight,
+                18.0,
+                if muted { theme::muted() } else { theme::ink() },
+            )
+            .grow(1.0)
+            .min_w(0.0),
+        );
+    }
+    row_el
+}
+
+fn markdown_view(body: &str) -> El {
+    let doc = crate::markdown::parse(body);
+    markdown_blocks_el(&doc.blocks, 0.0, false)
+}
+
 fn notes_view(s: &AppState) -> El {
     let visible = s.notes_visible_indices();
-    let focus = s.notes_focus;
     let has_notes = !s.notes.notes.is_empty();
-    let status_text = if s.notes_dirty {
-        "Saving..."
-    } else if s.notes_writable {
-        "Saved locally"
+    let notes_dir = s
+        .notes
+        .directory()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_else(|| "the Runecall notes folder".to_owned());
+    let status_text = if s.notes.directory().is_some() {
+        "Read-only"
     } else {
-        "Read-only (file issue)"
+        "No folder"
     };
-    let status_color = if s.notes_dirty {
-        theme::amber()
-    } else if s.notes_writable {
-        theme::green_soft()
+    let status_color = if s.notes.directory().is_some() {
+        theme::cyan()
     } else {
-        theme::rose()
+        theme::amber()
     };
     let status_badge = row()
         .key("notes-status")
@@ -3254,6 +3449,7 @@ fn notes_view(s: &AppState) -> El {
             s.notice = None;
         })
         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx));
+    let filter_focused = s.notes_filter.focused;
     let filter_box = row()
         .key("notes-filter-box")
         .grow(1.0)
@@ -3262,27 +3458,20 @@ fn notes_view(s: &AppState) -> El {
         .px(9.0)
         .radius(8.0)
         .center_y()
-        .fill(if focus == NotesFocus::Filter {
+        .fill(if filter_focused {
             theme::alpha(theme::accent(), 0.08)
         } else {
             theme::veil(0.03)
         })
         .border(
             1.0,
-            if focus == NotesFocus::Filter {
+            if filter_focused {
                 theme::alpha(theme::accent(), 0.55)
             } else {
                 theme::border_faint()
             },
         )
         .child(filter_input);
-
-    let new_button = small_button("notes-new", "New Note", true)
-        .shrink_by(0.0)
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            let _ = s.new_note(tx);
-        })
-        .preserve_focus_on_press(true);
 
     let mut note_list = col().key("notes-list").w_full().gap(4.0);
     if !has_notes {
@@ -3294,15 +3483,16 @@ fn notes_view(s: &AppState) -> El {
                 .gap(4.0)
                 .center()
                 .child(
-                    text("No notes yet")
+                    text("No note files yet")
                         .font(theme::style(12.0, 560.0))
                         .color(theme::muted()),
                 )
                 .child(
-                    text("Press Ctrl+N to create your first note.")
+                    text("Drop .md or .txt files in the notes folder, or use Save as Note.")
                         .font(theme::style(10.5, 450.0))
                         .color(theme::faint())
-                        .align(rune::Align::Center),
+                        .align(rune::Align::Center)
+                        .wrap(),
                 ),
         );
     } else if visible.is_empty() {
@@ -3322,17 +3512,17 @@ fn notes_view(s: &AppState) -> El {
             let note_id = note.id.clone();
             let title = note.display_title();
             let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-            let snippet = note
-                .body
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .map(|line| line.trim().chars().take(44).collect::<String>())
-                .unwrap_or_else(|| "No content".to_owned());
+            let snippet = crate::markdown::plain_text_excerpt(&note.body, 44);
+            let snippet = if snippet.is_empty() {
+                "Empty file".to_owned()
+            } else {
+                snippet
+            };
             note_list = note_list.child(
                 col()
                     .key(format!("note-item-{}", note.id))
                     .role("option")
-                    .label(format!("{title}, updated {age}"))
+                    .label(format!("{title}, modified {age}"))
                     .a11y_selected(active)
                     .w_full()
                     .min_h(48.0)
@@ -3423,102 +3613,82 @@ fn notes_view(s: &AppState) -> El {
         .clip_rounded(10.0)
         .border(1.0, theme::border_faint())
         .fill(theme::inset_tint())
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(filter_box)
-                .child(new_button),
-        )
+        .child(row().w_full().gap(6.0).center_y().child(filter_box))
         .child(left_scroll);
 
     let right_pane = if let Some(note) = s.notes.active() {
-        let title_input = text_input(&s.notes_title, theme::style(17.0, 640.0))
-            .key("notes-title")
-            .label("Note title")
-            .single_line()
-            .max_len(crate::notes::MAX_TITLE_CHARS)
-            .grow(1.0)
-            .min_w(0.0)
-            .color(theme::ink())
-            .placeholder("Untitled note", theme::muted())
-            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-            .on_edit(|s: &mut AppState| &mut s.notes_title)
-            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
-            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-                s.handle_notes_key(ev, tx)
-            });
-        let title_box = row()
-            .key("notes-title-box")
-            .w_full()
-            .h(40.0)
-            .px(10.0)
-            .gap(8.0)
-            .radius(8.0)
-            .center_y()
-            .fill(if focus == NotesFocus::Title {
-                theme::editor_fill_focused()
-            } else {
-                theme::editor_fill()
-            })
-            .border(
-                1.0,
-                if focus == NotesFocus::Title {
-                    theme::alpha(theme::accent(), 0.52)
-                } else {
-                    theme::border_faint()
-                },
+        let title = note.display_title();
+        let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
+        let chars = crate::model::format_count(note.body.chars().count());
+        let meta = if note.truncated {
+            format!(
+                "{} · Modified {age} · {chars} chars · preview truncated",
+                note.id
             )
-            .child(title_input)
-            .child(
-                small_button("notes-delete", "Delete", false)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        let _ = s.open_delete_note_modal(tx);
-                    })
-                    .preserve_focus_on_press(true),
-            );
-        let body_input = text_input(&s.notes_body, theme::style(12.5, 470.0).lh(18.5))
-            .key("notes-body")
-            .label("Note body")
-            .max_len(crate::notes::MAX_BODY_CHARS)
+        } else {
+            format!("{} · Modified {age} · {chars} chars", note.id)
+        };
+        let header = row()
+            .key("notes-header")
             .w_full()
-            .color(theme::ink())
-            .placeholder("Write anything...", theme::muted())
-            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-            .return_inserts_newline(true)
-            .on_edit(|s: &mut AppState| &mut s.notes_body)
-            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_notes_changed(tx))
-            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-                s.handle_notes_key(ev, tx)
-            });
-        let body_box = col()
-            .key("notes-body-box")
+            .gap(6.0)
+            .center_y()
+            .child(
+                text(title.clone())
+                    .font(theme::style(17.0, 640.0))
+                    .color(theme::ink())
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                small_button("notes-copy", "Copy", true)
+                    .preserve_focus_on_press(true)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_current_note(tx)),
+            )
+            .child(
+                small_button("notes-edit", "Open in Editor", false)
+                    .preserve_focus_on_press(true)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.open_current_note_in_editor(tx);
+                    }),
+            )
+            .child(
+                small_button("notes-folder", "Folder", false)
+                    .preserve_focus_on_press(true)
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.open_notes_folder(tx);
+                    }),
+            );
+        let body_el = if note.body.trim().is_empty() {
+            text("This file is empty.")
+                .font(theme::style(12.0, 460.0))
+                .color(theme::muted())
+                .wrap()
+        } else {
+            markdown_view(&note.body)
+        };
+        let body_scroll = col()
+            .key("notes-body-scroll")
+            .role("region")
+            .label(format!("Note contents: {}", note.display_title()))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .padding(10.0)
             .radius(10.0)
             .clip_rounded(10.0)
-            .fill(if focus == NotesFocus::Body {
-                theme::editor_fill_focused()
-            } else {
-                theme::editor_fill()
-            })
-            .border(
-                1.0,
-                if focus == NotesFocus::Body {
-                    theme::alpha(theme::accent(), 0.42)
-                } else {
-                    theme::border_faint()
-                },
-            )
+            .fill(theme::editor_fill())
+            .border(1.0, theme::border_faint())
+            .scroll(ScrollSpec::default())
+            .scroll_margin(6.0)
             .child(
-                auto_grow(body_input, 10, 20)
-                    .key("notes-body-scroll")
-                    .w_full(),
+                col()
+                    .w_full()
+                    .padding(14.0)
+                    .pb(18.0)
+                    .pr(16.0)
+                    .child(body_el),
             );
-        let updated = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
         col()
             .key("notes-right")
             .grow(1.0)
@@ -3526,31 +3696,27 @@ fn notes_view(s: &AppState) -> El {
             .h_full()
             .padding(12.0)
             .gap(9.0)
-            .child(title_box)
+            .child(header)
             .child(
                 row()
                     .w_full()
                     .gap(8.0)
                     .center_y()
                     .child(text_glow(
-                        text(format!(
-                            "Edited {updated} - {} chars{}",
-                            crate::model::format_count(
-                                note.title.chars().count() + note.body.chars().count()
-                            ),
-                            if s.notes_dirty { " - pending" } else { "" }
-                        ))
-                        .font(theme::style(9.5, 520.0))
-                        .color(theme::faint()),
+                        text(meta)
+                            .font(theme::style(9.5, 520.0))
+                            .color(theme::faint())
+                            .truncate()
+                            .min_w(0.0)
+                            .grow(1.0),
                     ))
-                    .child(el().grow(1.0))
                     .child(text_glow(
-                        text("Tab / Shift+Tab: focus - Alt+Up/Down: switch - Ctrl+Enter: copy")
-                            .font(theme::style(9.0, 500.0))
+                        text("Read-only file")
+                            .font(theme::style(9.5, 520.0))
                             .color(theme::faint()),
                     )),
             )
-            .child(body_box)
+            .child(body_scroll)
     } else {
         col()
             .key("notes-empty")
@@ -3568,24 +3734,26 @@ fn notes_view(s: &AppState) -> El {
                     .child(text("N").font(theme::style(16.0, 700.0)).color(theme::cyan())),
             )
             .child(
-                text("No note selected")
+                text("No note files yet")
                     .font(theme::style(15.0, 620.0))
                     .color(theme::ink()),
             )
             .child(
-                text("Create a note to start writing. Notes are encrypted at rest and saved automatically.")
-                    .font(theme::style(11.5, 450.0))
-                    .color(theme::muted())
-                    .wrap()
-                    .max_w(360.0)
-                    .align(rune::Align::Center),
+                text(format!(
+                    "Notes are read-only files in {notes_dir}. Add .md or .txt files there, or use Save as Note on a clipboard item."
+                ))
+                .font(theme::style(11.5, 450.0))
+                .color(theme::muted())
+                .wrap()
+                .max_w(420.0)
+                .align(rune::Align::Center),
             )
             .child(
-                small_button("notes-empty-new", "New Note", true)
+                small_button("notes-empty-folder", "Open Notes Folder", true)
+                    .preserve_focus_on_press(true)
                     .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        let _ = s.new_note(tx);
-                    })
-                    .preserve_focus_on_press(true),
+                        s.open_notes_folder(tx);
+                    }),
             )
     };
 
@@ -3596,6 +3764,7 @@ fn notes_view(s: &AppState) -> El {
         .padding(14.0)
         .gap(8.0)
         .transition(enter_anim(0.0, 8.0))
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx))
         .child(subview_title(
             SubView::Notes.title(),
             "notes-back",
@@ -3612,7 +3781,6 @@ fn notes_view(s: &AppState) -> El {
                 .child(right_pane),
         )
 }
-
 fn eval_history_view(s: &AppState) -> El {
     let mut list = col().w_full().gap(4.0);
     if s.eval_history.entries.is_empty() {
@@ -5155,7 +5323,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_key_row("Ctrl+Enter", "Copy only (no paste)"))
         .child(guide_key_row("Ctrl+Space", "Select multiple files"))
         .child(guide_key_row("Enter / Esc", "Confirm / cancel dialogue"))
-        .child(guide_key_row("Ctrl+N / Ctrl+Del", "New / delete note"))
+        .child(guide_key_row("Ctrl+E", "Open note in editor"))
         .child(guide_key_row("→ / Ctrl+K", "Actions (type to filter)"));
     let right_keys = col()
         .grow(1.0)
@@ -5170,7 +5338,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_key_row("Enter / Space", "Toggle or activate"))
         .child(guide_key_row(
             "Ctrl+Tab / Ctrl+Shift+Tab",
-            "Cycle Settings tabs & actions",
+            "Settings tabs; browse folder / parent",
         ))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
@@ -5206,7 +5374,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("pick colour", "Eyedropper"),
         ("all colours", "Colour palette"),
         ("gen", "Generators"),
-        ("notes", "Scratchpad"),
+        ("notes", "Saved notes"),
     ]
     .into_iter()
     .enumerate()
@@ -6146,7 +6314,7 @@ fn empty_state(s: &AppState) -> El {
         (
             "N",
             "No matching notes".to_owned(),
-            "Try fewer words, or press Esc to clear the query and open the scratchpad.".to_owned(),
+            "Try fewer words, or press Esc to clear the query and open Notes.".to_owned(),
         )
     } else if !query.is_empty() {
         (
@@ -6252,7 +6420,7 @@ fn empty_state(s: &AppState) -> El {
             Scope::Notes => (
                 "N",
                 "No notes yet".to_owned(),
-                "Press Enter to open Notes, then Ctrl+N to create your first note.".to_owned(),
+                "Use Save as Note on a clipboard item, or add .md files to the notes folder.".to_owned(),
             ),
             Scope::Commands => (
                 "C",
@@ -6411,11 +6579,11 @@ fn footer(s: &AppState) -> El {
         } else if s.subview == Some(SubView::Notes) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
-                .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Focus"))
-                .child(footer_hint("Ctrl+N", "New"))
-                .child(footer_hint("Ctrl+Del", "Delete"))
-                .child(footer_hint("Alt+Up/Down", "Switch"))
-                .child(footer_hint("Ctrl+Enter", "Copy note"));
+                .child(footer_hint_choices(&["↑↓", "Alt+↑↓"], "Select / Switch"))
+                .child(footer_hint("Enter", "Zoom"))
+                .child(footer_hint_choices(&["←", "→"], "Buttons"))
+                .child(footer_hint("Ctrl+Enter", "Copy contents"))
+                .child(footer_hint("Ctrl+E", "Editor"));
         } else if s.subview == Some(SubView::ColorPalette) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -6475,11 +6643,14 @@ fn footer(s: &AppState) -> El {
                 .selected_row()
                 .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }));
             if folder_selected {
-                hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Open / Parent"));
+                hints = hints.child(footer_hint_choices(
+                    &["Ctrl+Tab", "Ctrl+Shift+Tab"],
+                    "Open / Parent",
+                ));
             } else {
                 hints = hints
-                    .child(footer_hint("Tab", "Scope"))
-                    .child(footer_hint("Shift+Tab", "Parent"));
+                    .child(footer_hint("Ctrl+Shift+Tab", "Parent"))
+                    .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Scope"));
             }
         } else {
             let tab_label = if s.invocation_context().is_some() {
@@ -6925,16 +7096,9 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
-        Modal::DeleteNote { title, .. } => Some(confirm_dialog(
-            "note-delete-dialog",
-            "Delete note?",
-            &format!("Delete \"{title}\"? This cannot be undone."),
-            "modal-note-delete",
-            "Delete note",
-            |s, tx| s.confirm_delete_note(tx),
-        )),
         Modal::Onboarding => Some(onboarding_dialog(s)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
+        Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),
     }
 }
@@ -7170,6 +7334,178 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .child(body)
         .child(el().w_full().h(1.0).fill(theme::border_faint()))
         .child(footer_bar);
+
+    el().key("modal-scrim")
+        .pin(
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+            Some(PANEL_INSET),
+        )
+        .radius(CARD_RADIUS)
+        .backdrop_blur(8.0)
+        .fill(theme::scrim())
+        .center()
+        .child(dialog)
+}
+
+fn note_zoom_dialog(s: &AppState, id: &str) -> El {
+    let note = s.notes.notes.iter().find(|note| note.id == id);
+    let title = note
+        .map(|note| note.display_title())
+        .unwrap_or_else(|| "Note".to_owned());
+    let meta = note
+        .map(|note| {
+            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
+            let chars = crate::model::format_count(note.body.chars().count());
+            if note.truncated {
+                format!(
+                    "{} · Modified {age} · {chars} chars · preview truncated",
+                    note.id
+                )
+            } else {
+                format!("{} · Modified {age} · {chars} chars", note.id)
+            }
+        })
+        .unwrap_or_else(|| "The note is no longer available".to_owned());
+    let body_inner = match note {
+        Some(note) if note.body.trim().is_empty() => text("This file is empty.")
+            .font(theme::style(12.0, 460.0))
+            .color(theme::muted())
+            .wrap(),
+        Some(note) => markdown_view(&note.body),
+        None => text("This note was removed or renamed.")
+            .font(theme::style(12.0, 460.0))
+            .color(theme::muted())
+            .wrap(),
+    };
+    let body_scroll = col()
+        .key("note-zoom-scroll")
+        .role("region")
+        .label(format!("Rendered note: {title}"))
+        .w_full()
+        .h(372.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(theme::editor_fill())
+        .border(1.0, theme::border_faint())
+        .scroll(ScrollSpec::default())
+        .scroll_margin(6.0)
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
+            s.update_note_zoom_scroll(pos.offset[1], pos.max[1], resync_target);
+            tx.live_only();
+        })
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .pb(20.0)
+                .pr(18.0)
+                .child(body_inner),
+        );
+    let id_copy = id.to_owned();
+    let actions = row()
+        .key("note-zoom-actions")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            small_button("note-zoom-copy", "Copy", true)
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.copy_note_contents_keep_open(&id_copy);
+                }),
+        )
+        .child(
+            small_button("note-zoom-edit", "Open in Editor", false)
+                .preserve_focus_on_press(true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.open_current_note_in_editor(tx);
+                }),
+        )
+        .child(
+            small_button("note-zoom-folder", "Folder", false)
+                .preserve_focus_on_press(true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                    s.open_notes_folder(tx);
+                }),
+        )
+        .child(
+            small_button("note-zoom-close", "Close", false)
+                .preserve_focus_on_press(true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx)),
+        )
+        .child(el().grow(1.0))
+        .child(footer_hint_choices(&["←", "→"], "Button"))
+        .child(footer_hint("↑↓", "Scroll"))
+        .child(footer_hint("Esc", "Close"));
+
+    let dialog = col()
+        .key("note-zoom-dialog")
+        .role("dialog")
+        .label(format!("Note: {title}"))
+        .focusable(true)
+        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_note_zoom_key(ev, tx))
+        .w(760.0)
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .shadow(18.0, 54.0, theme::shadow())
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .padding(16.0)
+                .pb(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(
+                            text(title)
+                                .font(theme::style(19.0, 680.0))
+                                .color(theme::ink())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            row()
+                                .h(22.0)
+                                .px(8.0)
+                                .radius(6.0)
+                                .center()
+                                .fill(theme::alpha(theme::cyan(), 0.12))
+                                .border(1.0, theme::alpha(theme::cyan(), 0.34))
+                                .child(
+                                    text("Read-only")
+                                        .font(theme::style(10.0, 620.0))
+                                        .color(theme::cyan()),
+                                ),
+                        ),
+                )
+                .child(
+                    text(meta)
+                        .font(theme::style(10.0, 500.0))
+                        .color(theme::faint())
+                        .truncate()
+                        .min_w(0.0),
+                )
+                .child(body_scroll),
+        )
+        .child(el().w_full().h(1.0).fill(theme::border_faint()))
+        .child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .gap(4.0)
+                .fill(theme::footer_fill())
+                .child(actions),
+        );
 
     el().key("modal-scrim")
         .pin(

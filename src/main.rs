@@ -19,6 +19,7 @@ mod file_index;
 mod file_preview;
 mod fixtures;
 mod hud;
+mod markdown;
 mod media;
 mod model;
 mod notes;
@@ -235,7 +236,6 @@ fn main() {
                 ("usage", paths.usage.as_deref()),
                 ("eval history", paths.eval_history.as_deref()),
                 ("file index", paths.file_index.as_deref()),
-                ("notes", paths.notes.as_deref()),
                 ("timers", paths.timers.as_deref()),
                 ("clipboard", paths.clipboard.as_deref()),
             ] {
@@ -346,15 +346,13 @@ fn main() {
             eval::live::LiveEvalService::spawn(me.clone()).ok()
         };
 
-        let mut notes_writable = true;
         let notes = if headless {
             notes::NoteStore::default()
-        } else if let Some(notes_path) = &paths.notes {
-            match notes::NoteStore::load_file(notes_path) {
+        } else if let Some(notes_dir) = &paths.notes_dir {
+            match notes::NoteStore::load_or_migrate(notes_dir, paths.notes.as_deref()) {
                 Ok(store) => store,
                 Err(err) => {
-                    notes_writable = false;
-                    issues.push(format!("{err} (notes left untouched on disk)"));
+                    issues.push(format!("{err} (notes folder left untouched)"));
                     notes::NoteStore::default()
                 }
             }
@@ -430,7 +428,6 @@ fn main() {
         state.hotkey = init_hotkey;
         state.local_writable = local_writable;
         state.usage_writable = usage_writable;
-        state.notes_writable = notes_writable;
         state.timers_writable = timers_writable;
         if headless {
             // Headless runs start hidden with demo data primed, just like the real background

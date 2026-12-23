@@ -1847,11 +1847,10 @@ pub enum Modal {
         paths: Vec<PathBuf>,
         name: String,
     },
-    DeleteNote {
-        id: String,
-        title: String,
-    },
     PatchNotes,
+    NoteZoom {
+        id: String,
+    },
     Onboarding,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     MissingDependencies(DependencyPrompt),
@@ -1961,7 +1960,7 @@ pub enum SubView {
     ScriptOutput,
     /// Extracted text from full-screen OCR capture.
     ScreenOcr,
-    /// Named scratchpad notes with a filterable list and editor.
+    /// Read-only note files with a filterable list and viewer.
     Notes,
     /// Scrollable swatch grid of all CSS named colours.
     ColorPalette,
@@ -1994,6 +1993,9 @@ pub enum PanelAction {
     InspectUrl,
     SaveImage,
     SaveAsNote,
+    CopyNoteContents,
+    OpenNoteInEditor,
+    OpenNoteFolder,
     PasteStackToggle,
     CopyFile,
     CutFile,
@@ -2061,6 +2063,9 @@ impl PanelAction {
             PanelAction::InspectUrl => "Inspect URL".to_owned(),
             PanelAction::SaveImage => "Save Image…".to_owned(),
             PanelAction::SaveAsNote => "Save as Note".to_owned(),
+            PanelAction::CopyNoteContents => "Copy Note Contents".to_owned(),
+            PanelAction::OpenNoteInEditor => "Open Note in Editor".to_owned(),
+            PanelAction::OpenNoteFolder => "Show Notes Folder".to_owned(),
             PanelAction::PasteStackToggle => "Add to Paste Stack".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::CutFile => "Cut File".to_owned(),
@@ -2142,6 +2147,9 @@ impl PanelAction {
             }
             PanelAction::SaveImage => "save image png export file as picture screenshot",
             PanelAction::SaveAsNote => "save note scratchpad clipboard text",
+            PanelAction::CopyNoteContents => "copy note contents body text clipboard",
+            PanelAction::OpenNoteInEditor => "open note editor external file",
+            PanelAction::OpenNoteFolder => "show notes folder explorer directory",
             PanelAction::PasteStackToggle => {
                 "paste stack queue add remove sequential multiple clips"
             }
@@ -2211,7 +2219,9 @@ impl PanelAction {
     pub const fn shortcut_label(self) -> Option<&'static str> {
         match self {
             PanelAction::Primary => Some("Enter"),
-            PanelAction::CopyOnly | PanelAction::CopyImage => Some("Ctrl+Enter"),
+            PanelAction::CopyOnly | PanelAction::CopyImage | PanelAction::CopyNoteContents => {
+                Some("Ctrl+Enter")
+            }
             PanelAction::PastePlainText => Some("Ctrl+Shift+V"),
             PanelAction::RunAsAdmin | PanelAction::CopyOcrText => Some("Ctrl+Shift+Enter"),
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),

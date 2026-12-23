@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use rune::Pixels;
 
-use crate::app::{AppState, NotesFocus};
+use crate::app::AppState;
 use crate::file_preview::{FilePreview, FilePreviewContent};
 use crate::model::{
     AppEntry, Catalog, ClipEntry, CommandEntry, FileEntry, LaunchTarget, LocalPrefs, Modal,
@@ -319,13 +319,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.ocr_pending.clear();
     state.ocr_failed.clear();
     state.notes = crate::notes::NoteStore::default();
-    state.notes_writable = true;
     state.notes_filter = rune::TextEdit::new("");
-    state.notes_title = rune::TextEdit::new("");
-    state.notes_body = rune::TextEdit::new("");
-    state.notes_focus = NotesFocus::Filter;
-    state.notes_dirty = false;
-    state.notes_save_delay = 0;
     state.timers = crate::timers::TimerState::default();
     state.timers_writable = true;
     state.timer_last_tick = NOW;
@@ -760,30 +754,32 @@ pub fn scene_error_notice(state: &mut AppState) {
 pub fn demo_notes() -> crate::notes::NoteStore {
     use crate::notes::{NoteEntry, NoteStore};
     NoteStore {
-        version: 1,
-        active_id: Some("note-release".into()),
-        next_id: 4,
+        dir: Some(std::path::PathBuf::from(r"C:\Users\you\AppData\Local\Runecall\notes")),
+        active_id: Some("Release checklist.md".into()),
         notes: vec![
             NoteEntry {
-                id: "note-release".into(),
+                id: "Release checklist.md".into(),
                 title: "Release checklist".into(),
-                body: "Ship Phase A\n\n- Timers and Pomodoro\n- Named notes\n- Developer generators\n- Keep Awake, Hibernate, Sign Out\n- Public IP lookup\n\nRun cargo test before tagging.".into(),
+                body: "# Release checklist\n\nShip **Phase A** with:\n\n- [x] Timers and Pomodoro\n- [x] Read-only notes in `notes\\`\n- [ ] Developer generators\n\n> Run `cargo test` before tagging.\n\n```powershell\ncargo test --quiet\n```\n\nOpen [release docs](https://example.com/docs).".into(),
                 created_at: NOW - 7_200,
                 updated_at: NOW - 120,
+                truncated: false,
             },
             NoteEntry {
-                id: "note-ideas".into(),
+                id: "Ideas.md".into(),
                 title: "Ideas".into(),
-                body: "Try a notes hotkey in Settings next.\nAdd quick capture later.".into(),
+                body: "Try a **notes hotkey** in Settings next.\n\nAdd *quick capture* later.".into(),
                 created_at: NOW - 30_000,
                 updated_at: NOW - 43_200,
+                truncated: false,
             },
             NoteEntry {
-                id: "note-groceries".into(),
+                id: "Groceries.md".into(),
                 title: "Groceries".into(),
-                body: "oat milk\nlemons\ncoffee beans".into(),
+                body: "- [ ] oat milk\n- [ ] lemons\n- [x] coffee beans".into(),
                 created_at: NOW - 86_400,
                 updated_at: NOW - 90_000,
+                truncated: false,
             },
         ],
     }
@@ -794,19 +790,30 @@ pub fn scene_notes(state: &mut AppState) {
     state.notes = demo_notes();
     state.subview = Some(SubView::Notes);
     state.notes_filter = rune::TextEdit::new("");
-    state.notes_focus = NotesFocus::Body;
-    if let Some(note) = state.notes.active().cloned() {
-        state.notes_title = rune::TextEdit::new(note.title);
-        state.notes_body = rune::TextEdit::new(note.body);
-    }
+    state.refresh_overlays();
+}
+
+pub fn scene_note_zoom(state: &mut AppState) {
+    apply_demo(state);
+    state.notes = demo_notes();
+    state.subview = Some(SubView::Notes);
+    state.notes_filter = rune::TextEdit::new("");
+    state.modal = Modal::NoteZoom {
+        id: "Release checklist.md".into(),
+    };
     state.refresh_overlays();
 }
 
 pub fn scene_notes_empty(state: &mut AppState) {
     apply_demo(state);
+    state.notes = crate::notes::NoteStore {
+        dir: Some(std::path::PathBuf::from(
+            r"C:\Users\you\AppData\Local\Runecall\notes",
+        )),
+        ..Default::default()
+    };
     state.subview = Some(SubView::Notes);
     state.notes_filter = rune::TextEdit::new("");
-    state.notes_focus = NotesFocus::Filter;
     state.refresh_overlays();
 }
 
@@ -1010,5 +1017,6 @@ pub const SCENES: &[Scene] = &[
     ("commands", scene_commands),
     ("notes-scope", scene_notes_scope),
     ("notes", scene_notes),
+    ("note-zoom", scene_note_zoom),
     ("notes-empty", scene_notes_empty),
 ];
