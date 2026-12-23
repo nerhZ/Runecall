@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.10.5
 
 - Appearance: polished **Frutiger Aero** with higher-contrast text and accents, a longer arched bridge and updated backdrop, soft text halos for legibility across light, dark, and animated themes, framed glass Settings content, and refreshed Notes pane borders and editor fills.
 - Keyboard navigation: holding arrow keys in Settings, Evaluation History, Text from Screen, Script Output, and Hidden & Pinned now stays inside the active content instead of jumping into the tab strip, **Patch notes**, **Back**, or header actions. `Left`/`Right` still switch a focused Settings tab, while `Up` no longer cycles tabs.
