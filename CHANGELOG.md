@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.10.3
 
 - Themes: added **Blush** (`theme = "blush"`, aliases `petal` / `light pink`), a second light theme with pale reference pink surfaces, side panels matched to the selected-row pink, dark plum ink, deep berry accents, and solid-tint light rendering without Acrylic. The Appearance tab now offers eight theme cards. Blush was requested by my beautiful wife.
 - System commands: `empty recycle bin` / `empty bin` and `windows update` / `system updates` are now consistently searchable on Linux as well as Windows, using platform-neutral built-in keywords.
