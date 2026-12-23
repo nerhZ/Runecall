@@ -1,8 +1,8 @@
 //! Visual tokens and full theme palettes for the Runecall command deck.
 //!
 //! Warm Carbon is the default dark palette (lymbery.dev charcoal surfaces, solar orange,
-//! terminal mint-green). Paper and Blush are the light themes, with Ocean, Violet, Rose,
-//! Forest, and OLED (pure black and monochrome white) as full alternate palettes. Rune
+//! terminal mint-green). Paper, Blush, and Frutiger Aero are the light themes, with Ocean,
+//! Violet, Rose, Forest, and OLED (pure black and monochrome white) as full alternate palettes. Rune
 //! `Color` stores linear-light sRGB; hex values are decoded through `from_srgb8`.
 
 use std::cell::Cell;
@@ -189,6 +189,7 @@ pub fn canonical_theme_key(raw: &str) -> Option<&'static str> {
         "" | "warm" | "warm carbon" | "carbon" => Some("warm"),
         "paper" | "light" | "daylight" => Some("paper"),
         "blush" | "petal" | "lightpink" | "light pink" => Some("blush"),
+        "aero" | "frutiger aero" | "frutiger" | "aqua" | "water" => Some("aero"),
         "ocean" | "blue" => Some("ocean"),
         "violet" | "purple" => Some("violet"),
         "rose" | "pink" => Some("rose"),
@@ -215,6 +216,7 @@ pub enum ThemePreset {
     Warm,
     Paper,
     Blush,
+    Aero,
     Ocean,
     Violet,
     Rose,
@@ -223,10 +225,11 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 8] = [
+    pub const ALL: [ThemePreset; 9] = [
         ThemePreset::Warm,
         ThemePreset::Paper,
         ThemePreset::Blush,
+        ThemePreset::Aero,
         ThemePreset::Ocean,
         ThemePreset::Violet,
         ThemePreset::Rose,
@@ -239,6 +242,7 @@ impl ThemePreset {
             ThemePreset::Warm => "warm",
             ThemePreset::Paper => "paper",
             ThemePreset::Blush => "blush",
+            ThemePreset::Aero => "aero",
             ThemePreset::Ocean => "ocean",
             ThemePreset::Violet => "violet",
             ThemePreset::Rose => "rose",
@@ -252,6 +256,7 @@ impl ThemePreset {
             ThemePreset::Warm => "Warm Carbon",
             ThemePreset::Paper => "Paper",
             ThemePreset::Blush => "Blush",
+            ThemePreset::Aero => "Frutiger Aero",
             ThemePreset::Ocean => "Ocean",
             ThemePreset::Violet => "Violet",
             ThemePreset::Rose => "Rose",
@@ -265,6 +270,7 @@ impl ThemePreset {
             ThemePreset::Warm => "Dark, warm charcoal and solar orange",
             ThemePreset::Paper => "Light, warm paper and burnt orange",
             ThemePreset::Blush => "Light, pale blush pink and deep berry",
+            ThemePreset::Aero => "Light, glossy water, bubbles and green horizon",
             ThemePreset::Ocean => "Dark, deep navy and azure",
             ThemePreset::Violet => "Dark, indigo and violet",
             ThemePreset::Rose => "Dark, berry and rose",
@@ -274,13 +280,22 @@ impl ThemePreset {
     }
 
     pub const fn is_light(self) -> bool {
-        matches!(self, ThemePreset::Paper | ThemePreset::Blush)
+        matches!(
+            self,
+            ThemePreset::Paper | ThemePreset::Blush | ThemePreset::Aero
+        )
+    }
+
+    /// Whether the theme paints an animated backdrop layer behind the UI.
+    pub const fn uses_animated_backdrop(self) -> bool {
+        matches!(self, ThemePreset::Aero)
     }
 
     pub fn from_key(raw: &str) -> Self {
         match canonical_theme_key(raw) {
             Some("paper") => ThemePreset::Paper,
             Some("blush") => ThemePreset::Blush,
+            Some("aero") => ThemePreset::Aero,
             Some("ocean") => ThemePreset::Ocean,
             Some("violet") => ThemePreset::Violet,
             Some("rose") => ThemePreset::Rose,
@@ -553,6 +568,79 @@ impl ThemePreset {
                         rgb(0x5F3A47),
                         rgb(0x7E1B3A),
                         rgb(0x68424F),
+                    ],
+                }
+            }
+            ThemePreset::Aero => {
+                let ink = rgb(0x062433);
+                let accent = rgb(0x0077B6);
+                Palette {
+                    ink,
+                    muted: rgb(0x1E4D60),
+                    faint: rgb(0x2E5F72),
+                    keycap_text: rgb(0x164457),
+                    accent,
+                    accent_soft: rgb(0x00588A),
+                    green: rgb(0x168A45),
+                    green_soft: rgb(0x0F6B35),
+                    prompt_green: rgb(0x0F6E38),
+                    iris: rgb(0x168A45),
+                    iris_soft: rgb(0x0F6B35),
+                    violet: rgb(0x4D54C8),
+                    mint: rgb(0x168A45),
+                    amber: rgb(0x965E06),
+                    rose: rgb(0xB8294A),
+                    cyan: rgb(0x007EA7),
+                    warning_text: rgb(0x7A4B00),
+                    error_text: rgb(0x991934),
+                    panel: rgb(0xC6ECFC),
+                    inset: rgba(0xF5FDFF, 0.88),
+                    surface_raised: rgba(0xFFFFFF, 0.93),
+                    surface_soft: rgba(0xE8F8FF, 0.76),
+                    surface_selected: rgba(0xFFFFFF, 0.88),
+                    surface_hover: rgba(0xFFFFFF, 0.72),
+                    thumbnail_fill: rgba(0xE6F8FF, 0.92),
+                    preview_fill: rgba(0xEFFBFF, 0.56),
+                    media_fill: rgba(0xDCF5FE, 0.84),
+                    editor_fill: rgba(0xEFFBFF, 0.86),
+                    editor_fill_focused: rgba(0xE0F6FF, 0.94),
+                    tab_active_fill: rgba(0xFFFFFF, 0.88),
+                    tab_active_border: rgb(0x2F9ED8),
+                    selection_tint: rgba(0xFFFFFF, 0.86),
+                    selection_border: rgb(0x1E92D2),
+                    border_faint: ink.alpha(0.12),
+                    border_soft: ink.alpha(0.22),
+                    dialog_fill: rgba(0xF2FCFF, 0.97),
+                    footer_fill: rgba(0xEEFBFF, 0.72),
+                    scrim: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.28,
+                    },
+                    shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.20,
+                    },
+                    brand_shadow: Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.16,
+                    },
+                    overlay: ink,
+                    selected_ink: rgb(0x041C29),
+                    selected_muted: rgb(0x1D4A5E),
+                    dialog_primary_text: rgb(0x7F1730),
+                    tile_colors: [
+                        rgb(0x1C5A73),
+                        accent,
+                        rgb(0x168A45),
+                        rgb(0x0087A8),
+                        rgb(0x00588A),
+                        rgb(0x2B7A4B),
                     ],
                 }
             }
@@ -1128,6 +1216,11 @@ pub fn theme_is_light() -> bool {
     APPEARANCE.with(|cell| cell.get().theme.is_light())
 }
 
+/// Whether the active theme paints an animated shader backdrop behind the card contents.
+pub fn animated_backdrop_enabled() -> bool {
+    APPEARANCE.with(|cell| cell.get().theme.uses_animated_backdrop())
+}
+
 pub fn ink() -> Color {
     with_palette(|p| p.ink)
 }
@@ -1320,9 +1413,23 @@ pub fn acrylic_enabled() -> bool {
     })
 }
 
+/// Opaque panel fill for themes that paint their own backdrop layer.
+pub fn panel_solid() -> Color {
+    with_palette(|p| Color {
+        r: p.panel.r,
+        g: p.panel.g,
+        b: p.panel.b,
+        a: 1.0,
+    })
+}
+
+pub fn panel_opacity_fraction() -> f32 {
+    f32::from(panel_opacity_percent()) / 100.0
+}
+
 /// Panel tint with the configured opacity applied.
 pub fn panel_tint() -> Color {
-    let alpha = f32::from(panel_opacity_percent()) / 100.0;
+    let alpha = panel_opacity_fraction();
     with_palette(|p| Color {
         r: p.panel.r,
         g: p.panel.g,
@@ -1475,6 +1582,17 @@ mod tests {
         assert!(relative_luminance(panel_tint()) > 0.6);
         assert!(ink().r < 0.1);
 
+        // Frutiger Aero is the animated light aqua theme; it never uses Acrylic.
+        set_appearance("frutiger aero", 92, 100, true);
+        assert_eq!(theme_key(), "aero");
+        assert!(theme_is_light());
+        assert!(!acrylic_enabled());
+        assert!(animated_backdrop_enabled());
+        assert!(relative_luminance(panel_tint()) > 0.6);
+        assert!(ink().r < 0.1);
+        set_appearance("blush", 92, 100, true);
+        assert!(!animated_backdrop_enabled());
+
         // Unknown themes and out-of-range values fall back/clamp.
         set_appearance("nonsense", 10, 250, true);
         assert_eq!(theme_key(), "warm");
@@ -1513,7 +1631,14 @@ mod tests {
             );
             assert_eq!(
                 theme.is_light(),
-                matches!(theme, ThemePreset::Paper | ThemePreset::Blush)
+                matches!(
+                    theme,
+                    ThemePreset::Paper | ThemePreset::Blush | ThemePreset::Aero
+                )
+            );
+            assert_eq!(
+                theme.uses_animated_backdrop(),
+                matches!(theme, ThemePreset::Aero)
             );
         }
         panels.sort_unstable();
@@ -1547,6 +1672,13 @@ mod tests {
         assert_eq!(canonical_theme_key("blush"), Some("blush"));
         assert_eq!(canonical_theme_key("petal"), Some("blush"));
         assert_eq!(canonical_theme_key("light pink"), Some("blush"));
+        assert_eq!(canonical_theme_key("aero"), Some("aero"));
+        assert_eq!(canonical_theme_key("frutiger aero"), Some("aero"));
+        assert_eq!(canonical_theme_key("frutiger"), Some("aero"));
+        assert_eq!(canonical_theme_key("aqua"), Some("aero"));
+        assert_eq!(canonical_theme_key("water"), Some("aero"));
+        assert!(relative_luminance(ThemePreset::Aero.palette().panel) > 0.6);
+        assert!(relative_luminance(ThemePreset::Aero.palette().inset) > 0.7);
         assert_eq!(canonical_theme_key("pink"), Some("rose"));
         assert_eq!(canonical_theme_key("blue"), Some("ocean"));
         assert_eq!(canonical_theme_key("green"), Some("forest"));

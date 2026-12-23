@@ -3,6 +3,7 @@
 
 //! Runecall - a fast, keyboard-first command overlay for Windows and Linux.
 
+mod aero;
 mod app;
 mod audio;
 mod backup;
@@ -169,6 +170,12 @@ fn main() {
             true
         })
         .on_close(app::on_window_closed);
+    if !headless
+        && theme::ThemePreset::from_key(&settings.theme).uses_animated_backdrop()
+        && !settings.reduced_motion
+    {
+        app = app.prewarm_shaders([aero::shader_spec()]);
+    }
 
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()

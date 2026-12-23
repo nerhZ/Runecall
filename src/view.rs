@@ -24,6 +24,9 @@ use crate::theme::{
 };
 
 pub const QUERY_KEY: &str = "query";
+/// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
+/// the last interactive row or its label. Pair with `scroll_margin` on the same viewport.
+const SCROLL_END_PAD: f32 = 28.0;
 
 thread_local! {
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
@@ -72,6 +75,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if !s.visible {
         return el().key("root").w_full().h_full();
     }
+    match s.aero_raw_scene {
+        crate::aero::AeroRawScene::None => {}
+        crate::aero::AeroRawScene::Base => {
+            return row()
+                .key("root")
+                .w_full()
+                .h_full()
+                .child(crate::aero::backdrop_base_raw());
+        }
+        crate::aero::AeroRawScene::FirstFrame => {
+            return row()
+                .key("root")
+                .w_full()
+                .h_full()
+                .child(crate::aero::backdrop_raw());
+        }
+    }
 
     let lift = if s.entered || s.settings.reduced_motion {
         0.0
@@ -100,19 +120,34 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .child(footer(s));
 
+    let animated_backdrop = theme::animated_backdrop_enabled();
     let mut card = col().key("card").w_full().h_full().radius(CARD_RADIUS);
     if theme::acrylic_enabled() {
         card = card.system_material(SystemMaterial::Popover);
     }
-    let card = card
-        .fill(theme::panel_tint())
+    let mut card = card
+        .fill(if animated_backdrop {
+            Color::TRANSPARENT
+        } else {
+            theme::panel_tint()
+        })
         .border(1.0, theme::border_soft())
         .motion(spring_or_none(Spring::new(0.22, 0.0)))
         .offset(0.0, lift)
         .offset_motion(spring_or_none(ENTRANCE_RISE))
         .opacity(opacity)
-        .opacity_motion(spring_or_none(ENTRANCE_FADE))
-        .child(content);
+        .opacity_motion(spring_or_none(ENTRANCE_FADE));
+    if animated_backdrop {
+        let shader_status = cx.shader_status(&crate::aero::shader_spec());
+        let render_tier = cx.render_tier();
+        card = card.child(crate::aero::backdrop(
+            &s.aero,
+            s.settings.reduced_motion,
+            shader_status,
+            render_tier,
+        ));
+    }
+    let card = card.child(content);
 
     let mut root = row()
         .key("root")
@@ -1291,7 +1326,7 @@ fn results_area(s: &AppState) -> El {
         .min_h(0.0)
         .padding(6.0)
         .scroll(ScrollSpec::default())
-        .scroll_margin(4.0)
+        .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
             if !s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]) {
                 tx.live_only();
@@ -2703,6 +2738,7 @@ fn action_panel(s: &AppState) -> El {
         .role("listbox")
         .label("Actions")
         .w_full()
+        .pb(SCROLL_END_PAD)
         .gap(4.0);
     if s.panel_actions.is_empty() {
         actions = actions.child(
@@ -2818,6 +2854,7 @@ fn action_panel(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
             if !s.update_panel_scroll(pos.offset[1], pos.max[1]) {
                 tx.live_only();
@@ -2869,7 +2906,7 @@ fn color_palette_view(s: &AppState) -> El {
     let colors = crate::eval::color::named_colors();
     let columns = crate::color_palette::COLUMNS;
     let selected = s.palette_selected.min(colors.len().saturating_sub(1));
-    let mut grid = col().w_full().gap(5.0);
+    let mut grid = col().w_full().pb(SCROLL_END_PAD).gap(5.0);
     let mut index = 0usize;
     for chunk in colors.chunks(columns) {
         let mut grid_row = row().w_full().gap(5.0);
@@ -2990,6 +3027,7 @@ fn color_palette_view(s: &AppState) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
                     if !s.update_palette_scroll(pos.offset[1], pos.max[1]) {
                         tx.live_only();
@@ -3097,12 +3135,19 @@ fn screen_ocr_view(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
             if !s.update_screen_ocr_scroll(pos.offset[1], pos.max[1]) {
                 tx.live_only();
             }
         })
-        .child(col().w_full().padding(12.0).child(output_el));
+        .child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .pb(SCROLL_END_PAD)
+                .child(output_el),
+        );
     let output_box = col()
         .key("screen-ocr-box")
         .w_full()
@@ -3341,7 +3386,9 @@ fn notes_view(s: &AppState) -> El {
         .min_h(0.0)
         .gap(4.0)
         .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
         .padding(2.0)
+        .pb(SCROLL_END_PAD)
         .child(note_list);
     let left_pane = col()
         .key("notes-left")
@@ -3658,12 +3705,13 @@ fn eval_history_view(s: &AppState) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
                     if !s.update_eval_hist_scroll(pos.offset[1], pos.max[1]) {
                         tx.live_only();
                     }
                 })
-                .child(list),
+                .child(col().w_full().pb(SCROLL_END_PAD).child(list)),
             s.eval_hist_fades,
             0.05,
             0.06,
@@ -3778,12 +3826,19 @@ fn script_output_view(s: &AppState) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
             if !s.update_script_scroll(pos.offset[1], pos.max[1]) {
                 tx.live_only();
             }
         })
-        .child(col().w_full().padding(12.0).child(output_el));
+        .child(
+            col()
+                .w_full()
+                .padding(12.0)
+                .pb(SCROLL_END_PAD)
+                .child(output_el),
+        );
     let output_box = col()
         .key("script-output-box")
         .w_full()
@@ -4193,6 +4248,7 @@ fn settings_view(s: &AppState) -> El {
                 .min_h(0.0)
                 .gap(4.0)
                 .scroll(ScrollSpec::default())
+                .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
                     if !s.update_settings_scroll(pos.offset[1], pos.max[1]) {
                         tx.live_only();
@@ -4201,6 +4257,7 @@ fn settings_view(s: &AppState) -> El {
                 .child(
                     el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
                         .w_full()
+                        .pb(SCROLL_END_PAD)
                         .transition(tab_enter_anim(0.0, 3.0))
                         .child(content),
                 ),
@@ -4580,7 +4637,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
         .gap(5.0)
         .child(section_label("Theme"))
         .child(
-            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper and Blush are the light themes; dark themes support Acrylic.")
+            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper, Blush, and Frutiger Aero are the light themes; Frutiger Aero adds animated water, bubbles, and greenery, while dark themes support Acrylic.")
                 .font(theme::style(11.0, 450.0))
                 .color(theme::muted())
                 .wrap(),
@@ -5003,7 +5060,7 @@ fn settings_general_tab(s: &AppState) -> El {
             "Reduced motion",
             "Remove typing, list, and panel animations.",
             s.settings.reduced_motion,
-            |s, _tx| s.toggle_reduced_motion(),
+            |s, tx| s.toggle_reduced_motion(tx),
         ))
         .child(settings_toggle_row(
             "toggle-auto-update",
@@ -5953,9 +6010,11 @@ fn hidden_pinned_view(s: &AppState) -> El {
         .w_full()
         .h_full()
         .padding(14.0)
+        .pb(SCROLL_END_PAD)
         .gap(6.0)
         .directional_focus()
         .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
         .child(subview_title(
             SubView::HiddenPinned.title(),
             "hidden-pinned-back",
@@ -7175,12 +7234,13 @@ fn patch_notes_dialog() -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
                     let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
                     s.update_patch_notes_scroll(pos.offset[1], pos.max[1], resync_target);
                     tx.live_only();
                 })
-                .child(list),
+                .child(col().w_full().pb(SCROLL_END_PAD).child(list)),
         );
 
     let dialog_body = col()

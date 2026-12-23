@@ -8622,6 +8622,25 @@ fn all_fixture_scenes_render_without_panicking() {
             rt.find("root").is_some(),
             "scene {name} did not render a root"
         );
+        if *name == "aero-base" {
+            assert!(
+                rt.find("aero-base").is_some(),
+                "aero-base scene should mount aero-base"
+            );
+            assert!(
+                rt.find("card").is_none(),
+                "aero-base scene should omit card chrome"
+            );
+        } else if *name == "aero-backdrop" {
+            assert!(
+                rt.find("aero-water").is_some(),
+                "aero-backdrop scene should mount aero-water"
+            );
+            assert!(
+                rt.find("card").is_none(),
+                "aero-backdrop scene should omit card chrome"
+            );
+        }
     }
 }
 
@@ -8982,7 +9001,7 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
         assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
         assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
         for key in [
-            "warm", "paper", "blush", "ocean", "violet", "rose", "forest", "oled",
+            "warm", "paper", "blush", "aero", "ocean", "violet", "rose", "forest", "oled",
         ] {
             assert!(
                 rt.find(&format!("appearance-theme-{key}")).is_some(),
@@ -10424,6 +10443,16 @@ fn appearance_tab_updates_theme_and_persists_settings() {
         theme::panel_tint().r > 0.7,
         "Blush should use a light pink panel"
     );
+    rt.update(|s, tx| s.set_theme_preset("frutiger aero", tx));
+    assert_eq!(rt.state.settings.theme, "aero");
+    assert!(theme::theme_is_light());
+    assert!(!theme::acrylic_enabled());
+    assert!(theme::animated_backdrop_enabled());
+    assert!(theme::ink().r < 0.1, "Frutiger Aero should use dark ink");
+    assert!(
+        theme::panel_tint().b > 0.7,
+        "Frutiger Aero should use a light aqua panel"
+    );
     rt.update(|s, tx| s.set_theme_preset("paper", tx));
     rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
     assert_eq!(rt.state.settings.panel_opacity, 93);
@@ -10485,6 +10514,46 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     assert!(saved.contains("font_scale = 100"), "{saved}");
 
     theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    settle(&mut rt);
+    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+
+    let mut reached_import = false;
+    for _ in 0..40 {
+        if rt.presented_focus_key() == Some("settings-import") {
+            reached_import = true;
+            break;
+        }
+        send(&mut rt, key(Key::Tab));
+    }
+    assert!(reached_import, "Tab should reach the Import action");
+    for _ in 0..90 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    assert_eq!(rt.presented_focus_key(), Some("settings-import"));
+    let button = rt
+        .presented("settings-import")
+        .expect("import button laid out")
+        .0;
+    let scroll = rt
+        .presented("settings-scroll")
+        .expect("settings scroll laid out")
+        .0;
+    let visible_bottom = scroll[1] + scroll[3];
+    assert!(
+        button[1] + button[3] <= visible_bottom - 12.0,
+        "focused bottom action {}..{} must stay clear of the bottom fade ending at {visible_bottom}",
+        button[1],
+        button[1] + button[3]
+    );
 }
 
 #[test]
@@ -11086,4 +11155,177 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
             .any(|row| row.kind == RowKind::Emoji),
         "emoji query should list emoji rows"
     );
+}
+
+#[test]
+fn aero_theme_starts_from_first_frame_and_resets_on_hide_and_pause() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_theme_preset("aero", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("aero-backdrop").is_some());
+    assert!(rt.find("aero-water").is_some());
+
+    // While the shader is still compiling, anim_time stays at 0.0 matching aero_backdrop.png.
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert!(!rt.state.aero.is_ready());
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(12.5, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // Once the shader reports Ready, polling starts at 0.0 and advances with wall-clock elapsed
+    // time from `AppSpec::poll`.
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.aero.is_ready());
+    rt.update(|s, tx| {
+        s.poll_aero_animation(12.5, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), Some(12.5));
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(15.0, tx);
+    });
+    assert_eq!(rt.state.aero.anim_time.get(), 2.5);
+
+    // Hiding resets elapsed time so the next open starts cleanly from frame 0.
+    rt.update(|s, tx| s.hide(tx));
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // Repeated dismiss/reshow cycles with large wall-clock gaps must always resume immediately
+    // from 0.0 and never stall.
+    rt.update(|s, tx| s.show(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(135.0, tx);
+        assert_eq!(s.aero.anim_time.get(), 0.0);
+        s.poll_aero_animation(135.5, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), Some(135.0));
+    assert_eq!(rt.state.aero.anim_time.get(), 0.5);
+
+    rt.update(|s, tx| s.hide(tx));
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    rt.update(|s, tx| s.show(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(500.0, tx);
+        assert_eq!(s.aero.anim_time.get(), 0.0);
+        s.poll_aero_animation(501.25, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), Some(500.0));
+    assert_eq!(rt.state.aero.anim_time.get(), 1.25);
+
+    // Toggling reduced motion resets cleanly to frame 0.
+    rt.update(|s, tx| s.toggle_reduced_motion(tx));
+    assert!(rt.state.settings.reduced_motion);
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // If the shader fails to compile, polling does not advance and stays on the static PNG.
+    rt.update(|s, tx| s.toggle_reduced_motion(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Failed);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.aero.is_ready());
+    rt.update(|s, tx| {
+        s.poll_aero_animation(525.0, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // `poll_app` while reduced_motion is true (even when Ready) or while hidden must not advance.
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.update(|s, tx| {
+        s.shortcuts_ready = true;
+        s.toggle_reduced_motion(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        crate::app::poll_app(s, 600.0, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    rt.update(|s, tx| {
+        s.toggle_reduced_motion(tx);
+        s.hide(tx);
+        crate::app::poll_app(s, 610.0, tx);
+    });
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // `toggle_clipboard_scope` opening from hidden and closing resets aero cleanly.
+    rt.update(|s, tx| s.toggle_clipboard_scope(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(620.0, tx);
+        s.poll_aero_animation(621.0, tx);
+    });
+    assert_eq!(rt.state.aero.anim_time.get(), 1.0);
+    rt.update(|s, tx| s.toggle_clipboard_scope(tx));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // `handle_window_closed` (Alt+F4) resets aero and next show resumes cleanly from 0.0.
+    rt.update(|s, tx| s.show(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(700.0, tx);
+        s.poll_aero_animation(702.0, tx);
+    });
+    assert_eq!(rt.state.aero.anim_time.get(), 2.0);
+    rt.update(|s, _tx| s.handle_window_closed());
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // GPU loss while visible (Ready -> Pending -> Ready) resets start_clock so recovery does not jump.
+    rt.update(|s, tx| s.show(tx));
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(800.0, tx);
+        s.poll_aero_animation(803.0, tx);
+    });
+    assert_eq!(rt.state.aero.anim_time.get(), 3.0);
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Pending);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+    rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        s.poll_aero_animation(810.0, tx);
+        assert_eq!(s.aero.anim_time.get(), 0.0);
+        s.poll_aero_animation(810.5, tx);
+    });
+    assert_eq!(rt.state.aero.anim_time.get(), 0.5);
+
+    // Permanent SoftwareCpu render tier marks software_cpu and keeps anim_time at 0.0.
+    rt.set_render_tier(Some(rune::RenderTier::SoftwareCpu));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.aero.software_cpu.get());
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+    rt.update(|s, tx| s.poll_aero_animation(820.0, tx));
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+
+    // Switching back to Warm Carbon resets aero, unmounts aero-backdrop, and keeps thread-local
+    // theme state clean for single-threaded test runs.
+    rt.update(|s, tx| s.set_theme_preset("warm", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("aero-backdrop").is_none());
+    assert_eq!(rt.state.aero.start_clock(), None);
+    assert_eq!(rt.state.aero.anim_time.get(), 0.0);
+    assert_eq!(theme::theme_key(), "warm");
 }

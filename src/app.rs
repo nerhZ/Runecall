@@ -509,6 +509,11 @@ pub struct AppState {
     /// True once the configured main hotkey has been pressed on the welcome screen.
     pub onboarding_hotkey_ok: bool,
 
+    /// Shader readiness and `Live<f32>` animation clock for the Frutiger Aero backdrop theme.
+    pub aero: crate::aero::AeroBackdropState,
+    /// Snapshot-fixture hook: renders an unclipped raw Aero generator scene when not `None`.
+    pub aero_raw_scene: crate::aero::AeroRawScene,
+
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,
     pub now: u64,
@@ -770,6 +775,8 @@ impl AppState {
             update_installing: false,
             show_onboarding,
             onboarding_hotkey_ok: false,
+            aero: crate::aero::AeroBackdropState::default(),
+            aero_raw_scene: crate::aero::AeroRawScene::None,
             freeze_clock: false,
             now: now_unix(),
         };
@@ -1120,6 +1127,7 @@ impl AppState {
         self.entered = false;
         self.focused_once = false;
         self.visible_signal.store(true, Ordering::Release);
+        self.activate_aero_backdrop(tx);
         self.query = TextEdit::new("");
         self.live_intent_active = false;
         self.query.focused = true;
@@ -1270,6 +1278,7 @@ impl AppState {
         self.reset_preview_scroll();
         self.panel_actions.clear();
         self.windows.clear();
+        self.aero.reset();
         self.host.set_visible(false, tx);
     }
 
@@ -1356,6 +1365,7 @@ impl AppState {
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.visible_signal.store(false, Ordering::Release);
+        self.aero.reset();
         self.sync_timer_worker();
     }
 
@@ -3872,6 +3882,7 @@ impl AppState {
         self.hotkey = self.settings.hotkey.clone();
         self.host.set_reduced_motion(self.settings.reduced_motion);
         self.apply_appearance();
+        self.activate_aero_backdrop(tx);
         let paused = !self.settings.clipboard_history;
         self.paused = paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
@@ -5643,9 +5654,13 @@ impl AppState {
     }
 
     fn reopen_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
+        let was_visible = self.visible;
         self.visible = true;
         self.entered = true;
         self.visible_signal.store(true, Ordering::Release);
+        if !was_visible {
+            self.activate_aero_backdrop(tx);
+        }
         self.notice = Some(notice);
         self.host.set_visible(true, tx);
         self.restore_windows_after_reopen();
@@ -6924,11 +6939,46 @@ impl AppState {
         }
     }
 
-    pub fn toggle_reduced_motion(&mut self) {
+    fn activate_aero_backdrop(&mut self, tx: &mut Tx) {
+        self.aero.reset();
+        if crate::theme::animated_backdrop_enabled() && !self.settings.reduced_motion {
+            tx.prewarm_shader(crate::aero::shader_spec());
+            tx.request_poll();
+        }
+    }
+
+    pub fn toggle_reduced_motion(&mut self, tx: &mut Tx) {
         self.settings.reduced_motion = !self.settings.reduced_motion;
         self.host.set_reduced_motion(self.settings.reduced_motion);
+        self.activate_aero_backdrop(tx);
         if let Some(err) = self.persist_settings() {
             self.notice = Some(Notice::error(err));
+        }
+    }
+
+    /// Advances the Frutiger Aero elapsed animation time (`Live<f32>`) from the monotonic
+    /// `AppSpec::poll` wall clock once the shader reports ready, starting smoothly from `0.0`
+    /// matching the embedded first-frame PNG and resuming reliably after dismiss/reshow cycles.
+    ///
+    /// While the pipeline is still compiling (`ShaderStatus::Pending`) on a non-software renderer,
+    /// schedules a short wake so polling starts ticking as soon as compilation settles. Skips
+    /// waking on permanent `SoftwareCpu` fallback so software rendering stays idle.
+    pub fn poll_aero_animation(&mut self, now: f64, tx: &mut Tx) {
+        if !self.visible
+            || !crate::theme::animated_backdrop_enabled()
+            || self.settings.reduced_motion
+            || self.aero.software_cpu.get()
+        {
+            return;
+        }
+        match self.aero.shader_status.get() {
+            rune::ShaderStatus::Ready => {
+                self.aero.advance(now);
+            }
+            rune::ShaderStatus::Pending => {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            }
+            rune::ShaderStatus::Failed => {}
         }
     }
 
@@ -6964,6 +7014,7 @@ impl AppState {
         }
         self.settings.theme = key.to_owned();
         self.persist_appearance_change(tx);
+        self.activate_aero_backdrop(tx);
     }
 
     pub fn adjust_panel_opacity(&mut self, delta: i16, tx: &mut Tx) {
@@ -7953,6 +8004,7 @@ impl AppState {
             self.entered = true;
             self.focused_once = false;
             self.visible_signal.store(true, Ordering::Release);
+            self.activate_aero_backdrop(tx);
             self.host.set_visible(true, tx);
             self.restore_windows_after_reopen();
         }
@@ -8022,6 +8074,7 @@ impl AppState {
             self.entered = true;
             self.focused_once = false;
             self.visible_signal.store(true, Ordering::Release);
+            self.activate_aero_backdrop(tx);
             self.host.set_visible(true, tx);
             self.restore_windows_after_reopen();
             self.refresh_panel_actions();
@@ -10274,47 +10327,48 @@ pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
     s.host.schedule_memory_trim();
 }
 
-/// App poll hook used to register global shortcuts once the native event loop is running.
-pub fn poll_app(s: &mut AppState, _dt: f64, tx: &mut Tx) -> bool {
+/// App poll hook used to register global shortcuts once the native event loop is running and to
+/// advance the Frutiger Aero `Live<f32>` animation clock while visible and ready.
+pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     const MAX_NOT_RUNNING_ATTEMPTS: u8 = 100;
-    if s.shortcuts_ready {
-        return false;
-    }
-    let main_hk = s.settings.hotkey.clone();
-    let clip_hk = s.settings.clipboard_hotkey.clone();
-    let main_result = s.host.set_hotkey(HotkeyTarget::Main, &main_hk);
-    let clip_result =
-        (!clip_hk.is_empty()).then(|| s.host.set_hotkey(HotkeyTarget::Clipboard, &clip_hk));
-    let not_running = main_result
-        .as_ref()
-        .err()
-        .is_some_and(|err| err.contains("NotRunning"))
-        || clip_result
-            .as_ref()
-            .and_then(|result| result.as_ref().err())
-            .is_some_and(|err| err.contains("NotRunning"));
-    if not_running && s.shortcut_attempts < MAX_NOT_RUNNING_ATTEMPTS {
-        s.shortcut_attempts = s.shortcut_attempts.saturating_add(1);
-        tx.wake_after(std::time::Duration::from_millis(50));
-        return false;
-    }
     let mut changed = false;
-    let mut add_warning = |s: &mut AppState, message: String| {
-        eprintln!("runecall: {message}");
-        s.add_startup_warning(message);
-        changed = true;
-    };
-    if let Err(err) = main_result {
-        add_warning(s, format!("{err}. Open Settings to choose another hotkey."));
+    if !s.shortcuts_ready {
+        let main_hk = s.settings.hotkey.clone();
+        let clip_hk = s.settings.clipboard_hotkey.clone();
+        let main_result = s.host.set_hotkey(HotkeyTarget::Main, &main_hk);
+        let clip_result =
+            (!clip_hk.is_empty()).then(|| s.host.set_hotkey(HotkeyTarget::Clipboard, &clip_hk));
+        let not_running = main_result
+            .as_ref()
+            .err()
+            .is_some_and(|err| err.contains("NotRunning"))
+            || clip_result
+                .as_ref()
+                .and_then(|result| result.as_ref().err())
+                .is_some_and(|err| err.contains("NotRunning"));
+        if not_running && s.shortcut_attempts < MAX_NOT_RUNNING_ATTEMPTS {
+            s.shortcut_attempts = s.shortcut_attempts.saturating_add(1);
+            tx.wake_after(std::time::Duration::from_millis(50));
+        } else {
+            let mut add_warning = |s: &mut AppState, message: String| {
+                eprintln!("runecall: {message}");
+                s.add_startup_warning(message);
+                changed = true;
+            };
+            if let Err(err) = main_result {
+                add_warning(s, format!("{err}. Open Settings to choose another hotkey."));
+            }
+            if let Some(Err(err)) = clip_result {
+                add_warning(s, format!("Clipboard hotkey: {err}."));
+            }
+            s.shortcuts_ready = true;
+            s.sync_entry_hotkeys();
+            if !s.entry_hotkey_issues.is_empty() {
+                changed = true;
+            }
+        }
     }
-    if let Some(Err(err)) = clip_result {
-        add_warning(s, format!("Clipboard hotkey: {err}."));
-    }
-    s.shortcuts_ready = true;
-    s.sync_entry_hotkeys();
-    if !s.entry_hotkey_issues.is_empty() {
-        changed = true;
-    }
+    s.poll_aero_animation(now, tx);
     changed
 }
 

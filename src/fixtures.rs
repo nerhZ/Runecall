@@ -299,6 +299,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
     state.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
+    state.aero_raw_scene = crate::aero::AeroRawScene::None;
+    state.aero.reset();
     crate::theme::set_appearance("warm", 92, 100, true);
     state.clipboard.set_pinned(&[]);
     state.paused = false;
@@ -556,6 +558,24 @@ pub fn scene_theme_paper(state: &mut AppState) {
 
 pub fn scene_theme_blush(state: &mut AppState) {
     scene_theme(state, "blush");
+}
+
+pub fn scene_theme_aero(state: &mut AppState) {
+    scene_theme(state, "aero");
+}
+
+pub fn scene_aero_base(state: &mut AppState) {
+    scene_theme(state, "aero");
+    state.settings.panel_opacity = 100;
+    crate::theme::set_appearance("aero", 100, 100, false);
+    state.aero_raw_scene = crate::aero::AeroRawScene::Base;
+}
+
+pub fn scene_aero_backdrop(state: &mut AppState) {
+    scene_theme(state, "aero");
+    state.settings.panel_opacity = 100;
+    crate::theme::set_appearance("aero", 100, 100, false);
+    state.aero_raw_scene = crate::aero::AeroRawScene::FirstFrame;
 }
 
 pub fn scene_theme_ocean(state: &mut AppState) {
@@ -953,6 +973,9 @@ pub const SCENES: &[Scene] = &[
     ("settings-appearance", scene_settings_appearance),
     ("theme-paper", scene_theme_paper),
     ("theme-blush", scene_theme_blush),
+    ("theme-aero", scene_theme_aero),
+    ("aero-base", scene_aero_base),
+    ("aero-backdrop", scene_aero_backdrop),
     ("theme-ocean", scene_theme_ocean),
     ("theme-violet", scene_theme_violet),
     ("theme-rose", scene_theme_rose),

@@ -81,7 +81,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "ocean", "violet", "rose", "forest", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "aero" (Frutiger Aero animated water), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
@@ -139,7 +139,7 @@ reduced_motion = false
 # Check GitHub Releases on startup and install newer versions automatically.
 auto_update = true
 
-# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "ocean", "violet", "rose", "forest", or "oled".
+# Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "aero" (Frutiger Aero animated water), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
 # Panel background opacity percentage (60 to 100).
 # panel_opacity = 92
@@ -2948,6 +2948,15 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         let settings = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(settings.theme, "paper");
+
+        // Frutiger Aero canonical key and aliases load cleanly without issues.
+        for raw_theme in ["aero", "frutiger aero", "frutiger", "aqua", "water"] {
+            fs::write(&path, format!("theme = \"{raw_theme}\"\n")).unwrap();
+            let mut issues = Vec::new();
+            let settings = load_settings(&path, &mut issues);
+            assert!(issues.is_empty(), "{raw_theme}: {issues:?}");
+            assert_eq!(settings.theme, "aero", "{raw_theme}");
+        }
     }
 
     #[test]

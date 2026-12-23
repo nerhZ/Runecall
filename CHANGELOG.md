@@ -1,5 +1,10 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Themes: added **Frutiger Aero** (`theme = "aero"`, aliases `frutiger aero` / `frutiger` / `aqua` / `water`), a light glossy aqua theme featuring a bright sky, clouds, a futuristic glass skyline with an arched bridge and mossy waterfall cliff, shimmering turquoise water with animated caustics and falling foam streaks, mirror-reflective drifting bubbles, a sculpted border tree with mossy base rocks, and a sunlit meadow with boulders and daisies. It starts quickly using a pre-baked panorama under a lightweight live animation pass, shows a static first frame while loading or under reduced motion, and always resumes cleanly from the opening frame. The Appearance tab now offers nine theme cards.
+- Scrolling: added end padding and focused-row scroll margins to Settings, the Action Panel, colour palette, evaluation history, Text from Screen and script output views, Notes, Hidden & Pinned, and the Patch notes list so bottom fade masks no longer swallow the final visible controls.
+
 ## 0.10.3
 
 - Themes: added **Blush** (`theme = "blush"`, aliases `petal` / `light pink`), a second light theme with pale reference pink surfaces, side panels matched to the selected-row pink, dark plum ink, deep berry accents, and solid-tint light rendering without Acrylic. The Appearance tab now offers eight theme cards. Blush was requested by my beautiful wife.
