@@ -4010,15 +4010,57 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
 
-    // Tab bar arrows switch tabs and keep focus on the tab bar; Down enters the content.
+    // Only Left/Right rove through the tab bar; Up does not switch tabs and Down enters content.
     rt.update(|_, tx| tx.focus("settings-tab-eval", true));
     rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-library"));
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+}
+
+#[test]
+fn settings_arrows_stay_in_the_active_tab_body() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+
+    let assert_in_guide_body = |rt: &Runtime<AppState>| {
+        let focus = rt.presented_focus_key();
+        assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+        assert!(
+            focus.is_some_and(|key| {
+                !key.starts_with("settings-tab-")
+                    && !matches!(key, "settings-patch-notes" | "settings-back")
+            }),
+            "arrow navigation left the Guide body for {focus:?}"
+        );
+    };
+
+    // Going down and back up through the guide must not reach the tab strip or header actions.
+    for _ in 0..80 {
+        send(&mut rt, key(Key::Down));
+        assert_in_guide_body(&rt);
+    }
+    rt.update(|_, tx| tx.focus("guide-example-15", true));
+    for _ in 0..80 {
+        send(&mut rt, key(Key::Up));
+        assert_in_guide_body(&rt);
+    }
+    rt.update(|_, tx| tx.focus("guide-alias-cb", true));
+    rt.frame(1.0 / 60.0);
+    for _ in 0..4 {
+        send(&mut rt, key(Key::Up));
+        assert_in_guide_body(&rt);
+        assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+    }
 }
 
 #[test]
@@ -4502,6 +4544,71 @@ fn screen_ocr_buttons_are_keyboard_reachable() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     assert_eq!(host.screen_ocr_requests().len(), 1);
+}
+
+#[test]
+fn subview_content_arrows_stay_out_of_headers() {
+    // Evaluation History: Up from the first row must not focus Clear All or Back.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.eval_history
+            .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    for _ in 0..4 {
+        send(&mut rt, key(Key::Up));
+        assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    }
+
+    // Hidden & Pinned: Up from the first row action must not focus Back.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.pinned = vec!["app:visual-studio-code".into()];
+        s.refresh_overlays();
+    });
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("manage-unpin-0"));
+    for _ in 0..4 {
+        send(&mut rt, key(Key::Up));
+        assert_eq!(rt.presented_focus_key(), Some("manage-unpin-0"));
+    }
+
+    // Text from Screen: Up from the action row must not focus Back.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.finish_screen_ocr(0, Ok(Some("Captured text".into())), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("screen-ocr-copy", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
+    for _ in 0..4 {
+        send(&mut rt, key(Key::Up));
+        assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
+    }
+
+    // Script Output: Up from the action row must not focus Back.
+    let (mut rt, _host) = runtime();
+    push_script_command(
+        &mut rt,
+        "Header isolation",
+        Some("header-test {name}"),
+        &["-c", "echo {name}"],
+        ScriptOutputMode::Panel,
+    );
+    paste(&mut rt, "header-test");
+    send(&mut rt, key(Key::Enter));
+    paste(&mut rt, "world");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
+    for _ in 0..4 {
+        send(&mut rt, key(Key::Up));
+        assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
+    }
 }
 
 #[test]

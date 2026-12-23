@@ -34,6 +34,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Never conditionally wrap/unwrap the focused header `text_input` (`query-slot` must keep a stable tree path so toggling highlighting or edge fades never remounts it).
 - Keep `PANEL_INSET = 0.0` with no outer `.shadow(...)` on the main card (`src/view.rs`) or HUD toast (`src/hud.rs`) - large blur radii clip flat against the transparent Windows HWND bounds.
 - Rune `Color` stores linear-light sRGB, not raw sRGB; use pre-decoded constants or `theme::from_srgb8`.
+- Never put an auto-activating `focus_group` (such as the Settings tab strip) in the same `.directional_focus()` scope as scrolling content; give content and navigation chrome separate scopes and set `focus_group_axis(FocusGroupAxis::Horizontal)` on horizontal tab strips.
 
 ## Product & UX Conventions
 - Warm Carbon remains the default palette (`src/theme.rs`): ~92% warm charcoal/off-white/grey anchored to lymbery.dev (`#0E0D0C`, `#ECEAE5`, `#A6A29A`, `#2C2A27`), warm orange (`#EB7B3E`) secondary, muted green accents. Full alternate themes are Paper (light), Ocean, Violet, Rose, Forest (deep green), and OLED (pure black with monochrome white and carbon green prompts).

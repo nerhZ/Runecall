@@ -6,8 +6,9 @@ use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSpec, Span, SpanFamily, Spring,
-    SurfaceFit, SystemMaterial, Transition, Tx, auto_grow, col, el, row, text, text_input,
+    Color, Cx, El, FocusGroupAxis, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSpec, Span,
+    SpanFamily, Spring, SurfaceFit, SystemMaterial, Transition, Tx, auto_grow, col, el, row, text,
+    text_input,
 };
 
 use crate::app::{AppState, ListEntry, NotesFocus};
@@ -3171,7 +3172,6 @@ fn screen_ocr_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
-        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             SubView::ScreenOcr.title(),
@@ -3183,8 +3183,17 @@ fn screen_ocr_view(s: &AppState) -> El {
                 .font(theme::style(10.5, 460.0))
                 .color(theme::faint()),
         )
-        .child(actions)
-        .child(output_box)
+        .child(
+            col()
+                .key("screen-ocr-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(8.0)
+                .directional_focus()
+                .child(actions)
+                .child(output_box),
+        )
 }
 
 fn notes_view(s: &AppState) -> El {
@@ -3685,7 +3694,6 @@ fn eval_history_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
-        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             SubView::EvalHistory.title(),
@@ -3704,6 +3712,7 @@ fn eval_history_view(s: &AppState) -> El {
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .directional_focus()
                 .scroll(ScrollSpec::default())
                 .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
@@ -3893,7 +3902,6 @@ fn script_output_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
-        .directional_focus()
         .transition(enter_anim(0.0, 8.0))
         .child(subview_title(
             &run.name,
@@ -3901,8 +3909,17 @@ fn script_output_view(s: &AppState) -> El {
             Some(status_badge),
         ))
         .child(command_box)
-        .child(actions)
-        .child(output_box)
+        .child(
+            col()
+                .key("script-output-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(8.0)
+                .directional_focus()
+                .child(actions)
+                .child(output_box),
+        )
 }
 
 /// Small Settings action button. Focus stays on the button after keyboard activation so arrows
@@ -4154,7 +4171,12 @@ fn guide_key_row(key: &str, desc: &'static str) -> El {
 }
 
 fn settings_view(s: &AppState) -> El {
-    let mut tab_bar = row().role("tablist").focus_group().gap(3.0).center_y();
+    let mut tab_bar = row()
+        .role("tablist")
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .gap(3.0)
+        .center_y();
     for tab in crate::model::SettingsTab::ALL {
         let active = s.settings_tab == tab;
         tab_bar = tab_bar.child(
@@ -4224,7 +4246,6 @@ fn settings_view(s: &AppState) -> El {
         .h_full()
         .padding(14.0)
         .gap(8.0)
-        .directional_focus()
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_settings_key(ev, tx))
         .on_mount(|s: &mut AppState, tx: &mut Tx| {
             // Fixture scenes set `subview` directly (without `open_subview`), so make sure the
@@ -4258,6 +4279,7 @@ fn settings_view(s: &AppState) -> El {
                     el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
                         .w_full()
                         .pb(SCROLL_END_PAD)
+                        .directional_focus()
                         .transition(tab_enter_anim(0.0, 3.0))
                         .child(content),
                 ),
@@ -5932,7 +5954,7 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
 
 fn hidden_pinned_view(s: &AppState) -> El {
     let items = s.managed_items();
-    let mut list = col().role("list").w_full().gap(4.0);
+    let mut list = col().role("list").w_full().gap(4.0).directional_focus();
     if items.is_empty() {
         list = list
             .child(
@@ -6012,7 +6034,6 @@ fn hidden_pinned_view(s: &AppState) -> El {
         .padding(14.0)
         .pb(SCROLL_END_PAD)
         .gap(6.0)
-        .directional_focus()
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .child(subview_title(
