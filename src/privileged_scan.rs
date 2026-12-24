@@ -60,10 +60,10 @@ impl WirePath {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;
-            return Self {
+            Self {
                 text: None,
                 raw: Some(path.as_os_str().as_bytes().to_vec()),
-            };
+            }
         }
         #[cfg(not(unix))]
         Self {
@@ -142,7 +142,7 @@ fn workspace_owner(dir: &Path) -> io::Result<u32> {
                 "privileged scan workspace is accessible by other users",
             ));
         }
-        return Ok(meta.uid());
+        Ok(meta.uid())
     }
     #[cfg(windows)]
     {

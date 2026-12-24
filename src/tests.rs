@@ -4222,7 +4222,7 @@ fn file_index_cached_worker_result_marks_ready_and_refresh_forces_scan() {
 #[test]
 fn file_search_shows_searching_and_loading_indicators() {
     let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
         s.settings.file_search = true;
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec!["C:/dev".into()];
@@ -4230,6 +4230,9 @@ fn file_search_shows_searching_and_loading_indicators() {
         s.files_loading = false;
         s.set_query_text("f no-such-report");
         s.search_pending = true;
+        s.search_pending_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
+        assert!(s.poll_search_status(tx));
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -4239,6 +4242,10 @@ fn file_search_shows_searching_and_loading_indicators() {
 
     rt.update(|s, _| {
         s.search_pending = false;
+        s.search_status_visible = false;
+        s.search_pending_since = None;
+        s.search_status_shown_at = None;
+        s.search_status_hide_at = None;
         s.files_loading = true;
         s.file_scan_dirs_scanned = 0;
         s.file_scan_files_found = 0;
@@ -4253,6 +4260,90 @@ fn file_search_shows_searching_and_loading_indicators() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("index-status").is_some());
+}
+
+#[test]
+fn file_search_status_debounces_and_does_not_shift_layout() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.settings.file_search = true;
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_roots = vec!["C:/dev".into()];
+        s.files = Arc::new(fixtures::demo_files());
+        s.files_loading = false;
+        s.set_query_text("f report");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    let body_y = rt.find("body").unwrap().1;
+    let slot_before = rt.presented("query-slot").expect("query slot laid out").0;
+    assert!(rt.find("file-search-status").is_none());
+
+    // Fast searches finish before the debounce window and never show the pill.
+    rt.update(|s, tx| {
+        s.search_pending = true;
+        s.search_pending_since = Some(std::time::Instant::now());
+        assert!(!s.poll_search_status(tx));
+        s.search_pending = false;
+        assert!(!s.poll_search_status(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("file-search-status").is_none());
+
+    // Slow searches show the pill after the delay.
+    rt.update(|s, tx| {
+        s.search_pending = true;
+        s.search_pending_since =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
+        assert!(s.poll_search_status(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("file-search-status").is_some(),
+        "slow pending search shows the header status pill"
+    );
+    assert_eq!(
+        rt.find("body").unwrap().1,
+        body_y,
+        "showing the header status pill must not move the body"
+    );
+    let slot_after = rt.presented("query-slot").expect("query slot laid out").0;
+    assert_eq!(
+        slot_after[2], slot_before[2],
+        "showing the header status pill must not resize the query input"
+    );
+    let status_rect = rt
+        .presented("file-search-status")
+        .expect("status pill laid out")
+        .0;
+    let settings_rect = rt
+        .presented("settings-button")
+        .expect("settings button laid out")
+        .0;
+    assert!(
+        status_rect[0] >= slot_after[0]
+            && status_rect[0] + status_rect[2] <= slot_after[0] + slot_after[2] + 1.0,
+        "status pill overlays inside the query slot"
+    );
+    assert!(
+        status_rect[0] + status_rect[2] <= settings_rect[0],
+        "status pill stays clear of the settings button"
+    );
+
+    // The pill holds for a minimum visible window after results arrive.
+    rt.update(|s, tx| {
+        s.search_pending = false;
+        assert!(!s.poll_search_status(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("file-search-status").is_some());
+    rt.update(|s, tx| {
+        s.search_status_shown_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_millis(300));
+        assert!(s.poll_search_status(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("file-search-status").is_none());
 }
 
 #[test]
@@ -5653,7 +5744,7 @@ fn settings_arrows_stay_in_the_active_tab_body() {
         assert_in_guide_body(&rt);
         assert!(matches!(
             rt.presented_focus_key(),
-            Some("guide-alias-cb" | "guide-open-hotkeys")
+            Some("guide-alias-cb" | "guide-open-hotkeys" | "guide-replay-onboarding")
         ));
     }
 }
@@ -13000,10 +13091,16 @@ fn appearance_tab_updates_theme_and_persists_settings() {
         "Frutiger Aero should use a light aqua panel"
     );
     rt.update(|s, tx| s.set_theme_preset("paper", tx));
-    rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
+    rt.update(|s, tx| {
+        s.panel_opacity_draft = rune::TextEdit::new("93");
+        s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
+    });
     assert_eq!(rt.state.settings.panel_opacity, 93);
     assert_eq!(theme::panel_opacity_percent(), 93);
-    rt.update(|s, tx| s.adjust_font_scale(1, tx));
+    rt.update(|s, tx| {
+        s.font_scale_draft = rune::TextEdit::new("101");
+        s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
+    });
     assert_eq!(rt.state.settings.font_scale, 101);
     assert_eq!(theme::font_scale_percent(), 101);
 
@@ -13027,28 +13124,34 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     assert!(saved.contains("font_scale = 101"), "{saved}");
     assert!(saved.contains("acrylic_material = false"), "{saved}");
 
-    // Steppers clamp at the supported bounds and Defaults restores both values.
-    rt.update(|s, tx| s.adjust_panel_opacity(-100, tx));
+    // Numeric commits clamp at the supported bounds and Defaults restores both values.
+    rt.update(|s, tx| {
+        s.panel_opacity_draft = rune::TextEdit::new("0");
+        s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
+    });
     assert_eq!(rt.state.settings.panel_opacity, 60);
-    rt.update(|s, tx| s.adjust_panel_opacity(-1, tx));
-    assert_eq!(rt.state.settings.panel_opacity, 60);
-    rt.update(|s, tx| s.adjust_panel_opacity(1000, tx));
+    rt.update(|s, tx| {
+        s.panel_opacity_draft = rune::TextEdit::new("999");
+        s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
+    });
     assert_eq!(rt.state.settings.panel_opacity, 100);
-    rt.update(|s, tx| s.adjust_panel_opacity(1, tx));
-    assert_eq!(rt.state.settings.panel_opacity, 100);
-    rt.update(|s, tx| s.adjust_font_scale(-1000, tx));
+    rt.update(|s, tx| {
+        s.font_scale_draft = rune::TextEdit::new("0");
+        s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
+    });
     assert_eq!(rt.state.settings.font_scale, 80);
-    rt.update(|s, tx| s.adjust_font_scale(-1, tx));
-    assert_eq!(rt.state.settings.font_scale, 80);
-    rt.update(|s, tx| s.adjust_font_scale(1000, tx));
+    rt.update(|s, tx| {
+        s.font_scale_draft = rune::TextEdit::new("999");
+        s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
+    });
     assert_eq!(rt.state.settings.font_scale, 120);
-    rt.update(|s, tx| s.adjust_font_scale(1, tx));
-    assert_eq!(rt.state.settings.font_scale, 120);
-    // A font_scale loaded from config above the UI ceiling only steps down into range.
-    rt.update(|s, _| s.settings.font_scale = 140);
-    rt.update(|s, tx| s.adjust_font_scale(1, tx));
-    assert_eq!(rt.state.settings.font_scale, 140);
-    rt.update(|s, tx| s.adjust_font_scale(-1, tx));
+    // A font_scale loaded from config above the UI ceiling clamps when committed.
+    rt.update(|s, _| {
+        s.settings.font_scale = 140;
+        s.sync_appearance_drafts();
+    });
+    assert_eq!(rt.state.font_scale_draft.text, "140");
+    rt.update(|s, tx| s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx));
     assert_eq!(rt.state.settings.font_scale, 120);
     rt.update(|s, tx| s.reset_appearance_sizes(tx));
     assert_eq!(rt.state.settings.panel_opacity, 92);
@@ -13058,6 +13161,119 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     let saved = std::fs::read_to_string(&settings_path).unwrap();
     assert!(saved.contains("panel_opacity = 92"), "{saved}");
     assert!(saved.contains("font_scale = 100"), "{saved}");
+
+    theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn appearance_number_fields_commit_on_tab_and_ignore_invalid_input() {
+    use crate::app::AppearanceField;
+    let dir = tempfile::tempdir().unwrap();
+    let settings_path = dir.path().join("config.toml");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.paths.settings = Some(settings_path));
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+
+    rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Text("7".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "7");
+    assert_eq!(rt.state.settings.panel_opacity, 92);
+    // Tab blurs the opacity field, which clamps and commits the draft, then focuses font scale.
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.settings.panel_opacity, 60);
+    assert_eq!(rt.state.panel_opacity_draft.text, "60");
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("appearance-font-scale-input")
+    );
+    assert!(rt.state.appearance_field_active(AppearanceField::FontScale));
+    assert_eq!(rt.state.settings.font_scale, 100);
+
+    // Non-digits are rejected while editing; an emptied draft restores the previous value on Enter.
+    send(&mut rt, key(Key::Text("x".into())));
+    send(&mut rt, key(Key::Text("+".into())));
+    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.settings.font_scale, 100);
+    send(&mut rt, key(Key::Backspace));
+    assert_eq!(rt.state.font_scale_draft.text, "");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.settings.font_scale, 100);
+
+    theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn appearance_number_fields_pointer_focus_types_to_replace() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+
+    for _ in 0..4 {
+        rt.wheel(600.0, 300.0, -240.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..30 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let rect = rt
+        .presented("appearance-panel-opacity-input")
+        .expect("opacity input laid out")
+        .0;
+    let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        (
+            rt.state.panel_opacity_draft.anchor,
+            rt.state.panel_opacity_draft.focus
+        ),
+        (0, 2),
+        "clicking a percentage field keeps the whole value selected"
+    );
+    send(&mut rt, key(Key::Text("8".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "8");
+    send(&mut rt, key(Key::Text("0".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.panel_opacity, 80);
+
+    theme::set_appearance("warm", 92, 100, true);
+}
+
+#[test]
+fn appearance_number_fields_edit_at_caret_after_selection_change() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+
+    rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Text("8".into())));
+    send(&mut rt, key(Key::Text("0".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    send(&mut rt, key(Key::Left));
+    send(&mut rt, key(Key::Text("1".into())));
+    assert_eq!(
+        rt.state.panel_opacity_draft.text, "810",
+        "after moving the caret, digits insert at the caret instead of appending"
+    );
+    assert_eq!(
+        (
+            rt.state.panel_opacity_draft.anchor,
+            rt.state.panel_opacity_draft.focus
+        ),
+        (2, 2)
+    );
 
     theme::set_appearance("warm", 92, 100, true);
 }
@@ -13110,7 +13326,8 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
 }
 
 #[test]
-fn appearance_steppers_work_from_the_keyboard_and_pointer() {
+fn appearance_number_fields_type_to_replace_and_commit() {
+    use crate::app::AppearanceField;
     let dir = tempfile::tempdir().unwrap();
     let settings_path = dir.path().join("config.toml");
     let (mut rt, _host) = runtime();
@@ -13118,29 +13335,97 @@ fn appearance_steppers_work_from_the_keyboard_and_pointer() {
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert!(rt.find("appearance-panel-opacity-dec").is_none());
+    assert!(rt.find("appearance-panel-opacity-inc").is_none());
+    assert!(rt.find("appearance-font-scale-dec").is_none());
+    assert!(rt.find("appearance-font-scale-inc").is_none());
 
-    // Right moves focus from the decrement arrow to the increment arrow; Enter repeats in place.
-    rt.update(|_, tx| tx.focus("appearance-panel-opacity-dec", true));
+    // Focusing selects the whole value; the next digit replaces it, further digits append.
+    rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
     rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.panel_opacity_draft.text, "92");
     assert_eq!(
-        rt.presented_focus_key(),
-        Some("appearance-panel-opacity-inc")
+        (
+            rt.state.panel_opacity_draft.anchor,
+            rt.state.panel_opacity_draft.focus
+        ),
+        (0, 2)
     );
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.settings.panel_opacity, 93);
+    assert!(
+        rt.state
+            .appearance_field_active(AppearanceField::PanelOpacity)
+    );
+    send(&mut rt, key(Key::Text("8".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "8");
     assert_eq!(
-        rt.presented_focus_key(),
-        Some("appearance-panel-opacity-inc")
+        rt.state.settings.panel_opacity, 92,
+        "typing does not apply until Enter"
+    );
+    send(&mut rt, key(Key::Text("0".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.panel_opacity, 80);
+    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    assert!(
+        !rt.state
+            .appearance_field_active(AppearanceField::PanelOpacity)
+    );
+    assert_eq!(
+        crate::config::load_settings(&settings_path, &mut Vec::new()).panel_opacity,
+        80
     );
 
-    tap_key(&mut rt, "appearance-font-scale-inc");
-    assert_eq!(rt.state.settings.font_scale, 101);
-    assert_eq!(theme::font_scale_percent(), 101);
+    // Editing again replaces the entire locked value again.
+    send(&mut rt, key(Key::Text("9".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "9");
+    send(&mut rt, key(Key::Text("5".into())));
+    assert_eq!(rt.state.panel_opacity_draft.text, "95");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.panel_opacity, 95);
+
+    // Font scale uses the same type-to-replace flow and clamps to 80..120 on Enter.
+    rt.update(|_, tx| tx.focus("appearance-font-scale-input", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(
+        (
+            rt.state.font_scale_draft.anchor,
+            rt.state.font_scale_draft.focus
+        ),
+        (0, 3)
+    );
+    send(&mut rt, key(Key::Text("8".into())));
+    assert_eq!(rt.state.font_scale_draft.text, "8");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.font_scale, 80);
+    assert_eq!(theme::font_scale_percent(), 80);
+    assert_eq!(rt.state.font_scale_draft.text, "80");
+
+    send(&mut rt, key(Key::Text("9".into())));
+    send(&mut rt, key(Key::Text("9".into())));
+    send(&mut rt, key(Key::Text("9".into())));
+    assert_eq!(rt.state.font_scale_draft.text, "999");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.font_scale, 120);
+    assert_eq!(rt.state.font_scale_draft.text, "120");
+
+    // Clearing the draft and committing restores the previous value; Escape cancels edits.
+    send(&mut rt, key(Key::Backspace));
+    assert_eq!(rt.state.font_scale_draft.text, "");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.settings.font_scale, 120);
+    assert_eq!(rt.state.font_scale_draft.text, "120");
+    send(&mut rt, key(Key::Text("1".into())));
+    assert_eq!(rt.state.font_scale_draft.text, "1");
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.font_scale_draft.text, "120");
+    assert_eq!(rt.state.settings.font_scale, 120);
 
     tap_key(&mut rt, "appearance-defaults");
     assert_eq!(rt.state.settings.panel_opacity, 92);
     assert_eq!(rt.state.settings.font_scale, 100);
+    assert_eq!(rt.state.panel_opacity_draft.text, "92");
+    assert_eq!(rt.state.font_scale_draft.text, "100");
     assert_eq!(rt.presented_focus_key(), Some("appearance-defaults"));
     assert!(rt.state.settings_window_open);
 
@@ -13148,7 +13433,7 @@ fn appearance_steppers_work_from_the_keyboard_and_pointer() {
 }
 
 #[test]
-fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
+fn onboarding_walkthrough_navigates_and_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let state_path = dir.path().join("state.json");
     let (mut rt, _host) = runtime();
@@ -13162,11 +13447,19 @@ fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 0);
     assert!(rt.find("onboarding-dialog").is_some());
     assert!(rt.find("modal-onboarding").is_none());
     assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
+    for index in 0..crate::onboarding::SLIDE_COUNT {
+        assert!(rt.find(&format!("onboarding-dot-{index}")).is_some());
+    }
+    assert!(rt.find("onboarding-next").is_some());
+    assert!(rt.find("onboarding-back").is_some());
+    assert!(rt.find("onboarding-skip").is_some());
+    assert!(rt.find("onboarding-hotkey-test").is_some());
 
-    // The registered main hotkey keeps the welcome screen open and marks the test passed.
+    // The registered main hotkey keeps the walkthrough open and marks the test passed.
     rt.update(|s, tx| s.toggle(tx));
     assert!(rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
@@ -13188,7 +13481,37 @@ fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
     );
     assert!(rt.state.onboarding_hotkey_ok);
 
-    // Enter dismisses the welcome screen and persists the completion flag.
+    // Keyboard arrows move between slides and clamp at the ends.
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.onboarding_slide, 0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.onboarding_slide, 1);
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.onboarding_slide, 0);
+
+    // Progress dots jump to a slide; Back and Next buttons also work with the pointer.
+    tap_key(&mut rt, "onboarding-dot-3");
+    assert_eq!(rt.state.onboarding_slide, 3);
+    tap_key(&mut rt, "onboarding-next");
+    assert_eq!(rt.state.onboarding_slide, 4);
+    tap_key(&mut rt, "onboarding-back");
+    assert_eq!(rt.state.onboarding_slide, 3);
+    tap_key(&mut rt, "onboarding-dot-5");
+    assert_eq!(rt.state.onboarding_slide, 5);
+    assert!(
+        rt.state.onboarding_slide + 1 == crate::onboarding::SLIDE_COUNT,
+        "last slide reached"
+    );
+
+    // Right arrow clamps on the last slide instead of completing the tour.
+    rt.update(|_, tx| tx.focus("onboarding-dialog", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 5);
+    assert_eq!(rt.state.local.onboarding_complete, Some(false));
+
+    // Enter on the dialog advances; on the last slide it finishes and persists completion.
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
@@ -13199,7 +13522,7 @@ fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
         Some(true)
     );
 
-    // Reopen to verify Esc also dismisses without any mouse button.
+    // Reopen to verify Esc also skips without any mouse button.
     rt.update(|s, tx| {
         s.local.onboarding_complete = Some(false);
         s.show_onboarding = true;
@@ -13207,6 +13530,7 @@ fn onboarding_welcome_appears_on_fresh_install_and_dismiss_persists() {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 0);
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
@@ -13269,7 +13593,173 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
     assert!(rt.find("onboarding-dialog").is_some());
-    send(&mut rt, key(Key::Enter));
+    for _ in 0..crate::onboarding::SLIDE_COUNT {
+        send(&mut rt, key(Key::Enter));
+    }
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+}
+
+#[test]
+fn onboarding_can_be_replayed_from_guide() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.onboarding_complete = Some(true);
+        s.show_onboarding = false;
+    });
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("guide-replay-onboarding").is_some());
+    tap_key(&mut rt, "guide-replay-onboarding");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 0);
+    assert!(rt.find("onboarding-dialog").is_some());
+
+    // The hotkey test works during a replay even though onboarding was already completed.
+    rt.update(|s, tx| s.toggle(tx));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert!(rt.state.onboarding_hotkey_ok);
+    rt.frame(1.0 / 60.0);
+
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+}
+
+#[test]
+fn onboarding_animation_respects_visibility_and_reduced_motion() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_onboarding(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
+
+    // Frozen clocks keep snapshots deterministic.
+    rt.update(|s, tx| s.poll_onboarding_animation(10.0, tx));
+    assert_eq!(rt.state.onboarding_motion_started, None);
+    rt.update(|s, _| s.freeze_clock = false);
+    rt.update(|s, tx| s.poll_onboarding_animation(10.0, tx));
+    assert_eq!(rt.state.onboarding_motion_started, Some(10.0));
+    rt.update(|s, tx| s.poll_onboarding_animation(10.8, tx));
+    assert_ne!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_ne!(rt.state.onboarding_caret.get(), 1.0);
+
+    // Freezing or reduced motion resets live values and never schedules more ticks.
+    rt.update(|s, _| s.freeze_clock = true);
+    rt.update(|s, tx| s.poll_onboarding_animation(11.0, tx));
+    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
+    assert_eq!(rt.state.onboarding_motion_started, None);
+
+    rt.update(|s, _| s.freeze_clock = false);
+    rt.update(|s, tx| s.poll_onboarding_animation(11.5, tx));
+    assert_eq!(rt.state.onboarding_motion_started, Some(11.5));
+    rt.update(|s, tx| s.poll_onboarding_animation(12.3, tx));
+    assert_ne!(rt.state.onboarding_pulse.get(), 1.0);
+    rt.update(|s, tx| s.toggle_reduced_motion(tx));
+    rt.update(|s, tx| s.poll_onboarding_animation(13.0, tx));
+    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
+    assert_eq!(rt.state.onboarding_motion_started, None);
+
+    // Hidden or closed modals do not advance the loop either.
+    rt.update(|s, tx| {
+        s.toggle_reduced_motion(tx);
+        s.dismiss_onboarding(tx);
+    });
+    rt.update(|s, tx| s.poll_onboarding_animation(14.0, tx));
+    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
+}
+
+#[test]
+fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.state = Some(state_path.clone());
+        s.local_writable = true;
+        s.local.onboarding_complete = Some(false);
+        s.show_onboarding = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.onboarding_slide, 2);
+    rt.update(|s, _| s.onboarding_hotkey_ok = true);
+
+    // Clicking away hides the overlay without completing or resetting the tour.
+    rt.update(|s, tx| {
+        s.on_window_focus(true, tx);
+        s.on_window_focus(false, tx);
+    });
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 2);
+    assert_eq!(rt.state.local.onboarding_complete, Some(false));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 2);
+    assert!(rt.state.onboarding_hotkey_ok);
+    assert!(rt.find("onboarding-dialog").is_some());
+
+    // Closing the native window follows the same resume path.
+    rt.update(|s, _| s.handle_window_closed());
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 2);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 2);
+
+    // Only an explicit dismissal completes and persists the tour.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+    assert_eq!(
+        crate::prefs::load_file(&state_path)
+            .unwrap()
+            .onboarding_complete,
+        Some(true)
+    );
+}
+
+#[test]
+fn onboarding_replay_resumes_after_hide_until_dismissed() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.onboarding_complete = Some(true);
+        s.show_onboarding = false;
+    });
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "guide-replay-onboarding");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.onboarding_slide, 3);
+
+    rt.update(|s, tx| s.hide(tx));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 3);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.onboarding_slide, 3);
+    assert!(rt.find("onboarding-dialog").is_some());
+
+    send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
 }

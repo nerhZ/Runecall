@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{Key, KeyEvent, Live, Pixels, TextEdit, Tx};
 
@@ -45,6 +45,10 @@ pub fn local_date_time() -> (String, String) {
 /// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
 /// the last interactive row or its label. Shared with `src/view.rs` and `ScrollFades::from_metrics`.
 pub const SCROLL_END_PAD: f32 = 28.0;
+/// Minimum time a file search must remain pending before showing the status pill.
+const SEARCH_STATUS_DELAY: Duration = Duration::from_millis(120);
+/// Minimum time the searching status pill stays visible once shown.
+const SEARCH_STATUS_MIN_VISIBLE: Duration = Duration::from_millis(250);
 
 /// Scroll-derived fade visibility for a scroll viewport. The view reads only these booleans
 /// while scrolling, so handlers can stay live-only until an edge fade appears or disappears.
@@ -149,6 +153,28 @@ pub struct StateInit {
 pub enum ListEntry {
     Header { section: Section },
     Row(usize),
+}
+
+/// Editable numeric Appearance setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppearanceField {
+    PanelOpacity,
+    FontScale,
+}
+
+impl AppearanceField {
+    const fn bounds(self) -> (u8, u8) {
+        match self {
+            AppearanceField::PanelOpacity => (
+                crate::theme::PANEL_OPACITY_MIN,
+                crate::theme::PANEL_OPACITY_MAX,
+            ),
+            AppearanceField::FontScale => (
+                crate::theme::FONT_SCALE_MIN,
+                crate::theme::FONT_SCALE_UI_MAX,
+            ),
+        }
+    }
 }
 
 /// Inline creation form open in `Settings → Library`.
@@ -394,6 +420,11 @@ pub struct AppState {
     pub eval_locale_draft: TextEdit,
     pub eval_tz_draft: TextEdit,
     pub eval_location_draft: TextEdit,
+    pub panel_opacity_draft: TextEdit,
+    pub font_scale_draft: TextEdit,
+    pub(crate) appearance_edit_field: Option<AppearanceField>,
+    pub(crate) appearance_replace_pending: bool,
+    pub(crate) appearance_select_all_pending: bool,
 
     // Scroll metrics reported by Rune scroll viewports (points).
     pub list_scroll_offset: f32,
@@ -512,8 +543,13 @@ pub struct AppState {
 
     // Search worker / snapshot cache.
     search_service: Option<SearchService>,
-    search_generation: u64,
+    pub(crate) search_generation: u64,
     pub search_pending: bool,
+    /// Debounced "Searching files..." indicator state.
+    pub search_status_visible: bool,
+    pub(crate) search_pending_since: Option<Instant>,
+    pub(crate) search_status_shown_at: Option<Instant>,
+    pub(crate) search_status_hide_at: Option<Instant>,
     search_snapshot: Option<Arc<SearchSnapshot>>,
     snapshot_dirty: bool,
     #[cfg(test)]
@@ -528,6 +564,15 @@ pub struct AppState {
     pub update_installing: bool,
     /// True for a real fresh install until onboarding is dismissed.
     pub show_onboarding: bool,
+    /// Current first-run walkthrough slide.
+    pub onboarding_slide: usize,
+    /// Last slide navigation direction (-1 back, 1 forward) for the slide transition.
+    pub onboarding_direction: i8,
+    /// Monotonic start time of the current slide's demo animation loop.
+    pub onboarding_motion_started: Option<f64>,
+    /// Live loop bindings for the walkthrough illustration cues.
+    pub onboarding_pulse: Live<f32>,
+    pub onboarding_caret: Live<f32>,
     /// True once the configured main hotkey has been pressed on the welcome screen.
     pub onboarding_hotkey_ok: bool,
 
@@ -602,6 +647,8 @@ impl AppState {
         let eval_locale_draft = TextEdit::new(settings.evaluation.locale.clone());
         let eval_tz_draft = TextEdit::new(settings.evaluation.default_time_zone.clone());
         let eval_location_draft = TextEdit::new(settings.evaluation.default_location.clone());
+        let panel_opacity_draft = TextEdit::new(settings.panel_opacity.to_string());
+        let font_scale_draft = TextEdit::new(settings.font_scale.to_string());
         let state = Self {
             host,
             clipboard,
@@ -704,6 +751,11 @@ impl AppState {
             eval_locale_draft,
             eval_tz_draft,
             eval_location_draft,
+            panel_opacity_draft,
+            font_scale_draft,
+            appearance_edit_field: None,
+            appearance_replace_pending: false,
+            appearance_select_all_pending: false,
             list_scroll_offset: 0.0,
             list_scroll_max: 0.0,
             list_scroll_viewport: 0.0,
@@ -802,6 +854,10 @@ impl AppState {
             search_service,
             search_generation: 0,
             search_pending: false,
+            search_status_visible: false,
+            search_pending_since: None,
+            search_status_shown_at: None,
+            search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
             #[cfg(test)]
@@ -814,6 +870,11 @@ impl AppState {
             update_manual: false,
             update_installing: false,
             show_onboarding,
+            onboarding_slide: 0,
+            onboarding_direction: 0,
+            onboarding_motion_started: None,
+            onboarding_pulse: Live::new(1.0),
+            onboarding_caret: Live::new(1.0),
             onboarding_hotkey_ok: false,
             aero: crate::aero::AeroBackdropState::default(),
             aero_raw_scene: crate::aero::AeroRawScene::None,
@@ -1225,7 +1286,7 @@ impl AppState {
         self.emoji_menu_index = 0;
         self.clip_filter = ClipFilter::All;
         self.selected = 0;
-        if !self.modal_owned_by_settings() {
+        if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
             self.modal_in_settings = false;
         }
@@ -1269,28 +1330,65 @@ impl AppState {
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
         self.recompute_sync(true);
-        self.maybe_show_patch_notes(tx);
+        if !matches!(self.modal, Modal::Onboarding) {
+            self.maybe_show_patch_notes(tx);
+        }
         self.maybe_show_onboarding(tx);
     }
 
     fn maybe_show_onboarding(&mut self, tx: &mut Tx) {
-        if self.show_onboarding && self.local.onboarding_complete != Some(true) {
+        if matches!(self.modal, Modal::Onboarding) {
+            self.resume_onboarding(tx);
+        } else if self.show_onboarding && self.local.onboarding_complete != Some(true) {
             self.open_onboarding(tx);
         }
     }
 
+    fn resume_onboarding(&mut self, tx: &mut Tx) {
+        self.onboarding_direction = 0;
+        self.reset_onboarding_motion();
+        self.panel_open = false;
+        self.notice = None;
+        tx.focus_when_shown("onboarding-dialog", true);
+    }
+
+    fn reset_onboarding_motion(&mut self) {
+        self.onboarding_motion_started = None;
+        self.onboarding_pulse.set(1.0);
+        self.onboarding_caret.set(1.0);
+    }
+
     pub fn open_onboarding(&mut self, tx: &mut Tx) {
         self.modal = Modal::Onboarding;
+        self.modal_in_settings = false;
+        self.onboarding_slide = 0;
+        self.onboarding_direction = 0;
+        self.reset_onboarding_motion();
         self.onboarding_hotkey_ok = false;
         self.panel_open = false;
         self.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
     }
 
+    /// Replay the walkthrough from Settings, returning to the launcher with slide 1 open.
+    pub fn replay_onboarding(&mut self, tx: &mut Tx) {
+        let from_settings = self.in_settings_window(tx);
+        if from_settings {
+            self.close_settings_window(tx);
+            if !self.visible {
+                self.show(tx);
+            }
+        }
+        self.open_onboarding(tx);
+    }
+
     fn complete_onboarding(&mut self) {
         self.local.onboarding_complete = Some(true);
         self.show_onboarding = false;
         self.onboarding_hotkey_ok = false;
+        self.onboarding_slide = 0;
+        self.onboarding_direction = 0;
+        self.reset_onboarding_motion();
         self.persist_local();
     }
 
@@ -1300,15 +1398,88 @@ impl AppState {
         tx.focus("query", false);
     }
 
-    /// Handle onboarding keys: Enter dismisses, Esc is handled by the modal unwind, and the
-    /// configured main hotkey marks the live hotkey test as passed.
+    fn onboarding_go_to(&mut self, slide: usize) {
+        if !matches!(self.modal, Modal::Onboarding) {
+            return;
+        }
+        let slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
+        if slide == self.onboarding_slide {
+            return;
+        }
+        self.onboarding_direction = if slide > self.onboarding_slide { 1 } else { -1 };
+        self.onboarding_slide = slide;
+        self.reset_onboarding_motion();
+    }
+
+    pub fn onboarding_next(&mut self, tx: &mut Tx) {
+        if !matches!(self.modal, Modal::Onboarding) {
+            return;
+        }
+        if self.onboarding_slide + 1 >= crate::onboarding::SLIDE_COUNT {
+            self.dismiss_onboarding(tx);
+        } else {
+            self.onboarding_go_to(self.onboarding_slide + 1);
+        }
+    }
+
+    pub fn onboarding_back(&mut self, _tx: &mut Tx) {
+        if self.onboarding_slide > 0 {
+            self.onboarding_go_to(self.onboarding_slide - 1);
+        }
+    }
+
+    pub fn onboarding_jump(&mut self, slide: usize, _tx: &mut Tx) {
+        self.onboarding_go_to(slide);
+    }
+
+    /// Drive the walkthrough's subtle looping illustration cues while the modal is visible.
+    pub fn poll_onboarding_animation(&mut self, now: f64, tx: &mut Tx) {
+        if !matches!(self.modal, Modal::Onboarding) || !self.visible {
+            return;
+        }
+        if self.settings.reduced_motion || self.freeze_clock {
+            self.onboarding_motion_started = None;
+            self.onboarding_pulse.set(1.0);
+            self.onboarding_caret.set(1.0);
+            return;
+        }
+        let start = *self.onboarding_motion_started.get_or_insert(now);
+        let t = (now - start).max(0.0) as f32;
+        self.onboarding_pulse.set(1.0 + 0.055 * (t * 3.4).sin());
+        self.onboarding_caret
+            .set(if (t % 1.15) < 0.62 { 1.0 } else { 0.22 });
+        tx.wake_after(std::time::Duration::from_millis(33));
+    }
+
+    /// Handle onboarding keys: Enter/Right advance, Left goes back, Esc skips via the modal unwind,
+    /// and the configured main hotkey marks the live hotkey test as passed.
     fn handle_onboarding_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !matches!(self.modal, Modal::Onboarding) {
             return false;
         }
-        if ev.key == Key::Enter && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift {
-            self.dismiss_onboarding(tx);
-            return true;
+        let plain = !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;
+        let focused = tx.focused().map(str::to_owned);
+        let on_control = focused
+            .as_deref()
+            .is_some_and(|key| key.starts_with("onboarding-") && key != "onboarding-dialog");
+        if plain {
+            match ev.key {
+                Key::Enter if !on_control => {
+                    self.onboarding_next(tx);
+                    return true;
+                }
+                Key::Right => {
+                    if self.onboarding_slide + 1 < crate::onboarding::SLIDE_COUNT {
+                        self.onboarding_next(tx);
+                    }
+                    return true;
+                }
+                Key::Left => {
+                    self.onboarding_back(tx);
+                    return true;
+                }
+                _ => {}
+            }
         }
         let Some(chord) = shortcut_string_from_event(ev) else {
             return false;
@@ -1355,7 +1526,8 @@ impl AppState {
         self.sync_timer_worker();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
-        if !self.modal_owned_by_settings() {
+        self.reset_search_status();
+        if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
             self.modal_in_settings = false;
         }
@@ -1383,9 +1555,7 @@ impl AppState {
 
     pub fn toggle(&mut self, tx: &mut Tx) {
         if self.visible {
-            if matches!(self.modal, Modal::Onboarding)
-                && self.local.onboarding_complete != Some(true)
-            {
+            if matches!(self.modal, Modal::Onboarding) {
                 self.onboarding_hotkey_ok = true;
                 self.invalidate_snapshot();
                 return;
@@ -1443,7 +1613,7 @@ impl AppState {
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
-        if !self.modal_owned_by_settings() {
+        if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
             self.modal_in_settings = false;
         }
@@ -1508,6 +1678,7 @@ impl AppState {
         self.path_browsing = self.path_browse_dir().is_some();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
+        self.reset_search_status();
         let snapshot = self.build_snapshot();
         let output = search_snapshot(&snapshot, &self.query.text, self.scope);
         self.apply_search_output(output, reset_selection, true, &snapshot);
@@ -1531,6 +1702,7 @@ impl AppState {
             self.selected = 0;
         }
         self.search_pending = true;
+        self.begin_search_status();
         if let Some(service) = &self.search_service {
             service.request(SearchRequest {
                 generation,
@@ -1539,6 +1711,117 @@ impl AppState {
                 scope: self.scope,
             });
         }
+    }
+
+    fn file_search_status_applicable(&self) -> bool {
+        self.visible
+            && self.scope == Scope::All
+            && self.settings.file_search
+            && crate::file_index::has_explicit_file_prefix(&self.query.text)
+    }
+
+    fn reset_search_status(&mut self) {
+        self.search_status_visible = false;
+        self.search_pending_since = None;
+        self.search_status_shown_at = None;
+        self.search_status_hide_at = None;
+    }
+
+    fn begin_search_status(&mut self) {
+        if !self.file_search_status_applicable() {
+            self.reset_search_status();
+            return;
+        }
+        let now = Instant::now();
+        self.search_status_hide_at = None;
+        if self.search_status_visible {
+            // Keep the pill continuously visible across rapid consecutive searches and renew the
+            // minimum visible window from the latest keystroke.
+            self.search_pending_since = None;
+            self.search_status_shown_at = Some(now);
+        } else {
+            self.search_pending_since = Some(now);
+        }
+    }
+
+    /// Called from the header's wake marker when pending/visible search status needs a timer.
+    pub fn schedule_search_status_wake(&mut self, tx: &mut Tx) {
+        if !self.file_search_status_applicable() {
+            return;
+        }
+        let now = Instant::now();
+        if self.search_pending && !self.search_status_visible {
+            if let Some(since) = self.search_pending_since {
+                let deadline = since + SEARCH_STATUS_DELAY;
+                let wait = deadline.saturating_duration_since(now);
+                tx.wake_after(if wait.is_zero() {
+                    Duration::from_millis(1)
+                } else {
+                    wait
+                });
+            }
+        } else if !self.search_pending
+            && self.search_status_visible
+            && let Some(deadline) = self.search_status_hide_at
+        {
+            let wait = deadline.saturating_duration_since(now);
+            if !wait.is_zero() {
+                tx.wake_after(wait);
+            }
+        }
+    }
+
+    fn finish_search_status(&mut self, tx: &mut Tx) {
+        self.search_pending_since = None;
+        if !self.search_status_visible {
+            return;
+        }
+        let now = Instant::now();
+        let shown = self.search_status_shown_at.unwrap_or(now);
+        let deadline = shown + SEARCH_STATUS_MIN_VISIBLE;
+        if now >= deadline {
+            self.reset_search_status();
+        } else {
+            self.search_status_hide_at = Some(deadline);
+            tx.wake_after(deadline - now);
+        }
+    }
+
+    /// Debounce the file-search pill so fast searches never flash; once shown, keep it visible
+    /// for a minimum window. Returns true when visibility changed and the view must rebuild.
+    pub fn poll_search_status(&mut self, tx: &mut Tx) -> bool {
+        let now = Instant::now();
+        if !self.file_search_status_applicable() {
+            let changed = self.search_status_visible;
+            self.reset_search_status();
+            return changed;
+        }
+        if self.search_pending {
+            self.search_status_hide_at = None;
+            if !self.search_status_visible {
+                let since = *self.search_pending_since.get_or_insert(now);
+                let deadline = since + SEARCH_STATUS_DELAY;
+                if now >= deadline {
+                    self.search_status_visible = true;
+                    self.search_status_shown_at = Some(now);
+                    self.search_pending_since = None;
+                    return true;
+                }
+                tx.wake_after(deadline - now);
+            }
+        } else if self.search_status_visible {
+            let shown = self.search_status_shown_at.unwrap_or(now);
+            let deadline = shown + SEARCH_STATUS_MIN_VISIBLE;
+            if now >= deadline {
+                self.reset_search_status();
+                return true;
+            }
+            self.search_status_hide_at = Some(deadline);
+            tx.wake_after(deadline - now);
+        } else {
+            self.search_pending_since = None;
+        }
+        false
     }
 
     fn animate_if_enabled(&self, tx: &mut Tx) {
@@ -1564,6 +1847,7 @@ impl AppState {
         let reset = self.pending_reset;
         let panel_was_open = self.panel_open;
         self.apply_search_output(output, reset, true, &snapshot);
+        self.finish_search_status(tx);
         if panel_was_open && !self.panel_open {
             tx.focus("query", false);
         }
@@ -4380,6 +4664,7 @@ impl AppState {
         self.eval_locale_draft = TextEdit::new(self.settings.evaluation.locale.clone());
         self.eval_tz_draft = TextEdit::new(self.settings.evaluation.default_time_zone.clone());
         self.eval_location_draft = TextEdit::new(self.settings.evaluation.default_location.clone());
+        self.sync_appearance_drafts();
         self.catalog.commands = parsed.commands;
         self.catalog.snippets = parsed.snippets;
         self.catalog.issues = parsed.issues;
@@ -6238,7 +6523,11 @@ impl AppState {
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         let entering_applications = tab == SettingsTab::Applications && self.settings_tab != tab;
+        let entering_appearance = tab == SettingsTab::Appearance && self.settings_tab != tab;
         self.settings_tab = tab;
+        if entering_appearance {
+            self.sync_appearance_drafts();
+        }
         if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
             self.refresh_system_drives();
         }
@@ -6769,6 +7058,12 @@ impl AppState {
             )
     }
 
+    /// Settings-owned modals and the onboarding walkthrough survive the launcher hiding so the
+    /// next summon resumes them where they left off.
+    fn modal_preserved_across_hide(&self) -> bool {
+        self.modal_owned_by_settings() || matches!(self.modal, Modal::Onboarding)
+    }
+
     pub(crate) fn render_settings_modal(&self) -> bool {
         self.modal.is_open() && self.modal_owned_by_settings()
     }
@@ -6848,6 +7143,9 @@ impl AppState {
             self.settings_scroll_pending_top = true;
             self.settings_focus_request = None;
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        }
+        if self.settings_tab == SettingsTab::Appearance && (!already_open || tab_changed) {
+            self.sync_appearance_drafts();
         }
         let key = self.settings_initial_focus_key();
         self.settings_pending_focus = if already_open && !tab_changed {
@@ -8252,36 +8550,254 @@ impl AppState {
         self.activate_aero_backdrop(tx);
     }
 
-    pub fn adjust_panel_opacity(&mut self, delta: i16, tx: &mut Tx) {
-        let next = i16::from(self.settings.panel_opacity)
-            .saturating_add(delta)
-            .clamp(
-                i16::from(crate::theme::PANEL_OPACITY_MIN),
-                i16::from(crate::theme::PANEL_OPACITY_MAX),
-            ) as u8;
-        if next == self.settings.panel_opacity {
+    fn appearance_committed_value(&self, field: AppearanceField) -> u8 {
+        match field {
+            AppearanceField::PanelOpacity => self.settings.panel_opacity,
+            AppearanceField::FontScale => self.settings.font_scale,
+        }
+    }
+
+    fn appearance_draft_mut(&mut self, field: AppearanceField) -> &mut TextEdit {
+        match field {
+            AppearanceField::PanelOpacity => &mut self.panel_opacity_draft,
+            AppearanceField::FontScale => &mut self.font_scale_draft,
+        }
+    }
+
+    fn appearance_draft(&self, field: AppearanceField) -> &TextEdit {
+        match field {
+            AppearanceField::PanelOpacity => &self.panel_opacity_draft,
+            AppearanceField::FontScale => &self.font_scale_draft,
+        }
+    }
+
+    pub fn appearance_field_active(&self, field: AppearanceField) -> bool {
+        self.appearance_edit_field == Some(field)
+    }
+
+    pub fn sync_appearance_drafts(&mut self) {
+        let opacity = self.settings.panel_opacity.to_string();
+        let scale = self.settings.font_scale.to_string();
+        self.panel_opacity_draft = TextEdit::new(opacity);
+        self.font_scale_draft = TextEdit::new(scale);
+        self.appearance_edit_field = None;
+        self.appearance_replace_pending = false;
+        self.appearance_select_all_pending = false;
+    }
+
+    /// Focus gained selects the whole value for type-to-replace; focus lost commits it.
+    pub fn appearance_focus_changed(&mut self, field: AppearanceField, focused: bool, tx: &mut Tx) {
+        if focused {
+            let value = self.appearance_committed_value(field).to_string();
+            let draft = self.appearance_draft_mut(field);
+            draft.text = value;
+            draft.anchor = 0;
+            draft.focus = draft.text.len();
+            self.appearance_edit_field = Some(field);
+            self.appearance_replace_pending = true;
+            self.appearance_select_all_pending = true;
+        } else if self.appearance_edit_field == Some(field) {
+            self.commit_appearance_field(field, tx);
+        }
+    }
+
+    pub fn cancel_appearance_field(&mut self, field: AppearanceField) {
+        let value = self.appearance_committed_value(field).to_string();
+        let draft = self.appearance_draft_mut(field);
+        draft.text = value;
+        let len = draft.text.len();
+        draft.anchor = len;
+        draft.focus = len;
+        self.appearance_edit_field = None;
+        self.appearance_replace_pending = false;
+        self.appearance_select_all_pending = false;
+    }
+
+    pub fn commit_appearance_field(&mut self, field: AppearanceField, tx: &mut Tx) {
+        let raw = self.appearance_draft(field).text.trim().to_owned();
+        let current = self.appearance_committed_value(field);
+        let (min, max) = field.bounds();
+        let next = raw
+            .parse::<u16>()
+            .ok()
+            .map(|value| value.clamp(u16::from(min), u16::from(max)) as u8)
+            .unwrap_or(current);
+        let normalized = next.to_string();
+        let draft = self.appearance_draft_mut(field);
+        draft.text = normalized;
+        let len = draft.text.len();
+        draft.anchor = len;
+        draft.focus = len;
+        self.appearance_edit_field = None;
+        // Keep the next typed digit replacing the whole locked value while focus remains.
+        self.appearance_replace_pending = true;
+        self.appearance_select_all_pending = false;
+        if next == current {
             return;
         }
-        self.settings.panel_opacity = next;
+        match field {
+            AppearanceField::PanelOpacity => self.settings.panel_opacity = next,
+            AppearanceField::FontScale => self.settings.font_scale = next,
+        }
         self.persist_appearance_change(tx);
     }
 
-    pub fn adjust_font_scale(&mut self, delta: i16, tx: &mut Tx) {
-        // A config value above the UI ceiling only steps back into the exposed range on decrement.
-        if delta > 0 && self.settings.font_scale > crate::theme::FONT_SCALE_UI_MAX {
+    /// Keep pasted or externally inserted text digits-only, at most three digits.
+    pub fn appearance_draft_changed(&mut self, field: AppearanceField) {
+        let sanitized: String = self
+            .appearance_draft(field)
+            .text
+            .chars()
+            .filter(char::is_ascii_digit)
+            .take(3)
+            .collect();
+        let draft = self.appearance_draft_mut(field);
+        if draft.text != sanitized {
+            draft.text = sanitized;
+        }
+        let len = draft.text.len();
+        draft.anchor = len;
+        draft.focus = len;
+        self.appearance_edit_field = Some(field);
+        self.appearance_replace_pending = false;
+        self.appearance_select_all_pending = false;
+    }
+
+    pub fn appearance_selection_changed(&mut self, field: AppearanceField) {
+        if self.appearance_edit_field != Some(field) {
             return;
         }
-        let next = i16::from(self.settings.font_scale)
-            .saturating_add(delta)
-            .clamp(
-                i16::from(crate::theme::FONT_SCALE_MIN),
-                i16::from(crate::theme::FONT_SCALE_UI_MAX),
-            ) as u8;
-        if next == self.settings.font_scale {
+        // A pointer press focuses the field and then places the click caret. Keep the whole-value
+        // selection that focus gained so clicking a field still types to replace.
+        if self.appearance_select_all_pending {
+            let draft = self.appearance_draft_mut(field);
+            draft.anchor = 0;
+            draft.focus = draft.text.len();
+            self.appearance_replace_pending = true;
+            self.appearance_select_all_pending = false;
             return;
         }
-        self.settings.font_scale = next;
-        self.persist_appearance_change(tx);
+        let draft = self.appearance_draft(field);
+        let len = draft.text.len();
+        let start = draft.anchor.min(draft.focus).min(len);
+        let end = draft.anchor.max(draft.focus).min(len);
+        // Keep quick-replace only while the whole value is selected; caret moves edit in place.
+        self.appearance_replace_pending = len > 0 && start == 0 && end == len;
+    }
+
+    fn appearance_type_digit(&mut self, field: AppearanceField, digit: char) {
+        if self.appearance_edit_field != Some(field) {
+            self.appearance_edit_field = Some(field);
+            self.appearance_replace_pending = true;
+        }
+        let replace = self.appearance_replace_pending;
+        let draft = self.appearance_draft_mut(field);
+        let len = draft.text.len();
+        let (start, end) = if replace {
+            (0, len)
+        } else {
+            let mut start = draft.anchor.min(draft.focus).min(len);
+            let mut end = draft.anchor.max(draft.focus).min(len);
+            while !draft.text.is_char_boundary(start) {
+                start -= 1;
+            }
+            while !draft.text.is_char_boundary(end) {
+                end += 1;
+            }
+            (start, end)
+        };
+        if !replace && len - (end - start) >= 3 {
+            return;
+        }
+        let mut next = String::with_capacity(len + 1);
+        next.push_str(&draft.text[..start]);
+        next.push(digit);
+        next.push_str(&draft.text[end..]);
+        draft.text = next;
+        let caret = start + digit.len_utf8();
+        draft.anchor = caret;
+        draft.focus = caret;
+        self.appearance_replace_pending = false;
+        self.appearance_select_all_pending = false;
+    }
+
+    pub fn handle_appearance_number_key(
+        &mut self,
+        field: AppearanceField,
+        ev: &KeyEvent,
+        tx: &mut Tx,
+    ) -> bool {
+        let shortcut = ev.mods.ctrl || ev.mods.cmd;
+        if ev.mods.alt {
+            return false;
+        }
+        if shortcut {
+            if let Some(ch) = match &ev.key {
+                Key::Command(c) => Some(*c),
+                Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
+                _ => None,
+            } && ch.eq_ignore_ascii_case(&'a')
+            {
+                self.appearance_edit_field = Some(field);
+                self.appearance_replace_pending = true;
+            }
+            self.appearance_select_all_pending = false;
+            return false;
+        }
+        if ev.key == Key::Enter {
+            self.commit_appearance_field(field, tx);
+            return true;
+        }
+        if ev.key == Key::Escape {
+            self.cancel_appearance_field(field);
+            return true;
+        }
+        if ev.mods.shift
+            && matches!(
+                ev.key,
+                Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down
+            )
+        {
+            self.appearance_replace_pending = false;
+            self.appearance_select_all_pending = false;
+            return false;
+        }
+        if matches!(
+            ev.key,
+            Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down | Key::Tab
+        ) {
+            self.appearance_replace_pending = false;
+            self.appearance_select_all_pending = false;
+            return false;
+        }
+        if matches!(ev.key, Key::Backspace | Key::Delete) {
+            if self.appearance_edit_field != Some(field) {
+                self.appearance_edit_field = Some(field);
+                self.appearance_replace_pending = true;
+            }
+            if self.appearance_replace_pending {
+                let draft = self.appearance_draft_mut(field);
+                draft.text.clear();
+                draft.anchor = 0;
+                draft.focus = 0;
+                self.appearance_replace_pending = false;
+                self.appearance_select_all_pending = false;
+                return true;
+            }
+            return false;
+        }
+        let digit = match &ev.key {
+            Key::Text(t) if !ev.mods.shift && t.chars().count() == 1 => {
+                t.chars().next().filter(char::is_ascii_digit)
+            }
+            Key::Command(c) if !ev.mods.shift && c.is_ascii_digit() => Some(*c),
+            _ => None,
+        };
+        if let Some(digit) = digit {
+            self.appearance_type_digit(field, digit);
+            return true;
+        }
+        matches!(ev.key, Key::Text(_) | Key::Command(_))
     }
 
     pub fn reset_appearance_sizes(&mut self, tx: &mut Tx) {
@@ -8290,11 +8806,13 @@ impl AppState {
             crate::theme::DEFAULT_FONT_SCALE,
         );
         if (self.settings.panel_opacity, self.settings.font_scale) == defaults {
+            self.sync_appearance_drafts();
             return;
         }
         self.settings.panel_opacity = defaults.0;
         self.settings.font_scale = defaults.1;
         self.persist_appearance_change(tx);
+        self.sync_appearance_drafts();
     }
 
     pub fn toggle_acrylic_material(&mut self, tx: &mut Tx) {
@@ -12273,6 +12791,10 @@ pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     }
     s.poll_aero_animation(now, tx);
     s.poll_file_scan_progress(now, tx);
+    s.poll_onboarding_animation(now, tx);
+    if s.poll_search_status(tx) {
+        changed = true;
+    }
     changed
 }
 

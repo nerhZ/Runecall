@@ -24,6 +24,7 @@ mod markdown;
 mod media;
 mod model;
 mod notes;
+mod onboarding;
 mod paste_stack;
 mod patch_notes;
 mod path_browse;

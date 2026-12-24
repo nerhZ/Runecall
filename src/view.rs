@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span, SpanFamily,
+    Align, Color, Cx, El, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span, SpanFamily,
     Spring, SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
 };
 
@@ -116,7 +116,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .clip_rounded(CARD_RADIUS)
         .child(header(s))
         .children(quicklink_arg_bar(s))
-        .children(status_bar(s))
+        .child(search_status_wake(s))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .children(issue_banners(s))
         .child(body(s))
@@ -438,6 +438,11 @@ fn header(s: &AppState) -> El {
     if fade_left > 0.0 || fade_right > 0.0 {
         input_slot = input_slot.mask_fade_x(fade_left, fade_right);
     }
+    // Overlay the status pill inside the query slot so showing or hiding it never resizes the
+    // focused query input.
+    if let Some(status) = header_status(s) {
+        input_slot = input_slot.child(status.pin(None, Some(2.0), Some(0.0), None));
+    }
 
     let settings_active = s.settings_window_open;
     let settings_btn = row()
@@ -528,8 +533,6 @@ fn view_breadcrumb(s: &AppState) -> El {
         .child(alias_badge(&keyword))
 }
 
-const STATUS_HEIGHT: f32 = 30.0;
-
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
     let show_file_scan =
         s.scope == Scope::All && file_index::has_file_prefix(&s.query.text) && s.files_loading;
@@ -543,7 +546,7 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
     let searching_files = s.scope == Scope::All
         && s.settings.file_search
         && file_index::has_explicit_file_prefix(&s.query.text)
-        && s.search_pending
+        && s.search_status_visible
         && !s.files_loading;
     let loading_index_label = if s.file_scan_dirs_scanned > 0 || s.file_scan_files_found > 0 {
         "Indexing files…"
@@ -563,9 +566,13 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
             theme::muted(),
         ))
     } else if show_file_scan {
-        Some(("index-status", loading_index_label, theme::cyan()))
+        Some(("index-status", loading_index_label, theme::accent_soft()))
     } else if searching_files {
-        Some(("file-search-status", "Searching files…", theme::cyan()))
+        Some((
+            "file-search-status",
+            "Searching files…",
+            theme::accent_soft(),
+        ))
     } else if s.apps_loading {
         Some(("index-status", "Indexing apps…", theme::iris_soft()))
     } else if s.scope == Scope::Clipboard && s.paused {
@@ -575,30 +582,45 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
     }
 }
 
-fn status_bar(s: &AppState) -> Option<El> {
+fn header_status(s: &AppState) -> Option<El> {
     let (key, label, color) = launcher_status(s)?;
     Some(
         row()
-            .key("status-bar")
-            .w_full()
-            .h(STATUS_HEIGHT)
-            .px(14.0)
-            .gap(8.0)
+            .key(key)
+            .role("status")
+            .label(label)
+            .h(24.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(6.0)
             .center_y()
+            .shrink_by(0.0)
+            .max_w(230.0)
+            .fill(theme::alpha(color, 0.10))
+            .border(1.0, theme::alpha(color, 0.30))
+            .child(el().size(5.0, 5.0).radius(2.5).fill(color))
             .child(
-                row()
-                    .key(key)
-                    .h(22.0)
-                    .px(8.0)
-                    .gap(6.0)
-                    .radius(6.0)
-                    .center_y()
-                    .fill(theme::alpha(color, 0.10))
-                    .border(1.0, theme::alpha(color, 0.30))
-                    .child(el().size(5.0, 5.0).radius(2.5).fill(color))
-                    .child(text(label).font(theme::style(11.0, 580.0)).color(color)),
+                text(label)
+                    .font(theme::style(10.5, 580.0))
+                    .color(color)
+                    .min_w(0.0)
+                    .truncate(),
             ),
     )
+}
+
+/// Zero-height mount marker that schedules the debounced search-status wake without perturbing
+/// header layout or remounting the query text field.
+fn search_status_wake(s: &AppState) -> El {
+    el().key(format!(
+        "search-status-wake-{}-{}-{}",
+        s.search_generation,
+        u8::from(s.search_pending),
+        u8::from(s.search_status_visible)
+    ))
+    .w_full()
+    .h(0.0)
+    .on_mount(|s: &mut AppState, tx: &mut Tx| s.schedule_search_status_wake(tx))
 }
 
 fn quicklink_arg_bar(s: &AppState) -> Option<El> {
@@ -1225,9 +1247,6 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
             + 12.0;
         let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
         let mut reserved = HEADER_HEIGHT + FOOTER_HEIGHT + 2.0 + 44.0 + 12.0;
-        if launcher_status(s).is_some() {
-            reserved += STATUS_HEIGHT;
-        }
         if s.has_persistent_issues() {
             reserved += 38.0;
         }
@@ -1257,9 +1276,6 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         .sum();
     let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
     let mut reserved = HEADER_HEIGHT + FOOTER_HEIGHT + 2.0;
-    if launcher_status(s).is_some() {
-        reserved += STATUS_HEIGHT;
-    }
     if s.scope == Scope::Clipboard {
         reserved += 30.0;
     }
@@ -5759,23 +5775,19 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .px(16.0)
                     .py(8.0)
                     .flex_wrap()
-                    .child(appearance_stepper(
+                    .child(appearance_number_field(
+                        s,
+                        crate::app::AppearanceField::PanelOpacity,
                         "appearance-panel-opacity",
+                        "appearance-panel-opacity-input",
                         "Panel opacity",
-                        s.settings.panel_opacity,
-                        theme::PANEL_OPACITY_MIN,
-                        theme::PANEL_OPACITY_MAX,
-                        |s, tx| s.adjust_panel_opacity(-1, tx),
-                        |s, tx| s.adjust_panel_opacity(1, tx),
                     ))
-                    .child(appearance_stepper(
+                    .child(appearance_number_field(
+                        s,
+                        crate::app::AppearanceField::FontScale,
                         "appearance-font-scale",
+                        "appearance-font-scale-input",
                         "Font scale",
-                        s.settings.font_scale,
-                        theme::FONT_SCALE_MIN,
-                        theme::FONT_SCALE_UI_MAX,
-                        |s, tx| s.adjust_font_scale(-1, tx),
-                        |s, tx| s.adjust_font_scale(1, tx),
                     ))
                     .child(settings_action_button(
                         "appearance-defaults",
@@ -5783,7 +5795,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
                         false,
                         |s, tx| s.reset_appearance_sizes(tx),
                     )),
-                text("Arrow buttons adjust panel opacity (60 to 100%) and font scale (80 to 120%) in 1% steps. Defaults restores 92% and 100%.")
+                text("Select a percentage to edit it: typing replaces the whole value, then Enter locks it in. Opacity clamps to 60 to 100% and font scale to 80 to 120%. Defaults restores 92% and 100%.")
                     .font(theme::style(12.0, 450.0).lh(17.0))
                     .color(theme::muted())
                     .wrap()
@@ -5794,88 +5806,141 @@ fn settings_appearance_tab(s: &AppState) -> El {
         ))
 }
 
-fn appearance_stepper(
+fn appearance_number_field(
+    s: &AppState,
+    field: crate::app::AppearanceField,
     key: &'static str,
+    input_key: &'static str,
     label: &'static str,
-    value: u8,
-    min: u8,
-    max: u8,
-    on_dec: fn(&mut AppState, &mut Tx),
-    on_inc: fn(&mut AppState, &mut Tx),
 ) -> El {
-    let dec_key = format!("{key}-dec");
-    let inc_key = format!("{key}-inc");
+    let draft = match field {
+        crate::app::AppearanceField::PanelOpacity => &s.panel_opacity_draft,
+        crate::app::AppearanceField::FontScale => &s.font_scale_draft,
+    };
+    let focused = draft.focused || s.appearance_field_active(field);
+    let accent = theme::accent_soft();
+    let input = text_input(draft, theme::style(13.0, 660.0))
+        .key(input_key)
+        .label(format!("{label} percentage"))
+        .single_line()
+        .w(38.0)
+        .h(24.0)
+        .align(Align::Center)
+        .align_y(Align::Center)
+        .color(theme::ink())
+        .placeholder("0", theme::faint())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+        .select_all_on_focus(true)
+        .on_edit(move |s: &mut AppState| match field {
+            crate::app::AppearanceField::PanelOpacity => &mut s.panel_opacity_draft,
+            crate::app::AppearanceField::FontScale => &mut s.font_scale_draft,
+        })
+        .on_focus_change(move |s: &mut AppState, focused, tx: &mut Tx| {
+            s.appearance_focus_changed(field, focused, tx)
+        })
+        .on_input_change(move |s: &mut AppState, _tx: &mut Tx| s.appearance_draft_changed(field))
+        .on_input_selection(move |s: &mut AppState, _tx: &mut Tx| {
+            s.appearance_selection_changed(field)
+        })
+        .on_input_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            s.handle_appearance_number_key(field, ev, tx)
+        })
+        .on_submit(move |s: &mut AppState, tx: &mut Tx| s.commit_appearance_field(field, tx));
+    // Keep the hint slot a fixed width so entering edit mode never shifts the row.
     row()
         .key(key)
-        .h(34.0)
-        .padding(1.0)
-        .gap(1.0)
+        .h(38.0)
+        .px(10.0)
+        .gap(8.0)
         .center_y()
         .radius(9.0)
-        .fill(theme::veil(0.045))
-        .border(1.0, theme::border_soft())
-        .child(appearance_step_arrow(
-            dec_key,
-            "<",
-            format!("Decrease {label}, currently {value}%"),
-            value <= min,
-            on_dec,
-        ))
-        .child(
-            row().h(32.0).px(7.0).center_y().child(
-                text(format!("{label}: {value}%"))
-                    .font(theme::style(12.5, 600.0))
-                    .color(theme::ink()),
-            ),
-        )
-        .child(appearance_step_arrow(
-            inc_key,
-            ">",
-            format!("Increase {label}, currently {value}%"),
-            value >= max,
-            on_inc,
-        ))
-}
-
-fn appearance_step_arrow(
-    key: String,
-    glyph: &'static str,
-    a11y_label: String,
-    at_bound: bool,
-    action: fn(&mut AppState, &mut Tx),
-) -> El {
-    let button = row()
-        .key(key)
-        .role("button")
-        .label(a11y_label)
-        .aria_disabled(at_bound)
-        .focusable(true)
-        .h(32.0)
-        .w(32.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(if at_bound {
-            Color::TRANSPARENT
+        .fill(if focused {
+            theme::alpha(theme::accent(), 0.11)
         } else {
-            theme::veil(0.10)
+            theme::veil(0.045)
         })
-        .focus_fill(theme::alpha(theme::accent(), 0.16))
-        .focus_border(theme::alpha(theme::accent(), 0.70))
-        .no_focus_ring()
+        .border(
+            if focused { 1.5 } else { 1.0 },
+            if focused {
+                theme::alpha(theme::accent(), 0.62)
+            } else {
+                theme::border_soft()
+            },
+        )
         .child(
-            text(glyph)
-                .font(theme::style(15.0, 650.0))
-                .color(if at_bound {
-                    theme::faint()
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(crate::ui_icons::icon(
+                    "keyboard",
+                    14.0,
+                    if focused { accent } else { theme::faint() },
+                ))
+                .child(
+                    text(label.to_owned())
+                        .font(theme::style(12.5, if focused { 640.0 } else { 560.0 }))
+                        .color(theme::ink()),
+                ),
+        )
+        .child(
+            row()
+                .h(28.0)
+                .px(6.0)
+                .gap(2.0)
+                .center_y()
+                .radius(7.0)
+                .fill(theme::surface_raised())
+                .border(
+                    1.0,
+                    if focused {
+                        theme::alpha(theme::accent(), 0.72)
+                    } else {
+                        theme::selection_border()
+                    },
+                )
+                .child(input)
+                .child(
+                    text("%".to_owned())
+                        .font(theme::style(11.5, 620.0))
+                        .color(if focused { accent } else { theme::muted() }),
+                ),
+        )
+        .child(
+            row()
+                .w(98.0)
+                .h(21.0)
+                .px(6.0)
+                .gap(4.0)
+                .center_y()
+                .radius(5.0)
+                .fill(if focused {
+                    theme::alpha(theme::accent(), 0.14)
                 } else {
-                    theme::ink()
-                }),
-        );
-    if at_bound {
-        button
-    } else {
-        button.on_press(action)
-    }
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if focused {
+                        theme::alpha(theme::accent(), 0.32)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .child(el().w(1.5).h(10.0).radius(0.75).fill(if focused {
+                    accent
+                } else {
+                    theme::faint()
+                }))
+                .child(
+                    text(if focused {
+                        "Type to replace"
+                    } else {
+                        "Click to edit"
+                    })
+                    .font(theme::style(9.0, 630.0))
+                    .color(if focused { accent } else { theme::faint() }),
+                ),
+        )
 }
 
 fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
@@ -6804,6 +6869,49 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("gen", "Generators"),
         ("notes", "Saved notes"),
     ];
+    let replay_row = row()
+        .key("guide-replay-onboarding")
+        .role("button")
+        .label("Replay the welcome tour")
+        .focusable(true)
+        .w_full()
+        .min_h(54.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .radius(9.0)
+        .center_y()
+        .hover_fill(theme::veil(0.045))
+        .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.replay_onboarding(tx))
+        .child(crate::ui_icons::icon(
+            "book-open",
+            18.0,
+            theme::accent_soft(),
+        ))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("Replay welcome tour")
+                        .font(theme::style(13.5, 540.0))
+                        .color(theme::ink())
+                        .truncate(),
+                )
+                .child(
+                    text("Walk through the six-slide Runecall tour again.")
+                        .font(theme::style(11.5, 450.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap(),
+                ),
+        )
+        .child(
+            text("Open tour →")
+                .font(theme::style(11.5, 600.0))
+                .color(theme::accent_soft()),
+        );
     let aliases_heading = row()
         .key("guide-label-aliases")
         .w_full()
@@ -6831,6 +6939,8 @@ fn settings_guide_tab(s: &AppState) -> El {
         .gap(1.0)
         .growth(GrowthSpec::default())
         .virtualize(80.0)
+        .child(section_label("Getting started").key("guide-label-getting-started"))
+        .child(settings_card("guide-replay-card", vec![replay_row]))
         .child(aliases_heading)
         .child(settings_card("guide-aliases-card", alias_rows))
         .child(section_label("Keyboard shortcuts").key("guide-label-shortcuts"))
@@ -8283,7 +8393,7 @@ fn empty_state(s: &AppState) -> El {
                     .to_owned(),
             ));
         }
-        if s.search_pending && !s.files.is_empty() {
+        if s.search_status_visible && !s.files.is_empty() {
             return Some((
                 "Searching files…".to_owned(),
                 format!("Checking indexed files for \"{needle}\"…"),
@@ -8737,160 +8847,6 @@ fn dialog_button(key: &'static str, label: &'static str, primary: bool) -> El {
         )
 }
 
-fn onboarding_dialog(s: &AppState) -> El {
-    let hotkey = crate::config::hotkey_label(&s.settings.hotkey);
-    let tested = s.onboarding_hotkey_ok;
-    let tip = |content: String| {
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(el().size(4.0, 4.0).radius(2.0).fill(theme::accent()))
-            .child(
-                text(content)
-                    .font(theme::style(12.0, 480.0))
-                    .color(theme::muted())
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-    };
-    let test_card = row()
-        .key("onboarding-hotkey-test")
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .padding(10.0)
-        .radius(10.0)
-        .fill(theme::alpha(
-            if tested {
-                theme::green()
-            } else {
-                theme::accent()
-            },
-            0.08,
-        ))
-        .border(
-            1.0,
-            theme::alpha(
-                if tested {
-                    theme::green()
-                } else {
-                    theme::accent()
-                },
-                0.34,
-            ),
-        )
-        .child(
-            row()
-                .h(26.0)
-                .px(9.0)
-                .radius(6.0)
-                .center()
-                .fill(theme::veil(0.05))
-                .border(1.0, theme::border_soft())
-                .child(
-                    text(hotkey.clone())
-                        .font(theme::style(11.5, 650.0))
-                        .color(theme::accent_soft()),
-                ),
-        )
-        .child(
-            text(if tested {
-                "Hotkey works".to_owned()
-            } else {
-                format!("Press {hotkey} to test it now")
-            })
-            .font(theme::style(11.5, 560.0))
-            .color(if tested {
-                theme::green_soft()
-            } else {
-                theme::ink()
-            })
-            .grow(1.0)
-            .min_w(0.0),
-        )
-        .child(
-            text(if tested { "✓" } else { "•" })
-                .font(theme::style(14.0, 760.0))
-                .color(if tested {
-                    theme::green_soft()
-                } else {
-                    theme::accent_soft()
-                }),
-        );
-    let dialog = col()
-        .key("onboarding-dialog")
-        .role("dialog")
-        .label("Welcome to Runecall")
-        .focusable(true)
-        .autofocus()
-        .modal_tx(false, |s: &mut AppState, tx: &mut Tx| s.dismiss_onboarding(tx))
-        .directional_focus()
-        .w(460.0)
-        .padding(22.0)
-        .gap(12.0)
-        .radius(16.0)
-        .fill(theme::dialog_fill())
-        .border(1.0, theme::border_soft())
-        .shadow(
-            18.0,
-            54.0,
-            theme::shadow(),
-        )
-        .child(
-            row().gap(10.0).center_y().child(alias_badge("hi")).child(
-                text("Welcome to Runecall")
-                    .font(theme::style(17.0, 650.0))
-                    .color(theme::ink()),
-            ),
-        )
-        .child(
-            text("A keyboard-first command deck for apps, files, clipboard, calculations, and quick actions.")
-                .font(theme::style(12.5, 450.0))
-                .color(theme::muted())
-                .wrap(),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(7.0)
-                .child(tip(format!(
-                    "Press {hotkey} anytime to open or hide Runecall."
-                )))
-                .child(tip(
-                    "Type to search apps and files, run quick maths or conversions, or paste clipboard history."
-                        .to_owned(),
-                ))
-                .child(tip(
-                    "Press Ctrl+K for the Action Panel on any result, and Alt+S for Settings."
-                        .to_owned(),
-                )),
-        )
-        .child(test_card)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(el().grow(1.0))
-                .child(footer_hint_choices(&["Enter", "Esc"], "Continue")),
-        );
-
-    el().key("modal-scrim")
-        .pin(
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-        )
-        .radius(CARD_RADIUS)
-        .continuous_corners()
-        .backdrop_blur(8.0)
-        .fill(theme::scrim())
-        .center()
-        .child(dialog)
-}
-
 fn confirm_dialog(
     key: &'static str,
     title: &str,
@@ -9086,7 +9042,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
-        Modal::Onboarding => Some(onboarding_dialog(s)),
+        Modal::Onboarding => Some(crate::onboarding::dialog(s)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
         Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),

@@ -704,12 +704,41 @@ pub fn scene_emoji_18(state: &mut AppState) {
     state.refresh_overlays();
 }
 
-pub fn scene_onboarding(state: &mut AppState) {
+fn scene_onboarding_slide(state: &mut AppState, slide: usize) {
     apply_demo(state);
     state.local.onboarding_complete = Some(false);
     state.modal = Modal::Onboarding;
+    state.onboarding_slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
+    state.onboarding_direction = 0;
+    state.onboarding_motion_started = None;
+    state.onboarding_pulse.set(1.0);
+    state.onboarding_caret.set(1.0);
     state.onboarding_hotkey_ok = false;
     state.refresh_overlays();
+}
+
+pub fn scene_onboarding(state: &mut AppState) {
+    scene_onboarding_slide(state, 0);
+}
+
+pub fn scene_onboarding_type(state: &mut AppState) {
+    scene_onboarding_slide(state, 1);
+}
+
+pub fn scene_onboarding_views(state: &mut AppState) {
+    scene_onboarding_slide(state, 2);
+}
+
+pub fn scene_onboarding_actions(state: &mut AppState) {
+    scene_onboarding_slide(state, 3);
+}
+
+pub fn scene_onboarding_emoji(state: &mut AppState) {
+    scene_onboarding_slide(state, 4);
+}
+
+pub fn scene_onboarding_settings(state: &mut AppState) {
+    scene_onboarding_slide(state, 5);
 }
 
 pub fn scene_hidden_pinned(state: &mut AppState) {
@@ -1099,6 +1128,11 @@ pub const SCENES: &[Scene] = &[
     ("theme-paper-settings", scene_theme_paper_settings),
     ("theme-paper-confirm", scene_theme_paper_confirm),
     ("onboarding", scene_onboarding),
+    ("onboarding-type", scene_onboarding_type),
+    ("onboarding-views", scene_onboarding_views),
+    ("onboarding-actions", scene_onboarding_actions),
+    ("onboarding-emoji", scene_onboarding_emoji),
+    ("onboarding-settings", scene_onboarding_settings),
     ("emoji", scene_emoji),
     ("emoji-18", scene_emoji_18),
     ("applications", scene_applications),
