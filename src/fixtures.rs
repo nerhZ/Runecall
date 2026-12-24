@@ -721,24 +721,28 @@ pub fn scene_onboarding(state: &mut AppState) {
     scene_onboarding_slide(state, 0);
 }
 
-pub fn scene_onboarding_type(state: &mut AppState) {
+pub fn scene_onboarding_action_button(state: &mut AppState) {
     scene_onboarding_slide(state, 1);
 }
 
-pub fn scene_onboarding_views(state: &mut AppState) {
+pub fn scene_onboarding_type(state: &mut AppState) {
     scene_onboarding_slide(state, 2);
 }
 
-pub fn scene_onboarding_actions(state: &mut AppState) {
+pub fn scene_onboarding_views(state: &mut AppState) {
     scene_onboarding_slide(state, 3);
 }
 
-pub fn scene_onboarding_emoji(state: &mut AppState) {
+pub fn scene_onboarding_actions(state: &mut AppState) {
     scene_onboarding_slide(state, 4);
 }
 
-pub fn scene_onboarding_settings(state: &mut AppState) {
+pub fn scene_onboarding_emoji(state: &mut AppState) {
     scene_onboarding_slide(state, 5);
+}
+
+pub fn scene_onboarding_settings(state: &mut AppState) {
+    scene_onboarding_slide(state, 6);
 }
 
 pub fn scene_hidden_pinned(state: &mut AppState) {
@@ -1128,6 +1132,7 @@ pub const SCENES: &[Scene] = &[
     ("theme-paper-settings", scene_theme_paper_settings),
     ("theme-paper-confirm", scene_theme_paper_confirm),
     ("onboarding", scene_onboarding),
+    ("onboarding-action-button", scene_onboarding_action_button),
     ("onboarding-type", scene_onboarding_type),
     ("onboarding-views", scene_onboarding_views),
     ("onboarding-actions", scene_onboarding_actions),

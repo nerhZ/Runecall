@@ -58,14 +58,23 @@ include_start_menu_noise = false
 # Background file search. Set to false to turn file search off.
 # file_search = true
 
-# Every fixed local drive is indexed by default. List drive roots to turn them off.
+# Whole-drive indexing is off by default; set true to scan every enabled local drive.
+# file_search_index_drives = false
+
+# Drive roots turned off when whole-drive indexing is enabled.
 # file_search_disabled_drives = ["D:/"]
 
-# Also index Desktop, Documents, Downloads, and the specific folders below.
-# file_search_specific_folders = false
+# Index built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive) and the folders below.
+# file_search_specific_folders = true
 
 # Optional folders used when specific-folder indexing is enabled.
 # file_search_roots = ["C:/Users/you/projects"]
+
+# Include OS, app, dependency, game library, and cache folders in file search.
+# file_search_include_system = false
+
+# Folder paths excluded from file search scanning and watching.
+# file_search_excludes = ["C:/flutter", "C:/Users/you/curseforge"]
 
 # Read searchable text from copied images locally (Windows text recognition).
 # ocr_images = true
@@ -121,14 +130,23 @@ include_start_menu_noise = false
 # Background file search. Set to false to turn file search off.
 # file_search = true
 
-# Every mounted filesystem root is indexed by default. List roots to turn them off.
+# Whole-drive indexing is off by default; set true to scan every enabled mounted root.
+# file_search_index_drives = false
+
+# Roots turned off when whole-drive indexing is enabled.
 # file_search_disabled_drives = ["/mnt/data"]
 
-# Also index Desktop, Documents, Downloads, and the specific folders below.
-# file_search_specific_folders = false
+# Index built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive) and the folders below.
+# file_search_specific_folders = true
 
 # Optional folders used when specific-folder indexing is enabled.
 # file_search_roots = ["/home/you/Projects"]
+
+# Include OS, app, dependency, game library, and cache folders in file search.
+# file_search_include_system = false
+
+# Folder paths excluded from file search scanning and watching.
+# file_search_excludes = ["/home/you/.cache"]
 
 # Read searchable text from copied images locally (requires tesseract).
 # ocr_images = true
@@ -463,38 +481,36 @@ fn write_new_file(path: &Path, content: &str) -> io::Result<()> {
 fn parse_settings_toml(raw: &str) -> Result<Settings, toml::de::Error> {
     let mut value: toml::Value = toml::from_str(raw)?;
     let mut has_specific_folders_key = false;
+    let mut has_index_drives_key = false;
     if let Some(table) = value.as_table_mut() {
         if table.contains_key("theme") {
             // Prefer the new key when a user has both `theme` and the legacy `accent` alias.
             table.remove("accent");
         }
         has_specific_folders_key = table.contains_key("file_search_specific_folders");
+        has_index_drives_key = table.contains_key("file_search_index_drives");
         if let Some(entire) = table.remove("file_search_entire_system")
             && entire.as_bool() == Some(false)
+            && !table.contains_key("file_search_disabled_drives")
         {
-            if !table.contains_key("file_search_disabled_drives") {
-                let disabled = crate::platform::system_index_roots()
-                    .into_iter()
-                    .map(|root| toml::Value::String(root.to_string_lossy().into_owned()))
-                    .collect();
-                table.insert(
-                    "file_search_disabled_drives".to_owned(),
-                    toml::Value::Array(disabled),
-                );
-            }
-            if !has_specific_folders_key {
-                // The legacy off mode indexed the default Desktop/Documents/Downloads folders
-                // rather than nothing, so keep those active via specific-folder mode.
-                table.insert(
-                    "file_search_specific_folders".to_owned(),
-                    toml::Value::Boolean(true),
-                );
-                has_specific_folders_key = true;
-            }
+            let disabled = crate::platform::system_index_roots()
+                .into_iter()
+                .map(|root| toml::Value::String(root.to_string_lossy().into_owned()))
+                .collect();
+            table.insert(
+                "file_search_disabled_drives".to_owned(),
+                toml::Value::Array(disabled),
+            );
         }
     }
     let mut settings: Settings = value.try_into()?;
-    if !has_specific_folders_key && !settings.file_search_roots.is_empty() {
+    if !has_index_drives_key {
+        // Pre-upgrade configs predate `file_search_index_drives`; move everyone onto the clean
+        // user-folder scope once. Once saved, `file_search_index_drives` is present and explicit
+        // user preferences are honored on subsequent loads.
+        settings.file_search_index_drives = false;
+        settings.file_search_specific_folders = true;
+    } else if !has_specific_folders_key && !settings.file_search_roots.is_empty() {
         settings.file_search_specific_folders = true;
     }
     Ok(settings)
@@ -636,16 +652,19 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
         list(&settings.clipboard_denylist),
         settings.include_start_menu_noise,
         settings.file_search,
+        settings.file_search_index_drives,
         list(&settings.file_search_disabled_drives),
         settings.file_search_specific_folders,
         list(&settings.file_search_roots),
+        settings.file_search_include_system,
+        list(&settings.file_search_excludes),
         settings.ocr_images,
         settings.web_fallback,
         settings.run_command_fallback,
@@ -2199,9 +2218,12 @@ mod tests {
             clipboard_denylist: vec!["keepass".into()],
             include_start_menu_noise: true,
             file_search: false,
+            file_search_index_drives: true,
             file_search_disabled_drives: Vec::new(),
             file_search_specific_folders: false,
             file_search_roots: vec!["C:/dev".into()],
+            file_search_include_system: true,
+            file_search_excludes: vec!["C:/flutter".into()],
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,
@@ -2222,7 +2244,25 @@ mod tests {
         let raw = fs::read_to_string(&paths.settings).unwrap();
         assert!(raw.contains("ctrl+alt+space"));
         assert!(raw.contains("clipboard_history = false"));
+        assert!(raw.contains("file_search_index_drives = true"));
+        assert!(raw.contains("file_search_include_system = true"));
+        assert!(raw.contains("file_search_excludes = [\"C:/flutter\"]"));
         assert!(raw.contains("theme = \"ocean\""));
+    }
+
+    #[test]
+    fn file_search_exclude_and_system_fields_default_when_omitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(&dir);
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(&paths.settings, "hotkey = \"alt+space\"\n").unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(!loaded.file_search_index_drives);
+        assert!(loaded.file_search_specific_folders);
+        assert!(!loaded.file_search_include_system);
+        assert!(loaded.file_search_excludes.is_empty());
     }
 
     #[test]
@@ -2253,7 +2293,22 @@ mod tests {
         let mut issues = Vec::new();
         let loaded = load_settings(&paths.settings, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            loaded.file_search_specific_folders,
+            "pre-upgrade configs without file_search_index_drives migrate to specific folders"
+        );
+        assert!(!loaded.file_search_index_drives);
+
+        fs::write(
+            &paths.settings,
+            "hotkey = \"alt+space\"\nfile_search_index_drives = true\nfile_search_specific_folders = false\nfile_search_roots = [\"C:/dev\"]\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
         assert!(!loaded.file_search_specific_folders);
+        assert!(loaded.file_search_index_drives);
 
         fs::write(
             &paths.settings,
@@ -2272,6 +2327,21 @@ mod tests {
             loaded.file_search_specific_folders,
             "legacy entire-system off keeps the default user folders indexed"
         );
+        assert!(!loaded.file_search_index_drives);
+
+        fs::write(
+            &paths.settings,
+            "hotkey = \"alt+space\"\nfile_search_entire_system = true\n",
+        )
+        .unwrap();
+        let mut issues = Vec::new();
+        let loaded = load_settings(&paths.settings, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(
+            !loaded.file_search_index_drives,
+            "pre-upgrade entire-system on migrates to the user-folder default"
+        );
+        assert!(loaded.file_search_specific_folders);
     }
 
     #[test]
@@ -2972,9 +3042,12 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             clipboard_denylist: vec!["KeePassXC".into(), "1Password".into()],
             include_start_menu_noise: true,
             file_search: false,
+            file_search_index_drives: true,
             file_search_disabled_drives: Vec::new(),
             file_search_specific_folders: false,
             file_search_roots: vec!["C:/dev".into()],
+            file_search_include_system: true,
+            file_search_excludes: vec!["C:/flutter".into(), "D:/Games".into()],
             ocr_images: false,
             web_fallback: false,
             run_command_fallback: true,

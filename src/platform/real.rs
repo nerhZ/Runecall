@@ -297,6 +297,7 @@ const FILE_INDEX_SAVE_DEBOUNCE: Duration = Duration::from_secs(15);
 struct CachedFileIndex {
     generation: u64,
     roots: Vec<PathBuf>,
+    options: crate::file_index::FileScanOptions,
     cache_path: PathBuf,
     files: Arc<Vec<FileEntry>>,
     /// Built lazily on the first watcher mutation so cache startup does not allocate a
@@ -376,13 +377,14 @@ fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
             state.revision,
             state.cache_path.clone(),
             state.roots.clone(),
+            state.options.clone(),
             Arc::clone(&state.files),
         )
     };
-    let (epoch, revision, cache_path, roots, files) = snapshot;
+    let (epoch, revision, cache_path, roots, options, files) = snapshot;
     // JSON serialization, DPAPI encryption, and the temporary-file write/fsync are potentially
     // expensive on a multi-million-file index; perform them without holding either cache lock.
-    let prepared = match crate::file_index::encode_cache(&roots, &files)
+    let prepared = match crate::file_index::encode_cache(&roots, &options, &files)
         .and_then(|bytes| crate::config::prepare_atomic_bytes(&cache_path, &bytes))
     {
         Ok(tmp) => tmp,
@@ -540,6 +542,7 @@ fn apply_file_watch_to_cache_locked(
     cache: &FileIndexCacheSlot,
     generation: u64,
     roots: &[PathBuf],
+    options: &crate::file_index::FileScanOptions,
     changed: &[PathBuf],
     cache_path: &Path,
 ) -> FileWatchOutcome {
@@ -554,7 +557,10 @@ fn apply_file_watch_to_cache_locked(
         }
         let epoch = cache.epoch.load(Ordering::Acquire);
         let existing = if slot.as_ref().is_some_and(|state| {
-            state.generation == generation && state.roots == roots && state.cache_path == cache_path
+            state.generation == generation
+                && state.roots == roots
+                && state.options == *options
+                && state.cache_path == cache_path
         }) {
             slot.take()
         } else {
@@ -565,12 +571,13 @@ fn apply_file_watch_to_cache_locked(
     let mut state = match existing {
         Some(existing) => existing,
         None => {
-            let Some(files) = crate::file_index::load_cache(cache_path, roots) else {
+            let Some(files) = crate::file_index::load_cache(cache_path, roots, options) else {
                 return FileWatchOutcome::MissingCache;
             };
             CachedFileIndex {
                 generation,
                 roots: roots.to_vec(),
+                options: options.clone(),
                 cache_path: cache_path.to_path_buf(),
                 files: Arc::new(files),
                 keys: None,
@@ -582,7 +589,8 @@ fn apply_file_watch_to_cache_locked(
     };
     let CachedFileIndex { files, keys, .. } = &mut state;
     let keys = keys.get_or_insert_with(|| crate::file_index::file_index_keys(files));
-    let modified = crate::file_index::apply_path_changes_to_arc(files, keys, roots, changed);
+    let modified =
+        crate::file_index::apply_path_changes_to_arc(files, keys, roots, options, changed);
     if modified {
         state.dirty = true;
         state.last_change = Instant::now();
@@ -610,7 +618,8 @@ fn apply_file_watch_to_cache(
     cache_path: &Path,
 ) -> FileWatchOutcome {
     let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-    apply_file_watch_to_cache_locked(cache, generation, roots, changed, cache_path)
+    let options = crate::file_index::FileScanOptions::default();
+    apply_file_watch_to_cache_locked(cache, generation, roots, &options, changed, cache_path)
 }
 
 fn apply_file_watch_request(
@@ -623,11 +632,19 @@ fn apply_file_watch_request(
     let FileWatchRequest {
         generation,
         roots,
+        options,
         changed,
         cache_path,
     } = request;
     let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-    match apply_file_watch_to_cache_locked(cache, generation, &roots, &changed, &cache_path) {
+    match apply_file_watch_to_cache_locked(
+        cache,
+        generation,
+        &roots,
+        &options,
+        &changed,
+        &cache_path,
+    ) {
         FileWatchOutcome::Updated(files) => {
             let privileged = privileged_files_for_generation(privileged_files, generation);
             let merged = if privileged.is_empty() {
@@ -962,9 +979,13 @@ impl RealHost {
                             let privileged_path =
                                 crate::file_index::privileged_cache_path(cache_path);
                             let mut loaded_privileged: Option<Arc<Vec<FileEntry>>> = None;
-                            if let Some(cached) =
-                                crate::file_index::load_cache(&privileged_path, &request.roots)
-                            {
+                            let privileged_options =
+                                crate::file_index::FileScanOptions::privileged();
+                            if let Some(cached) = crate::file_index::load_cache(
+                                &privileged_path,
+                                &request.roots,
+                                &privileged_options,
+                            ) {
                                 let loaded = Arc::new(cached);
                                 let mut slot = privileged_slot
                                     .lock()
@@ -982,6 +1003,7 @@ impl RealHost {
                                     crate::file_index::load_cache_with_legacy(
                                         cache_path,
                                         &request.roots,
+                                        &request.options,
                                     )
                             {
                                 let cached = Arc::new(cached);
@@ -1003,6 +1025,7 @@ impl RealHost {
                                     *slot = Some(CachedFileIndex {
                                         generation,
                                         roots: request.roots.clone(),
+                                        options: request.options.clone(),
                                         cache_path: cache_path.to_path_buf(),
                                         files: cached,
                                         keys: None,
@@ -1031,6 +1054,7 @@ impl RealHost {
                             let progress_handle = handle.clone();
                             let scan = crate::file_index::scan_file_roots_with_progress(
                                 &request.roots,
+                                &request.options,
                                 Some(&cancel),
                                 &mut |progress| {
                                     if last_progress.elapsed() >= Duration::from_millis(120) {
@@ -1058,6 +1082,7 @@ impl RealHost {
                                     let save_result = crate::file_index::save_cache(
                                         cache_path,
                                         &request.roots,
+                                        &request.options,
                                         &scan_files,
                                     );
                                     let dirty = match save_result {
@@ -1077,6 +1102,7 @@ impl RealHost {
                                         *slot = Some(CachedFileIndex {
                                             generation,
                                             roots: request.roots.clone(),
+                                            options: request.options.clone(),
                                             cache_path: cache_path.clone(),
                                             files: Arc::clone(&scan_files),
                                             keys: Some(crate::file_index::file_index_keys(
@@ -1887,6 +1913,7 @@ impl UiHost for RealHost {
                             && let Err(err) = crate::file_index::save_cache(
                                 cache_path,
                                 &roots,
+                                &crate::file_index::FileScanOptions::privileged(),
                                 &merged_privileged,
                             )
                         {
@@ -2497,6 +2524,7 @@ mod tests {
         *cache.slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(CachedFileIndex {
             generation: 1,
             roots: roots.clone(),
+            options: crate::file_index::FileScanOptions::default(),
             cache_path: cache_path.clone(),
             files: Arc::clone(&shared),
             keys: Some(crate::file_index::file_index_keys(&files)),
@@ -2550,7 +2578,8 @@ mod tests {
         let roots = vec![root.clone()];
         let files = vec![FileEntry::from_path(keep.clone())];
         let cache_path = dir.path().join("file-index.json");
-        crate::file_index::save_cache(&cache_path, &roots, &files).unwrap();
+        let options = crate::file_index::FileScanOptions::default();
+        crate::file_index::save_cache(&cache_path, &roots, &options, &files).unwrap();
         let cache: FileIndexCacheSlot = Arc::new(FileIndexCache::default());
         let lock = Mutex::new(());
 
@@ -2598,7 +2627,7 @@ mod tests {
                 .unwrap()
                 .dirty
         );
-        let saved = crate::file_index::load_cache(&cache_path, &roots).unwrap();
+        let saved = crate::file_index::load_cache(&cache_path, &roots, &options).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "new.txt");
 
@@ -2634,6 +2663,7 @@ mod tests {
         let make_state = || CachedFileIndex {
             generation: 5,
             roots: roots.clone(),
+            options: options.clone(),
             cache_path: cache_path.clone(),
             files: Arc::new(files.clone()),
             keys: Some(crate::file_index::file_index_keys(&files)),

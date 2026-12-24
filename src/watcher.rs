@@ -212,12 +212,20 @@ pub fn spawn_file_watcher(
             let _ = tx.send(WatchMessage::Rescan);
             return;
         }
+        let gitignore_edit = matches!(
+            event.kind,
+            EventKind::Modify(notify::event::ModifyKind::Data(_))
+                | EventKind::Modify(notify::event::ModifyKind::Any)
+        ) && event.paths.iter().any(|path| {
+            path.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+        });
         let relevant = matches!(
             event.kind,
             EventKind::Create(_)
                 | EventKind::Remove(_)
                 | EventKind::Modify(notify::event::ModifyKind::Name(_))
-        );
+        ) || gitignore_edit;
         if relevant && !event.paths.is_empty() {
             let _ = tx.send(WatchMessage::Paths(event.paths));
         }

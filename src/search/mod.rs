@@ -4,7 +4,7 @@ pub mod url;
 pub mod worker;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 
@@ -539,6 +539,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let allow_builtins = alias_kind.is_none();
 
     match input.scope {
+        Scope::Files if needle.is_empty() => {
+            return SearchOutput::default();
+        }
+        Scope::Files => {
+            return file_search_with_needle(input, raw_query);
+        }
         Scope::Clipboard if needle.is_empty() => {
             return clipboard_list_output(input, input.paused, has_clips);
         }
@@ -1678,6 +1684,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     // 3. Tools & Views entry points (the Option 4 dashboard list).
     for scope in [
         Scope::Clipboard,
+        Scope::Files,
         Scope::Windows,
         Scope::Notes,
         Scope::Emoji,
@@ -2030,13 +2037,26 @@ fn fuzzy_file_score(
         return None;
     }
     let score = fuzzy_score(&file.name, compact_lower, matcher)?;
-    let mut score = score as f32;
+    let raw = score as f32;
+    let mut score = (raw / (raw + 120.0)) * 0.50;
     if name_lower == compact_lower {
         score *= 1.5;
     } else if name_lower.starts_with(compact_lower) {
         score *= 1.2;
     }
     Some(score * file_index::file_search_weight_for_rank(file.rank))
+}
+
+fn mtime_recency_factor(modified: u64, now: u64) -> f32 {
+    if modified == 0 || now == 0 {
+        return 0.0;
+    }
+    let age_days = now.saturating_sub(modified) as f64 / 86_400.0;
+    0.5f64.powf(age_days / 30.0) as f32
+}
+
+fn mtime_recency_boost(modified: u64, now: u64) -> f32 {
+    1.0 + 0.45 * mtime_recency_factor(modified, now)
 }
 
 fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchOutput {
@@ -2053,6 +2073,30 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut heap: BinaryHeap<FileMatch<'_>> = BinaryHeap::with_capacity(input.max_rows + 1);
     let mut direct_count = 0usize;
+
+    let file_usage_factors: HashMap<String, f32> = input
+        .usage
+        .entries
+        .keys()
+        .filter_map(|id| {
+            let rest = id.strip_prefix("file:")?;
+            let factor = input.usage.factor(id, input.now);
+            if factor <= 0.0 {
+                return None;
+            }
+            let normalized = if cfg!(windows) {
+                rest.replace('/', "\\").to_lowercase()
+            } else {
+                rest.to_lowercase()
+            };
+            Some((normalized, factor))
+        })
+        .collect();
+    let usage_boost = |file: &FileEntry| -> f32 {
+        file_usage_factors
+            .get(file.search.as_str())
+            .map_or(1.0, |factor| 1.0 + 0.35 * factor)
+    };
 
     let has_hidden = !input.hidden.is_empty();
     let pinned_file_ids: Vec<&str> = input
@@ -2083,13 +2127,18 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
             }
             direct_count += 1;
             let pinned = pinned_indices.contains(&index);
+            let score = file_usage_factors
+                .get(file.search.as_str())
+                .copied()
+                .unwrap_or(0.0)
+                + 0.25 * mtime_recency_factor(file.modified, input.now);
             push_file_match(
                 &mut heap,
                 input.max_rows,
                 FileMatch {
                     index,
                     pinned,
-                    score: 0.0,
+                    score,
                     rank: file.rank,
                     file,
                 },
@@ -2107,7 +2156,10 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
             }
             if let Some(base) = direct_file_name_score(file.lower_name(), &tokens) {
                 direct_count += 1;
-                let score = base * file_index::file_search_weight_for_rank(file.rank);
+                let score = base
+                    * file_index::file_search_weight_for_rank(file.rank)
+                    * usage_boost(file)
+                    * mtime_recency_boost(file.modified, input.now);
                 let pinned = pinned_indices.contains(&index);
                 push_file_match(
                     &mut heap,
@@ -2138,7 +2190,10 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 }
                 if direct_file_path_match(&file.search, &tokens) {
                     direct_count += 1;
-                    let score = 0.06 * file_index::file_search_weight_for_rank(file.rank);
+                    let score = 0.06
+                        * file_index::file_search_weight_for_rank(file.rank)
+                        * usage_boost(file)
+                        * mtime_recency_boost(file.modified, input.now);
                     let pinned = pinned_indices.contains(&index);
                     push_file_match(
                         &mut heap,
@@ -2171,6 +2226,8 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
             }
             let name_lower = file.lower_name();
             if let Some(score) = fuzzy_file_score(file, name_lower, &compact_lower, &mut matcher) {
+                let score =
+                    score * usage_boost(file) * mtime_recency_boost(file.modified, input.now);
                 let pinned = pinned_indices.contains(&index);
                 push_file_match(
                     &mut heap,
@@ -2201,11 +2258,17 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                 continue;
             }
             let name_lower = file.lower_name();
-            let weight = file_index::file_search_weight_for_rank(file.rank);
+            let weight = file_index::file_search_weight_for_rank(file.rank)
+                * usage_boost(file)
+                * mtime_recency_boost(file.modified, input.now);
             let score = direct_file_name_score(name_lower, &tokens)
                 .map(|base| base * weight)
                 .or_else(|| direct_file_path_match(&file.search, &tokens).then_some(0.06 * weight))
-                .or_else(|| fuzzy_file_score(file, name_lower, &compact_lower, &mut matcher));
+                .or_else(|| {
+                    fuzzy_file_score(file, name_lower, &compact_lower, &mut matcher).map(|score| {
+                        score * usage_boost(file) * mtime_recency_boost(file.modified, input.now)
+                    })
+                });
             if let Some(score) = score {
                 push_file_match(
                     &mut heap,
@@ -5059,8 +5122,8 @@ mod tests {
             self.run_with_max(query, scope, MAX_ROWS)
         }
 
-        fn run_with_max(&self, query: &str, scope: Scope, max_rows: usize) -> SearchOutput {
-            search(&SearchInput {
+        fn input<'a>(&'a self, query: &'a str, scope: Scope, max_rows: usize) -> SearchInput<'a> {
+            SearchInput {
                 query,
                 scope,
                 cancel: None,
@@ -5092,7 +5155,11 @@ mod tests {
                 emoji_category: self.emoji_category,
                 emoji_skin_tone: self.emoji_skin_tone,
                 view_keywords: &self.view_keywords,
-            })
+            }
+        }
+
+        fn run_with_max(&self, query: &str, scope: Scope, max_rows: usize) -> SearchOutput {
+            search(&self.input(query, scope, max_rows))
         }
     }
 
@@ -5398,6 +5465,7 @@ mod tests {
             view_ids,
             [
                 "view:clipboard",
+                "view:files",
                 "view:windows",
                 "view:notes",
                 "view:emoji",
@@ -5424,7 +5492,7 @@ mod tests {
             .filter(|r| r.id.starts_with("view:"))
             .filter_map(|r| r.alias.as_deref())
             .collect();
-        assert_eq!(view_aliases, ["cb", "win", "note", "em", "sys", "cmd"]);
+        assert_eq!(view_aliases, ["cb", "f", "win", "note", "em", "sys", "cmd"]);
         let tool_ids: Vec<&str> = idle
             .rows
             .iter()
@@ -6473,6 +6541,28 @@ mod tests {
         // Without the prefix, files never leak into normal results.
         let out = f.run("main", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
+
+        // Scope::Files waits for a query before listing files, then filters matching files.
+        let files_view = f.run("", Scope::Files);
+        assert!(files_view.rows.is_empty());
+        let files_filtered = f.run("report", Scope::Files);
+        assert_eq!(files_filtered.rows.len(), 2);
+        assert!(files_filtered.rows.iter().all(|r| r.kind == RowKind::File));
+
+        // Idle main screen lists Files under Tools & Views with its `f` badge.
+        let idle = f.run("", Scope::All);
+        let files_entry = idle
+            .rows
+            .iter()
+            .find(|r| {
+                matches!(
+                    r.action,
+                    Action::Builtin(BuiltinAction::SwitchScope(Scope::Files))
+                )
+            })
+            .expect("Files view row in Tools & Views");
+        assert_eq!(files_entry.section, Section::ToolsAndViews);
+        assert_eq!(files_entry.alias.as_deref(), Some("f"));
     }
 
     #[test]
@@ -6624,6 +6714,54 @@ mod tests {
     }
 
     #[test]
+    fn file_search_boosts_recently_opened_files_and_demotes_app_assets() {
+        let alpha = FileEntry::from_path("C:/Users/me/Documents/alpha-notes.txt".into());
+        let zebra = FileEntry::from_path("C:/Users/me/Documents/zebra-notes.txt".into());
+        let app_asset = FileEntry::from_path(
+            "C:/Program Files/obs-studio/data/obs-studio/themes/notes.png".into(),
+        );
+        let mut usage = Usage::default();
+        usage.record(&zebra.id(), NOW);
+        let f = Fixture {
+            files: vec![app_asset, alpha, zebra],
+            usage,
+            ..Fixture::default()
+        };
+        let out = f.run("f notes", Scope::All);
+        assert_eq!(out.rows[0].title, "zebra-notes.txt");
+        assert_eq!(out.rows[1].title, "alpha-notes.txt");
+        assert_eq!(out.rows[2].title, "notes.png");
+
+        // Bare "f " intentionally does not enumerate every indexed file.
+        assert!(f.run("f ", Scope::All).rows.is_empty());
+
+        // Direct empty-needle ranking surfaces recently opened files first.
+        let empty = file_search_with_needle(&f.input("", Scope::All, MAX_ROWS), "");
+        assert_eq!(empty.rows[0].title, "zebra-notes.txt");
+    }
+
+    #[test]
+    fn file_search_boosts_recently_modified_files() {
+        let old = FileEntry::from_path_with_meta(
+            "C:/Users/me/Documents/alpha-notes.txt".into(),
+            None,
+            NOW.saturating_sub(365 * 86_400),
+        );
+        let recent = FileEntry::from_path_with_meta(
+            "C:/Users/me/Documents/zebra-notes.txt".into(),
+            None,
+            NOW.saturating_sub(3_600),
+        );
+        let f = Fixture {
+            files: vec![old, recent],
+            ..Fixture::default()
+        };
+        let out = f.run("f notes", Scope::All);
+        assert_eq!(out.rows[0].title, "zebra-notes.txt");
+        assert_eq!(out.rows[1].title, "alpha-notes.txt");
+    }
+
+    #[test]
     fn direct_path_queries_browse_directories_without_index() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
@@ -6758,6 +6896,7 @@ mod tests {
                 Scope::Commands,
                 Scope::Emoji,
                 Scope::Notes,
+                Scope::Files,
             ]
         );
         let f = Fixture::default();

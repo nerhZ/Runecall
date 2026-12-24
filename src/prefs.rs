@@ -103,19 +103,21 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     crate::secure_store::write_encrypted(path, json.as_bytes())
 }
 
-/// Existing installs from before onboarding (`None`) are marked complete silently. Fresh installs
-/// persist an explicit `Some(false)` marker so a restart before dismissal keeps onboarding pending
-/// instead of treating the newly created config/state files as a legacy install.
+/// Ensure every user (new, legacy, or upgrading from an older onboarding version) sees the
+/// current onboarding tour once until dismissed. Once dismissed, both `onboarding_complete`
+/// and `onboarding_version` are stored so subsequent launches skip it.
 pub fn initialize_onboarding_seen(
     local: &mut LocalPrefs,
-    fresh_install: bool,
+    _fresh_install: bool,
     path: Option<&Path>,
     writable: bool,
 ) -> Result<(), String> {
-    if local.onboarding_complete.is_some() {
+    if local.onboarding_version >= crate::onboarding::CURRENT_ONBOARDING_VERSION
+        && local.onboarding_complete.is_some()
+    {
         return Ok(());
     }
-    local.onboarding_complete = Some(!fresh_install);
+    local.onboarding_complete = Some(false);
     if writable && let Some(path) = path {
         save_file(path, local)?;
     }
@@ -203,6 +205,7 @@ mod tests {
             patch_notes_seen_version: "0.4.0".into(),
             paste_stack: Vec::new(),
             onboarding_complete: None,
+            onboarding_version: 0,
             settings_window_placement: None,
             emoji_skin_tone: 0,
             emoji_category: 0,
@@ -322,16 +325,16 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_seen_migrates_existing_installs_but_not_fresh_installs() {
+    fn onboarding_seen_requires_current_version_for_all_users() {
         let dir = tempfile::tempdir().unwrap();
         let existing_path = dir.path().join("existing.json");
         let mut existing = LocalPrefs::default();
         assert_eq!(existing.onboarding_complete, None);
         initialize_onboarding_seen(&mut existing, false, Some(&existing_path), true).unwrap();
-        assert_eq!(existing.onboarding_complete, Some(true));
+        assert_eq!(existing.onboarding_complete, Some(false));
         assert_eq!(
             load_file(&existing_path).unwrap().onboarding_complete,
-            Some(true)
+            Some(false)
         );
 
         let fresh_path = dir.path().join("fresh.json");
@@ -343,8 +346,7 @@ mod tests {
             Some(false)
         );
 
-        // Restarting before dismissal must keep onboarding pending even though the config and
-        // state files now exist, so the next launch looks like an existing install.
+        // Restarting before dismissal keeps onboarding pending.
         let mut restarted = load_file(&fresh_path).unwrap();
         initialize_onboarding_seen(&mut restarted, false, Some(&fresh_path), true).unwrap();
         assert_eq!(restarted.onboarding_complete, Some(false));
@@ -353,7 +355,31 @@ mod tests {
             Some(false)
         );
 
-        // Legacy state without the field reads as None and migrates for existing installs.
+        // Users who completed an older onboarding version must see the new tour once.
+        let old_ver_path = dir.path().join("old-ver.json");
+        let mut old_ver = LocalPrefs {
+            onboarding_complete: Some(true),
+            onboarding_version: 0,
+            ..LocalPrefs::default()
+        };
+        initialize_onboarding_seen(&mut old_ver, false, Some(&old_ver_path), true).unwrap();
+        assert_eq!(old_ver.onboarding_complete, Some(false));
+        assert_eq!(
+            load_file(&old_ver_path).unwrap().onboarding_complete,
+            Some(false)
+        );
+
+        // Once dismissed at the current version, subsequent launches keep it complete.
+        let done_path = dir.path().join("done.json");
+        let mut done = LocalPrefs {
+            onboarding_complete: Some(true),
+            onboarding_version: crate::onboarding::CURRENT_ONBOARDING_VERSION,
+            ..LocalPrefs::default()
+        };
+        initialize_onboarding_seen(&mut done, false, Some(&done_path), true).unwrap();
+        assert_eq!(done.onboarding_complete, Some(true));
+
+        // Legacy state without the field reads as None / version 0 and shows onboarding once.
         let legacy_path = dir.path().join("legacy.json");
         crate::secure_store::write_encrypted(
             &legacy_path,
@@ -362,10 +388,11 @@ mod tests {
         .unwrap();
         let mut legacy = load_file(&legacy_path).unwrap();
         assert_eq!(legacy.onboarding_complete, None);
+        assert_eq!(legacy.onboarding_version, 0);
         initialize_onboarding_seen(&mut legacy, false, Some(&legacy_path), true).unwrap();
         assert_eq!(
             load_file(&legacy_path).unwrap().onboarding_complete,
-            Some(true)
+            Some(false)
         );
     }
 

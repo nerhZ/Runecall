@@ -109,13 +109,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         0.0
     };
 
-    let glow_status = cx.shader_status(&action_glow_shader_spec());
     let render_tier = cx.render_tier();
-    let glow_env = ActionGlowEnv {
-        ready: glow_status.is_ready(),
-        failed: glow_status == ShaderStatus::Failed,
-        software_cpu: render_tier == Some(RenderTier::SoftwareCpu),
-    };
+    let glow_env = action_glow_env(cx);
 
     let content = col()
         .key("content")
@@ -174,7 +169,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .padding(PANEL_INSET)
         .child(card);
     if s.render_launcher_modal()
-        && let Some(modal) = modal_overlay(s)
+        && let Some(modal) = modal_overlay(s, glow_env)
     {
         root = root.child(modal);
     }
@@ -199,6 +194,7 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Notes => crate::ui_icons::icon("notes", TOOL_ICON_SIZE, color),
         Scope::Commands => crate::ui_icons::icon("terminal", TOOL_ICON_SIZE, color),
         Scope::Emoji => crate::ui_icons::icon("smile", TOOL_ICON_SIZE, color),
+        Scope::Files => crate::ui_icons::icon("folder", TOOL_ICON_SIZE, color),
     }
 }
 
@@ -219,6 +215,7 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search Emoji & Symbols...",
+        Scope::Files => "Search indexed files...",
     }
 }
 
@@ -305,7 +302,9 @@ fn brand_mark(s: &AppState) -> El {
             }
         }
         Scope::Windows | Scope::System | Scope::Notes => theme::green(),
-        Scope::Clipboard | Scope::Emoji | Scope::Applications => theme::accent_soft(),
+        Scope::Clipboard | Scope::Emoji | Scope::Applications | Scope::Files => {
+            theme::accent_soft()
+        }
         Scope::Commands => theme::mint(),
     };
     let border_color = if has_eval {
@@ -543,8 +542,9 @@ fn view_breadcrumb(s: &AppState) -> El {
 }
 
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
-    let show_file_scan =
-        s.scope == Scope::All && file_index::has_file_prefix(&s.query.text) && s.files_loading;
+    let show_file_scan = s.files_loading
+        && (s.scope == Scope::Files
+            || (s.scope == Scope::All && file_index::has_file_prefix(&s.query.text)));
     let trimmed_query = s.query.text.trim();
     let bare_file_hint =
         s.scope == Scope::All && s.settings.file_search && trimmed_query.eq_ignore_ascii_case("f");
@@ -552,11 +552,11 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
         && s.settings.file_search
         && file_index::has_file_prefix(&s.query.text)
         && !file_index::has_explicit_file_prefix(&s.query.text);
-    let searching_files = s.scope == Scope::All
-        && s.settings.file_search
-        && file_index::has_explicit_file_prefix(&s.query.text)
+    let searching_files = s.settings.file_search
         && s.search_status_visible
-        && !s.files_loading;
+        && !s.files_loading
+        && ((s.scope == Scope::Files && !trimmed_query.is_empty())
+            || (s.scope == Scope::All && file_index::has_explicit_file_prefix(&s.query.text)));
     let loading_index_label = if s.file_scan_dirs_scanned > 0 || s.file_scan_files_found > 0 {
         "Indexing files…"
     } else {
@@ -2730,11 +2730,12 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenNotes) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
+            Some(BuiltinAction::SwitchScope(Scope::Files)) => ("F".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Notes)) => ("N".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::accent_soft()),
+            Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::System)) => ("⚙".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::mint()),
+            Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(_)) => (">".into(), theme::green_soft()),
             Some(BuiltinAction::System(sys)) => {
                 let glyph = match sys {
@@ -3136,13 +3137,27 @@ pub fn action_glow_shader_spec() -> ShaderSpec {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ActionGlowEnv {
-    ready: bool,
-    failed: bool,
-    software_cpu: bool,
+pub(crate) struct ActionGlowEnv {
+    pub(crate) ready: bool,
+    pub(crate) failed: bool,
+    pub(crate) software_cpu: bool,
 }
 
-fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
+fn action_glow_env(cx: &Cx<AppState>) -> ActionGlowEnv {
+    let glow_status = cx.shader_status(&action_glow_shader_spec());
+    let render_tier = cx.render_tier();
+    ActionGlowEnv {
+        ready: glow_status.is_ready(),
+        failed: glow_status == ShaderStatus::Failed,
+        software_cpu: render_tier == Some(RenderTier::SoftwareCpu),
+    }
+}
+
+pub(crate) fn action_glow_layer_with_key(
+    glow: ActionGlowEnv,
+    key: &'static str,
+    radius: f32,
+) -> Option<El> {
     if reduced_motion() || glow.software_cpu || glow.failed {
         return None;
     }
@@ -3156,13 +3171,17 @@ fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
         .uniform_f32(accent.b)
         .uniform_f32(is_light);
     Some(
-        el().key("footer-actions-glow")
+        el().key(key)
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .radius(6.5)
-            .clip_rounded(6.5)
+            .radius(radius)
+            .clip_rounded(radius)
             .fill(Color::TRANSPARENT)
             .shader(shader),
     )
+}
+
+fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
+    action_glow_layer_with_key(glow, "footer-actions-glow", 6.5)
 }
 
 fn row_action_cue(trigger: &'static str) -> El {
@@ -4839,9 +4858,9 @@ fn stat_row(label: &str, value: String) -> El {
     row()
         .w_full()
         .gap(16.0)
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .center_y()
         .child(
             text(label.to_owned())
@@ -5001,9 +5020,9 @@ fn guide_alias_row(prefix: String, display: &str, desc: &'static str) -> El {
         .label(format!("Try {display}: {desc}"))
         .focusable(true)
         .w_full()
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(10.0)
         .radius(9.0)
         .center_y()
@@ -5032,9 +5051,9 @@ fn guide_alias_row(prefix: String, display: &str, desc: &'static str) -> El {
 fn guide_key_row(key: &str, desc: &'static str) -> El {
     row()
         .w_full()
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(14.0)
         .center_y()
         .child(
@@ -5518,8 +5537,9 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             }
         })
         .child(card);
+    let glow_env = action_glow_env(cx);
     if s.render_settings_modal()
-        && let Some(modal) = modal_overlay(s)
+        && let Some(modal) = modal_overlay(s, glow_env)
     {
         root = root.child(modal);
     }
@@ -5661,9 +5681,9 @@ fn settings_eval_field(
 ) -> El {
     row()
         .w_full()
-        .min_h(56.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(14.0)
         .radius(10.0)
         .center_y()
@@ -5916,9 +5936,8 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .color(theme::muted())
                     .wrap()
                     .px(16.0)
-                    .pt(8.0)
-                    .pb(4.0),
-                theme_grid.px(16.0).pt(8.0).pb(4.0),
+                    .py(12.0),
+                theme_grid.px(16.0).py(12.0),
             ],
         ))
         .child(section_label("Panel").key("appearance-label-panel"))
@@ -5940,7 +5959,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .w_full()
                     .gap(10.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(12.0)
                     .flex_wrap()
                     .child(appearance_number_field(
                         s,
@@ -5967,8 +5986,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .color(theme::muted())
                     .wrap()
                     .px(16.0)
-                    .pt(8.0)
-                    .pb(8.0),
+                    .py(12.0),
             ],
         ))
 }
@@ -6663,9 +6681,9 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                     .label("Open Applications to change app aliases")
                     .focusable(true)
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -6736,7 +6754,7 @@ fn settings_general_tab(s: &AppState) -> El {
         .w_full()
         .gap(10.0)
         .px(16.0)
-        .py(8.0)
+        .py(12.0)
         .flex_wrap()
         .child(reload_button)
         .child(update_button)
@@ -6873,7 +6891,7 @@ fn settings_general_tab(s: &AppState) -> El {
                 .font(theme::style(12.0, 480.0))
                 .color(theme::muted())
                 .px(16.0)
-                .pb(8.0),
+                .py(12.0),
             ],
         ))
 }
@@ -6886,9 +6904,9 @@ fn guide_example_tile(index: usize, example: &'static str, desc: &'static str) -
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .min_h(54.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(2.0)
         .justify_center()
         .fill(Color::TRANSPARENT)
@@ -6987,6 +7005,7 @@ fn settings_guide_tab(s: &AppState) -> El {
     };
     let alias_rows = vec![
         scope_row(Scope::Clipboard, "Open Clipboard History"),
+        scope_row(Scope::Files, "Open Files"),
         scope_row(Scope::Windows, "Open Switch Windows"),
         scope_row(Scope::Notes, "Open Notes"),
         scope_row(
@@ -7009,11 +7028,6 @@ fn settings_guide_tab(s: &AppState) -> El {
             "web ".to_owned(),
             "web",
             "Search the web in your default browser (also g / search)",
-        ),
-        guide_alias_row(
-            "f ".to_owned(),
-            "f",
-            "Search indexed files (whole system or specific folders)",
         ),
     ];
     let calculator_examples = [
@@ -7042,9 +7056,9 @@ fn settings_guide_tab(s: &AppState) -> El {
         .label("Replay the welcome tour")
         .focusable(true)
         .w_full()
-        .min_h(54.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(12.0)
         .radius(9.0)
         .center_y()
@@ -7068,7 +7082,7 @@ fn settings_guide_tab(s: &AppState) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Walk through the six-slide Runecall tour again.")
+                    text("Walk through the seven-slide Runecall tour again.")
                         .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
@@ -7424,13 +7438,22 @@ fn files_privileged_card(s: &AppState) -> El {
 fn settings_files_tab(s: &AppState) -> El {
     use crate::app::LibAddMode;
 
-    let mut file_search_rows = vec![settings_toggle_row(
-        "toggle-file-search",
-        "File search",
-        "Index every file for f search. Turn off to disable file search completely.",
-        s.settings.file_search,
-        |s, _tx| s.toggle_file_search(),
-    )];
+    let mut file_search_rows = vec![
+        settings_toggle_row(
+            "toggle-file-search",
+            "File search",
+            "Index every file for f search. Turn off to disable file search completely.",
+            s.settings.file_search,
+            |s, _tx| s.toggle_file_search(),
+        ),
+        settings_toggle_row(
+            "toggle-file-search-include-system",
+            "Include system and app folders",
+            "Index Windows, Program Files, Steam libraries, SDK caches, and dependency folders. Off by default to keep results focused on your files.",
+            s.settings.file_search_include_system,
+            |s, _tx| s.toggle_file_search_include_system(),
+        ),
+    ];
     file_search_rows.push(
         row()
             .key("files-refresh-row")
@@ -7473,11 +7496,14 @@ fn settings_files_tab(s: &AppState) -> El {
     let master = settings_card("files-search-card", file_search_rows);
 
     let drive_roots = &s.system_drives;
-    let mut drive_rows: Vec<El> = drive_roots
-        .iter()
-        .map(|root| file_drive_row(s, root))
-        .collect();
-    if drive_rows.is_empty() {
+    let mut drive_rows: Vec<El> = vec![settings_toggle_row(
+        "toggle-file-search-index-drives",
+        "Index entire drives",
+        "Scan every enabled local drive instead of only your user and custom folders.",
+        s.settings.file_search_index_drives,
+        |s, _tx| s.toggle_file_search_index_drives(),
+    )];
+    if drive_roots.is_empty() {
         drive_rows.push(
             text("No local drives were found.")
                 .font(theme::style(12.5, 450.0).lh(17.0))
@@ -7485,42 +7511,56 @@ fn settings_files_tab(s: &AppState) -> El {
                 .px(16.0)
                 .py(12.0),
         );
+    } else {
+        drive_rows.extend(drive_roots.iter().map(|root| file_drive_row(s, root)));
     }
     let drives_card = settings_card("files-drives-card", drive_rows);
     let any_drive_enabled = drive_roots
         .iter()
         .any(|root| crate::file_index::drive_enabled(&s.settings, root));
 
-    let add_bar = row()
-        .w_full()
-        .gap(8.0)
-        .flex_wrap()
-        .child(settings_action_button(
-            "lib-add-root",
-            "+ Add Folder",
-            s.lib_mode == LibAddMode::FileRoot,
-            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
-        ));
     let add_rows = vec![
-        text(if !s.settings.file_search {
-            "File search is off. Turn it on above to index folders."
-        } else if s.settings.file_search_specific_folders {
-            "Add folders here. They are indexed alongside the built-in Desktop, Documents, and Downloads folders."
-        } else {
-            "Add folders here, then turn on Specific folders to index them."
-        })
-        .key("files-roots-hint")
-        .font(theme::style(12.0, 450.0).lh(17.0))
-        .color(if !s.settings.file_search {
-            theme::amber()
-        } else {
-            theme::muted()
-        })
-        .wrap()
-        .px(16.0)
-        .pt(8.0)
-        .pb(2.0),
-        add_bar.px(16.0).py(2.0),
+        row()
+            .key("files-add-folder-row")
+            .w_full()
+            .gap(12.0)
+            .px(16.0)
+            .py(10.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text("Custom folders")
+                            .font(theme::style(13.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text(if !s.settings.file_search {
+                            "File search is off. Turn it on above to index folders."
+                        } else if s.settings.file_search_specific_folders {
+                            "Add folders here. They are indexed alongside your built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive)."
+                        } else {
+                            "Add folders here, then turn on Specific folders to index them."
+                        })
+                        .key("files-roots-hint")
+                        .font(theme::style(11.5, 450.0).lh(16.0))
+                        .color(if !s.settings.file_search {
+                            theme::amber()
+                        } else {
+                            theme::muted()
+                        })
+                        .wrap(),
+                    ),
+            )
+            .child(settings_action_button(
+                "lib-add-root",
+                "+ Add Folder",
+                s.lib_mode == LibAddMode::FileRoot,
+                |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
+            )),
     ];
 
     let default_roots = file_index::default_root_entries();
@@ -7533,7 +7573,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::amber())
                 .wrap()
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     }
     if !s.settings.file_search_specific_folders {
@@ -7544,7 +7584,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::muted())
                 .wrap()
                 .px(16.0)
-                .py(8.0),
+                .py(12.0),
         );
     }
     for (i, root) in default_roots.iter().enumerate() {
@@ -7552,9 +7592,9 @@ fn settings_files_tab(s: &AppState) -> El {
             row()
                 .key(format!("lib-default-root-{i}"))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -7603,7 +7643,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::muted())
                 .wrap()
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     }
     if s.settings.file_search_roots.is_empty() {
@@ -7613,7 +7653,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .font(theme::style(12.0, 450.0))
                 .color(theme::muted())
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     } else {
         for (i, root) in s.settings.file_search_roots.iter().enumerate() {
@@ -7621,9 +7661,9 @@ fn settings_files_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-root-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -7662,10 +7702,6 @@ fn settings_files_tab(s: &AppState) -> El {
         body = body.child(files_index_progress_card(s).mt(10.0));
     }
     body = body
-        .child(section_label("Drives").key("files-label-drives"))
-        .child(drives_card)
-        .child(section_label("Privileged routes").key("files-label-privileged"))
-        .child(files_privileged_card(s))
         .child(section_label("Specific folders").key("files-label-folders"))
         .child(
             settings_card(
@@ -7673,7 +7709,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 std::iter::once(settings_toggle_row(
                     "toggle-file-search-specific-folders",
                     "Specific folders",
-                    "Index Desktop, Documents, Downloads, and the folders you add below.",
+                    "Index Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive, and the folders you add below.",
                     s.settings.file_search_specific_folders,
                     |s, _tx| s.toggle_file_search_specific_folders(),
                 ))
@@ -7686,38 +7722,165 @@ fn settings_files_tab(s: &AppState) -> El {
         let form = settings_card(
             "lib-form",
             vec![
-                lib_input_box(
-                    "lib-target",
-                    "Folder path to index for f search",
-                    "C:/Users/you/Documents",
-                    &s.lib_target,
-                    |s| &mut s.lib_target,
-                )
-                .px(16.0)
-                .py(8.0),
-                row()
+                col()
                     .w_full()
-                    .gap(8.0)
                     .px(16.0)
-                    .py(8.0)
-                    .child(el().grow(1.0))
-                    .child(settings_action_button(
-                        "lib-cancel",
-                        "Cancel",
-                        false,
-                        |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
+                    .py(12.0)
+                    .gap(12.0)
+                    .child(lib_input_box(
+                        "lib-target",
+                        "Folder path to index for f search",
+                        "C:/Users/you/Documents",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
                     ))
-                    .child(settings_action_button(
-                        "lib-save",
-                        "Save",
-                        true,
-                        |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
-                    )),
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(el().grow(1.0))
+                            .child(settings_action_button(
+                                "lib-cancel",
+                                "Cancel",
+                                false,
+                                |s: &mut AppState, tx: &mut Tx| {
+                                    s.set_lib_mode(LibAddMode::None, tx)
+                                },
+                            ))
+                            .child(settings_action_button(
+                                "lib-save",
+                                "Save",
+                                true,
+                                |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                            )),
+                    ),
             ],
         );
         body = body.child(form.mb(12.0));
     }
-    body.child(settings_card("files-roots-card", root_rows))
+    let exclude_add_rows = vec![
+        row()
+            .key("files-add-exclude-row")
+            .w_full()
+            .gap(12.0)
+            .px(16.0)
+            .py(10.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text("Exclude a folder")
+                            .font(theme::style(13.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text("Skip specific folders during scanning and watching, even when their drive is enabled.")
+                            .key("files-excludes-hint")
+                            .font(theme::style(11.5, 450.0).lh(16.0))
+                            .color(theme::muted())
+                            .wrap(),
+                    ),
+            )
+            .child(settings_action_button(
+                "lib-add-exclude",
+                "+ Exclude Folder",
+                s.lib_mode == LibAddMode::FileExclude,
+                |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileExclude, tx),
+            )),
+    ];
+    let mut exclude_rows = Vec::new();
+    if s.settings.file_search_excludes.is_empty() {
+        exclude_rows.push(
+            text("No excluded folders added yet.")
+                .key("files-no-excludes")
+                .font(theme::style(12.0, 450.0).lh(17.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(12.0),
+        );
+    } else {
+        for (i, excluded) in s.settings.file_search_excludes.iter().enumerate() {
+            exclude_rows.push(
+                row()
+                    .key(format!("lib-exclude-{i}"))
+                    .w_full()
+                    .min_h(58.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .radius(9.0)
+                    .center_y()
+                    .hover_fill(theme::veil(0.045))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
+                    .child(
+                        text(excluded.clone())
+                            .font(theme::style(13.0, 480.0))
+                            .color(theme::ink())
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(settings_action_button(
+                        format!("lib-exclude-rm-{i}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_file_exclude(i),
+                    )),
+            );
+        }
+    }
+
+    body = body
+        .child(settings_card("files-roots-card", root_rows))
+        .child(section_label("Excluded folders").key("files-label-excludes"))
+        .child(settings_card("files-excludes-add-card", exclude_add_rows).mb(12.0));
+    if s.lib_mode == LibAddMode::FileExclude {
+        let form = settings_card(
+            "lib-exclude-form",
+            vec![
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .py(12.0)
+                    .gap(12.0)
+                    .child(lib_input_box(
+                        "lib-target",
+                        "Folder path to exclude from f search",
+                        "C:/flutter",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(el().grow(1.0))
+                            .child(settings_action_button(
+                                "lib-exclude-cancel",
+                                "Cancel",
+                                false,
+                                |s: &mut AppState, tx: &mut Tx| {
+                                    s.set_lib_mode(LibAddMode::None, tx)
+                                },
+                            ))
+                            .child(settings_action_button(
+                                "lib-exclude-save",
+                                "Save",
+                                true,
+                                |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                            )),
+                    ),
+            ],
+        );
+        body = body.child(form.mb(12.0));
+    }
+    body.child(settings_card("files-excludes-card", exclude_rows))
+        .child(section_label("Drives").key("files-label-drives"))
+        .child(drives_card)
+        .child(section_label("Privileged routes").key("files-label-privileged"))
+        .child(files_privileged_card(s))
 }
 
 fn settings_commands_tab(s: &AppState) -> El {
@@ -7751,7 +7914,7 @@ fn settings_commands_tab(s: &AppState) -> El {
         .virtualize(90.0)
         .child(settings_card(
             "lib-add-card",
-            vec![add_bar.px(16.0).py(4.0)],
+            vec![add_bar.px(16.0).py(10.0)],
         ));
 
     if matches!(
@@ -7762,8 +7925,8 @@ fn settings_commands_tab(s: &AppState) -> El {
             .key("lib-form")
             .w_full()
             .px(16.0)
-            .py(6.0)
-            .gap(8.0)
+            .py(12.0)
+            .gap(10.0)
             .on_mount(|s: &mut AppState, tx: &mut Tx| {
                 if let Some(key) = s.settings_focus_request.take() {
                     tx.focus_when_shown(key, true);
@@ -7842,7 +8005,7 @@ fn settings_commands_tab(s: &AppState) -> El {
                         |s| &mut s.lib_target,
                     ));
             }
-            LibAddMode::FileRoot | LibAddMode::None => {}
+            LibAddMode::FileRoot | LibAddMode::FileExclude | LibAddMode::None => {}
         }
         form = form.child(
             row()
@@ -7899,9 +8062,9 @@ fn settings_commands_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-cmd-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -7961,9 +8124,9 @@ fn settings_commands_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-snip-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -8017,9 +8180,9 @@ fn settings_keyword_rows(s: &AppState) -> Vec<El> {
             row()
                 .key(format!("hotkeys-keyword-{}", scope.key()))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -8105,9 +8268,9 @@ fn settings_alias_list_rows(
             row()
                 .key(format!("{row_prefix}{index}"))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -8168,9 +8331,9 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .key(format!("managed-{index}"))
                     .role("listitem")
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .hover_fill(theme::veil(0.045))
@@ -8392,7 +8555,7 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
                     .font(theme::style(12.0, 480.0).lh(17.0))
                     .color(theme::amber())
                     .px(16.0)
-                    .py(4.0)
+                    .py(6.0)
                     .wrap(),
             );
         }
@@ -8709,6 +8872,41 @@ fn empty_state(s: &AppState) -> El {
                 "No matching emoji".to_owned(),
                 "Try rocket, check, arrow, heart, or currency names.".to_owned(),
             ),
+            Scope::Files => {
+                if !s.settings.file_search {
+                    (
+                        "F",
+                        "File search is off".to_owned(),
+                        "Turn on File search in Settings -> Files to index your folders."
+                            .to_owned(),
+                    )
+                } else if s.files_loading {
+                    (
+                        "F",
+                        "Indexing files…".to_owned(),
+                        "Scanning your configured folders in the background.".to_owned(),
+                    )
+                } else if s.files.is_empty() {
+                    (
+                        "F",
+                        "No files indexed yet".to_owned(),
+                        "Add folders in Settings -> Files or click Refresh index.".to_owned(),
+                    )
+                } else if s.query.text.trim().is_empty() {
+                    (
+                        "F",
+                        "Start typing to search files".to_owned(),
+                        "Type a filename or folder path to search your indexed files.".to_owned(),
+                    )
+                } else {
+                    (
+                        "F",
+                        "No matching files".to_owned(),
+                        "Try a different filename, or add more folders in Settings -> Files."
+                            .to_owned(),
+                    )
+                }
+            }
         }
     };
 
@@ -9138,7 +9336,7 @@ fn confirm_dialog(
         .child(dialog)
 }
 
-fn modal_overlay(s: &AppState) -> Option<El> {
+fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
     match &s.modal {
         Modal::None => None,
         Modal::ClearClipboard => {
@@ -9253,7 +9451,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
-        Modal::Onboarding => Some(crate::onboarding::dialog(s)),
+        Modal::Onboarding => Some(crate::onboarding::dialog(s, glow)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
         Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),

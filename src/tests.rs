@@ -3753,6 +3753,28 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
 }
 
 #[test]
+fn typing_f_space_enters_files_view_with_header_pill() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.settings.file_search = true;
+        s.files = Arc::new(fixtures::demo_files());
+        s.show(tx);
+    });
+    paste(&mut rt, "f ");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scope, Scope::Files);
+    assert!(rt.find("view-breadcrumb").is_some());
+    assert!(rt.state.results.is_empty());
+    assert!(rt.find("empty").is_some());
+
+    paste(&mut rt, "report");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scope, Scope::Files);
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::File));
+}
+
+#[test]
 fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     let (mut rt, host) = runtime();
     assert!(rt.state.settings.file_search);
@@ -3839,13 +3861,15 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
 fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() {
     let (mut rt, host) = runtime();
     assert!(rt.state.settings.file_search);
+    assert!(!rt.state.settings.file_search_index_drives);
     assert!(rt.state.settings.file_search_disabled_drives.is_empty());
-    assert!(!rt.state.settings.file_search_specific_folders);
+    assert!(rt.state.settings.file_search_specific_folders);
 
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Files), tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("settings-files").is_some());
     assert!(rt.find("toggle-file-search").is_some());
+    assert!(rt.find("toggle-file-search-index-drives").is_some());
     assert!(rt.find("toggle-file-search-entire-system").is_none());
     assert!(rt.find("toggle-file-search-specific-folders").is_some());
     assert!(rt.find("lib-add-root").is_some());
@@ -3863,7 +3887,7 @@ fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() 
         .filter(|root| root.is_dir())
         .collect();
 
-    // Every available drive is enabled by default.
+    // User folders are indexed by default; whole drives stay off until enabled.
     rt.update(|s, _| s.start_file_index());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.files_loading);
@@ -3874,6 +3898,22 @@ fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() 
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.file_scan_dirs_scanned, 42);
     assert_eq!(rt.state.file_scan_files_found, 1234);
+    let default_request = host.last_file_scan_request().expect("default user scan");
+    for root in &drives {
+        assert!(
+            !default_request
+                .roots
+                .iter()
+                .any(|candidate| crate::file_index::same_root(candidate, root)),
+            "drive {} should be off by default",
+            root.display()
+        );
+    }
+
+    // Enabling whole-drive indexing includes every available drive.
+    rt.update(|s, _| s.toggle_file_search_index_drives());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings.file_search_index_drives);
     let request = host.last_file_scan_request().expect("all-drives scan");
     for root in &drives {
         assert!(
@@ -3983,6 +4023,110 @@ fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() 
 }
 
 #[test]
+fn action_panel_excludes_file_parent_folder_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let noisy = dir.path().join("flutter-cache");
+    std::fs::create_dir_all(&noisy).unwrap();
+    let noisy_file = noisy.join("text.png");
+    std::fs::write(&noisy_file, "x").unwrap();
+    let keep_file = dir.path().join("notes.txt");
+    std::fs::write(&keep_file, "y").unwrap();
+
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.settings.file_search = true;
+        s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
+        s.files = std::sync::Arc::new(vec![
+            crate::model::FileEntry::from_path(noisy_file.clone()),
+            crate::model::FileEntry::from_path(keep_file.clone()),
+        ]);
+        s.show(tx);
+        s.set_query_text("f text");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    assert_eq!(rt.state.results[0].title, "text.png");
+    rt.update(|s, tx| {
+        assert!(s.open_panel(tx));
+    });
+    let idx = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == crate::model::PanelAction::ExcludeFolderFromSearch)
+        .expect("ExcludeFolderFromSearch should appear in action panel");
+
+    rt.update(|s, tx| {
+        s.activate_panel_index(idx, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .settings
+            .file_search_excludes
+            .iter()
+            .any(|p| crate::file_index::same_root(std::path::Path::new(p), &noisy))
+    );
+    assert!(!rt.state.files.iter().any(|f| f.path == noisy_file));
+    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+}
+
+#[test]
+fn settings_file_option_changes_prune_stale_files_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let noisy = dir.path().join("flutter-cache");
+    std::fs::create_dir_all(&noisy).unwrap();
+    let noisy_file = noisy.join("text.png");
+    std::fs::write(&noisy_file, "x").unwrap();
+    let keep_file = dir.path().join("notes.txt");
+    std::fs::write(&keep_file, "y").unwrap();
+
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.settings.file_search = true;
+        s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
+        s.files = std::sync::Arc::new(vec![
+            crate::model::FileEntry::from_path(noisy_file.clone()),
+            crate::model::FileEntry::from_path(keep_file.clone()),
+        ]);
+        s.set_lib_mode(crate::app::LibAddMode::FileExclude, tx);
+        let focused = s.lib_target.focused;
+        s.lib_target = rune::TextEdit::new(noisy.to_string_lossy().into_owned());
+        s.lib_target.focused = focused;
+        s.submit_library_form(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .settings
+            .file_search_excludes
+            .iter()
+            .any(|p| crate::file_index::same_root(std::path::Path::new(p), &noisy))
+    );
+    assert!(!rt.state.files.iter().any(|f| f.path == noisy_file));
+    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+
+    let system_file = dir.path().join("project/node_modules/pkg/index.js");
+    rt.update(|s, _| {
+        s.settings.file_search_include_system = true;
+        s.settings.file_search_excludes.clear();
+        s.files = std::sync::Arc::new(vec![
+            crate::model::FileEntry::from_path(system_file.clone()),
+            crate::model::FileEntry::from_path(keep_file.clone()),
+        ]);
+        s.start_file_index();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files.iter().any(|f| f.path == system_file));
+
+    rt.update(|s, _| s.toggle_file_search_include_system());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings.file_search_include_system);
+    assert!(!rt.state.files.iter().any(|f| f.path == system_file));
+    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+}
+
+#[test]
 fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     let dir = tempfile::tempdir().unwrap();
     let normal_file = dir.path().join("normal.txt");
@@ -4064,8 +4208,12 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     );
     let roots = rt.state.effective_file_roots();
     let privileged_cache = crate::file_index::privileged_cache_path(&cache_path);
-    let cached =
-        crate::file_index::load_cache(&privileged_cache, &roots).expect("privileged cache");
+    let cached = crate::file_index::load_cache(
+        &privileged_cache,
+        &roots,
+        &crate::file_index::FileScanOptions::privileged(),
+    )
+    .expect("privileged cache");
     assert_eq!(
         cached,
         vec![crate::model::FileEntry::from_path(protected_file.clone())]
@@ -4163,7 +4311,13 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
         let roots = s.effective_file_roots();
-        crate::file_index::save_cache(&cache_path, &roots, &cached_files).unwrap();
+        crate::file_index::save_cache(
+            &cache_path,
+            &roots,
+            &crate::file_index::FileScanOptions::default(),
+            &cached_files,
+        )
+        .unwrap();
         s.files = Arc::new(Vec::new());
         s.start_file_index();
         assert_eq!(
@@ -4193,7 +4347,12 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
         let roots = s.effective_file_roots();
-        let loaded = crate::file_index::load_cache(&cache_path, &roots).expect("cache written");
+        let loaded = crate::file_index::load_cache(
+            &cache_path,
+            &roots,
+            &crate::file_index::FileScanOptions::default(),
+        )
+        .expect("cache written");
         assert_eq!(loaded, refreshed);
     });
 }
@@ -4462,7 +4621,12 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
     assert!(rt.state.results.is_empty());
     rt.update(|s, _| {
         let roots = s.effective_file_roots();
-        let loaded = crate::file_index::load_cache(&cache_path, &roots).expect("cache saved");
+        let loaded = crate::file_index::load_cache(
+            &cache_path,
+            &roots,
+            &crate::file_index::FileScanOptions::default(),
+        )
+        .expect("cache saved");
         assert!(loaded.is_empty());
     });
 }
@@ -5388,7 +5552,10 @@ fn incomplete_app_scans_do_not_prune_saved_app_hotkeys() {
 fn privileged_routes_still_unreadable_after_elevation_are_not_retried() {
     let (mut rt, _host) = runtime();
     let route = std::env::temp_dir().join("runecall-protected-route");
-    rt.update(|s, _| s.start_file_index());
+    rt.update(|s, _| {
+        s.settings.file_search_index_drives = true;
+        s.start_file_index();
+    });
     rt.frame(1.0 / 60.0);
     let generation = rt.state.file_index_generation;
     rt.update(|s, _| {
@@ -13528,8 +13695,8 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     assert_eq!(rt.state.onboarding_slide, 4);
     tap_key(&mut rt, "onboarding-back");
     assert_eq!(rt.state.onboarding_slide, 3);
-    tap_key(&mut rt, "onboarding-dot-5");
-    assert_eq!(rt.state.onboarding_slide, 5);
+    tap_key(&mut rt, "onboarding-dot-6");
+    assert_eq!(rt.state.onboarding_slide, 6);
     assert!(
         rt.state.onboarding_slide + 1 == crate::onboarding::SLIDE_COUNT,
         "last slide reached"
@@ -13540,7 +13707,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 5);
+    assert_eq!(rt.state.onboarding_slide, 6);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
 
     // Enter on the dialog advances; on the last slide it finishes and persists completion.

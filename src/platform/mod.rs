@@ -186,6 +186,7 @@ pub fn is_cloud_reparse_point(_path: &Path) -> bool {
 pub struct FileScanRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    pub options: crate::file_index::FileScanOptions,
     /// Encrypted cache target saved by the background worker (never on the UI thread).
     pub cache_path: Option<PathBuf>,
     /// Current elevated-only file list so the worker merges it off the UI thread.
@@ -237,6 +238,7 @@ pub fn run_privileged_scan_helper(
 pub struct FileWatchRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    pub options: crate::file_index::FileScanOptions,
     pub changed: Vec<PathBuf>,
     pub cache_path: PathBuf,
 }

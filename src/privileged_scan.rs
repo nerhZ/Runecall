@@ -410,6 +410,7 @@ pub fn run_cli_if_requested() -> Option<i32> {
                     });
                     let scan = crate::file_index::scan_file_roots_with_progress(
                         &routes,
+                        &crate::file_index::FileScanOptions::privileged(),
                         Some(&cancel_flag),
                         &mut |_| {},
                     );

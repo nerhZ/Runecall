@@ -1,4 +1,4 @@
-//! First-run animated walkthrough: six slides with progress dots, keyboard navigation, and a
+//! First-run animated walkthrough: seven slides with progress dots, keyboard navigation, and a
 //! reduced-motion-safe static presentation.
 
 use rune::{Color, El, Spring, Transition, Tx, col, el, row, text};
@@ -6,7 +6,9 @@ use rune::{Color, El, Spring, Transition, Tx, col, el, row, text};
 use crate::app::AppState;
 use crate::theme;
 
-pub const SLIDE_COUNT: usize = 6;
+pub const SLIDE_COUNT: usize = 7;
+/// Bump when onboarding changes materially so both new and upgrading users see it once.
+pub const CURRENT_ONBOARDING_VERSION: u32 = 2;
 
 pub struct SlideCopy {
     pub title: &'static str,
@@ -19,12 +21,16 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
         body: "A keyboard-first command deck for apps, files, clipboard, calculations, and quick actions. Summon it anywhere, type what you need, and press Enter.",
     },
     SlideCopy {
+        title: "The Actions button works everywhere",
+        body: "Almost every row in Runecall has extra actions behind the glowing Actions button. Press →, Ctrl+K, or click Actions on any app, file, clipboard item, window, note, or calculation to see what you can do next - no shortcuts to memorize.",
+    },
+    SlideCopy {
         title: "Just start typing",
         body: "Search apps and files, calculate or convert units inline, and reach clipboard history from one query. Use f (with a space) for indexed files, cb for Clipboard History, and Enter to open or paste.",
     },
     SlideCopy {
         title: "Jump straight to a view",
-        body: "Type a keyword then Space to open its full view: app, cb, win, note, em, sys, or cmd. Bare keywords show an Open view row. Esc or the header breadcrumb returns to the dashboard.",
+        body: "Type a keyword then Space to open its full view: app, cb, f, win, note, em, sys, or cmd. Bare keywords show an Open view row. Esc or the header breadcrumb returns to the dashboard.",
     },
     SlideCopy {
         title: "Clipboard and actions",
@@ -1090,13 +1096,195 @@ fn slide_settings_art(s: &AppState) -> El {
         .child(content)
 }
 
-fn slide_art(s: &AppState, index: usize) -> El {
+fn action_scope_card(icon: &'static str, title: &'static str, actions: &'static str) -> El {
+    row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(46.0)
+        .px(10.0)
+        .gap(9.0)
+        .radius(9.0)
+        .center_y()
+        .fill(theme::surface_raised())
+        .border(1.0, theme::border_faint())
+        .child(
+            el().size(26.0, 26.0)
+                .radius(7.0)
+                .shrink_by(0.0)
+                .center()
+                .fill(theme::inset_tint())
+                .border(1.0, theme::border_faint())
+                .child(crate::ui_icons::icon(icon, 14.0, theme::green_soft())),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(title.to_owned())
+                        .font(theme::style(11.5, 620.0))
+                        .color(theme::ink())
+                        .truncate(),
+                )
+                .child(
+                    text(actions.to_owned())
+                        .font(theme::style(9.5, 460.0))
+                        .color(theme::muted())
+                        .truncate(),
+                ),
+        )
+}
+
+fn slide_action_button_art(s: &AppState, glow: crate::view::ActionGlowEnv) -> El {
+    let light = theme::theme_is_light();
+    let label_fg = if light {
+        theme::ink()
+    } else {
+        theme::selected_ink()
+    };
+    let accent_fg = if light {
+        theme::accent()
+    } else {
+        theme::accent_soft()
+    };
+    let glow_layer = crate::view::action_glow_layer_with_key(glow, "onboarding-actions-glow", 9.0);
+    let shader_active = glow_layer.is_some() && (rune::is_headless() || glow.ready);
+    let border_w = if shader_active { 1.0 } else { 1.5 };
+    let border_alpha = if shader_active {
+        if light { 0.36 } else { 0.40 }
+    } else if light {
+        0.65
+    } else {
+        0.72
+    };
+    let hero_btn = pulse(
+        row()
+            .key("onboarding-hero-actions")
+            .h(36.0)
+            .px(14.0)
+            .gap(8.0)
+            .radius(9.0)
+            .center_y()
+            .shrink_by(0.0)
+            .fill(theme::alpha(
+                theme::accent(),
+                if light { 0.14 } else { 0.16 },
+            ))
+            .border(border_w, theme::alpha(theme::accent(), border_alpha))
+            .shadow(
+                0.0,
+                10.0,
+                theme::alpha(theme::accent(), if light { 0.16 } else { 0.28 }),
+            )
+            .children(glow_layer)
+            .child(
+                text("Actions".to_owned())
+                    .font(theme::style(13.5, 700.0))
+                    .color(label_fg),
+            )
+            .child(
+                text("· 12".to_owned())
+                    .font(theme::style(12.5, 620.0))
+                    .color(accent_fg),
+            )
+            .child(
+                row()
+                    .h(21.0)
+                    .px(6.5)
+                    .radius(5.0)
+                    .center()
+                    .fill(theme::alpha(
+                        theme::accent(),
+                        if light { 0.22 } else { 0.28 },
+                    ))
+                    .border(1.0, theme::alpha(theme::accent(), 0.56))
+                    .child(
+                        text("→".to_owned())
+                            .font(theme::style(11.0, 720.0))
+                            .color(label_fg),
+                    ),
+            ),
+        s,
+    );
+    let hero = row()
+        .w_full()
+        .h(58.0)
+        .px(14.0)
+        .gap(14.0)
+        .radius(11.0)
+        .center_y()
+        .fill(theme::alpha(theme::accent(), 0.06))
+        .border(1.0, theme::alpha(theme::accent(), 0.22))
+        .child(hero_btn)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(keycap("→", theme::accent_soft()))
+                        .child(
+                            text("or".to_owned())
+                                .font(theme::style(10.5, 500.0))
+                                .color(theme::faint()),
+                        )
+                        .child(keycap("Ctrl+K", theme::accent_soft())),
+                )
+                .child(
+                    text("Same trigger on every result".to_owned())
+                        .font(theme::style(10.5, 500.0))
+                        .color(theme::muted())
+                        .truncate(),
+                ),
+        );
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(hero)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(action_scope_card(
+                    "folder",
+                    "Files",
+                    "Open Location · Exclude · Rename",
+                ))
+                .child(action_scope_card(
+                    "grid",
+                    "Apps",
+                    "Run as Admin · Pin · Set Alias",
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(action_scope_card(
+                    "clipboard",
+                    "Clipboard",
+                    "Paste Plain · Save Note · Transform",
+                ))
+                .child(action_scope_card(
+                    "sliders",
+                    "Math & Links",
+                    "Copy · Open Maps · Swap Units",
+                )),
+        )
+}
+
+fn slide_art(s: &AppState, index: usize, glow: crate::view::ActionGlowEnv) -> El {
     let content = match index {
         0 => slide_welcome_art(s),
-        1 => slide_type_art(s),
-        2 => slide_views_art(s),
-        3 => slide_actions_art(s),
-        4 => slide_emoji_notes_art(s),
+        1 => slide_action_button_art(s, glow),
+        2 => slide_type_art(s),
+        3 => slide_views_art(s),
+        4 => slide_actions_art(s),
+        5 => slide_emoji_notes_art(s),
         _ => slide_settings_art(s),
     };
     illustration(content)
@@ -1151,17 +1339,22 @@ fn slide_extra(s: &AppState, index: usize) -> El {
     match index {
         0 => hotkey_test_card(s),
         1 => hint_row(&[
+            ("→", "Open Actions"),
+            ("Ctrl+K", "Toggle Actions"),
+            ("Type", "Filter actions"),
+        ]),
+        2 => hint_row(&[
             ("f", "Files"),
             ("cb", "Clipboard History"),
             ("Enter", "Open or paste"),
         ]),
-        2 => hint_row(&[("Space", "Open view"), ("Esc", "Back to dashboard")]),
-        3 => hint_row(&[
+        3 => hint_row(&[("Space", "Open view"), ("Esc", "Back to dashboard")]),
+        4 => hint_row(&[
             ("→ / Ctrl+K", "Actions"),
             ("Ctrl+Enter", "Copy only"),
             ("Ctrl+T", "Clipboard filter"),
         ]),
-        4 => hint_row(&[
+        5 => hint_row(&[
             ("Enter", "Copy emoji"),
             ("Ctrl+Shift+V", "Paste emoji"),
             ("Ctrl+Shift+P", "Pin"),
@@ -1288,7 +1481,7 @@ fn progress_dots(s: &AppState) -> El {
     dots
 }
 
-pub fn dialog(s: &AppState) -> El {
+pub fn dialog(s: &AppState, glow: crate::view::ActionGlowEnv) -> El {
     let index = s.onboarding_slide.min(SLIDE_COUNT - 1);
     let copy = &SLIDES[index];
     let last = index + 1 >= SLIDE_COUNT;
@@ -1323,7 +1516,7 @@ pub fn dialog(s: &AppState) -> El {
         .w_full()
         .gap(12.0)
         .transition(slide_transition(s))
-        .child(slide_art(s, index))
+        .child(slide_art(s, index, glow))
         .child(
             col()
                 .w_full()

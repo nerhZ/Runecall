@@ -186,6 +186,7 @@ pub enum LibAddMode {
     Quicklink,
     Snippet,
     FileRoot,
+    FileExclude,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,6 +514,7 @@ pub struct AppState {
     pub file_issues: Vec<String>,
     pub file_index_generation: u64,
     file_index_roots: Vec<PathBuf>,
+    file_index_options: crate::file_index::FileScanOptions,
     /// Cached fixed-drive roots for Files/Diagnostics rendering and effective-root queries.
     pub system_drives: Vec<PathBuf>,
     /// Protected folders skipped by the last normal scan because they need admin/sudo access.
@@ -836,6 +838,7 @@ impl AppState {
             file_issues: Vec::new(),
             file_index_generation: 0,
             file_index_roots: Vec::new(),
+            file_index_options: crate::file_index::FileScanOptions::default(),
             system_drives: crate::platform::system_index_roots(),
             file_privileged_routes: Vec::new(),
             file_privileged_loading: false,
@@ -1330,10 +1333,10 @@ impl AppState {
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
         self.recompute_sync(true);
+        self.maybe_show_onboarding(tx);
         if !matches!(self.modal, Modal::Onboarding) {
             self.maybe_show_patch_notes(tx);
         }
-        self.maybe_show_onboarding(tx);
     }
 
     fn maybe_show_onboarding(&mut self, tx: &mut Tx) {
@@ -1384,6 +1387,7 @@ impl AppState {
 
     fn complete_onboarding(&mut self) {
         self.local.onboarding_complete = Some(true);
+        self.local.onboarding_version = crate::onboarding::CURRENT_ONBOARDING_VERSION;
         self.show_onboarding = false;
         self.onboarding_hotkey_ok = false;
         self.onboarding_slide = 0;
@@ -1715,9 +1719,10 @@ impl AppState {
 
     fn file_search_status_applicable(&self) -> bool {
         self.visible
-            && self.scope == Scope::All
             && self.settings.file_search
-            && crate::file_index::has_explicit_file_prefix(&self.query.text)
+            && ((self.scope == Scope::Files && !self.query.text.trim().is_empty())
+                || (self.scope == Scope::All
+                    && crate::file_index::has_explicit_file_prefix(&self.query.text)))
     }
 
     fn reset_search_status(&mut self) {
@@ -3072,6 +3077,9 @@ impl AppState {
                 out.push(PanelAction::OpenFileLocation);
                 out.push(PanelAction::OpenFolder);
                 out.push(PanelAction::OpenInTerminal);
+                if !path_browsing && self.settings.file_search {
+                    out.push(PanelAction::ExcludeFolderFromSearch);
+                }
                 out.push(PanelAction::CopyPath);
                 out.push(PanelAction::CopyFile);
                 if !self.file_context_is_batch(row) {
@@ -3333,6 +3341,21 @@ impl AppState {
             PanelAction::KillProcess => "Kill Process…".to_owned(),
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::ExcludeFolderFromSearch => {
+                if let Some(parent) = self
+                    .context_path(row)
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                {
+                    let name = parent
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| parent.display().to_string());
+                    format!("Exclude Folder \"{name}\" from File Search")
+                } else {
+                    "Exclude Folder from File Search".to_owned()
+                }
+            }
             PanelAction::OpenExternal => row
                 .eval
                 .as_ref()
@@ -3873,6 +3896,53 @@ impl AppState {
                             Some(Notice::error(format!("Could not open location: {err}")));
                     }
                 }
+            }
+            PanelAction::ExcludeFolderFromSearch => {
+                let Some(parent) = self
+                    .context_path(&row)
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                else {
+                    self.notice = Some(Notice::error("No parent folder for this item"));
+                    return;
+                };
+                let display_path = parent.to_string_lossy().into_owned();
+                let already_excluded = self
+                    .settings
+                    .file_search_excludes
+                    .iter()
+                    .any(|root| crate::file_index::same_root(Path::new(root), &parent));
+                if !already_excluded {
+                    self.settings
+                        .file_search_excludes
+                        .push(display_path.clone());
+                }
+                if let Some(err) = self.persist_settings() {
+                    if !already_excluded
+                        && self
+                            .settings
+                            .file_search_excludes
+                            .last()
+                            .map(String::as_str)
+                            == Some(display_path.as_str())
+                    {
+                        self.settings.file_search_excludes.pop();
+                    }
+                    self.notice = Some(Notice::error(err));
+                    return;
+                }
+                self.panel_open = false;
+                crate::file_index::remove_files_under_roots(
+                    Arc::make_mut(&mut self.files),
+                    std::slice::from_ref(&parent),
+                );
+                self.start_file_index();
+                self.invalidate_snapshot();
+                if self.visible {
+                    self.recompute(false);
+                }
+                self.notice = Some(Notice::success(format!(
+                    "Excluded folder from file search: {display_path}"
+                )));
             }
             PanelAction::OpenFolder => {
                 let Some(path) = self.context_path(&row) else {
@@ -5430,6 +5500,7 @@ impl AppState {
         self.reset_file_preview();
         if self.settings.file_search && !changes.is_empty() {
             let roots = self.effective_file_roots();
+            let options = self.effective_file_scan_options();
             let mut changed = Vec::new();
             for (old_path, new_path) in changes {
                 changed.push(old_path.clone());
@@ -5441,6 +5512,7 @@ impl AppState {
                 self.host.apply_file_watch(FileWatchRequest {
                     generation: self.file_index_generation,
                     roots: roots.clone(),
+                    options: options.clone(),
                     changed: changed.clone(),
                     cache_path,
                 })
@@ -5449,6 +5521,7 @@ impl AppState {
                 && crate::file_index::apply_path_changes(
                     Arc::make_mut(&mut self.files),
                     &roots,
+                    &options,
                     &changed,
                 )
             {
@@ -8108,7 +8181,7 @@ impl AppState {
         self.settings_notice = None;
         if mode != LibAddMode::None {
             tx.focus_when_shown(
-                if mode == LibAddMode::FileRoot {
+                if matches!(mode, LibAddMode::FileRoot | LibAddMode::FileExclude) {
                     "lib-target"
                 } else {
                     "lib-name"
@@ -8335,6 +8408,55 @@ impl AppState {
                     format!("Added folder {display_path}")
                 }));
             }
+            LibAddMode::FileExclude => {
+                if target.is_empty() {
+                    self.settings_notice = Some(Notice::error("Folder path is required"));
+                    return;
+                }
+                let Some(path) = crate::path_browse::expand_user_path(&target) else {
+                    self.settings_notice = Some(Notice::error(
+                        "Enter an absolute folder path (for example C:\\flutter or ~\\Downloads)",
+                    ));
+                    return;
+                };
+                if !self.host.path_is_dir(&path) {
+                    self.settings_notice =
+                        Some(Notice::error(format!("Folder does not exist: {target}")));
+                    return;
+                }
+                let display_path = path.to_string_lossy().into_owned();
+                let already_excluded = self
+                    .settings
+                    .file_search_excludes
+                    .iter()
+                    .any(|root| crate::file_index::same_root(Path::new(root), &path));
+                if !already_excluded {
+                    self.settings
+                        .file_search_excludes
+                        .push(display_path.clone());
+                }
+                if let Some(err) = self.persist_settings() {
+                    if !already_excluded
+                        && self
+                            .settings
+                            .file_search_excludes
+                            .last()
+                            .map(String::as_str)
+                            == Some(display_path.as_str())
+                    {
+                        self.settings.file_search_excludes.pop();
+                    }
+                    self.settings_notice = Some(Notice::error(err));
+                    return;
+                }
+                self.start_file_index();
+                self.set_lib_mode(LibAddMode::None, tx);
+                self.settings_notice = Some(Notice::success(if already_excluded {
+                    format!("Folder already excluded: {display_path}")
+                } else {
+                    format!("Excluded folder {display_path}")
+                }));
+            }
         }
     }
 
@@ -8369,6 +8491,27 @@ impl AppState {
         self.settings_notice = Some(Notice::info("Removed file search folder"));
     }
 
+    pub fn remove_file_exclude(&mut self, index: usize) {
+        if index >= self.settings.file_search_excludes.len() {
+            return;
+        }
+        self.settings.file_search_excludes.remove(index);
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
+            return;
+        }
+        self.start_file_index();
+        self.settings_notice = Some(Notice::info("Removed excluded folder"));
+    }
+
+    pub fn toggle_file_search_include_system(&mut self) {
+        self.settings.file_search_include_system = !self.settings.file_search_include_system;
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
+        }
+        self.start_file_index();
+    }
+
     pub fn toggle_file_search(&mut self) {
         self.settings.file_search = !self.settings.file_search;
         if let Some(err) = self.persist_settings() {
@@ -8377,26 +8520,44 @@ impl AppState {
         self.start_file_index();
     }
 
+    pub fn toggle_file_search_index_drives(&mut self) {
+        self.settings.file_search_index_drives = !self.settings.file_search_index_drives;
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
+        }
+        self.start_file_index();
+    }
+
     pub fn toggle_file_search_drive(&mut self, root: &Path) {
-        let enabled = crate::file_index::drive_enabled(&self.settings, root);
-        if enabled {
-            if !self
-                .settings
-                .file_search_disabled_drives
+        if !self.settings.file_search_index_drives {
+            self.settings.file_search_index_drives = true;
+            self.settings.file_search_disabled_drives = self
+                .system_drives
                 .iter()
-                .any(|disabled| crate::file_index::same_root(Path::new(disabled.trim()), root))
-            {
+                .filter(|drive| !crate::file_index::same_root(drive, root))
+                .map(|drive| drive.to_string_lossy().into_owned())
+                .collect();
+        } else {
+            let enabled = crate::file_index::drive_enabled(&self.settings, root);
+            if enabled {
+                if !self
+                    .settings
+                    .file_search_disabled_drives
+                    .iter()
+                    .any(|disabled| crate::file_index::same_root(Path::new(disabled.trim()), root))
+                {
+                    self.settings
+                        .file_search_disabled_drives
+                        .push(root.to_string_lossy().into_owned());
+                }
+            } else {
                 self.settings
                     .file_search_disabled_drives
-                    .push(root.to_string_lossy().into_owned());
+                    .retain(|disabled| {
+                        !disabled.trim().is_empty()
+                            && !crate::file_index::same_root(Path::new(disabled.trim()), root)
+                    });
             }
-        } else {
-            self.settings
-                .file_search_disabled_drives
-                .retain(|disabled| {
-                    !disabled.trim().is_empty()
-                        && !crate::file_index::same_root(Path::new(disabled.trim()), root)
-                });
         }
         if let Some(err) = self.persist_settings() {
             self.settings_notice = Some(Notice::error(err));
@@ -10470,7 +10631,12 @@ impl AppState {
         to_save.font_scale = self.settings.font_scale;
         to_save.acrylic_material = self.settings.acrylic_material;
         to_save.file_search = self.settings.file_search;
+        to_save.file_search_index_drives = self.settings.file_search_index_drives;
+        to_save.file_search_disabled_drives = self.settings.file_search_disabled_drives.clone();
+        to_save.file_search_specific_folders = self.settings.file_search_specific_folders;
         to_save.file_search_roots = self.settings.file_search_roots.clone();
+        to_save.file_search_include_system = self.settings.file_search_include_system;
+        to_save.file_search_excludes = self.settings.file_search_excludes.clone();
         to_save.ocr_images = self.settings.ocr_images;
         to_save.evaluation = self.settings.evaluation.clone();
         crate::config::save_settings(&path, &to_save).err()
@@ -11490,6 +11656,11 @@ impl AppState {
         crate::file_index::configured_roots_with_drives(&self.settings, &self.system_drives)
     }
 
+    /// Effective scan/exclusion options for background file search.
+    pub fn effective_file_scan_options(&self) -> crate::file_index::FileScanOptions {
+        crate::file_index::FileScanOptions::from_settings(&self.settings)
+    }
+
     fn save_file_index_cache(&self) {
         let Some(path) = self.paths.file_index.as_deref() else {
             return;
@@ -11501,7 +11672,8 @@ impl AppState {
         if roots.is_empty() {
             return;
         }
-        if let Err(err) = crate::file_index::save_cache(path, &roots, &self.files) {
+        let options = self.effective_file_scan_options();
+        if let Err(err) = crate::file_index::save_cache(path, &roots, &options, &self.files) {
             eprintln!("runecall: file index cache: {err}");
         }
     }
@@ -11539,14 +11711,17 @@ impl AppState {
         self.file_privileged_loading = false;
         self.file_privileged_scanned_routes.clear();
         let roots = self.effective_file_roots();
+        let options = self.effective_file_scan_options();
         if !self.settings.file_search || roots.is_empty() {
             self.files = Arc::new(Vec::new());
             self.privileged_files = Arc::new(Vec::new());
             self.file_index_roots.clear();
+            self.file_index_options = crate::file_index::FileScanOptions::default();
             self.files_loading = false;
             self.host.refresh_files(FileScanRequest {
                 generation,
                 roots: Vec::new(),
+                options,
                 cache_path: self.paths.file_index.clone(),
                 privileged_files: Arc::clone(&self.privileged_files),
                 load_cache: false,
@@ -11564,16 +11739,22 @@ impl AppState {
                     .iter()
                     .any(|old| crate::file_index::same_root(root, old))
             });
+        let options_changed = options != self.file_index_options;
         if roots_changed && !self.privileged_files.is_empty() {
             crate::file_index::retain_files_under_roots(
                 Arc::make_mut(&mut self.privileged_files),
                 &roots,
             );
         }
+        if options_changed && !self.files.is_empty() {
+            Arc::make_mut(&mut self.files).retain(|file| {
+                crate::file_index::file_path_matches_options(&file.path, &roots, &options)
+            });
+        }
         let async_cache = self.host.loads_file_index_cache_async();
         let needs_cache_load = !force_scan
             && self.paths.file_index.is_some()
-            && (self.files.is_empty() || roots_changed);
+            && (self.files.is_empty() || roots_changed || options_changed);
         if async_cache {
             if roots_changed && !self.files.is_empty() {
                 crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
@@ -11582,12 +11763,16 @@ impl AppState {
             let mut cache_loaded = false;
             let mut privileged_loaded = false;
             if needs_cache_load && let Some(path) = self.paths.file_index.as_deref() {
-                if let Some(cached) = crate::file_index::load_cache(path, &roots) {
+                if let Some(cached) = crate::file_index::load_cache(path, &roots, &options) {
                     self.files = Arc::new(cached);
                     cache_loaded = true;
                 }
                 let privileged_path = crate::file_index::privileged_cache_path(path);
-                if let Some(cached) = crate::file_index::load_cache(&privileged_path, &roots) {
+                if let Some(cached) = crate::file_index::load_cache(
+                    &privileged_path,
+                    &roots,
+                    &crate::file_index::FileScanOptions::privileged(),
+                ) {
                     self.privileged_files = Arc::new(cached);
                     privileged_loaded = true;
                 }
@@ -11605,9 +11790,11 @@ impl AppState {
         }
         self.files_loading = true;
         self.file_index_roots = roots.clone();
+        self.file_index_options = options.clone();
         self.host.refresh_files(FileScanRequest {
             generation,
             roots,
+            options,
             cache_path: self.paths.file_index.clone(),
             privileged_files: Arc::clone(&self.privileged_files),
             load_cache: async_cache && needs_cache_load,
@@ -11819,9 +12006,12 @@ impl AppState {
         let privileged_files = Arc::new(merged_privileged);
         if let Some(path) = self.paths.file_index.as_deref() {
             let privileged_path = crate::file_index::privileged_cache_path(path);
-            if let Err(err) =
-                crate::file_index::save_cache(&privileged_path, &roots, &privileged_files)
-            {
+            if let Err(err) = crate::file_index::save_cache(
+                &privileged_path,
+                &roots,
+                &crate::file_index::FileScanOptions::privileged(),
+                &privileged_files,
+            ) {
                 eprintln!("runecall: privileged file index cache: {err}");
             }
         }
@@ -11945,10 +12135,12 @@ impl AppState {
         if roots.is_empty() {
             return;
         }
+        let options = self.effective_file_scan_options();
         if let Some(cache_path) = self.paths.file_index.clone()
             && self.host.apply_file_watch(FileWatchRequest {
                 generation: self.file_index_generation,
                 roots: roots.clone(),
+                options: options.clone(),
                 changed: paths.clone(),
                 cache_path,
             })
@@ -11960,7 +12152,12 @@ impl AppState {
             return;
         }
         // Headless/test hosts apply synchronously so state transitions stay deterministic.
-        if crate::file_index::apply_path_changes(Arc::make_mut(&mut self.files), &roots, &paths) {
+        if crate::file_index::apply_path_changes(
+            Arc::make_mut(&mut self.files),
+            &roots,
+            &options,
+            &paths,
+        ) {
             self.save_file_index_cache();
             let prev_id = self.previous_row_id();
             self.invalidate_snapshot();

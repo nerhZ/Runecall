@@ -20,11 +20,12 @@ pub enum Scope {
     Commands,
     Emoji,
     Notes,
+    Files,
 }
 
 impl Scope {
     #[cfg(test)]
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 9] = [
         Scope::All,
         Scope::Applications,
         Scope::Windows,
@@ -33,6 +34,7 @@ impl Scope {
         Scope::Commands,
         Scope::Emoji,
         Scope::Notes,
+        Scope::Files,
     ];
 
     #[cfg(test)]
@@ -46,6 +48,7 @@ impl Scope {
             Scope::Commands => 5,
             Scope::Emoji => 6,
             Scope::Notes => 7,
+            Scope::Files => 8,
         }
     }
 
@@ -59,6 +62,7 @@ impl Scope {
             5 => Scope::Commands,
             6 => Scope::Emoji,
             7 => Scope::Notes,
+            8 => Scope::Files,
             _ => Scope::All,
         }
     }
@@ -73,6 +77,7 @@ impl Scope {
             Scope::Notes => "Notes",
             Scope::Commands => "Commands",
             Scope::Emoji => "Emoji",
+            Scope::Files => "Files",
         }
     }
 
@@ -86,6 +91,7 @@ impl Scope {
             Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
+            Scope::Files => "files",
         }
     }
 
@@ -100,6 +106,7 @@ impl Scope {
             Scope::Emoji => Some("Emoji & Symbols"),
             Scope::System => Some("System & Controls"),
             Scope::Commands => Some("Commands & Snippets"),
+            Scope::Files => Some("Files"),
         }
     }
 
@@ -114,6 +121,7 @@ impl Scope {
             Scope::Emoji => Some("Search and copy any emoji or symbol"),
             Scope::System => Some("Commands, brightness, volume, and window snapping"),
             Scope::Commands => Some("Custom commands, quicklinks, and snippets"),
+            Scope::Files => Some("Search indexed files and folders"),
         }
     }
 
@@ -128,6 +136,7 @@ impl Scope {
             Scope::Emoji => "em",
             Scope::System => "sys",
             Scope::Commands => "cmd",
+            Scope::Files => "f",
         }
     }
 
@@ -143,8 +152,9 @@ impl Scope {
 }
 
 /// First-class views whose root keywords can be customized (Guide order).
-pub const VIEW_SCOPES: [Scope; 7] = [
+pub const VIEW_SCOPES: [Scope; 8] = [
     Scope::Clipboard,
+    Scope::Files,
     Scope::Windows,
     Scope::Notes,
     Scope::Emoji,
@@ -161,6 +171,7 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("cb", Scope::Clipboard),
     ("clip", Scope::Clipboard),
     ("clipboard", Scope::Clipboard),
+    ("f", Scope::Files),
     ("win", Scope::Windows),
     ("windows", Scope::Windows),
     ("note", Scope::Notes),
@@ -174,7 +185,7 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("commands", Scope::Commands),
 ];
 
-const RESERVED_ROOT_KEYWORDS: [&str; 11] = [
+const RESERVED_ROOT_KEYWORDS: [&str; 10] = [
     "snip",
     "snippets",
     "calc",
@@ -184,7 +195,6 @@ const RESERVED_ROOT_KEYWORDS: [&str; 11] = [
     "web",
     "g",
     "search",
-    "f",
     "settings",
 ];
 
@@ -1298,12 +1308,18 @@ pub struct Settings {
     pub include_start_menu_noise: bool,
     /// Background file search. Enabled by default.
     pub file_search: bool,
-    /// Fixed-drive roots explicitly turned off in Settings -> Files. Empty means every drive.
+    /// Fixed-drive roots explicitly turned off in Settings -> Files when `file_search_index_drives` is enabled.
     pub file_search_disabled_drives: Vec<String>,
-    /// Index the built-in Desktop, Documents, and Downloads folders plus `file_search_roots`.
+    /// Index whole local drives in addition to user/custom folders. Off by default.
+    pub file_search_index_drives: bool,
+    /// Index the built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive) plus `file_search_roots`.
     pub file_search_specific_folders: bool,
     /// Additional folders for specific-folder indexing.
     pub file_search_roots: Vec<String>,
+    /// Include OS, app, dependency, game library, and cache folders in file search.
+    pub file_search_include_system: bool,
+    /// Folder paths excluded from file search scanning and watching.
+    pub file_search_excludes: Vec<String>,
     /// Extract searchable text from copied images locally. Enabled by default.
     pub ocr_images: bool,
     /// Offer a web-search fallback when local matches are weak.
@@ -1340,8 +1356,11 @@ impl Default for Settings {
             include_start_menu_noise: false,
             file_search: true,
             file_search_disabled_drives: Vec::new(),
-            file_search_specific_folders: false,
+            file_search_index_drives: false,
+            file_search_specific_folders: true,
             file_search_roots: Vec::new(),
+            file_search_include_system: false,
+            file_search_excludes: Vec::new(),
             ocr_images: true,
             web_fallback: true,
             run_command_fallback: false,
@@ -1495,19 +1514,17 @@ pub struct FileEntry {
     pub name_offset: u32,
     /// Precomputed relevance tier so search does not re-parse every extension.
     pub rank: u8,
+    /// Last-modified timestamp as Unix epoch seconds (`0` when unknown).
+    pub modified: u64,
 }
 
 impl FileEntry {
     pub fn from_path(path: PathBuf) -> Self {
-        Self::from_path_and_rank(path, None)
+        Self::from_path_with_meta(path, None, 0)
     }
 
-    /// Rebuild an entry from cache using its stored relevance rank.
-    pub fn from_path_with_rank(path: PathBuf, rank: u8) -> Self {
-        Self::from_path_and_rank(path, Some(rank))
-    }
-
-    fn from_path_and_rank(path: PathBuf, rank: Option<u8>) -> Self {
+    /// Build or rebuild an entry with an optional precomputed rank and Unix mtime.
+    pub fn from_path_with_meta(path: PathBuf, rank: Option<u8>, modified: u64) -> Self {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1519,13 +1536,15 @@ impl FileEntry {
             (Some(index), None) | (None, Some(index)) => index + 1,
             (None, None) => 0,
         };
-        let rank = rank.unwrap_or_else(|| crate::file_index::file_search_rank(&name));
+        let rank =
+            rank.unwrap_or_else(|| crate::file_index::file_search_rank_for_path(&search, &name));
         Self {
             path,
             name,
             search,
             name_offset: name_offset as u32,
             rank,
+            modified,
         }
     }
 
@@ -1572,7 +1591,7 @@ fn normalized_file_path_text(path: &Path) -> String {
 
 /// Lowercased normalized path text without a second intermediate allocation on the ASCII fast
 /// path, used for every indexed file's secondary search text.
-fn normalized_lower_path_text(path: &Path) -> String {
+pub(crate) fn normalized_lower_path_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut out = String::with_capacity(text.len());
     if text.is_ascii() {
@@ -2341,6 +2360,7 @@ pub enum PanelAction {
     OpenFileLocation,
     OpenFolder,
     OpenInTerminal,
+    ExcludeFolderFromSearch,
     CopyPath,
     InspectUrl,
     SaveImage,
@@ -2412,6 +2432,7 @@ impl PanelAction {
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::ExcludeFolderFromSearch => "Exclude Folder from File Search".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::InspectUrl => "Inspect URL".to_owned(),
             PanelAction::SaveImage => "Save Image…".to_owned(),
@@ -2495,6 +2516,9 @@ impl PanelAction {
             PanelAction::OpenFileLocation => "reveal explorer location containing folder",
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
+            PanelAction::ExcludeFolderFromSearch => {
+                "exclude ignore hide folder directory file search blocklist"
+            }
             PanelAction::CopyPath => "copy path url title",
             PanelAction::InspectUrl => {
                 "inspect url parse breakdown query params host scheme path link"
@@ -2633,6 +2657,9 @@ pub struct LocalPrefs {
     /// onboarding (migrated to `Some(true)` silently).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding_complete: Option<bool>,
+    /// Highest onboarding tour version dismissed by the user.
+    #[serde(default)]
+    pub onboarding_version: u32,
     /// Last size and position of the standalone Settings window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_window_placement: Option<SavedWindowPlacement>,
@@ -2749,7 +2776,13 @@ mod tests {
         assert_eq!(exact_view_keyword("emojis", &none), Some(Scope::Emoji));
         assert_eq!(route_view_prefix("apple", &none), None);
         assert_eq!(exact_view_keyword("app", &none), Some(Scope::Applications));
-        for keyword in ["app", "cb", "win", "note", "em", "sys", "cmd"] {
+        assert_eq!(route_view_prefix("f ", &none), Some((Scope::Files, "")));
+        assert_eq!(
+            route_view_prefix("f report", &none),
+            Some((Scope::Files, "report"))
+        );
+        assert_eq!(exact_view_keyword("f", &none), Some(Scope::Files));
+        for keyword in ["app", "cb", "f", "win", "note", "em", "sys", "cmd"] {
             assert!(
                 VIEW_KEYWORDS.iter().any(|&(k, _)| k == keyword),
                 "primary keyword {keyword} missing"
@@ -2802,8 +2835,9 @@ mod tests {
         assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
         assert_eq!(Scope::Emoji.next(), Scope::Notes);
-        assert_eq!(Scope::Notes.next(), Scope::All);
-        assert_eq!(Scope::All.previous(), Scope::Notes);
+        assert_eq!(Scope::Notes.next(), Scope::Files);
+        assert_eq!(Scope::Files.next(), Scope::All);
+        assert_eq!(Scope::All.previous(), Scope::Files);
         for scope in Scope::ALL {
             assert_eq!(Scope::from_index(scope.index()), scope);
         }
