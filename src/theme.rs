@@ -16,15 +16,15 @@ pub const PANEL_INSET: f32 = 0.0;
 pub const CARD_RADIUS: f32 = 28.0;
 
 pub const HEADER_HEIGHT: f32 = 58.0;
-pub const FOOTER_HEIGHT: f32 = 34.0;
+pub const FOOTER_HEIGHT: f32 = 36.0;
 /// Compact single-line row height. 10 rows + 2 section headers fit inside the list viewport.
 pub const ROW_HEIGHT: f32 = 38.0;
 pub const CALC_CARD_HEIGHT: f32 = 56.0;
 pub const SECTION_HEIGHT: f32 = 24.0;
 pub const ICON_SIZE: f32 = 24.0;
-pub const SPLIT_LIST_WIDTH: f32 = 328.0;
-/// Persistent contextual Action Panel rail shown beside results (and clipboard preview).
-pub const PANEL_WIDTH: f32 = 264.0;
+pub const SPLIT_LIST_WIDTH: f32 = 368.0;
+/// Overlay Action Drawer width shown over the right side of the deck when opened.
+pub const PANEL_WIDTH: f32 = 284.0;
 
 // Core inks (sRGB #ECEAE5, #A6A29A, #706B64, #B0ACA3).
 pub const INK: Color = Color {

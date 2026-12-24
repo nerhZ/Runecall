@@ -4,10 +4,12 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::num::NonZeroU8;
+use std::sync::OnceLock;
 
 use rune::{
-    Align, Color, Cx, El, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span, SpanFamily,
-    Spring, SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
+    Align, Color, Cx, El, ElementShader, GrowthSpec, Key, KeyEvent, Link, RenderTier, ScrollPos,
+    ScrollSpec, ShaderSpec, ShaderStatus, Span, SpanFamily, Spring, SurfaceFit, SystemMaterial,
+    Transition, Tx, col, el, row, text, text_input,
 };
 
 use crate::app::{AppState, ListEntry};
@@ -107,6 +109,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         0.0
     };
 
+    let glow_status = cx.shader_status(&action_glow_shader_spec());
+    let render_tier = cx.render_tier();
+    let glow_env = ActionGlowEnv {
+        ready: glow_status.is_ready(),
+        failed: glow_status == ShaderStatus::Failed,
+        software_cpu: render_tier == Some(RenderTier::SoftwareCpu),
+    };
+
     let content = col()
         .key("content")
         .w_full()
@@ -122,7 +132,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(body(s))
         .children(notice_strip(s.notice.as_ref()))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
-        .child(footer(s));
+        .child(footer(s, glow_env));
 
     let animated_backdrop = theme::animated_backdrop_enabled();
     let mut card = col()
@@ -148,7 +158,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .opacity_motion(spring_or_none(ENTRANCE_FADE));
     if animated_backdrop {
         let shader_status = cx.shader_status(&crate::aero::shader_spec());
-        let render_tier = cx.render_tier();
         card = card.child(crate::aero::backdrop(
             &s.aero,
             s.settings.reduced_motion,
@@ -809,10 +818,10 @@ fn body(s: &AppState) -> El {
     if let Some(subview) = s.subview {
         return row_el.child(subview_body(s, subview)).key("body");
     }
+    let show_drawer = s.panel_open && s.selected_row().is_some();
     if s.scope == Scope::Emoji {
         return row_el.child(emoji_picker_view(s));
     }
-    let panel_visible = s.selected_row().is_some();
     if s.scope == Scope::Clipboard {
         let list_pane = col()
             .w(SPLIT_LIST_WIDTH)
@@ -835,10 +844,8 @@ fn body(s: &AppState) -> El {
             .child(list_pane)
             .child(el().w(1.0).h_full().fill(theme::border_faint()))
             .child(clipboard_preview(s));
-        if panel_visible {
-            row_el = row_el
-                .child(el().w(1.0).h_full().fill(theme::border_faint()))
-                .child(action_panel(s));
+        if show_drawer {
+            row_el = row_el.child(action_drawer_overlay(s));
         }
         return row_el;
     }
@@ -852,27 +859,24 @@ fn body(s: &AppState) -> El {
                 Action::OpenFile { .. } | Action::BrowseFolder { .. }
             )
         });
-    if file_preview_visible && panel_visible {
+    if file_preview_visible {
         let list_pane = col()
             .w(SPLIT_LIST_WIDTH)
             .min_w(0.0)
             .h_full()
             .child(results_area(s));
-        return row_el
+        row_el = row_el
             .child(list_pane)
             .child(el().w(1.0).h_full().fill(theme::border_faint()))
-            .child(file_preview_pane(s))
-            .child(el().w(1.0).h_full().fill(theme::border_faint()))
-            .child(action_panel(s));
+            .child(file_preview_pane(s));
+    } else {
+        let main = col().grow(1.0).min_w(0.0).h_full().child(main_pane(s));
+        row_el = row_el.child(main);
     }
-    let main = col().grow(1.0).min_w(0.0).h_full().child(main_pane(s));
-    if panel_visible {
-        return row_el
-            .child(main)
-            .child(el().w(1.0).h_full().fill(theme::border_faint()))
-            .child(action_panel(s));
+    if show_drawer {
+        row_el = row_el.child(action_drawer_overlay(s));
     }
-    row_el.child(main)
+    row_el
 }
 
 fn file_preview_pane(s: &AppState) -> El {
@@ -1844,11 +1848,12 @@ fn emoji_footer(s: &AppState) -> El {
             "Pin"
         };
         footer = footer
-            .child(footer_hint("Enter", "Copy to Clipboard"))
+            .child(footer_hint("Enter", "Copy"))
             .child(footer_hint("Ctrl+Shift+P", pin_label))
             .child(footer_hint("Ctrl+Shift+V", "Paste"))
             .child(footer_hint("Ctrl+T", "Category"))
-            .child(footer_hint("Ctrl+Y", "Tone"));
+            .child(footer_hint("Ctrl+Y", "Tone"))
+            .child(footer_hint("Esc", esc_label(s)));
     }
     footer
 }
@@ -2143,7 +2148,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         );
     }
 
-    row()
+    let mut card_row = row()
         .key(format!("eval-card-{module_label}"))
         .w_full()
         .h(CALC_CARD_HEIGHT)
@@ -2219,7 +2224,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                         .truncate_fade()
                         .transition(enter_anim(0.0, 6.0)),
                 ),
-        )
+        );
+    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+        card_row = card_row.child(row_action_cue("→"));
+    }
+    card_row
 }
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
@@ -2405,6 +2414,9 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             .color(category_color);
         row_el = row_el.child(if selected { cat } else { text_glow(cat) });
     }
+    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+        row_el = row_el.child(row_action_cue("→"));
+    }
     row_el
 }
 
@@ -2443,7 +2455,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
     } else {
         Color::TRANSPARENT
     };
-    row()
+    let mut row_el = row()
         .key(format!("clip-enter-{}", row_data.id))
         .w_full()
         .h(ROW_HEIGHT)
@@ -2496,7 +2508,11 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
                     theme::faint()
                 })
                 .shrink_by(0.0),
-        )
+        );
+    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+        row_el = row_el.child(row_action_cue("→"));
+    }
+    row_el
 }
 
 fn clipboard_row_icon(s: &AppState, row_data: &ResultRow, clip: &ClipEntry, selected: bool) -> El {
@@ -3107,64 +3123,208 @@ fn color_rgb(text: &str) -> Option<[u8; 4]> {
     crate::eval::color::parse_any_color(text)
 }
 
-// ---- Action Panel ----------------------------------------------------------------------------
+// ---- Action Drawer ---------------------------------------------------------------------------
+
+/// WGSL source for the rotating border glow on the footer Actions pill.
+const ACTION_GLOW_SHADER: &str = include_str!("action_glow.wgsl");
+
+/// Cached content-hashed [`ShaderSpec`] for the footer Actions pill glow shader.
+pub fn action_glow_shader_spec() -> ShaderSpec {
+    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
+    SPEC.get_or_init(|| ShaderSpec::new(ACTION_GLOW_SHADER))
+        .clone()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActionGlowEnv {
+    ready: bool,
+    failed: bool,
+    software_cpu: bool,
+}
+
+fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
+    if reduced_motion() || glow.software_cpu || glow.failed {
+        return None;
+    }
+    let accent = theme::accent();
+    let is_light = if theme::theme_is_light() { 1.0 } else { 0.0 };
+    let shader = ElementShader::new(action_glow_shader_spec())
+        .clock(!rune::is_headless() && glow.ready)
+        .hide_while_compiling()
+        .uniform_f32(accent.r)
+        .uniform_f32(accent.g)
+        .uniform_f32(accent.b)
+        .uniform_f32(is_light);
+    Some(
+        el().key("footer-actions-glow")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .radius(6.5)
+            .clip_rounded(6.5)
+            .fill(Color::TRANSPARENT)
+            .shader(shader),
+    )
+}
+
+fn row_action_cue(trigger: &'static str) -> El {
+    let light = theme::theme_is_light();
+    let fg = if light {
+        theme::ink()
+    } else {
+        theme::selected_ink()
+    };
+    row()
+        .key("row-action-cue")
+        .role("button")
+        .label(format!("Actions ({trigger})"))
+        .h(18.0)
+        .px(5.0)
+        .radius(5.0)
+        .center()
+        .shrink_by(0.0)
+        .fill(theme::alpha(theme::accent(), 0.15))
+        .border(1.0, theme::alpha(theme::accent(), 0.48))
+        .hover_fill(theme::alpha(theme::accent(), 0.25))
+        .shadow(
+            0.0,
+            4.0,
+            theme::alpha(theme::accent(), if light { 0.12 } else { 0.18 }),
+        )
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            let _ = s.open_panel(tx);
+        })
+        .child(text(trigger).font(theme::style(9.5, 680.0)).color(fg))
+}
+
+fn footer_actions_button(s: &AppState, trigger: &'static str, glow: ActionGlowEnv) -> El {
+    let light = theme::theme_is_light();
+    let label_fg = if light {
+        theme::ink()
+    } else {
+        theme::selected_ink()
+    };
+    let accent_fg = if light {
+        theme::accent()
+    } else {
+        theme::accent_soft()
+    };
+    let glow_layer = action_glow_layer(glow);
+    let shader_active = glow_layer.is_some() && (rune::is_headless() || glow.ready);
+    let border_w = if shader_active { 1.0 } else { 1.25 };
+    let border_alpha = if shader_active {
+        if light { 0.34 } else { 0.36 }
+    } else if light {
+        0.62
+    } else {
+        0.68
+    };
+    let mut btn = row()
+        .key("footer-actions-button")
+        .role("button")
+        .label(format!("Actions ({trigger})"))
+        .h(24.0)
+        .px(9.0)
+        .gap(5.5)
+        .radius(6.5)
+        .center_y()
+        .shrink_by(0.0)
+        .fill(theme::alpha(
+            theme::accent(),
+            if light { 0.14 } else { 0.16 },
+        ))
+        .border(border_w, theme::alpha(theme::accent(), border_alpha))
+        .hover_fill(theme::alpha(
+            theme::accent(),
+            if light { 0.24 } else { 0.26 },
+        ))
+        .shadow(
+            0.0,
+            8.0,
+            theme::alpha(theme::accent(), if light { 0.14 } else { 0.22 }),
+        )
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| {
+            if s.panel_open {
+                s.close_panel(tx);
+            } else {
+                let _ = s.open_panel(tx);
+            }
+        })
+        .children(glow_layer)
+        .child(
+            text("Actions")
+                .font(theme::style(10.5, 680.0))
+                .color(label_fg),
+        );
+    if !s.panel_actions.is_empty() {
+        btn = btn.child(
+            text(format!("· {}", s.panel_actions.len()))
+                .font(theme::style(10.0, 600.0))
+                .color(accent_fg),
+        );
+    }
+    btn.child(
+        row()
+            .h(16.0)
+            .px(5.0)
+            .radius(4.0)
+            .center()
+            .fill(theme::alpha(
+                theme::accent(),
+                if light { 0.20 } else { 0.26 },
+            ))
+            .border(1.0, theme::alpha(theme::accent(), 0.56))
+            .child(text(trigger).font(theme::style(9.5, 700.0)).color(label_fg)),
+    )
+}
+
+fn action_drawer_overlay(s: &AppState) -> El {
+    row()
+        .key("action-panel-overlay")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            el().key("action-panel-scrim")
+                .grow(1.0)
+                .h_full()
+                .fill(theme::scrim())
+                .preserve_focus_on_press(true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.close_panel(tx)),
+        )
+        .child(el().w(1.0).h_full().fill(theme::border_soft()))
+        .child(action_panel(s))
+}
 
 fn action_panel(s: &AppState) -> El {
-    let focused = s.panel_open;
     let selected_title = s
         .selected_row()
         .map(|r| r.title.clone())
         .unwrap_or_default();
-    let filter_control = if focused {
-        let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
-            .key("panel-filter")
-            .label("Filter actions")
-            .single_line()
-            .grow(1.0)
-            .min_w(0.0)
-            .color(theme::ink())
-            .placeholder("Filter actions...", theme::faint())
-            .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-            .on_edit(|s: &mut AppState| &mut s.panel_filter)
-            .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
-            .on_input_key(on_panel_filter_key);
-        if s.panel_selected < s.panel_actions.len() {
-            filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
-        }
-        row()
-            .w_full()
-            .h(28.0)
-            .px(8.0)
-            .radius(7.0)
-            .center_y()
-            .fill(theme::veil(0.035))
-            .border(1.0, theme::border_soft())
-            .child(filter)
-    } else {
-        row()
-            .key("panel-filter-hint")
-            .role("button")
-            .label("Focus action panel (Right arrow)")
-            .w_full()
-            .h(28.0)
-            .px(8.0)
-            .radius(7.0)
-            .center_y()
-            .fill(theme::veil(0.035))
-            .border(1.0, theme::border_soft())
-            .hover_fill(theme::veil(0.06))
-            .preserve_focus_on_press(true)
-            .on_press(|s: &mut AppState, tx: &mut Tx| {
-                let _ = s.open_panel(tx);
-            })
-            .child(
-                text("Filter actions...")
-                    .font(theme::style(11.5, 460.0))
-                    .color(theme::faint()),
-            )
-    };
+    let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
+        .key("panel-filter")
+        .label("Filter actions")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(theme::ink())
+        .placeholder("Filter actions...", theme::faint())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+        .on_edit(|s: &mut AppState| &mut s.panel_filter)
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
+        .on_input_key(on_panel_filter_key);
+    if s.panel_selected < s.panel_actions.len() {
+        filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
+    }
+    let filter_control = row()
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .radius(7.0)
+        .center_y()
+        .fill(theme::veil(0.035))
+        .border(1.0, theme::border_soft())
+        .child(filter);
 
-    let mut header = row()
+    let header = row()
         .w_full()
         .gap(6.0)
         .center_y()
@@ -3178,23 +3338,27 @@ fn action_panel(s: &AppState) -> El {
                 .font(theme::style(9.5, 700.0))
                 .color(theme::faint()),
         )
-        .child(el().grow(1.0));
-    if !focused {
-        header = header.child(
+        .child(el().grow(1.0))
+        .child(
             row()
-                .h(16.0)
-                .px(4.0)
+                .key("panel-close")
+                .role("button")
+                .label("Close actions")
+                .h(18.0)
+                .px(5.0)
                 .radius(4.0)
                 .center()
                 .fill(theme::surface_raised())
                 .border(1.0, theme::selection_border())
+                .hover_fill(theme::veil(0.08))
+                .preserve_focus_on_press(true)
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.close_panel(tx))
                 .child(
-                    text("→")
+                    text("← / Esc")
                         .font(theme::style(9.0, 650.0))
                         .color(theme::keycap_text()),
                 ),
         );
-    }
 
     let mut actions = col()
         .key("panel-actions")
@@ -3213,7 +3377,7 @@ fn action_panel(s: &AppState) -> El {
         );
     }
     for (index, action) in s.panel_actions.iter().copied().enumerate() {
-        let selected = focused && index == s.panel_selected;
+        let selected = index == s.panel_selected;
         let destructive = action.destructive();
         let accent = if destructive {
             theme::rose()
@@ -3330,9 +3494,12 @@ fn action_panel(s: &AppState) -> El {
         .w(PANEL_WIDTH)
         .h_full()
         .padding(12.0)
-        .gap(4.0)
-        .transition(enter_anim(6.0, 0.0))
-        .fill(theme::inset_tint())
+        .gap(6.0)
+        .transition(enter_anim(16.0, 0.0))
+        .fill(Color {
+            a: 1.0,
+            ..theme::dialog_fill()
+        })
         .child(header)
         .child(
             text(selected_title)
@@ -8634,11 +8801,64 @@ fn esc_label(s: &AppState) -> &'static str {
     }
 }
 
-fn footer(s: &AppState) -> El {
+fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'static str)> {
+    use crate::model::PanelAction;
+    let mut out = Vec::new();
+    let push_unique =
+        |list: &mut Vec<(&'static str, &'static str)>, key: &'static str, label: &'static str| {
+            if list.len() < 2 && !list.iter().any(|(existing, _)| *existing == key) {
+                list.push((key, label));
+            }
+        };
+    if s.selected_row()
+        .is_some_and(|row| matches!(row.kind, RowKind::Clipboard | RowKind::Snippet))
+    {
+        push_unique(&mut out, "Ctrl+Enter", "Copy");
+    }
+    let priority = [
+        PanelAction::OpenFileLocation,
+        PanelAction::CopyPath,
+        PanelAction::CopyOcrText,
+        PanelAction::OpenInTerminal,
+        PanelAction::TogglePin,
+        PanelAction::DeleteClipboard,
+    ];
+    for action in priority {
+        if out.len() >= 2 {
+            break;
+        }
+        if !s.panel_actions.contains(&action) {
+            continue;
+        }
+        let Some(shortcut) = action.shortcut_label() else {
+            continue;
+        };
+        let label = match action {
+            PanelAction::OpenFileLocation => "Location",
+            PanelAction::CopyPath => "Copy Path",
+            PanelAction::CopyOcrText => "Copy Text",
+            PanelAction::OpenInTerminal => "Terminal",
+            PanelAction::TogglePin => {
+                if s.selected_row().is_some_and(|row| row.pinned) {
+                    "Unpin"
+                } else {
+                    "Pin"
+                }
+            }
+            PanelAction::DeleteClipboard => "Remove",
+            _ => continue,
+        };
+        push_unique(&mut out, shortcut, label);
+    }
+    out
+}
+
+fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
     if s.scope == Scope::Emoji && s.subview.is_none() && !s.panel_open {
         return emoji_footer(s);
     }
-    let mut hints = row().gap(8.0).center_y();
+    let mut hints = row().key("footer-hints").gap(8.0).center_y();
+    let mut right = row().key("footer-right").gap(8.0).center_y().shrink_by(0.0);
     if s.panel_open {
         hints = hints
             .child(footer_hint("Type", "Filter"))
@@ -8707,30 +8927,25 @@ fn footer(s: &AppState) -> El {
             .filter(|entry| matches!(entry, ListEntry::Header { .. }))
             .count()
             >= 2;
-        hints = hints.child(footer_hint("↑↓", "Navigate"));
+        hints = hints.child(
+            el().key(format!("footer-enter-{enter_label}"))
+                .transition(enter_anim(0.0, 4.0))
+                .child(footer_hint("Enter", enter_label)),
+        );
+        for (shortcut, label) in contextual_footer_shortcuts(s) {
+            hints = hints.child(
+                el().key(format!("footer-ctx-{shortcut}"))
+                    .child(footer_hint(shortcut, label)),
+            );
+        }
         if has_sections {
             hints = hints.child(
                 el().key("footer-alt-section")
                     .child(footer_hint("Alt+↑↓", "Section")),
             );
         }
-        hints = hints.child(
-            el().key(format!("footer-enter-{enter_label}"))
-                .transition(enter_anim(0.0, 4.0))
-                .child(footer_hint("Enter", enter_label)),
-        );
-        if s.selected_row().is_some() {
-            let copy_only = s
-                .selected_row()
-                .is_some_and(|row| matches!(row.kind, RowKind::Clipboard | RowKind::Snippet));
-            if copy_only {
-                hints = hints.child(
-                    el().key("footer-ctrl-enter")
-                        .transition(enter_anim(0.0, 4.0))
-                        .child(footer_hint("Ctrl+Enter", "Copy")),
-                );
-            }
-            hints = hints.child(footer_hint("→", "Actions"));
+        if s.scope == Scope::Clipboard {
+            hints = hints.child(footer_hint("Ctrl+T", "Filter"));
         }
         if s.selected_row().is_some_and(|row| {
             matches!(
@@ -8741,7 +8956,6 @@ fn footer(s: &AppState) -> El {
         {
             hints = hints.child(footer_hint("Ctrl+Space", "Select"));
         }
-        let esc = esc_label(s);
         if s.path_browsing {
             let folder_selected = s
                 .selected_row()
@@ -8757,18 +8971,13 @@ fn footer(s: &AppState) -> El {
         } else if s.invocation_context().is_some() {
             hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Args"));
         }
-        hints = hints.child(
+        let esc = esc_label(s);
+        right = right.child(
             el().key(format!("footer-esc-{esc}"))
-                .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Esc", esc)),
         );
-    }
-    if s.scope == Scope::Clipboard && s.subview.is_none() && !s.panel_open {
-        hints = hints.child(footer_hint("Ctrl+T", "Filter"));
-        if s.selected_row()
-            .is_some_and(|row| row.kind == RowKind::Clipboard)
-        {
-            hints = hints.child(footer_hint("Ctrl+Del", "Remove"));
+        if s.selected_row().is_some() && !s.panel_actions.is_empty() {
+            right = right.child(footer_actions_button(s, "→", glow));
         }
     }
 
@@ -8784,6 +8993,14 @@ fn footer(s: &AppState) -> El {
             s.results.len()
         )
     };
+    if !position.is_empty() {
+        right = right.child(
+            text(position)
+                .key("footer-pos")
+                .font(theme::style(10.5, 600.0))
+                .color(theme::faint()),
+        );
+    }
 
     row()
         .key("footer")
@@ -8795,13 +9012,7 @@ fn footer(s: &AppState) -> El {
         .fill(theme::footer_fill())
         .child(hints)
         .child(el().grow(1.0))
-        .child(
-            text(position.clone())
-                .key("footer-pos")
-                .font(theme::style(10.5, 600.0))
-                .color(theme::faint())
-                .transition(enter_anim(0.0, 4.0)),
-        )
+        .child(right)
 }
 
 // ---- Modal -----------------------------------------------------------------------------------

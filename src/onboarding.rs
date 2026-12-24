@@ -20,7 +20,7 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
     },
     SlideCopy {
         title: "Just start typing",
-        body: "Search apps and files, calculate or convert units inline, and reach clipboard history from one query. Use f for indexed files, cb for Clipboard History, and Enter to open or paste.",
+        body: "Search apps and files, calculate or convert units inline, and reach clipboard history from one query. Use f (with a space) for indexed files, cb for Clipboard History, and Enter to open or paste.",
     },
     SlideCopy {
         title: "Jump straight to a view",
@@ -28,7 +28,7 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
     },
     SlideCopy {
         title: "Clipboard and actions",
-        body: "Press Ctrl+K or Right for the Action Panel on any result: copy, paste plain text, pin, hide, transform, or set an alias. Clipboard History keeps text, links, images, and files with a live preview and Ctrl+T type filters.",
+        body: "Press → or Ctrl+K (or click Actions) for the overlay Action Drawer on any result: copy, paste plain text, pin, transform, or set an alias. Clipboard History gives you a clean 2-column preview with Ctrl+T type filters.",
     },
     SlideCopy {
         title: "Emoji, notes, and quick tools",
@@ -167,9 +167,13 @@ fn slide_welcome_art(s: &AppState) -> El {
         hotkey
     };
     let tested = s.onboarding_hotkey_ok;
+    let dot_color = if tested {
+        theme::green()
+    } else {
+        theme::accent()
+    };
     let brand = pulse(
-        col()
-            .size(68.0, 68.0)
+        el().size(70.0, 70.0)
             .radius(18.0)
             .center()
             .fill(theme::surface_raised())
@@ -183,15 +187,32 @@ fn slide_welcome_art(s: &AppState) -> El {
             )
             .child(
                 text(if tested { "✓" } else { ">" })
-                    .font(theme::style(26.0, 760.0))
+                    .font(theme::style(28.0, 760.0))
                     .color(if tested {
                         theme::green_soft()
                     } else {
                         theme::accent_soft()
                     }),
+            )
+            .child(
+                el().pin(None, Some(10.0), Some(10.0), None)
+                    .size(8.0, 8.0)
+                    .radius(4.0)
+                    .fill(dot_color),
             ),
         s,
     );
+    let mut caps = row().w_full().gap(6.0).center_y().flex_wrap();
+    for label in ["Apps", "Files", "Clipboard", "Eval", "Actions"] {
+        caps = caps.child(chip(
+            label,
+            if label == "Actions" {
+                theme::accent_soft()
+            } else {
+                theme::muted()
+            },
+        ));
+    }
     row()
         .w_full()
         .gap(20.0)
@@ -201,81 +222,106 @@ fn slide_welcome_art(s: &AppState) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(10.0)
+                .gap(11.0)
                 .child(
-                    row().gap(8.0).center_y().child(
-                        keycap(&hotkey, theme::accent_soft()),
-                    )
-                    .child(
-                        text("summon or hide Runecall anywhere".to_owned())
-                            .font(theme::style(11.5, 500.0))
-                            .color(theme::muted()),
-                    ),
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(keycap(&hotkey, theme::accent_soft()))
+                        .child(
+                            text("summon or hide Runecall anywhere".to_owned())
+                                .font(theme::style(12.0, 520.0))
+                                .color(theme::ink()),
+                        ),
                 )
                 .child(
                     text("Type naturally, then press Enter. Runecall stays out of your way until you call it.".to_owned())
-                        .font(theme::style(11.5, 460.0).lh(16.0))
+                        .font(theme::style(11.5, 460.0).lh(16.5))
                         .color(theme::muted())
                         .wrap(),
                 )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            el().size(6.0, 6.0).radius(3.0).fill(if tested {
-                                theme::green()
-                            } else {
-                                theme::accent()
-                            }),
-                        )
-                        .child(
-                            text(if tested {
-                                "Hotkey works".to_owned()
-                            } else {
-                                "Try your hotkey below".to_owned()
-                            })
-                            .font(theme::style(10.5, 560.0))
-                            .color(if tested {
-                                theme::green_soft()
-                            } else {
-                                theme::faint()
-                            }),
-                        ),
-                ),
+                .child(caps),
         )
 }
 
 fn slide_type_art(s: &AppState) -> El {
+    let row_cue = pulse(
+        row()
+            .h(20.0)
+            .px(5.5)
+            .radius(5.0)
+            .center()
+            .shrink_by(0.0)
+            .fill(theme::alpha(theme::accent(), 0.16))
+            .border(1.0, theme::alpha(theme::accent(), 0.50))
+            .child(
+                text("→")
+                    .font(theme::style(9.5, 700.0))
+                    .color(theme::selected_ink()),
+            ),
+        s,
+    );
     let eval_card = row()
         .w_full()
+        .h(54.0)
+        .px(11.0)
         .gap(10.0)
-        .px(12.0)
-        .py(8.0)
-        .radius(9.0)
+        .radius(10.0)
         .center_y()
-        .fill(theme::alpha(theme::accent(), 0.10))
-        .border(1.0, theme::alpha(theme::accent(), 0.30))
+        .fill(theme::alpha(theme::accent(), 0.08))
+        .border(1.0, theme::alpha(theme::accent(), 0.36))
+        .child(el().w(2.5).h(26.0).radius(1.25).fill(theme::accent()))
         .child(
-            text("6.21 mi".to_owned())
-                .font(theme::style(14.0, 700.0))
-                .color(theme::accent_soft()),
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .center()
+                .fill(theme::alpha(theme::accent(), 0.14))
+                .border(1.0, theme::alpha(theme::accent(), 0.36))
+                .child(
+                    text("=")
+                        .font(theme::style(14.5, 760.0))
+                        .color(theme::accent_soft()),
+                ),
         )
         .child(
-            text("10 km to mi".to_owned())
-                .font(theme::style(11.0, 480.0))
-                .color(theme::muted())
+            col()
                 .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
+                .gap(1.0)
+                .child(
+                    text("UNITS".to_owned())
+                        .font(theme::style(8.5, 700.0))
+                        .color(theme::faint()),
+                )
+                .child(
+                    text("10 km to mi".to_owned())
+                        .font(theme::style(12.0, 520.0))
+                        .color(theme::ink())
+                        .truncate(),
+                ),
         )
-        .child(pulse(keycap("Enter", theme::accent_soft()), s));
+        .child(el().w(1.0).h(26.0).fill(theme::border_faint()))
+        .child(
+            col()
+                .gap(1.0)
+                .child(
+                    text("RESULT".to_owned())
+                        .font(theme::style(8.5, 700.0))
+                        .color(theme::faint()),
+                )
+                .child(
+                    text("6.21 mi".to_owned())
+                        .font(theme::style(17.5, 700.0))
+                        .color(theme::selected_ink()),
+                ),
+        )
+        .child(row_cue);
     let app_card = row()
         .grow(1.0)
         .min_w(0.0)
         .gap(8.0)
         .px(10.0)
-        .py(7.0)
+        .py(8.0)
         .radius(8.0)
         .center_y()
         .fill(theme::surface_raised())
@@ -303,7 +349,7 @@ fn slide_type_art(s: &AppState) -> El {
         .min_w(0.0)
         .gap(8.0)
         .px(10.0)
-        .py(7.0)
+        .py(8.0)
         .radius(8.0)
         .center_y()
         .fill(theme::surface_raised())
@@ -329,146 +375,247 @@ fn slide_type_art(s: &AppState) -> El {
         );
     col()
         .w_full()
-        .gap(8.0)
+        .gap(9.0)
         .child(mock_command_bar(s, "10 km to mi"))
         .child(eval_card)
         .child(row().w_full().gap(8.0).child(app_card).child(file_card))
 }
 
 fn slide_views_art(s: &AppState) -> El {
-    let keywords = ["app", "cb", "win", "note", "em", "sys", "cmd"];
-    let mut chips = row().w_full().gap(5.0).center_y();
-    for keyword in keywords {
-        let active = keyword == "em";
-        let el = chip(
-            keyword,
-            if active {
-                theme::accent_soft()
-            } else {
-                theme::muted()
-            },
-        );
-        chips = chips.child(if active { pulse(el, s) } else { el });
-    }
-    let emojis = [
-        ("1f680", "Rocket"),
-        ("1f496", "Heart"),
-        ("1f389", "Party"),
-        ("1f44d", "Thumbs up"),
-        ("1f525", "Fire"),
-        ("2728", "Sparkles"),
+    let breadcrumb_bar = row()
+        .w_full()
+        .h(34.0)
+        .px(8.0)
+        .gap(8.0)
+        .radius(9.0)
+        .center_y()
+        .fill(theme::surface_raised())
+        .border(1.0, theme::selection_border())
+        .child(
+            row()
+                .h(24.0)
+                .px(7.0)
+                .gap(5.0)
+                .radius(6.0)
+                .center_y()
+                .shrink_by(0.0)
+                .fill(theme::inset_tint())
+                .border(1.0, theme::selection_border())
+                .child(
+                    text("←".to_owned())
+                        .font(theme::style(10.5, 650.0))
+                        .color(theme::accent_soft()),
+                )
+                .child(crate::ui_icons::icon("clipboard", 12.0, theme::ink()))
+                .child(
+                    text("Clipboard".to_owned())
+                        .font(theme::style(10.5, 620.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    row()
+                        .h(14.0)
+                        .px(4.0)
+                        .radius(3.5)
+                        .center()
+                        .fill(theme::alpha(theme::green(), 0.12))
+                        .border(1.0, theme::alpha(theme::green(), 0.30))
+                        .child(
+                            text("cb".to_owned())
+                                .font(theme::style(8.5, 700.0))
+                                .color(theme::green_soft()),
+                        ),
+                ),
+        )
+        .child(
+            text("Search clipboard history...".to_owned())
+                .font(theme::style(11.5, 450.0))
+                .color(theme::faint())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(caret(s));
+
+    let view_rows = [
+        ("clipboard", "Clipboard History", "cb", true),
+        ("windows", "Switch Windows", "win", false),
+        ("notes", "Notes", "note", false),
+        ("smile", "Emoji & Symbols", "em", false),
     ];
-    let mut grid = row().w_full().gap(8.0).center_y();
-    for (index, (id, label)) in emojis.into_iter().enumerate() {
-        let ch = crate::emoji::item_by_id(id)
-            .map(|item| item.ch)
-            .unwrap_or("✦");
-        let selected = index == 0;
-        let tile = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .h(38.0)
-            .radius(9.0)
-            .center()
+    let mut list = col().w_full().gap(4.0);
+    for (icon_name, title, alias, selected) in view_rows {
+        let item = row()
+            .w_full()
+            .h(22.0)
+            .px(8.0)
+            .gap(8.0)
+            .radius(6.0)
+            .center_y()
             .fill(if selected {
                 theme::selection_tint()
             } else {
                 theme::surface_raised()
             })
             .border(
-                1.5,
+                1.0,
                 if selected {
-                    theme::accent_soft()
+                    theme::selection_border()
                 } else {
                     theme::border_faint()
                 },
             )
-            .child(text(ch).font(theme::style(21.0, 400.0)).color(theme::ink()));
-        let tile = if selected { pulse(tile, s) } else { tile };
-        grid = grid.child(tile.label(label));
+            .child(el().w(2.0).h(12.0).radius(1.0).fill(if selected {
+                theme::accent()
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(crate::ui_icons::icon(
+                icon_name,
+                13.0,
+                if selected {
+                    theme::green_soft()
+                } else {
+                    theme::muted()
+                },
+            ))
+            .child(
+                text(title.to_owned())
+                    .font(theme::style(10.5, if selected { 620.0 } else { 520.0 }))
+                    .color(if selected {
+                        theme::selected_ink()
+                    } else {
+                        theme::ink()
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .child(
+                row()
+                    .h(14.0)
+                    .px(4.5)
+                    .radius(3.5)
+                    .center()
+                    .fill(theme::alpha(theme::green(), 0.12))
+                    .border(1.0, theme::alpha(theme::green(), 0.30))
+                    .child(
+                        text(alias.to_owned())
+                            .font(theme::style(8.5, 700.0))
+                            .color(theme::green_soft()),
+                    ),
+            )
+            .child(
+                text("View".to_owned())
+                    .font(theme::style(9.0, 520.0))
+                    .color(theme::faint()),
+            );
+        list = list.child(if selected { pulse(item, s) } else { item });
     }
+
+    let keywords = ["app", "cb", "win", "note", "em", "sys", "cmd"];
+    let mut chips = row().w_full().gap(5.0).center_y();
+    for keyword in keywords {
+        let active = keyword == "cb";
+        chips = chips.child(chip(
+            keyword,
+            if active {
+                theme::accent_soft()
+            } else {
+                theme::muted()
+            },
+        ));
+    }
+
     col()
         .w_full()
-        .gap(8.0)
-        .child(mock_command_bar(s, "em "))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    row()
-                        .h(24.0)
-                        .px(8.0)
-                        .gap(5.0)
-                        .radius(6.0)
-                        .center()
-                        .shrink_by(0.0)
-                        .fill(theme::alpha(theme::green(), 0.10))
-                        .border(1.0, theme::alpha(theme::green(), 0.28))
-                        .child(
-                            text("←".to_owned())
-                                .font(theme::style(11.0, 650.0))
-                                .color(theme::green_soft()),
-                        )
-                        .child(
-                            text("Emoji & Symbols".to_owned())
-                                .font(theme::style(10.5, 560.0))
-                                .color(theme::green_soft()),
-                        ),
-                )
-                .child(
-                    text("Pinned".to_owned())
-                        .font(theme::style(9.5, 620.0))
-                        .color(theme::faint()),
-                ),
-        )
-        .child(grid)
+        .gap(7.0)
+        .child(breadcrumb_bar)
+        .child(list)
         .child(chips)
 }
 
 fn slide_actions_art(s: &AppState) -> El {
-    let mut clip_rows = col().w(184.0).shrink_by(0.0).gap(5.0);
-    for (color, title) in [
+    let mut clip_rows = col().w(188.0).shrink_by(0.0).gap(4.0);
+    for (index, (color, title)) in [
         (theme::green_soft(), "git rebase -i HEAD~3"),
         (theme::accent_soft(), "https://github.com"),
         (theme::muted(), "Screenshot.png"),
-    ] {
-        clip_rows = clip_rows.child(
-            row()
-                .w_full()
-                .h(27.0)
-                .px(8.0)
-                .gap(7.0)
-                .radius(7.0)
-                .center_y()
-                .fill(theme::surface_raised())
-                .border(1.0, theme::border_faint())
-                .child(el().size(5.0, 5.0).radius(2.5).fill(color))
-                .child(
-                    text(title.to_owned())
-                        .font(theme::style(10.0, 500.0))
-                        .color(theme::ink())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                ),
-        );
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selected = index == 0;
+        let mut r = row()
+            .w_full()
+            .h(27.0)
+            .px(7.0)
+            .gap(6.0)
+            .radius(7.0)
+            .center_y()
+            .fill(if selected {
+                theme::selection_tint()
+            } else {
+                theme::surface_raised()
+            })
+            .border(
+                1.0,
+                if selected {
+                    theme::selection_border()
+                } else {
+                    theme::border_faint()
+                },
+            )
+            .child(el().w(2.0).h(13.0).radius(1.0).fill(if selected {
+                theme::accent()
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(el().size(5.0, 5.0).radius(2.5).fill(color))
+            .child(
+                text(title.to_owned())
+                    .font(theme::style(9.5, if selected { 600.0 } else { 500.0 }))
+                    .color(if selected {
+                        theme::selected_ink()
+                    } else {
+                        theme::ink()
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if selected {
+            r = r.child(
+                row()
+                    .h(16.0)
+                    .px(4.5)
+                    .radius(4.0)
+                    .center()
+                    .shrink_by(0.0)
+                    .fill(theme::alpha(theme::accent(), 0.16))
+                    .border(1.0, theme::alpha(theme::accent(), 0.48))
+                    .child(
+                        text("→".to_owned())
+                            .font(theme::style(8.5, 700.0))
+                            .color(theme::selected_ink()),
+                    ),
+            );
+        }
+        clip_rows = clip_rows.child(r);
     }
+
     let preview = col()
         .grow(1.0)
         .min_w(0.0)
-        .h(125.0)
+        .h_full()
         .px(10.0)
         .py(8.0)
         .gap(6.0)
-        .radius(9.0)
-        .fill(theme::surface_raised())
-        .border(1.0, theme::border_faint())
+        .fill(theme::inset_tint())
         .child(
-            text("TEXT".to_owned())
+            text("TEXT · just now".to_owned())
                 .font(theme::style(8.5, 700.0))
-                .color(theme::faint()),
+                .color(theme::green_soft()),
         )
         .child(
             text("git rebase -i HEAD~3".to_owned())
@@ -479,70 +626,186 @@ fn slide_actions_art(s: &AppState) -> El {
         .child(el().w_full().h(4.0).radius(2.0).fill(theme::veil(0.08)))
         .child(el().w(120.0).h(4.0).radius(2.0).fill(theme::veil(0.06)))
         .child(el().w(88.0).h(4.0).radius(2.0).fill(theme::veil(0.06)));
-    let mut actions = col().gap(4.0);
+
+    let mut actions = col().gap(2.0);
     let action_labels = [
-        "Copy",
-        "Paste Plain Text",
-        "Pin",
-        "Hide from Results",
-        "Set Alias…",
+        ("Paste", "Enter"),
+        ("Copy", "Ctrl+Enter"),
+        ("Paste Plain Text", ""),
+        ("Save as Snippet", ""),
+        ("Copy as UPPERCASE", ""),
     ];
-    for (index, label) in action_labels.into_iter().enumerate() {
+    for (index, (label, shortcut)) in action_labels.into_iter().enumerate() {
         let selected = index == 0;
-        let item = row()
+        let mut item = row()
             .w_full()
-            .h(22.0)
-            .px(7.0)
-            .gap(6.0)
-            .radius(6.0)
+            .h(19.0)
+            .px(6.0)
+            .gap(4.0)
+            .radius(5.0)
             .center_y()
             .fill(if selected {
                 theme::alpha(theme::accent(), 0.14)
             } else {
                 Color::TRANSPARENT
             })
+            .child(el().w(1.5).h(10.0).radius(0.75).fill(if selected {
+                theme::accent()
+            } else {
+                Color::TRANSPARENT
+            }))
             .child(
                 text(label.to_owned())
-                    .font(theme::style(10.0, if selected { 620.0 } else { 500.0 }))
+                    .font(theme::style(9.0, if selected { 620.0 } else { 500.0 }))
                     .color(if selected {
-                        theme::accent_soft()
+                        theme::selected_ink()
                     } else {
                         theme::muted()
                     })
+                    .grow(1.0)
+                    .min_w(0.0)
                     .truncate(),
             );
-        actions = actions.child(if selected { pulse(item, s) } else { item });
+        if !shortcut.is_empty() {
+            item = item.child(
+                text(shortcut.to_owned())
+                    .font(theme::style(7.5, 600.0))
+                    .color(if selected {
+                        theme::accent_soft()
+                    } else {
+                        theme::faint()
+                    }),
+            );
+        }
+        actions = actions.child(item);
     }
-    let panel = col()
-        .w(156.0)
-        .shrink_by(0.0)
-        .gap(3.0)
-        .px(7.0)
+
+    let drawer = col()
+        .w(170.0)
+        .h_full()
+        .px(8.0)
         .py(6.0)
-        .radius(10.0)
-        .fill(theme::surface_raised())
-        .border(1.0, theme::alpha(theme::accent(), 0.36))
+        .gap(3.0)
+        .fill(Color {
+            a: 1.0,
+            ..theme::dialog_fill()
+        })
+        .border(1.0, theme::border_soft())
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(4.0)
                 .center_y()
                 .child(
-                    text("ACTIONS".to_owned())
+                    text("$".to_owned())
                         .font(theme::style(8.5, 700.0))
+                        .color(theme::prompt_green()),
+                )
+                .child(
+                    text("ACTIONS".to_owned())
+                        .font(theme::style(8.0, 700.0))
                         .color(theme::faint())
                         .grow(1.0),
                 )
-                .child(keycap("Ctrl+K", theme::accent_soft())),
+                .child(
+                    text("← / Esc".to_owned())
+                        .font(theme::style(7.5, 620.0))
+                        .color(theme::muted()),
+                ),
         )
         .child(actions);
-    row()
+
+    let drawer_overlay = row()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .child(
+            el().grow(1.0)
+                .h_full()
+                .fill(theme::alpha(theme::scrim(), 0.45)),
+        )
+        .child(drawer);
+
+    let main_area = row()
         .w_full()
-        .gap(9.0)
-        .center_y()
-        .child(clip_rows)
+        .h(128.0)
+        .child(
+            col()
+                .w(204.0)
+                .h_full()
+                .px(8.0)
+                .py(8.0)
+                .justify_center()
+                .child(clip_rows),
+        )
+        .child(el().w(1.0).h_full().fill(theme::border_faint()))
         .child(preview)
-        .child(panel)
+        .child(drawer_overlay);
+
+    let actions_cta = pulse(
+        row()
+            .h(19.0)
+            .px(7.0)
+            .gap(4.0)
+            .radius(5.0)
+            .center_y()
+            .shrink_by(0.0)
+            .fill(theme::alpha(theme::accent(), 0.18))
+            .border(1.0, theme::alpha(theme::accent(), 0.56))
+            .shadow(0.0, 6.0, theme::alpha(theme::accent(), 0.28))
+            .child(
+                text("Actions".to_owned())
+                    .font(theme::style(9.0, 700.0))
+                    .color(if theme::theme_is_light() {
+                        theme::ink()
+                    } else {
+                        theme::selected_ink()
+                    }),
+            )
+            .child(
+                text("· 11".to_owned())
+                    .font(theme::style(8.5, 600.0))
+                    .color(theme::accent_soft()),
+            )
+            .child(text("→".to_owned()).font(theme::style(8.5, 700.0)).color(
+                if theme::theme_is_light() {
+                    theme::ink()
+                } else {
+                    theme::selected_ink()
+                },
+            )),
+        s,
+    );
+
+    let mini_footer = row()
+        .w_full()
+        .h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .fill(theme::footer_fill())
+        .child(
+            text("Enter Paste  ·  Ctrl+T Filter".to_owned())
+                .font(theme::style(9.0, 500.0))
+                .color(theme::muted())
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            text("Esc Back".to_owned())
+                .font(theme::style(9.0, 500.0))
+                .color(theme::faint()),
+        )
+        .child(actions_cta);
+
+    col()
+        .w_full()
+        .radius(11.0)
+        .clip_rounded(11.0)
+        .fill(theme::panel_solid())
+        .border(1.0, theme::border_faint())
+        .child(main_area)
+        .child(el().h(1.0).w_full().fill(theme::border_faint()))
+        .child(mini_footer)
 }
 
 fn slide_emoji_notes_art(s: &AppState) -> El {
@@ -561,7 +824,7 @@ fn slide_emoji_notes_art(s: &AppState) -> El {
             let tile = row()
                 .grow(1.0)
                 .min_w(0.0)
-                .h(36.0)
+                .h(40.0)
                 .radius(8.0)
                 .center()
                 .fill(if selected {
@@ -577,12 +840,38 @@ fn slide_emoji_notes_art(s: &AppState) -> El {
                         theme::border_faint()
                     },
                 )
-                .child(text(ch).font(theme::style(20.0, 400.0)).color(theme::ink()));
+                .child(text(ch).font(theme::style(21.0, 400.0)).color(theme::ink()));
             let tile = if selected { pulse(tile, s) } else { tile };
             grid_row = grid_row.child(tile);
         }
         grid = grid.child(grid_row);
     }
+    let emoji_pane = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(128.0)
+        .gap(8.0)
+        .justify_center()
+        .child(grid)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text("🚀  Rocket".to_owned())
+                        .font(theme::style(10.0, 560.0))
+                        .color(theme::ink())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text("Enter Copy · Ctrl+Shift+P Pin".to_owned())
+                        .font(theme::style(8.5, 480.0))
+                        .color(theme::faint()),
+                ),
+        );
     let note = col()
         .w(190.0)
         .shrink_by(0.0)
@@ -638,23 +927,56 @@ fn slide_emoji_notes_art(s: &AppState) -> El {
                     .color(theme::faint()),
             ),
         );
-    col()
+    let emoji_toolbar = row()
         .w_full()
-        .gap(8.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            text("1,952 emoji".to_owned())
+                .font(theme::style(9.5, 520.0))
+                .color(theme::faint())
+                .grow(1.0),
+        )
         .child(
             row()
-                .w_full()
-                .gap(6.0)
+                .h(22.0)
+                .px(7.0)
+                .gap(4.0)
+                .radius(6.0)
                 .center_y()
+                .fill(theme::surface_raised())
+                .border(1.0, theme::border_faint())
+                .child(text("👋".to_owned()).font(theme::style(11.0, 400.0)))
                 .child(
-                    text("Pinned".to_owned())
-                        .font(theme::style(9.5, 620.0))
-                        .color(theme::faint()),
-                )
-                .child(chip("Emoji & Symbols", theme::accent_soft()))
-                .child(chip("Medium", theme::muted())),
+                    text("Default  v".to_owned())
+                        .font(theme::style(9.5, 560.0))
+                        .color(theme::ink()),
+                ),
         )
-        .child(row().w_full().gap(12.0).center_y().child(grid).child(note))
+        .child(
+            row()
+                .h(22.0)
+                .px(7.0)
+                .gap(4.0)
+                .radius(6.0)
+                .center_y()
+                .fill(theme::surface_raised())
+                .border(1.0, theme::border_faint())
+                .child(crate::ui_icons::icon("grid", 11.0, theme::muted()))
+                .child(
+                    text("All Categories  v".to_owned())
+                        .font(theme::style(9.5, 560.0))
+                        .color(theme::ink()),
+                ),
+        );
+    col().w_full().gap(8.0).child(emoji_toolbar).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(emoji_pane)
+            .child(note),
+    )
 }
 
 fn slide_settings_art(s: &AppState) -> El {
@@ -667,12 +989,12 @@ fn slide_settings_art(s: &AppState) -> El {
         "Files",
         "Guide",
     ];
-    let mut sidebar = col().w(148.0).shrink_by(0.0).gap(2.0).px(8.0).py(4.0);
+    let mut sidebar = col().w(136.0).shrink_by(0.0).gap(2.0).pr(10.0);
     for label in tabs.into_iter() {
         let active = label == "Hotkeys";
         let item = row()
             .w_full()
-            .h(18.0)
+            .h(20.0)
             .px(7.0)
             .gap(6.0)
             .radius(6.0)
@@ -754,23 +1076,18 @@ fn slide_settings_art(s: &AppState) -> El {
                 .child(chip("em", theme::green_soft())),
         )
         .child(
-            row().w_full().gap(6.0).center_y().child(
-                text("Replay this tour anytime from Guide".to_owned())
-                    .font(theme::style(9.5, 470.0))
-                    .color(theme::faint())
-                    .truncate(),
-            ),
+            text("Replay this tour anytime from Guide".to_owned())
+                .font(theme::style(9.5, 470.0))
+                .color(theme::faint())
+                .truncate(),
         );
-    row().w_full().gap(10.0).center_y().child(
-        col()
-            .w_full()
-            .h(164.0)
-            .radius(11.0)
-            .clip_rounded(11.0)
-            .fill(theme::inset_tint())
-            .border(1.0, theme::border_faint())
-            .child(row().w_full().gap(0.0).child(sidebar).child(content)),
-    )
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(sidebar)
+        .child(el().w(1.0).h(146.0).fill(theme::border_faint()))
+        .child(content)
 }
 
 fn slide_art(s: &AppState, index: usize) -> El {
@@ -840,7 +1157,7 @@ fn slide_extra(s: &AppState, index: usize) -> El {
         ]),
         2 => hint_row(&[("Space", "Open view"), ("Esc", "Back to dashboard")]),
         3 => hint_row(&[
-            ("Ctrl+K", "Actions"),
+            ("→ / Ctrl+K", "Actions"),
             ("Ctrl+Enter", "Copy only"),
             ("Ctrl+T", "Clipboard filter"),
         ]),

@@ -958,32 +958,34 @@ fn esc_clears_query_before_hiding_in_all_scope() {
 // ---- Action Panel ----------------------------------------------------------------------------
 
 #[test]
-fn action_panel_is_always_visible_and_right_arrow_focuses_it() {
+fn action_panel_drawer_is_hidden_by_default_and_opens_from_triggers() {
     let (mut rt, _host) = runtime();
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.panel_open);
-    assert!(rt.find("action-panel").is_some(), "panel is always visible");
-    assert!(rt.find("panel-0").is_some());
-    assert!(rt.find("panel-filter-hint").is_some());
+    assert!(rt.find("action-panel").is_none(), "drawer starts hidden");
+    assert!(rt.find("footer-actions-button").is_some());
+    assert!(rt.find("row-action-cue").is_some());
     assert!(rt.find("panel-filter").is_none());
     assert_eq!(rt.state.panel_actions[0], PanelAction::Primary);
 
-    // Right arrow at the end of the query enters the visible action rail.
+    // Right arrow at the end of the query opens the overlay action drawer.
     send(&mut rt, key(Key::Right));
     assert!(rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel-scrim").is_some());
+    assert!(rt.find("panel-0").is_some());
     assert!(rt.find("panel-filter").is_some());
-    assert!(rt.find("panel-filter-hint").is_none());
 
-    // Left with an empty filter returns to results without hiding the panel.
+    // Left with an empty filter closes the drawer and returns to results.
     send(&mut rt, key(Key::Left));
     assert!(!rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert_eq!(rt.state.query.text, "");
     assert!(rt.state.visible);
-    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel").is_none());
 
-    // Ctrl+K still toggles focus into/out of the panel.
+    // Ctrl+K still toggles the drawer open/closed and filters actions.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     paste(&mut rt, "copy");
@@ -1002,12 +1004,38 @@ fn action_panel_is_always_visible_and_right_arrow_focuses_it() {
     send(&mut rt, key(Key::Escape));
     assert!(!rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("query"));
-    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel").is_none());
 
-    // Clicking the unfocused filter hint enters the panel as well.
-    tap_key(&mut rt, "panel-filter-hint");
+    // Clicking the prominent footer Actions button opens the drawer, and clicking the scrim closes it.
+    settle(&mut rt);
+    tap_key(&mut rt, "footer-actions-button");
     assert!(rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    tap_key(&mut rt, "action-panel-scrim");
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Clicking the selected-row cue also opens the drawer.
+    tap_key(&mut rt, "row-action-cue");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+}
+
+#[test]
+fn footer_actions_glow_respects_reduced_motion() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("footer-actions-glow").is_some(),
+        "rotating glow layer mounts when animations are enabled"
+    );
+
+    rt.update(|s, _| s.settings.reduced_motion = true);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("footer-actions-glow").is_none(),
+        "rotating glow layer is omitted under reduced motion"
+    );
 }
 
 #[test]
@@ -1049,7 +1077,8 @@ fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cb ");
     assert!(rt.find("clip-preview").is_some());
-    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel").is_none());
+    assert!(rt.find("footer-actions-button").is_some());
     assert!(!rt.state.panel_open);
 
     send(&mut rt, key(Key::Right));
@@ -1060,6 +1089,7 @@ fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
 
     send(&mut rt, key(Key::Left));
     assert!(!rt.state.panel_open);
+    assert!(rt.find("action-panel").is_none());
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert_eq!(rt.state.scope, Scope::Clipboard);
 }
@@ -3450,7 +3480,8 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
     assert_eq!(rt.state.results.len(), 2);
     assert_eq!(rt.state.results[0].title, "nested");
     assert_eq!(rt.state.results[1].title, "root.txt");
-    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel").is_none());
+    assert!(rt.find("footer-actions-button").is_some());
 
     // Enter on a folder drills into it inside Runecall instead of opening Explorer.
     send(&mut rt, key(Key::Enter));

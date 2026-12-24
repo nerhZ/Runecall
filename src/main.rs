@@ -187,11 +187,12 @@ fn main() {
             true
         })
         .on_close(app::on_window_closed);
-    if !headless
-        && theme::ThemePreset::from_key(&settings.theme).uses_animated_backdrop()
-        && !settings.reduced_motion
-    {
-        app = app.prewarm_shaders([aero::shader_spec()]);
+    if !headless && !settings.reduced_motion {
+        let mut shaders = vec![view::action_glow_shader_spec()];
+        if theme::ThemePreset::from_key(&settings.theme).uses_animated_backdrop() {
+            shaders.push(aero::shader_spec());
+        }
+        app = app.prewarm_shaders(shaders);
     }
     let pre_init_local = if headless {
         Ok(model::LocalPrefs::default())
