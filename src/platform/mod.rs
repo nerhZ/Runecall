@@ -15,10 +15,11 @@ pub mod linux;
 pub mod windows;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rune::Tx;
 
-use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
+use crate::model::{FileEntry, HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 
 /// Maximum bytes copied by **Copy File Contents**.
 pub const MAX_COPY_FILE_BYTES: usize = 256 * 1024;
@@ -187,6 +188,48 @@ pub struct FileScanRequest {
     pub roots: Vec<PathBuf>,
     /// Encrypted cache target saved by the background worker (never on the UI thread).
     pub cache_path: Option<PathBuf>,
+    /// Current elevated-only file list so the worker merges it off the UI thread.
+    pub privileged_files: Arc<Vec<FileEntry>>,
+    /// Decode the encrypted disk cache on the worker before scanning.
+    pub load_cache: bool,
+}
+
+/// Elevated scan request for folders that the normal file-index scan could not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivilegedScanRequest {
+    pub generation: u64,
+    /// Effective file-search roots used for cache validation and filtering.
+    pub roots: Vec<PathBuf>,
+    /// Protected folders skipped by the normal scan.
+    pub routes: Vec<PathBuf>,
+    /// Optional cache target for the privileged results (never on the UI thread).
+    pub cache_path: Option<PathBuf>,
+    /// Snapshot of the current full index so merge/sort runs on the worker thread.
+    pub existing_files: Arc<Vec<FileEntry>>,
+    /// Snapshot of current elevated-only files so stale entries can be replaced off-thread.
+    pub existing_privileged: Arc<Vec<FileEntry>>,
+}
+
+/// Run the current executable as an elevated helper (`runas` on Windows, `pkexec` on Linux).
+pub fn run_privileged_scan_helper(
+    program: &Path,
+    args: &[std::ffi::OsString],
+    cancel: &std::sync::atomic::AtomicBool,
+    cancel_path: &Path,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::shell::run_elevated_helper(program, args, cancel, cancel_path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::shell::run_elevated_helper(program, args, cancel, cancel_path)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (program, args, cancel, cancel_path);
+        Err("Privileged file scanning is not supported on this platform".to_owned())
+    }
 }
 
 /// Background incremental file-index update request for watcher/mutation batches.
@@ -327,6 +370,51 @@ pub struct ClipImageRequest {
     pub kind: ClipImageKind,
 }
 
+/// Work area and DPI scale of the monitor hosting the Runecall launcher. Used to place the
+/// standalone Settings window on the same display as the launcher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LauncherMonitor {
+    /// Usable work area coordinates: `(origin, size)`.
+    pub work_area: ((i32, i32), (u32, u32)),
+    /// Pixels per logical point for the monitor when coordinates are physical.
+    pub scale: f64,
+    /// True when `work_area` is already in logical window units (Linux/X11 fallback).
+    pub logical_coordinates: bool,
+}
+
+/// Local filesystem roots for "index the entire system": fixed drives on Windows and `/` on Linux.
+pub fn system_index_roots() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        windows::windows::system_index_roots()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        vec![std::path::PathBuf::from("/")]
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
+/// The monitor currently under the pointer, matching `DisplayTarget::UnderPointer` placement used
+/// by the launcher. Returns `None` when the platform cannot report monitor geometry.
+pub fn active_monitor() -> Option<LauncherMonitor> {
+    #[cfg(windows)]
+    {
+        windows::windows::active_monitor()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Some(linux::windows::active_monitor())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
 /// Commands sent to the clipboard worker owned by the real host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardCommand {
@@ -341,6 +429,11 @@ pub enum ClipboardCommand {
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
+    /// Monitor hosting the launcher, used to keep Settings on the same display. `None` keeps the
+    /// existing saved/centered placement.
+    fn launcher_monitor(&self) -> Option<LauncherMonitor> {
+        None
+    }
     /// Schedule idle heap/working-set cleanup after the window has been hidden or closed.
     fn schedule_memory_trim(&self) {}
     /// Keep host-owned overlay surfaces such as the HUD aligned with reduced-motion settings.
@@ -430,9 +523,16 @@ pub trait UiHost {
     fn load_clipboard_image(&self, request: ClipImageRequest);
     /// Invalidate queued clipboard image work at or below `generation` (used on hide/reopen).
     fn cancel_clipboard_images(&self, _generation: u64) {}
+    /// Whether `refresh_files` loads the encrypted disk cache on its worker thread.
+    fn loads_file_index_cache_async(&self) -> bool {
+        false
+    }
     /// Sync the live file watcher and scan roots off-thread; completion calls
     /// `AppState::finish_file_index_for`. An empty root list disables the watcher.
     fn refresh_files(&self, request: FileScanRequest);
+    /// Ask for administrator/root approval and scan skipped protected folders off-thread.
+    /// Completion calls `AppState::finish_privileged_file_scan_for` or the matching error hook.
+    fn scan_privileged_routes(&self, request: PrivilegedScanRequest) -> Result<(), String>;
     /// Apply an incremental watcher/mutation batch off-thread against the encrypted cache and
     /// deliver the updated file list via `AppState::finish_file_watch_for`. Returns `true` when
     /// the host accepted the async work; `false` lets headless/test hosts apply synchronously.

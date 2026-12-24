@@ -155,7 +155,6 @@ pub struct SearchInput<'a> {
     pub live_eval: Option<&'a crate::eval::EvaluationResult>,
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
-    pub file_roots: &'a [std::path::PathBuf],
     pub timers: &'a TimerState,
     pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
@@ -186,7 +185,6 @@ pub struct SearchSnapshot {
     pub live_eval: Option<crate::eval::EvaluationResult>,
     pub options: SearchOptions,
     pub files: Arc<Vec<FileEntry>>,
-    pub file_roots: Vec<std::path::PathBuf>,
     pub timers: TimerState,
     pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
@@ -219,7 +217,6 @@ impl SearchSnapshot {
             live_eval: self.live_eval.as_ref(),
             options: &self.options,
             files: &self.files,
-            file_roots: &self.file_roots,
             timers: &self.timers,
             notes: &self.notes,
             brightness: &self.brightness,
@@ -393,16 +390,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         return output;
     }
 
-    // Background file search: `f ` / `file ` prefix searches only the indexed file list.
-    // Preserve trailing space so bare `f` / `file` keep searching apps and commands.
-    if input.scope == Scope::All && file_index::has_explicit_file_prefix(input.query) {
+    // File search triggers only from the `f ` keyword in All. Wait for a follow-up query before
+    // searching the index so the prefix alone never enumerates every indexed file.
+    if input.scope == Scope::All && file_index::has_file_prefix(input.query) {
+        if !file_index::has_explicit_file_prefix(input.query) {
+            return SearchOutput::default();
+        }
         return file_search_output(input, input.query.trim_start());
     }
 
     // Direct path browsing: explicit local paths list on demand without requiring configured
     // file search roots. UNC paths are not probed synchronously while typing; they render a
     // single shell-open row so a slow network share cannot stall search.
-    if matches!(input.scope, Scope::All | Scope::Files)
+    if input.scope == Scope::All
         && let Some(parsed) = crate::path_browse::parse_path_query(raw_query)
     {
         if crate::path_browse::is_unc_query(raw_query) {
@@ -509,12 +509,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     match input.scope {
         Scope::Clipboard if needle.is_empty() => {
             return clipboard_list_output(input, input.paused, has_clips);
-        }
-        Scope::Files => {
-            if raw_query.trim().is_empty() {
-                return indexed_roots_output(input);
-            }
-            return file_search_with_needle(input, raw_query);
         }
         Scope::Emoji => {
             return emoji_search_output(input, raw_query);
@@ -1807,52 +1801,6 @@ fn path_browse_output(
                 .pinned(pinned)
                 .in_section(Section::Files)
                 .with_alias(alias_for(input, &id)),
-        );
-    }
-    SearchOutput {
-        rows,
-        calc_error: None,
-    }
-}
-
-/// Empty Files tab: list the folders that are currently indexed so they can be browsed.
-fn indexed_roots_output(input: &SearchInput<'_>) -> SearchOutput {
-    let defaults = file_index::default_root_entries();
-    let mut rows = Vec::new();
-    for path in input.file_roots {
-        if rows.len() >= input.max_rows {
-            break;
-        }
-        if !path.is_dir() {
-            continue;
-        }
-        let id = FileEntry::from_path(path.clone()).id();
-        if input.hidden.iter().any(|hidden| hidden == &id) {
-            continue;
-        }
-        let pinned = input.pinned.iter().any(|pinned| pinned == &id);
-        let title = defaults
-            .iter()
-            .find(|root| file_index::same_root(&root.path, path))
-            .map(|root| root.label.to_owned())
-            .or_else(|| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-            })
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| path.display().to_string());
-        let subtitle = path.display().to_string();
-        rows.push(
-            ResultRow::new(
-                id.clone(),
-                RowKind::File,
-                title,
-                subtitle,
-                Action::BrowseFolder { path: path.clone() },
-            )
-            .pinned(pinned)
-            .in_section(Section::Files)
-            .with_alias(alias_for(input, &id)),
         );
     }
     SearchOutput {
@@ -4699,7 +4647,6 @@ mod tests {
         locale: crate::eval::LocaleFormat,
         options: SearchOptions,
         files: Vec<FileEntry>,
-        file_roots: Vec<std::path::PathBuf>,
         timers: crate::timers::TimerState,
         notes: crate::notes::NoteStore,
         brightness: BrightnessState,
@@ -4726,7 +4673,6 @@ mod tests {
                 locale: crate::eval::LocaleFormat::for_tag("en-US"),
                 options: SearchOptions::default(),
                 files: vec![],
-                file_roots: vec![],
                 timers: crate::timers::TimerState::default(),
                 notes: crate::notes::NoteStore::default(),
                 brightness: BrightnessState::Supported(crate::brightness::BrightnessInfo {
@@ -4794,7 +4740,6 @@ mod tests {
                 live_eval: None,
                 options: &self.options,
                 files: &self.files,
-                file_roots: &self.file_roots,
                 timers: &self.timers,
                 notes: &self.notes,
                 brightness: &self.brightness,
@@ -5883,7 +5828,6 @@ mod tests {
             live_eval: None,
             options: &f.options,
             files: &f.files,
-            file_roots: &f.file_roots,
             timers: &f.timers,
             notes: &f.notes,
             brightness: &f.brightness,
@@ -6027,7 +5971,6 @@ mod tests {
             live_eval: None,
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
-            file_roots: f.file_roots.clone(),
             timers: f.timers.clone(),
             notes: f.notes.clone(),
             brightness: f.brightness.clone(),
@@ -6100,8 +6043,16 @@ mod tests {
         );
         assert!(!out.rows[0].spans.is_empty());
 
-        let out = f.run("file ", Scope::All);
-        assert_eq!(out.rows.len(), 3, "empty prefix lists indexed files");
+        let out = f.run("f ", Scope::All);
+        assert!(
+            out.rows.is_empty(),
+            "empty file prefix waits for a follow-up query instead of listing every file"
+        );
+        let out = f.run("file report", Scope::All);
+        assert!(
+            out.rows.iter().all(|r| r.kind != RowKind::File),
+            "only the f keyword triggers file search"
+        );
         let out = f.run("f main", Scope::All);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].title, "main.rs");
@@ -6125,7 +6076,7 @@ mod tests {
             ],
             ..Fixture::default()
         };
-        let out = f.run("f ", Scope::All);
+        let out = f.run("f .", Scope::All);
         let titles: Vec<&str> = out.rows.iter().map(|row| row.title.as_str()).collect();
         assert_eq!(titles[0], "family-photo.png");
         assert_eq!(titles[1], "final-notes.txt");
@@ -6138,18 +6089,7 @@ mod tests {
                 > 1
         );
 
-        let out = f.run("f", Scope::Files);
-        let titles: Vec<&str> = out.rows.iter().map(|row| row.title.as_str()).collect();
-        assert_eq!(titles[0], "family-photo.png");
-        assert!(
-            titles
-                .iter()
-                .position(|title| title.ends_with(".bin"))
-                .unwrap()
-                > 1
-        );
-
-        let out = f.run("0000000000A5A0E.bin", Scope::Files);
+        let out = f.run("f 0000000000A5A0E.bin", Scope::All);
         assert_eq!(out.rows.len(), 1);
         assert_eq!(out.rows[0].title, "0000000000A5A0E.bin");
     }
@@ -6161,18 +6101,16 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), "hello").unwrap();
         let f = Fixture::default();
         let query = crate::path_browse::dir_query(dir.path());
-        for scope in [Scope::All, Scope::Files] {
-            let out = f.run(&query, scope);
-            assert_eq!(out.rows.len(), 2, "scope {scope:?}");
-            assert!(out.rows.iter().all(|r| r.kind == RowKind::File));
-            assert_eq!(out.rows[0].title, "sub");
-            assert_eq!(out.rows[0].subtitle, "Folder");
-            assert!(matches!(out.rows[0].action, Action::BrowseFolder { .. }));
-            assert_eq!(out.rows[0].section, Section::Files);
-            assert_eq!(out.rows[1].title, "notes.txt");
-            assert_eq!(out.rows[1].subtitle, "File · 5 B");
-            assert!(matches!(out.rows[1].action, Action::OpenFile { .. }));
-        }
+        let out = f.run(&query, Scope::All);
+        assert_eq!(out.rows.len(), 2);
+        assert!(out.rows.iter().all(|r| r.kind == RowKind::File));
+        assert_eq!(out.rows[0].title, "sub");
+        assert_eq!(out.rows[0].subtitle, "Folder");
+        assert!(matches!(out.rows[0].action, Action::BrowseFolder { .. }));
+        assert_eq!(out.rows[0].section, Section::Files);
+        assert_eq!(out.rows[1].title, "notes.txt");
+        assert_eq!(out.rows[1].subtitle, "File · 5 B");
+        assert!(matches!(out.rows[1].action, Action::OpenFile { .. }));
 
         let file_query = crate::path_browse::file_query(&dir.path().join("notes.txt"));
         let out = f.run(&file_query, Scope::All);
@@ -6289,7 +6227,6 @@ mod tests {
                 Scope::System,
                 Scope::Commands,
                 Scope::Emoji,
-                Scope::Files,
                 Scope::Notes,
             ]
         );
@@ -6307,8 +6244,6 @@ mod tests {
         assert!(!emojis.rows.is_empty());
         assert_eq!(emojis.rows[0].kind, RowKind::Emoji);
         assert!(emojis.rows[0].title.contains('🚀'));
-        let files = f.run("", Scope::Files);
-        assert!(files.rows.iter().all(|r| r.kind == RowKind::File));
         let notes = f.run("", Scope::Notes);
         assert_eq!(notes.rows[0].id, "builtin:notes");
         assert!(matches!(

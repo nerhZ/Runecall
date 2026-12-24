@@ -18,19 +18,17 @@ pub enum Scope {
     System,
     Commands,
     Emoji,
-    Files,
     Notes,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 7] = [
         Scope::All,
         Scope::Windows,
         Scope::Clipboard,
         Scope::System,
         Scope::Commands,
         Scope::Emoji,
-        Scope::Files,
         Scope::Notes,
     ];
 
@@ -43,8 +41,7 @@ impl Scope {
             Scope::System => 3,
             Scope::Commands => 4,
             Scope::Emoji => 5,
-            Scope::Files => 6,
-            Scope::Notes => 7,
+            Scope::Notes => 6,
         }
     }
 
@@ -56,8 +53,7 @@ impl Scope {
             3 => Scope::System,
             4 => Scope::Commands,
             5 => Scope::Emoji,
-            6 => Scope::Files,
-            7 => Scope::Notes,
+            6 => Scope::Notes,
             _ => Scope::All,
         }
     }
@@ -68,7 +64,6 @@ impl Scope {
             Scope::Windows => "Windows",
             Scope::Clipboard => "Clipboard",
             Scope::System => "System",
-            Scope::Files => "Files",
             Scope::Notes => "Notes",
             Scope::Commands => "Commands",
             Scope::Emoji => "Emoji",
@@ -81,7 +76,6 @@ impl Scope {
             Scope::Windows => "windows",
             Scope::Clipboard => "clipboard",
             Scope::System => "system",
-            Scope::Files => "files",
             Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
@@ -1047,9 +1041,13 @@ pub struct Settings {
     pub clipboard_denylist: Vec<String>,
     /// Include noise shortcuts (Help, Uninstall, ReadMe, Manual, URL-only junk) even in default results.
     pub include_start_menu_noise: bool,
-    /// Background file search (Desktop, Documents, Downloads plus custom roots). Enabled by default.
+    /// Background file search. Enabled by default.
     pub file_search: bool,
-    /// Additional folders to index beyond the built-in Desktop, Documents, and Downloads folders.
+    /// Fixed-drive roots explicitly turned off in Settings -> Files. Empty means every drive.
+    pub file_search_disabled_drives: Vec<String>,
+    /// Index the built-in Desktop, Documents, and Downloads folders plus `file_search_roots`.
+    pub file_search_specific_folders: bool,
+    /// Additional folders for specific-folder indexing.
     pub file_search_roots: Vec<String>,
     /// Extract searchable text from copied images locally. Enabled by default.
     pub ocr_images: bool,
@@ -1086,6 +1084,8 @@ impl Default for Settings {
             clipboard_denylist: Vec::new(),
             include_start_menu_noise: false,
             file_search: true,
+            file_search_disabled_drives: Vec::new(),
+            file_search_specific_folders: false,
             file_search_roots: Vec::new(),
             ocr_images: true,
             web_fallback: true,
@@ -1229,7 +1229,7 @@ impl WindowEntry {
     }
 }
 
-/// One indexed local file for background async file search (`f ` / `file ` prefix).
+/// One indexed local file for background async file search (`f ` keyword).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     pub path: PathBuf,
@@ -1890,13 +1890,12 @@ impl Modal {
 pub enum HotkeyTarget {
     Main,
     Clipboard,
-    /// A user command, quicklink, or snippet from `commands.toml`.
+    /// A user command, quicklink, snippet, or installed app id.
     Entry(String),
 }
 
-/// Stable Rune element key for a command/snippet hotkey row.
-pub fn entry_hotkey_key(id: &str) -> String {
-    let mut out = String::from("hotkey-entry-");
+fn stable_key_component(id: &str) -> String {
+    let mut out = String::new();
     for ch in id.chars() {
         if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
             out.push(ch);
@@ -1907,7 +1906,17 @@ pub fn entry_hotkey_key(id: &str) -> String {
     out
 }
 
-/// Tabs inside the Settings sub-view.
+/// Stable Rune element key for a command/snippet/app hotkey row.
+pub fn entry_hotkey_key(id: &str) -> String {
+    format!("hotkey-entry-{}", stable_key_component(id))
+}
+
+/// Stable Rune element key for an Applications row action.
+pub fn application_control_key(prefix: &str, id: &str) -> String {
+    format!("applications-{prefix}-{}", stable_key_component(id))
+}
+
+/// Tabs inside the Settings window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
@@ -1915,6 +1924,8 @@ pub enum SettingsTab {
     Appearance,
     Hotkeys,
     Evaluation,
+    Applications,
+    Files,
     Commands,
     Guide,
     Aliases,
@@ -1922,11 +1933,13 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [
+    pub const ALL: [SettingsTab; 10] = [
         SettingsTab::General,
         SettingsTab::Appearance,
         SettingsTab::Hotkeys,
         SettingsTab::Evaluation,
+        SettingsTab::Applications,
+        SettingsTab::Files,
         SettingsTab::Commands,
         SettingsTab::Guide,
         SettingsTab::Aliases,
@@ -1938,11 +1951,36 @@ impl SettingsTab {
             SettingsTab::General => "General",
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Hotkeys => "Hotkeys",
-            SettingsTab::Evaluation => "Eval",
-            SettingsTab::Commands => "Library",
+            SettingsTab::Evaluation => "Evaluation",
+            SettingsTab::Applications => "Applications",
+            SettingsTab::Files => "Files",
+            SettingsTab::Commands => "Commands & Snippets",
             SettingsTab::Guide => "Guide",
             SettingsTab::Aliases => "Aliases",
             SettingsTab::Diagnostics => "Diagnostics",
+        }
+    }
+
+    /// Compact label for the fixed-width sidebar, which must fit at the largest font scale.
+    pub const fn sidebar_label(self) -> &'static str {
+        match self {
+            SettingsTab::Commands => "Commands",
+            other => other.label(),
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            SettingsTab::General => "general",
+            SettingsTab::Appearance => "appearance",
+            SettingsTab::Hotkeys => "hotkeys",
+            SettingsTab::Evaluation => "eval",
+            SettingsTab::Applications => "applications",
+            SettingsTab::Files => "files",
+            SettingsTab::Commands => "commands",
+            SettingsTab::Guide => "guide",
+            SettingsTab::Aliases => "aliases",
+            SettingsTab::Diagnostics => "diagnostics",
         }
     }
 }
@@ -1950,8 +1988,6 @@ impl SettingsTab {
 /// Sub-views that replace the result list inside the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubView {
-    /// Tabbed settings, guide, aliases, and diagnostics.
-    Settings,
     /// Manage pinned and hidden item ids.
     HiddenPinned,
     /// 90-day searchable evaluation engine history.
@@ -1969,7 +2005,6 @@ pub enum SubView {
 impl SubView {
     pub const fn title(self) -> &'static str {
         match self {
-            SubView::Settings => "Settings",
             SubView::HiddenPinned => "Hidden & Pinned",
             SubView::EvalHistory => "Evaluation History",
             SubView::ScriptOutput => "Script Output",
@@ -2241,9 +2276,23 @@ impl PanelAction {
     }
 }
 
+/// Serializable window geometry for secondary windows restored across launches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindowPlacement {
+    pub position: (i32, i32),
+    pub content_size: (u32, u32),
+    /// Physical outer frame size, including Rune's custom-frame borders, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outer_size: Option<(u32, u32)>,
+    pub scale: f64,
+    pub maximized: bool,
+    pub restore: Option<((i32, i32), (u32, u32))>,
+}
+
 /// Persisted local UI preferences (pins and hidden IDs). Stored separately from settings so
 /// normal config edits never race with pin changes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
     pub version: u32,
@@ -2251,6 +2300,9 @@ pub struct LocalPrefs {
     pub hidden: Vec<String>,
     /// Map of item ID -> short lowercase alias (e.g. `"app:visual-studio-code"` -> `"v"`).
     pub aliases: BTreeMap<String, String>,
+    /// Map of installed app ID -> global shortcut chord recorded from Applications.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub app_hotkeys: BTreeMap<String, String>,
     /// Version whose patch notes the user has dismissed; empty on pre-feature installs.
     pub patch_notes_seen_version: String,
     /// Sequential clipboard paste stack (bounded text items, oldest first).
@@ -2260,6 +2312,9 @@ pub struct LocalPrefs {
     /// onboarding (migrated to `Some(true)` silently).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding_complete: Option<bool>,
+    /// Last size and position of the standalone Settings window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_window_placement: Option<SavedWindowPlacement>,
 }
 
 impl LocalPrefs {
@@ -2327,8 +2382,7 @@ mod tests {
         assert_eq!(Scope::Clipboard.next(), Scope::System);
         assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
-        assert_eq!(Scope::Emoji.next(), Scope::Files);
-        assert_eq!(Scope::Files.next(), Scope::Notes);
+        assert_eq!(Scope::Emoji.next(), Scope::Notes);
         assert_eq!(Scope::Notes.next(), Scope::All);
         assert_eq!(Scope::All.previous(), Scope::Notes);
         for scope in Scope::ALL {

@@ -651,8 +651,23 @@ fn active_monitor_geometry() -> (i32, i32, i32, i32) {
     (0, 0, 1920, 1080)
 }
 
-pub fn top_anchor_margin(window_height: f32) -> f32 {
-    let (_, _, _, screen_h) = active_monitor_geometry();
+pub fn active_monitor() -> crate::platform::LauncherMonitor {
+    let (x, y, width, height) = active_monitor_geometry();
+    crate::platform::LauncherMonitor {
+        work_area: ((x, y), (width.max(1) as u32, height.max(1) as u32)),
+        scale: 1.0,
+        logical_coordinates: true,
+    }
+}
+
+pub fn top_anchor_margin(
+    window_height: f32,
+    monitor: Option<crate::platform::LauncherMonitor>,
+) -> f32 {
+    let screen_h = match monitor {
+        Some(monitor) if monitor.work_area.1.1 > 0 => monitor.work_area.1.1 as i32,
+        _ => active_monitor_geometry().3,
+    };
     let usable = (screen_h as f32 - window_height).max(0.0);
     (usable * 0.24).clamp(48.0, 240.0)
 }

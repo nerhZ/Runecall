@@ -11,6 +11,7 @@ pub mod memory;
 pub mod ocr;
 pub mod overlay;
 pub mod policy_config;
+pub mod private_fs;
 pub mod random;
 pub mod region_select;
 pub mod reparse;

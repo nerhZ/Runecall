@@ -1,25 +1,22 @@
-//! Background file index for the `f ` / `file ` search prefix.
+//! Background file index for the `f ` search keyword.
 //!
-//! Desktop, Documents, and Downloads (plus any configured extra roots) are indexed by default.
-//! Scanning is depth- and count-capped, skips hidden entries, symlinks, reparse points, and
+//! Every enabled local drive (plus configured specific folders) is indexed by default. Scanning
+//! is uncapped (every reachable file is kept), skips hidden entries, symlinks, reparse points, and
 //! well-known system folders, and never blocks keystrokes (it runs on a worker thread). The index
 //! is cached to disk for instant startup and updated incrementally from the filesystem watcher.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::{FileEntry, Settings};
 
-pub const MAX_FILES: usize = 20_000;
-pub const MAX_DEPTH: usize = 8;
-const MAX_DIRS: usize = 40_000;
 const MAX_ISSUES: usize = 6;
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultRoot {
@@ -60,23 +57,74 @@ pub fn default_root_entries() -> &'static [DefaultRoot] {
         .as_slice()
 }
 
-/// Effective roots for background file search: defaults plus custom folders when enabled.
+/// Whether a fixed drive root is enabled in Settings -> Files.
+pub fn drive_enabled(settings: &Settings, root: &Path) -> bool {
+    !settings
+        .file_search_disabled_drives
+        .iter()
+        .any(|disabled| !disabled.trim().is_empty() && same_root(Path::new(disabled.trim()), root))
+}
+
+fn enabled_drive_roots_from(settings: &Settings, system_roots: &[PathBuf]) -> Vec<PathBuf> {
+    system_roots
+        .iter()
+        .filter(|root| root.is_dir() && drive_enabled(settings, root))
+        .cloned()
+        .collect()
+}
+
+/// Effective roots for background file search. Enabled drives seed the user's standard folders
+/// first for scan priority, then add every enabled drive; specific folders adds the standard
+/// folders plus configured extra folders.
+#[cfg(test)]
 pub fn configured_roots(settings: &Settings) -> Vec<PathBuf> {
+    configured_roots_with_drives(settings, &crate::platform::system_index_roots())
+}
+
+/// Cached-drive variant of [`configured_roots`] for UI rendering and repeated app queries.
+pub fn configured_roots_with_drives(settings: &Settings, system_roots: &[PathBuf]) -> Vec<PathBuf> {
     if !settings.file_search {
         return Vec::new();
     }
+    let drives = enabled_drive_roots_from(settings, system_roots);
     let mut roots = Vec::new();
-    for root in default_root_entries() {
-        push_unique_root(&mut roots, root.path.clone());
-    }
-    for raw in &settings.file_search_roots {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
+    if settings.file_search_specific_folders {
+        for root in default_root_entries() {
+            push_unique_root(&mut roots, root.path.clone());
         }
-        push_unique_root(&mut roots, PathBuf::from(trimmed));
+    } else if !drives.is_empty() {
+        for root in default_root_entries() {
+            if default_root_drive_enabled(settings, system_roots, &root.path) {
+                push_unique_root(&mut roots, root.path.clone());
+            }
+        }
+    }
+    if settings.file_search_specific_folders {
+        for raw in &settings.file_search_roots {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            push_unique_root(&mut roots, PathBuf::from(trimmed));
+        }
+    }
+    for root in drives {
+        push_unique_root(&mut roots, root);
     }
     roots
+}
+
+fn default_root_drive_enabled(settings: &Settings, system_roots: &[PathBuf], path: &Path) -> bool {
+    let mut matched = false;
+    for drive in system_roots {
+        if path_within_roots(path, std::slice::from_ref(drive)) {
+            matched = true;
+            if drive_enabled(settings, drive) {
+                return true;
+            }
+        }
+    }
+    !matched
 }
 
 fn push_unique_root(roots: &mut Vec<PathBuf>, path: PathBuf) {
@@ -94,11 +142,220 @@ pub fn same_root(a: &Path, b: &Path) -> bool {
     normalized_path_key(a) == normalized_path_key(b)
 }
 
+/// True when `path` equals or descends from any root in `roots`.
+pub fn path_within_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let key = normalized_path_key(path);
+    roots
+        .iter()
+        .any(|root| key_is_same_or_child(&key, &normalized_path_key(root)))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FileScan {
     pub files: Vec<FileEntry>,
     pub issues: Vec<String>,
-    pub capped: bool,
+    /// Folders skipped because reading them needs administrator/root privileges.
+    pub privileged_routes: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+struct PrivilegedRouteSet {
+    routes: BTreeMap<String, PathBuf>,
+}
+
+impl PrivilegedRouteSet {
+    fn push(&mut self, path: &Path) {
+        let key = normalized_path_key(path);
+        if self.routes.contains_key(&key) {
+            return;
+        }
+        let mut boundary = key.len();
+        while let Some(pos) = key[..boundary].rfind('\\') {
+            if self.routes.contains_key(&key[..pos]) || self.routes.contains_key(&key[..=pos]) {
+                return;
+            }
+            if pos == 0 {
+                break;
+            }
+            boundary = pos;
+        }
+        let prefix = if key.ends_with('\\') {
+            key.clone()
+        } else {
+            format!("{key}\\")
+        };
+        let descendants: Vec<String> = self
+            .routes
+            .range(prefix.clone()..)
+            .take_while(|(existing, _)| existing.starts_with(&prefix))
+            .map(|(existing, _)| existing.clone())
+            .collect();
+        for existing in descendants {
+            self.routes.remove(&existing);
+        }
+        self.routes.insert(key, path.to_path_buf());
+    }
+
+    fn into_routes(self) -> Vec<PathBuf> {
+        self.routes.into_values().collect()
+    }
+}
+
+#[cfg(test)]
+fn push_privileged_route(routes: &mut Vec<PathBuf>, path: &Path) {
+    let mut set = PrivilegedRouteSet::default();
+    for existing in routes.drain(..) {
+        set.push(&existing);
+    }
+    set.push(path);
+    *routes = set.into_routes();
+}
+
+fn cmp_ascii_lower(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut left = a.bytes().map(|byte| byte.to_ascii_lowercase());
+    let mut right = b.bytes().map(|byte| byte.to_ascii_lowercase());
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) => match x.cmp(&y) {
+                std::cmp::Ordering::Equal => continue,
+                other => return other,
+            },
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+fn cmp_name_lower(a: &str, b: &str) -> std::cmp::Ordering {
+    cmp_ascii_lower(a, b)
+}
+
+fn normalized_path_byte(byte: u8) -> u8 {
+    let byte = if byte == b'/' { b'\\' } else { byte };
+    if cfg!(windows) {
+        byte.to_ascii_lowercase()
+    } else {
+        byte
+    }
+}
+
+fn cmp_path_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    let left = a.to_string_lossy();
+    let right = b.to_string_lossy();
+    let mut left = left.bytes().map(normalized_path_byte);
+    let mut right = right.bytes().map(normalized_path_byte);
+    loop {
+        match (left.next(), right.next()) {
+            (Some(x), Some(y)) => match x.cmp(&y) {
+                std::cmp::Ordering::Equal => continue,
+                other => return other,
+            },
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+fn cmp_file_order(a: &FileEntry, b: &FileEntry) -> std::cmp::Ordering {
+    cmp_name_lower(&a.name, &b.name).then_with(|| cmp_path_order(&a.path, &b.path))
+}
+
+fn is_file_list_sorted(files: &[FileEntry]) -> bool {
+    files
+        .windows(2)
+        .all(|pair| cmp_file_order(&pair[0], &pair[1]) != std::cmp::Ordering::Greater)
+}
+
+/// Merge normal and privileged file lists, sorting by name then path and removing duplicates.
+/// Already-sorted inputs are merged linearly so large whole-drive indexes stay cheap.
+pub fn merge_file_lists(mut base: Vec<FileEntry>, extra: &[FileEntry]) -> Vec<FileEntry> {
+    if extra.is_empty() {
+        return base;
+    }
+    if base.is_empty() {
+        let mut extra = extra.to_vec();
+        if !is_file_list_sorted(&extra) {
+            sort_and_dedup(&mut extra);
+        }
+        return extra;
+    }
+    if is_file_list_sorted(&base) && is_file_list_sorted(extra) {
+        let mut merged = Vec::with_capacity(base.len() + extra.len());
+        let mut base_iter = base.into_iter().peekable();
+        let mut extra_index = 0usize;
+        while let Some(base_file) = base_iter.peek() {
+            if extra_index >= extra.len() {
+                break;
+            }
+            match cmp_file_order(base_file, &extra[extra_index]) {
+                std::cmp::Ordering::Less => {
+                    merged.extend(base_iter.next());
+                }
+                std::cmp::Ordering::Greater => {
+                    merged.push(extra[extra_index].clone());
+                    extra_index += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    merged.extend(base_iter.next());
+                    extra_index += 1;
+                }
+            }
+        }
+        merged.extend(base_iter);
+        if extra_index < extra.len() {
+            merged.extend(extra[extra_index..].iter().cloned());
+        }
+        return merged;
+    }
+    let mut keys: HashSet<String> = base
+        .iter()
+        .map(|file| normalized_path_key(&file.path))
+        .collect();
+    for file in extra {
+        if keys.insert(normalized_path_key(&file.path)) {
+            base.push(file.clone());
+        }
+    }
+    sort_and_dedup(&mut base);
+    base
+}
+
+/// Compute the updated full index and privileged-only index after an elevated scan.
+/// Intended to run on the background file index worker so large sorts never block the UI.
+pub fn merge_privileged_scan(
+    existing_files: &[FileEntry],
+    existing_privileged: &[FileEntry],
+    scanned_routes: &[PathBuf],
+    roots: &[PathBuf],
+    mut extra: Vec<FileEntry>,
+) -> (Vec<FileEntry>, Vec<FileEntry>, usize) {
+    retain_files_under_roots(&mut extra, roots);
+    let existing_keys: HashSet<String> = existing_privileged
+        .iter()
+        .chain(existing_files.iter())
+        .map(|file| normalized_path_key(&file.path))
+        .collect();
+    let mut remaining_privileged = existing_privileged.to_vec();
+    remove_files_under_roots(&mut remaining_privileged, scanned_routes);
+    let mut counted: HashSet<String> = HashSet::new();
+    let added = extra
+        .iter()
+        .filter(|file| {
+            let key = normalized_path_key(&file.path);
+            counted.insert(key.clone()) && !existing_keys.contains(&key)
+        })
+        .count();
+    let merged_privileged = merge_file_lists(remaining_privileged, &extra);
+    let mut base = existing_files.to_vec();
+    remove_files_under_roots(&mut base, scanned_routes);
+    let merged = merge_file_lists(base, &extra);
+    (merged, merged_privileged, added)
+}
+
+pub fn dir_read_is_privileged(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,16 +400,28 @@ fn is_hidden_or_system(metadata: &fs::Metadata) -> bool {
     false
 }
 
+fn normalized_path_key_into(path: &Path, out: &mut String) {
+    out.clear();
+    for ch in path.to_string_lossy().chars() {
+        let ch = if ch == '/' {
+            '\\'
+        } else if cfg!(windows) {
+            ch.to_ascii_lowercase()
+        } else {
+            ch
+        };
+        out.push(ch);
+    }
+    let root_len = if cfg!(windows) { 3 } else { 1 };
+    while out.len() > root_len && out.ends_with('\\') {
+        out.pop();
+    }
+}
+
 fn normalized_path_key(path: &Path) -> String {
-    let mut raw = path.to_string_lossy().replace('/', "\\");
-    while raw.len() > 3 && raw.ends_with('\\') {
-        raw.pop();
-    }
-    if cfg!(windows) {
-        raw.to_ascii_lowercase()
-    } else {
-        raw
-    }
+    let mut raw = String::new();
+    normalized_path_key_into(path, &mut raw);
+    raw
 }
 
 fn key_is_same_or_child(key: &str, base: &str) -> bool {
@@ -189,6 +458,9 @@ fn removal_prefixes_match(file_key: &str, remove_prefixes: &[String]) -> bool {
     let mut boundary = file_key.len();
     while let Some(pos) = file_key[..boundary].rfind('\\') {
         if pos == 0 {
+            if contains(&file_key[..=0]) {
+                return true;
+            }
             break;
         }
         if contains(&file_key[..=pos]) || contains(&file_key[..pos]) {
@@ -199,13 +471,28 @@ fn removal_prefixes_match(file_key: &str, remove_prefixes: &[String]) -> bool {
     false
 }
 
-fn skipped_dir_name(name: &str) -> bool {
+fn skipped_dir_path(path: &Path, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    name.starts_with('.')
+    let common = name.starts_with('.')
         || lower == "$recycle.bin"
         || lower == "system volume information"
         || lower == "windowsapps"
-        || lower == "winsxs"
+        || lower == "winsxs";
+    #[cfg(not(windows))]
+    {
+        let root_mount = path.parent().is_some_and(|parent| parent == Path::new("/"));
+        common
+            || (root_mount
+                && matches!(
+                    lower.as_str(),
+                    "proc" | "sys" | "dev" | "run" | "snap" | "tmp" | "lost+found"
+                ))
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        common
+    }
 }
 
 fn sort_and_dedup(files: &mut Vec<FileEntry>) {
@@ -243,15 +530,27 @@ pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
                 .iter()
                 .any(|root| key_is_same_or_child(&key, root))
         })
-        .take(MAX_FILES)
         .map(FileEntry::from_path)
         .collect();
     sort_and_dedup(&mut files);
     Some(files)
 }
 
-/// Persist the index with its root set so stale roots are ignored on the next startup.
-pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result<(), String> {
+/// Cache file holding files found by an elevated privileged-route scan.
+pub fn privileged_cache_path(index_cache: &Path) -> PathBuf {
+    let name = index_cache
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file-index.json".to_owned());
+    let privileged_name = match name.strip_suffix(".json") {
+        Some(stem) => format!("{stem}-privileged.json"),
+        None => format!("{name}-privileged"),
+    };
+    index_cache.with_file_name(privileged_name)
+}
+
+/// Serialize and encrypt a file index cache without touching the disk.
+pub fn encode_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>, String> {
     let cache = FileIndexCache {
         version: CACHE_VERSION,
         roots: roots
@@ -265,18 +564,35 @@ pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result
     };
     let bytes = serde_json::to_vec(&cache)
         .map_err(|err| format!("Could not serialise file index cache: {err}"))?;
-    crate::secure_store::write_encrypted(path, &bytes)
+    crate::secure_store::encrypt_bytes(&bytes)
+}
+
+/// Persist the index with its root set so stale roots are ignored on the next startup.
+pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result<(), String> {
+    let encrypted = encode_cache(roots, files)?;
+    crate::config::write_atomic_bytes(path, &encrypted)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileScanProgress {
+    pub dirs_scanned: usize,
+    pub files_found: usize,
 }
 
 /// Scan the given roots without following links/reparse points. Files are returned sorted by
 /// name then path so empty-prefix results are deterministic.
 #[cfg(test)]
 fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
-    scan_file_roots_cancellable(roots, None)
+    scan_file_roots_with_progress(roots, None, &mut |_| {})
 }
 
-/// Cancellable variant used by the background file-index worker.
-pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool>) -> FileScan {
+/// Uncapped cancellable scan that reports directory/file counts at most every few hundred
+/// entries so the UI can display live indexing progress.
+pub fn scan_file_roots_with_progress(
+    roots: &[PathBuf],
+    cancel: Option<&AtomicBool>,
+    progress: &mut dyn FnMut(FileScanProgress),
+) -> FileScan {
     let mut scan = FileScan::default();
     let push_issue = |scan: &mut FileScan, issue: String| {
         if scan.issues.len() < MAX_ISSUES {
@@ -284,16 +600,24 @@ pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool
         }
     };
 
-    let mut visited_dirs = 0usize;
-    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+    let mut dirs_scanned = 0usize;
+    let mut last_reported_dirs = 0usize;
+    let mut last_reported_files = 0usize;
+    let mut seen_dirs = HashSet::new();
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    let mut privileged_routes = PrivilegedRouteSet::default();
     for root in roots {
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(err) => {
-                push_issue(
-                    &mut scan,
-                    format!("File search: could not read {}: {err}", root.display()),
-                );
+                if dir_read_is_privileged(&err) {
+                    privileged_routes.push(root);
+                } else {
+                    push_issue(
+                        &mut scan,
+                        format!("File search: could not read {}: {err}", root.display()),
+                    );
+                }
                 continue;
             }
         };
@@ -304,38 +628,36 @@ pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool
             );
             continue;
         }
-        queue.push_back((root.clone(), 0));
+        queue.push_back(root.clone());
     }
-    // Breadth-first traversal keeps shallow files across all roots represented before the
-    // 20k cap can be consumed by one deep saves/cache directory.
-    'queue: while let Some((dir, depth)) = queue.pop_front() {
+    // Breadth-first traversal prioritizes shallow files across all roots; overlapping roots
+    // (for example Desktop plus its parent drive) are scanned once via `seen_dirs`.
+    'queue: while let Some(dir) = queue.pop_front() {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-            scan.capped = true;
             break;
         }
-        visited_dirs += 1;
-        if visited_dirs > MAX_DIRS {
-            // Bounds are informational in Settings diagnostics, not a banner-level error.
-            scan.capped = true;
-            break;
+        if !seen_dirs.insert(normalized_path_key(&dir)) {
+            continue;
         }
+        dirs_scanned += 1;
         let read = match fs::read_dir(&dir) {
             Ok(read) => read,
             Err(err) => {
-                push_issue(
-                    &mut scan,
-                    format!("File search: could not read {}: {err}", dir.display()),
-                );
+                if dir_read_is_privileged(&err) {
+                    privileged_routes.push(&dir);
+                } else {
+                    push_issue(
+                        &mut scan,
+                        format!("File search: could not read {}: {err}", dir.display()),
+                    );
+                }
                 continue;
             }
         };
-        let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-        entries
-            .sort_by_cached_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+        let entries: Vec<_> = read.filter_map(Result::ok).collect();
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                scan.capped = true;
                 break 'queue;
             }
             let file_name = entry.file_name();
@@ -347,15 +669,23 @@ pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool
                 continue;
             };
             let path = entry.path();
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
+            #[cfg(windows)]
             {
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if is_reparse_or_symlink(&path, &metadata, file_type)
+                    || is_hidden_or_system(&metadata)
+                {
+                    continue;
+                }
+            }
+            #[cfg(not(windows))]
+            if file_type.is_symlink() {
                 continue;
             }
             if file_type.is_dir() {
-                if depth < MAX_DEPTH && !skipped_dir_name(&name) {
+                if !skipped_dir_path(&path, &name) {
                     child_dirs.push(path);
                 }
                 continue;
@@ -363,18 +693,29 @@ pub fn scan_file_roots_cancellable(roots: &[PathBuf], cancel: Option<&AtomicBool
             if !file_type.is_file() {
                 continue;
             }
-            if scan.files.len() >= MAX_FILES {
-                scan.capped = true;
-                break 'queue;
-            }
             scan.files.push(FileEntry::from_path(path));
         }
         for child in child_dirs {
-            queue.push_back((child, depth + 1));
+            queue.push_back(child);
+        }
+        if dirs_scanned.saturating_sub(last_reported_dirs) >= 128
+            || scan.files.len().saturating_sub(last_reported_files) >= 2048
+        {
+            last_reported_dirs = dirs_scanned;
+            last_reported_files = scan.files.len();
+            progress(FileScanProgress {
+                dirs_scanned,
+                files_found: scan.files.len(),
+            });
         }
     }
+    progress(FileScanProgress {
+        dirs_scanned,
+        files_found: scan.files.len(),
+    });
 
     sort_and_dedup(&mut scan.files);
+    scan.privileged_routes = privileged_routes.into_routes();
     scan
 }
 
@@ -391,8 +732,8 @@ fn chain_from_root<'a>(path: &'a Path, root_key: &str) -> Option<Vec<&'a Path>> 
     None
 }
 
-/// Returns `(is_dir, depth)` when `path` is eligible relative to at least one root.
-fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)> {
+/// Returns the directory flag when `path` is eligible relative to at least one root.
+fn classify_existing(path: &Path, root_keys: &[String]) -> Option<bool> {
     let metadata = fs::symlink_metadata(path).ok()?;
     for root_key in root_keys {
         let Some(chain) = chain_from_root(path, root_key) else {
@@ -400,7 +741,7 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
         };
         if chain.is_empty() {
             if metadata.is_dir() {
-                return Some((true, 0));
+                return Some(true);
             }
             continue;
         }
@@ -420,7 +761,7 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
                 .unwrap_or_default();
             if idx == 0 {
                 if meta.is_dir() {
-                    if skipped_dir_name(&name) {
+                    if skipped_dir_path(part, &name) {
                         eligible = false;
                         break;
                     }
@@ -433,7 +774,7 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
                     eligible = false;
                     break;
                 }
-            } else if !meta.is_dir() || skipped_dir_name(&name) {
+            } else if !meta.is_dir() || skipped_dir_path(part, &name) {
                 eligible = false;
                 break;
             }
@@ -442,50 +783,74 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<(bool, usize)>
             continue;
         }
         if metadata.is_dir() {
-            let depth = chain.len();
-            if depth <= MAX_DEPTH {
-                return Some((true, depth));
-            }
-        } else if metadata.is_file() {
-            let parent_depth = chain.len().saturating_sub(1);
-            if parent_depth <= MAX_DEPTH {
-                return Some((false, parent_depth));
-            }
+            return Some(true);
+        }
+        if metadata.is_file() {
+            return Some(false);
         }
     }
     None
 }
 
+trait FileKeySink {
+    fn insert_key(&mut self, key: String) -> bool;
+}
+
+impl FileKeySink for BTreeSet<Box<str>> {
+    fn insert_key(&mut self, key: String) -> bool {
+        self.insert(key.into_boxed_str())
+    }
+}
+
+struct NewKeyOverlay<'a> {
+    base: &'a BTreeSet<Box<str>>,
+    remove_prefixes: &'a [String],
+    added: HashSet<String>,
+    keys: Vec<String>,
+}
+
+impl FileKeySink for NewKeyOverlay<'_> {
+    fn insert_key(&mut self, key: String) -> bool {
+        let remains_indexed = self.base.contains(key.as_str())
+            && (self.remove_prefixes.is_empty()
+                || !removal_prefixes_match(&key, self.remove_prefixes));
+        if remains_indexed {
+            return false;
+        }
+        if self.added.insert(key.clone()) {
+            self.keys.push(key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct CollectedAdditions {
+    entries: Vec<FileEntry>,
+    keys: Vec<String>,
+}
+
 fn scan_subtree_into(
     files: &mut Vec<FileEntry>,
-    keys: &mut HashSet<String>,
+    keys: &mut impl FileKeySink,
     start: &Path,
-    start_depth: usize,
     cancel: Option<&AtomicBool>,
 ) -> bool {
-    if start_depth > MAX_DEPTH {
-        return false;
-    }
     let mut added = false;
-    let mut visited_dirs = 0usize;
-    let mut stack: Vec<(PathBuf, usize)> = vec![(start.to_path_buf(), start_depth)];
-    while let Some((dir, depth)) = stack.pop() {
-        if keys.len() >= MAX_FILES {
-            break;
-        }
+    let mut stack: Vec<PathBuf> = vec![start.to_path_buf()];
+    let mut seen_dirs = HashSet::new();
+    while let Some(dir) = stack.pop() {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             break;
         }
-        visited_dirs += 1;
-        if visited_dirs > MAX_DIRS {
-            break;
+        if !seen_dirs.insert(normalized_path_key(&dir)) {
+            continue;
         }
         let Ok(read) = fs::read_dir(&dir) else {
             continue;
         };
-        let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-        entries
-            .sort_by_cached_key(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase());
+        let entries: Vec<_> = read.filter_map(Result::ok).collect();
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -500,15 +865,23 @@ fn scan_subtree_into(
                 continue;
             };
             let path = entry.path();
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if is_reparse_or_symlink(&path, &metadata, file_type) || is_hidden_or_system(&metadata)
+            #[cfg(windows)]
             {
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if is_reparse_or_symlink(&path, &metadata, file_type)
+                    || is_hidden_or_system(&metadata)
+                {
+                    continue;
+                }
+            }
+            #[cfg(not(windows))]
+            if file_type.is_symlink() {
                 continue;
             }
             if file_type.is_dir() {
-                if depth < MAX_DEPTH && !skipped_dir_name(&name) {
+                if !skipped_dir_path(&path, &name) {
                     child_dirs.push(path);
                 }
                 continue;
@@ -516,43 +889,137 @@ fn scan_subtree_into(
             if !file_type.is_file() {
                 continue;
             }
-            if keys.len() >= MAX_FILES {
-                break;
-            }
             let key = normalized_path_key(&path);
-            if keys.insert(key) {
+            if keys.insert_key(key) {
                 files.push(FileEntry::from_path(path));
                 added = true;
             }
         }
-        if keys.len() >= MAX_FILES {
-            break;
-        }
         for child in child_dirs.into_iter().rev() {
-            stack.push((child, depth + 1));
+            stack.push(child);
         }
     }
     added
 }
 
-/// Apply create/remove/rename paths from the filesystem watcher to an in-memory index without
-/// rescanning unrelated folders. Returns true when the index changed.
-pub fn apply_path_changes(
-    files: &mut Vec<FileEntry>,
-    roots: &[PathBuf],
-    changed: &[PathBuf],
-) -> bool {
+/// Build the normalized path-key set for an in-memory file index.
+pub fn file_index_keys(files: &[FileEntry]) -> BTreeSet<Box<str>> {
+    files
+        .iter()
+        .map(|file| normalized_path_key(&file.path).into_boxed_str())
+        .collect()
+}
+
+fn key_set_has_prefix_or_child(keys: &BTreeSet<Box<str>>, prefix: &str) -> bool {
+    if keys.contains(prefix) {
+        return true;
+    }
+    let mut start = prefix.to_owned();
+    if !start.ends_with('\\') {
+        start.push('\\');
+    }
+    keys.range::<str, _>((
+        std::ops::Bound::Included(start.as_str()),
+        std::ops::Bound::Unbounded,
+    ))
+    .next()
+    .is_some_and(|candidate| key_is_same_or_child(candidate, prefix))
+}
+
+#[derive(Default)]
+pub struct PathChangePlan {
+    remove_prefixes: Vec<String>,
+    add_files: Vec<PathBuf>,
+    scan_dirs: Vec<PathBuf>,
+}
+
+impl PathChangePlan {
+    fn removal_affects(&self, keys: &BTreeSet<Box<str>>) -> bool {
+        self.remove_prefixes
+            .iter()
+            .any(|prefix| key_set_has_prefix_or_child(keys, prefix))
+    }
+
+    fn collect_additions(&self, keys: &BTreeSet<Box<str>>) -> CollectedAdditions {
+        let mut entries = Vec::new();
+        let mut overlay = NewKeyOverlay {
+            base: keys,
+            remove_prefixes: &self.remove_prefixes,
+            added: HashSet::new(),
+            keys: Vec::new(),
+        };
+        for path in &self.add_files {
+            let key = normalized_path_key(path);
+            if overlay.insert_key(key) {
+                entries.push(FileEntry::from_path(path.clone()));
+            }
+        }
+        for dir in &self.scan_dirs {
+            scan_subtree_into(&mut entries, &mut overlay, dir, None);
+        }
+        CollectedAdditions {
+            entries,
+            keys: overlay.keys,
+        }
+    }
+
+    fn apply_prepared(
+        &self,
+        files: &mut Vec<FileEntry>,
+        keys: &mut BTreeSet<Box<str>>,
+        additions: CollectedAdditions,
+        removal: bool,
+    ) -> bool {
+        let mut modified = false;
+        if removal && !self.remove_prefixes.is_empty() {
+            let mut key_buf = String::new();
+            files.retain(|file| {
+                normalized_path_key_into(&file.path, &mut key_buf);
+                let remove = removal_prefixes_match(&key_buf, &self.remove_prefixes);
+                if remove {
+                    keys.remove(key_buf.as_str());
+                    modified = true;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !additions.entries.is_empty() {
+            for key in additions.keys {
+                keys.insert(key.into_boxed_str());
+            }
+            let mut new_entries = additions.entries;
+            sort_and_dedup(&mut new_entries);
+            *files = merge_file_lists(std::mem::take(files), &new_entries);
+            modified = true;
+        }
+        modified
+    }
+
+    fn apply(self, files: &mut Vec<FileEntry>, keys: &mut BTreeSet<Box<str>>) -> bool {
+        if self.remove_prefixes.is_empty() && self.add_files.is_empty() && self.scan_dirs.is_empty()
+        {
+            return false;
+        }
+        let removal = self.removal_affects(keys);
+        let additions = self.collect_additions(keys);
+        if !removal && additions.entries.is_empty() {
+            return false;
+        }
+        self.apply_prepared(files, keys, additions, removal)
+    }
+}
+
+/// Classify watcher paths without mutating or cloning the index.
+pub fn plan_path_changes(roots: &[PathBuf], changed: &[PathBuf]) -> PathChangePlan {
     if changed.is_empty() || roots.is_empty() {
-        return false;
+        return PathChangePlan::default();
     }
     let root_keys = sorted_root_keys(roots);
-    let mut keys: HashSet<String> = files
-        .iter()
-        .map(|file| normalized_path_key(&file.path))
-        .collect();
     let mut remove_prefixes: Vec<String> = Vec::new();
     let mut add_files: Vec<PathBuf> = Vec::new();
-    let mut scan_dirs: Vec<(PathBuf, usize)> = Vec::new();
+    let mut scan_dirs: Vec<PathBuf> = Vec::new();
     let mut seen = HashSet::new();
     for path in changed {
         let key = normalized_path_key(path);
@@ -568,12 +1035,12 @@ pub fn apply_path_changes(
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_dir() => {
                 remove_prefixes.push(key);
-                if let Some((true, depth)) = classify_existing(path, &root_keys) {
-                    scan_dirs.push((path.clone(), depth));
+                if let Some(true) = classify_existing(path, &root_keys) {
+                    scan_dirs.push(path.clone());
                 }
             }
             Ok(metadata) if metadata.is_file() => {
-                if let Some((false, _)) = classify_existing(path, &root_keys) {
+                if let Some(false) = classify_existing(path, &root_keys) {
                     add_files.push(path.clone());
                 } else {
                     remove_prefixes.push(key);
@@ -582,37 +1049,58 @@ pub fn apply_path_changes(
             _ => remove_prefixes.push(key),
         }
     }
-    let mut modified = false;
-    if !remove_prefixes.is_empty() {
-        remove_prefixes.sort();
-        remove_prefixes.dedup();
-        files.retain(|file| {
-            let file_key = normalized_path_key(&file.path);
-            let remove = removal_prefixes_match(&file_key, &remove_prefixes);
-            if remove {
-                keys.remove(&file_key);
-                modified = true;
-                false
-            } else {
-                true
-            }
-        });
+    remove_prefixes.sort();
+    remove_prefixes.dedup();
+    PathChangePlan {
+        remove_prefixes,
+        add_files,
+        scan_dirs,
     }
-    for path in add_files {
-        let key = normalized_path_key(&path);
-        if !keys.contains(&key) && keys.len() < MAX_FILES {
-            keys.insert(key);
-            files.push(FileEntry::from_path(path));
-            modified = true;
-        }
+}
+
+/// Apply create/remove/rename paths from the filesystem watcher to an in-memory index without
+/// rescanning unrelated folders. Returns true when the index changed.
+pub fn apply_path_changes(
+    files: &mut Vec<FileEntry>,
+    roots: &[PathBuf],
+    changed: &[PathBuf],
+) -> bool {
+    let mut keys = file_index_keys(files);
+    let plan = plan_path_changes(roots, changed);
+    plan.apply(files, &mut keys)
+}
+
+/// Shared-`Arc` variant that clones the index only when the prepared additions or removals
+/// are guaranteed to mutate it.
+pub fn apply_path_changes_to_arc(
+    files: &mut Arc<Vec<FileEntry>>,
+    keys: &mut BTreeSet<Box<str>>,
+    roots: &[PathBuf],
+    changed: &[PathBuf],
+) -> bool {
+    let plan = plan_path_changes(roots, changed);
+    let removal = plan.removal_affects(keys);
+    let additions = plan.collect_additions(keys);
+    if !removal && additions.entries.is_empty() {
+        return false;
     }
-    for (dir, depth) in scan_dirs {
-        modified |= scan_subtree_into(files, &mut keys, &dir, depth, None);
+    plan.apply_prepared(Arc::make_mut(files), keys, additions, removal)
+}
+
+/// Drop indexed files that live under any of `roots`.
+pub fn remove_files_under_roots(files: &mut Vec<FileEntry>, roots: &[PathBuf]) -> bool {
+    if roots.is_empty() {
+        return false;
     }
-    if modified {
-        sort_and_dedup(files);
-    }
-    modified
+    let root_keys = sorted_root_keys(roots);
+    let before = files.len();
+    files.retain(|file| {
+        let key = normalized_path_key(&file.path);
+        !root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key, root))
+    });
+    files.len() != before
 }
 
 /// Drop indexed files that are no longer under any current root.
@@ -800,24 +1288,26 @@ pub fn file_search_weight_for_rank(rank: u8) -> f32 {
     }
 }
 
-/// True when `query` explicitly starts a file search with trailing whitespace (`f ` or `file `).
-/// Unlike [`file_prefix_len`], bare `"f"` / `"file"` return `false` so typing "firefox" or "file"
-/// never hijacks `Scope::All` search.
-pub fn has_explicit_file_prefix(query: &str) -> bool {
-    let trimmed = query.trim_start();
-    let lower = trimmed.to_ascii_lowercase();
-    lower.starts_with("f ") || lower.starts_with("file ")
+/// True when `query` starts with the file-search prefix (`f `), including the pending form
+/// with no follow-up query yet.
+pub fn has_file_prefix(query: &str) -> bool {
+    query.trim_start().to_ascii_lowercase().starts_with("f ")
 }
 
-/// Whether `query` uses the file-search prefix (`f ` or `file `).
+/// True when `query` starts a file search with both the `f ` prefix and a non-empty follow-up
+/// query (`f report`). Bare `f` and the empty prefix (`f `) return `false` so typing the prefix
+/// does not enumerate every indexed file until a query is typed.
+pub fn has_explicit_file_prefix(query: &str) -> bool {
+    let trimmed = query.trim_start();
+    trimmed.to_ascii_lowercase().starts_with("f ") && !trimmed[2..].trim().is_empty()
+}
+
+/// Whether `query` uses the file-search prefix (`f `).
 pub fn file_prefix_len(query: &str) -> Option<usize> {
     let trimmed = query.trim_start();
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "f" || lower == "file" {
+    if lower == "f" {
         return Some(trimmed.len());
-    }
-    if lower.starts_with("file ") {
-        return Some(5);
     }
     if lower.starts_with("f ") {
         return Some(2);
@@ -864,8 +1354,8 @@ mod tests {
                 .any(|n| *n == "secret.txt" || *n == "config" || *n == "junk.bin")
         );
         assert!(
-            !names.contains(&"too-deep.txt"),
-            "depth > MAX_DEPTH is skipped: {names:?}"
+            names.contains(&"too-deep.txt"),
+            "every depth is indexed: {names:?}"
         );
         // Sorted by name.
         let mut sorted = names.clone();
@@ -906,20 +1396,67 @@ mod tests {
     fn file_prefix_detection_and_needle() {
         assert_eq!(file_prefix_len("f "), Some(2));
         assert_eq!(file_prefix_len("f report"), Some(2));
-        assert_eq!(file_prefix_len("file report"), Some(5));
-        assert_eq!(file_prefix_len("FILE report"), Some(5));
-        assert_eq!(file_prefix_len("file"), Some(4));
+        assert_eq!(file_prefix_len("F REPORT"), Some(2));
+        assert_eq!(file_prefix_len("file report"), None);
+        assert_eq!(file_prefix_len("file"), None);
         assert_eq!(file_prefix_len("find"), None);
         assert_eq!(file_prefix_len("report"), None);
         assert_eq!(file_query_needle("f  report").unwrap(), "report");
-        assert_eq!(file_query_needle("file src/main").unwrap(), "src/main");
+        assert_eq!(file_query_needle("f src/main").unwrap(), "src/main");
         assert_eq!(file_query_needle("f ").unwrap(), "");
+        assert_eq!(file_query_needle("file src/main"), None);
+        assert!(!has_explicit_file_prefix("f"));
+        assert!(!has_explicit_file_prefix("f "));
+        assert!(!has_explicit_file_prefix("file "));
+        assert!(has_explicit_file_prefix("f report"));
+        assert!(!has_explicit_file_prefix("file report"));
+        assert!(has_file_prefix("f "));
+        assert!(!has_file_prefix("file "));
+        assert!(!has_file_prefix("f"));
+        assert!(!has_file_prefix("file"));
     }
 
     #[test]
-    fn configured_roots_include_defaults_and_custom_folders_when_enabled() {
+    fn configured_roots_cover_enabled_drives_and_specific_folders() {
         let custom = PathBuf::from("C:/definitely/custom-root");
-        let settings = Settings {
+        let defaults = configured_roots(&Settings::default());
+        assert!(Settings::default().file_search_disabled_drives.is_empty());
+        assert!(!Settings::default().file_search_specific_folders);
+        for default in default_root_entries() {
+            assert!(
+                defaults.iter().any(|root| same_root(root, &default.path)),
+                "missing default root {}",
+                default.path.display()
+            );
+        }
+        for system in crate::platform::system_index_roots() {
+            if !system.is_dir() {
+                continue;
+            }
+            assert!(
+                defaults.iter().any(|root| same_root(root, &system)),
+                "missing system root {}",
+                system.display()
+            );
+        }
+        assert!(
+            !defaults.iter().any(|root| same_root(root, &custom)),
+            "specific folders are off by default"
+        );
+        if !default_root_entries().is_empty() {
+            assert!(
+                same_root(&defaults[0], &default_root_entries()[0].path),
+                "standard user folders are seeded first for scan priority"
+            );
+        }
+
+        let all_drives: Vec<String> = crate::platform::system_index_roots()
+            .into_iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        let specific = Settings {
+            file_search_disabled_drives: all_drives.clone(),
+            file_search_specific_folders: true,
             file_search_roots: vec![
                 " C:/definitely/custom-root ".into(),
                 "C:/definitely/custom-root/".into(),
@@ -927,7 +1464,7 @@ mod tests {
             ],
             ..Settings::default()
         };
-        let roots = configured_roots(&settings);
+        let roots = configured_roots(&specific);
         for default in default_root_entries() {
             assert!(
                 roots.iter().any(|root| same_root(root, &default.path)),
@@ -940,17 +1477,197 @@ mod tests {
             1,
             "duplicate and trailing-slash custom roots are folded: {roots:?}"
         );
-        assert_eq!(
-            configured_roots(&Settings::default()).len(),
-            default_root_entries().len()
-        );
+        for system in crate::platform::system_index_roots() {
+            assert!(
+                !roots.iter().any(|root| same_root(root, &system)),
+                "disabled drives stay off when only specific folders are enabled"
+            );
+        }
+
+        let none = Settings {
+            file_search_disabled_drives: all_drives.clone(),
+            file_search_specific_folders: false,
+            ..Settings::default()
+        };
+        assert!(configured_roots(&none).is_empty());
+
+        if let Some(first) = crate::platform::system_index_roots().first() {
+            let one_enabled = Settings {
+                file_search_disabled_drives: all_drives
+                    .iter()
+                    .filter(|root| !same_root(Path::new(root), first))
+                    .cloned()
+                    .collect(),
+                ..Settings::default()
+            };
+            assert!(drive_enabled(&one_enabled, first));
+            let roots = configured_roots(&one_enabled);
+            assert!(roots.iter().any(|root| same_root(root, first)));
+            for system in crate::platform::system_index_roots().iter().skip(1) {
+                assert!(!roots.iter().any(|root| same_root(root, system)));
+            }
+            assert!(!drive_enabled(&specific, first));
+        }
 
         let disabled = Settings {
             file_search: false,
+            file_search_specific_folders: false,
             file_search_roots: vec![custom.to_string_lossy().into_owned()],
             ..Settings::default()
         };
         assert!(configured_roots(&disabled).is_empty());
+    }
+
+    #[test]
+    fn disabled_owning_drive_drops_default_folders_but_other_drives_remain() {
+        let Some(default) = default_root_entries().first() else {
+            return;
+        };
+        let Some(owner_drive) = crate::platform::system_index_roots()
+            .into_iter()
+            .find(|drive| path_within_roots(&default.path, std::slice::from_ref(drive)))
+        else {
+            return;
+        };
+        let other = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            file_search_disabled_drives: vec![owner_drive.to_string_lossy().into_owned()],
+            ..Settings::default()
+        };
+        let roots = configured_roots_with_drives(
+            &settings,
+            &[owner_drive.clone(), other.path().to_path_buf()],
+        );
+        assert!(
+            !roots.iter().any(|root| same_root(root, &default.path)),
+            "default folder on a disabled drive must not be seeded"
+        );
+        assert!(roots.iter().any(|root| same_root(root, other.path())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_single_letter_root_examples_normalize_consistently() {
+        assert_eq!(
+            normalized_path_key(Path::new("/a/")),
+            normalized_path_key(Path::new("/a"))
+        );
+        assert_eq!(
+            normalized_path_key(Path::new("/")),
+            normalized_path_key(Path::new("/"))
+        );
+    }
+
+    #[test]
+    fn removal_prefix_matches_unix_root_descendants() {
+        let prefixes = vec!["\\".to_owned()];
+        assert!(removal_prefixes_match(
+            "\\home\\alice\\notes.txt",
+            &prefixes
+        ));
+        assert!(removal_prefixes_match("\\", &prefixes));
+        assert!(!removal_prefixes_match("x", &prefixes));
+    }
+
+    #[test]
+    fn virtual_mount_names_only_skip_at_filesystem_root() {
+        assert!(skipped_dir_path(
+            Path::new("C:/root/WindowsApps"),
+            "WindowsApps"
+        ));
+        #[cfg(not(windows))]
+        {
+            assert!(skipped_dir_path(Path::new("/proc"), "proc"));
+            assert!(skipped_dir_path(Path::new("/dev"), "dev"));
+            assert!(!skipped_dir_path(Path::new("/home/alice/dev"), "dev"));
+            assert!(!skipped_dir_path(
+                Path::new("/home/alice/Projects/run"),
+                "run"
+            ));
+
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            touch(&root.join("dev/project/main.rs"));
+            touch(&root.join("Projects/run/app.py"));
+            let scan = scan_file_roots(std::slice::from_ref(&root));
+            let names: Vec<&str> = scan.files.iter().map(|file| file.name.as_str()).collect();
+            assert!(names.contains(&"main.rs"), "{names:?}");
+            assert!(names.contains(&"app.py"), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn privileged_route_filtering_and_file_merging_are_deduplicated() {
+        let mut routes = Vec::new();
+        push_privileged_route(&mut routes, Path::new("C:/root/a"));
+        push_privileged_route(&mut routes, Path::new("C:/root/a/sub"));
+        assert_eq!(routes, vec![PathBuf::from("C:/root/a")]);
+        push_privileged_route(&mut routes, Path::new("C:/root"));
+        assert_eq!(routes, vec![PathBuf::from("C:/root")]);
+
+        assert!(dir_read_is_privileged(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!dir_read_is_privileged(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+
+        let a = FileEntry::from_path(PathBuf::from("C:/root/a.txt"));
+        let b = FileEntry::from_path(PathBuf::from("C:/root/b.txt"));
+        let merged = merge_file_lists(vec![a.clone(), b.clone()], &[a.clone(), b.clone()]);
+        assert_eq!(merged, vec![a.clone(), b.clone()]);
+        let c = FileEntry::from_path(PathBuf::from("C:/root/c.txt"));
+        let merged = merge_file_lists(vec![c.clone(), a.clone()], std::slice::from_ref(&b));
+        assert_eq!(
+            merged,
+            vec![a.clone(), b.clone(), c.clone()],
+            "unsorted inputs still sort and deduplicate"
+        );
+        let merged = merge_file_lists(vec![a.clone(), b.clone()], std::slice::from_ref(&c));
+        assert_eq!(merged, vec![a.clone(), b.clone(), c]);
+        assert_eq!(
+            privileged_cache_path(Path::new("C:/data/file-index.json")),
+            PathBuf::from("C:/data/file-index-privileged.json")
+        );
+    }
+
+    #[test]
+    fn privileged_scan_result_rebases_on_latest_normal_cache() {
+        let roots = vec![PathBuf::from("C:/root")];
+        let route = PathBuf::from("C:/root/protected");
+        let old_privileged = FileEntry::from_path(route.join("old.txt"));
+        let new_privileged = FileEntry::from_path(route.join("new.txt"));
+        let normal = FileEntry::from_path(PathBuf::from("C:/root/normal.txt"));
+        let watcher_added = FileEntry::from_path(PathBuf::from("C:/root/watcher.txt"));
+        let (_, merged_privileged, added) = merge_privileged_scan(
+            &[],
+            std::slice::from_ref(&old_privileged),
+            std::slice::from_ref(&route),
+            &roots,
+            vec![new_privileged.clone()],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(merged_privileged, vec![new_privileged.clone()]);
+        let (_, rescanned, readded) = merge_privileged_scan(
+            &[],
+            std::slice::from_ref(&old_privileged),
+            std::slice::from_ref(&route),
+            &roots,
+            vec![old_privileged.clone()],
+        );
+        assert_eq!(readded, 0, "re-scanning the same paths adds nothing new");
+        assert_eq!(rescanned, vec![old_privileged.clone()]);
+        let merged = merge_file_lists(
+            vec![watcher_added.clone(), normal.clone()],
+            &merged_privileged,
+        );
+        assert!(
+            merged.contains(&watcher_added),
+            "watcher additions made during the elevated scan are preserved"
+        );
+        assert!(merged.contains(&normal));
+        assert!(merged.contains(&new_privileged));
+        assert!(!merged.contains(&old_privileged));
     }
 
     #[test]
@@ -1094,11 +1811,11 @@ mod tests {
         touch(&outside);
         assert!(!apply_path_changes(&mut files, roots, &[outside]));
 
-        // Too deep beyond MAX_DEPTH (root + 9 nested folders).
+        // Deeply nested folders are still indexed; there is no depth limit.
         let deep_dir = root.join("a/b/c/d/e/f/g/h/i");
         touch(&deep_dir.join("too-deep.txt"));
-        assert!(!apply_path_changes(&mut files, roots, &[deep_dir]));
-        assert!(!files.iter().any(|f| f.name == "too-deep.txt"));
+        assert!(apply_path_changes(&mut files, roots, &[deep_dir]));
+        assert!(files.iter().any(|f| f.name == "too-deep.txt"));
 
         // Dropping a root removes entries that lived under it.
         assert!(retain_files_under_roots(

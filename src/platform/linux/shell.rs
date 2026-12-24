@@ -6,8 +6,8 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::model::LaunchTarget;
 
@@ -399,6 +399,60 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
             spawn_detached(cmd)
         }
         _ => Err("This item cannot be launched elevated".to_owned()),
+    }
+}
+
+/// Launch the elevated file-scan helper through polkit (`pkexec`) and wait for it to finish.
+pub fn run_elevated_helper(
+    program: &Path,
+    args: &[std::ffi::OsString],
+    cancel: &AtomicBool,
+    cancel_path: &Path,
+) -> Result<(), String> {
+    if !super::command_exists("pkexec") {
+        return Err("Privileged scanning requires `pkexec` (polkit)".to_owned());
+    }
+    let mut child = Command::new("pkexec")
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("Could not start `pkexec`: {err}"))?;
+    let mut cancel_deadline: Option<Instant> = None;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            let deadline = *cancel_deadline.get_or_insert_with(|| {
+                // The elevated helper polls this marker; pkexec itself is setuid-root and cannot
+                // be killed reliably by the unprivileged parent.
+                let _ = fs::write(cancel_path, b"cancel");
+                let _ = child.kill();
+                Instant::now() + Duration::from_secs(4)
+            });
+            if Instant::now() >= deadline {
+                return Err("Privileged scan cancelled".to_owned());
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => return Err("Privileged scan cancelled".to_owned()),
+                Ok(None) => std::thread::sleep(Duration::from_millis(60)),
+                Err(_) => return Err("Privileged scan cancelled".to_owned()),
+            }
+            continue;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                let code = status.code().unwrap_or(-1);
+                return if matches!(code, 126 | 127) {
+                    Err("Administrator authentication was cancelled or denied".to_owned())
+                } else {
+                    Err(format!("Privileged scan helper failed (exit code {code})"))
+                };
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(err) => return Err(format!("Could not wait for privileged scan: {err}")),
+        }
     }
 }
 

@@ -44,6 +44,7 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         notes: crate::notes::NoteStore::default(),
         timers: crate::timers::TimerState::default(),
         timer_service: None,
+        settings_window: None,
     });
     fixtures::apply_demo(&mut state);
     state.windows = windows;
@@ -135,6 +136,22 @@ fn tap_key(rt: &mut Runtime<AppState>, name: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
+}
+
+fn result_row_layout_key(rt: &Runtime<AppState>, row_id: &str) -> String {
+    let index = rt
+        .state
+        .entries
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry,
+                crate::app::ListEntry::Row(row_index)
+                    if rt.state.results.get(*row_index).is_some_and(|row| row.id == row_id)
+            )
+        })
+        .unwrap_or_else(|| panic!("missing result row {row_id}"));
+    format!("list-{index}")
 }
 
 // ---- Launch, search, scopes ------------------------------------------------------------------
@@ -837,13 +854,21 @@ fn escape_unwinds_one_layer_at_a_time() {
         "scope kept after closing panel"
     );
 
-    // Sub-view layer.
-    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    // Closing the standalone Settings window summons a fresh launcher.
+    rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
+    assert!(rt.state.settings_window_open);
+    assert!(!rt.state.visible);
     send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.settings_window_open);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert!(rt.state.visible, "closing Settings summons Runecall");
+    assert_eq!(rt.state.scope, Scope::All);
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("cargo");
+    });
+    rt.frame(1.0 / 60.0);
 
     // Non-All scope layer, then query, then hide.
     assert_eq!(rt.state.esc_layer(), EscLayer::Scope);
@@ -1962,7 +1987,7 @@ fn closing_a_subview_reloads_cleared_clipboard_preview_and_icons() {
         }
         s.refresh_panel_actions();
     });
-    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
     assert!(rt.state.clip_preview.is_none());
     let requests = host.clip_image_requests();
     let superseded = requests
@@ -1990,7 +2015,7 @@ fn closing_a_subview_reloads_cleared_clipboard_preview_and_icons() {
         requests[before..].iter().any(|request| {
             request.kind == ClipImageKind::Preview && request.clip_id == "clip-demo-image"
         }),
-        "closing Settings must re-request the selected image preview after a superseded failure"
+        "closing a subview must re-request the selected image preview after a superseded failure"
     );
 }
 
@@ -3584,6 +3609,7 @@ fn recycle_modal_confirms_then_calls_host() {
 fn file_search_shows_indexing_and_offline_states_without_blocking() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
+        s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec!["C:/dev/projects".into()];
         s.start_file_index();
     });
@@ -3637,24 +3663,29 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
 fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     let (mut rt, host) = runtime();
     assert!(rt.state.settings.file_search);
-    assert!(rt.state.available_scopes().contains(&Scope::Files));
+    assert_eq!(rt.state.available_scopes(), Scope::ALL.to_vec());
+    assert!(rt.find("scope-files").is_none());
 
-    // Bare f / file shapes show a subtle hint without hijacking normal search.
+    // Bare f shows a subtle hint without hijacking normal search.
     paste(&mut rt, "f");
     assert!(rt.find("file-search-hint").is_some());
     assert!(rt.state.results.iter().all(|r| r.kind != RowKind::File));
-    paste(&mut rt, "f ");
-    assert!(
-        rt.find("file-search-hint").is_none(),
-        "hint disappears once Space starts file search"
-    );
-    paste(&mut rt, "f report");
+    // Pressing Space enters the prefix but waits for a follow-up query instead of
+    // enumerating the whole file index immediately.
+    rt.update(|s, _| s.set_query_text("f "));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("file-search-hint").is_some());
+    assert!(rt.state.results.is_empty());
+    assert!(rt.find("empty").is_some());
+    rt.update(|s, _| s.set_query_text("f report"));
+    rt.frame(1.0 / 60.0);
     assert!(rt.find("file-search-hint").is_none());
 
     // Starting the index requests default + custom roots and carries a generation.
     let dir = tempfile::tempdir().unwrap();
     let custom = dir.path().to_string_lossy().into_owned();
     rt.update(|s, _| {
+        s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec![custom.clone()];
         s.start_file_index();
     });
@@ -3672,26 +3703,30 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     let stale_generation = request.generation;
     rt.update(|s, _| {
         s.start_file_index();
-        s.finish_file_index_for(stale_generation, Vec::new(), vec!["stale".into()]);
+        s.finish_file_index_for(
+            stale_generation,
+            Vec::new(),
+            vec!["stale".into()],
+            Vec::new(),
+        );
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.files_loading);
     assert!(rt.state.file_issues.is_empty());
     rt.update(|s, _| {
         let generation = s.file_index_generation;
-        s.finish_file_index_for(generation, fixtures::demo_files(), Vec::new());
+        s.finish_file_index_for(generation, fixtures::demo_files(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.files_loading);
     assert_eq!(rt.state.files.len(), fixtures::demo_files().len());
 
-    // Toggling off clears the index, hides the Files scope, and drops the watcher.
+    // Toggling off clears the index and drops the watcher.
     rt.update(|s, _| s.toggle_file_search());
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings.file_search);
     assert!(rt.state.files.is_empty());
     assert!(!rt.state.files_loading);
-    assert!(!rt.state.available_scopes().contains(&Scope::Files));
     let last = host.last_file_scan_request().expect("disable request");
     assert!(last.roots.is_empty());
     paste(&mut rt, "f");
@@ -3702,9 +3737,322 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.settings.file_search);
     assert!(rt.state.files_loading);
-    assert!(rt.state.available_scopes().contains(&Scope::Files));
+    assert_eq!(rt.state.available_scopes(), Scope::ALL.to_vec());
     let last = host.last_file_scan_request().expect("re-enable request");
     assert!(!last.roots.is_empty());
+}
+
+#[test]
+fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() {
+    let (mut rt, host) = runtime();
+    assert!(rt.state.settings.file_search);
+    assert!(rt.state.settings.file_search_disabled_drives.is_empty());
+    assert!(!rt.state.settings.file_search_specific_folders);
+
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Files), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("settings-files").is_some());
+    assert!(rt.find("toggle-file-search").is_some());
+    assert!(rt.find("toggle-file-search-entire-system").is_none());
+    assert!(rt.find("toggle-file-search-specific-folders").is_some());
+    assert!(rt.find("lib-add-root").is_some());
+    assert!(rt.find("lib-add-cmd").is_none());
+    let all_drives = crate::platform::system_index_roots();
+    for root in &all_drives {
+        assert!(
+            rt.find(&crate::view::file_drive_key(root)).is_some(),
+            "missing drive row {}",
+            root.display()
+        );
+    }
+    let drives: Vec<std::path::PathBuf> = all_drives
+        .into_iter()
+        .filter(|root| root.is_dir())
+        .collect();
+
+    // Every available drive is enabled by default.
+    rt.update(|s, _| s.start_file_index());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files_loading);
+    assert!(rt.find("files-index-progress").is_some());
+    assert!(rt.find("files-index-progress-bar").is_some());
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| s.update_file_scan_progress(generation, 42, 1234));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.file_scan_dirs_scanned, 42);
+    assert_eq!(rt.state.file_scan_files_found, 1234);
+    let request = host.last_file_scan_request().expect("all-drives scan");
+    for root in &drives {
+        assert!(
+            request
+                .roots
+                .iter()
+                .any(|candidate| crate::file_index::same_root(candidate, root)),
+            "missing system root {} in {:?}",
+            root.display(),
+            request.roots
+        );
+    }
+
+    // Toggling one drive off removes only that drive; the others stay indexed.
+    if let Some(first) = drives.first() {
+        rt.update(|s, _| s.toggle_file_search_drive(first));
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !crate::file_index::drive_enabled(&rt.state.settings, first),
+            "{} should be off",
+            first.display()
+        );
+        let request = host.last_file_scan_request().expect("drive-off scan");
+        assert!(
+            !request
+                .roots
+                .iter()
+                .any(|root| crate::file_index::same_root(root, first)),
+            "disabled drive {} should be excluded",
+            first.display()
+        );
+        for other in drives.iter().skip(1) {
+            assert!(
+                request
+                    .roots
+                    .iter()
+                    .any(|root| crate::file_index::same_root(root, other)),
+                "other drive {} should remain",
+                other.display()
+            );
+        }
+        rt.update(|s, _| s.toggle_file_search_drive(first));
+        rt.frame(1.0 / 60.0);
+        assert!(crate::file_index::drive_enabled(&rt.state.settings, first));
+    }
+
+    // Adding a folder from the Files section enables specific folders so it takes effect.
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().to_string_lossy().into_owned();
+    rt.update(|s, tx| {
+        s.set_lib_mode(crate::app::LibAddMode::FileRoot, tx);
+        let focused = s.lib_target.focused;
+        s.lib_target = rune::TextEdit::new(custom.clone());
+        s.lib_target.focused = focused;
+        s.submit_library_form(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings.file_search_specific_folders);
+    assert!(
+        rt.state
+            .settings
+            .file_search_roots
+            .iter()
+            .any(|root| crate::path_browse::same_path(std::path::Path::new(root), dir.path()))
+    );
+    let request = host.last_file_scan_request().expect("specific-folder scan");
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| crate::file_index::same_root(root, dir.path()))
+    );
+
+    // Turning every drive off leaves only the standard and specific folders.
+    for root in &drives {
+        rt.update(|s, _| s.toggle_file_search_drive(root));
+    }
+    rt.frame(1.0 / 60.0);
+    let request = host.last_file_scan_request().expect("specific-only scan");
+    for system in &drives {
+        assert!(
+            !request
+                .roots
+                .iter()
+                .any(|root| crate::file_index::same_root(root, system)),
+            "disabled drive {} should be off",
+            system.display()
+        );
+    }
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| crate::file_index::same_root(root, dir.path()))
+    );
+
+    // Turning specific folders off as well leaves nothing to index.
+    rt.update(|s, _| s.toggle_file_search_specific_folders());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings.file_search_specific_folders);
+    assert!(
+        host.last_file_scan_request()
+            .expect("empty scan")
+            .roots
+            .is_empty()
+    );
+}
+
+#[test]
+fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let normal_file = dir.path().join("normal.txt");
+    std::fs::write(&normal_file, "normal").unwrap();
+    let protected_dir = dir.path().join("protected");
+    std::fs::create_dir_all(&protected_dir).unwrap();
+    let protected_file = protected_dir.join("secret.txt");
+    std::fs::write(&protected_file, "secret").unwrap();
+    let cache_path = dir.path().join("file-index.json");
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.file_index = Some(cache_path.clone());
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
+        s.start_file_index();
+    });
+    rt.frame(1.0 / 60.0);
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| {
+        s.finish_file_index_for(
+            generation,
+            vec![crate::model::FileEntry::from_path(normal_file.clone())],
+            Vec::new(),
+            vec![protected_dir.clone()],
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.file_privileged_routes, vec![protected_dir.clone()]);
+    assert!(rt.state.files.iter().any(|file| file.path == normal_file));
+
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Files), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("files-privileged-card").is_some());
+    assert!(rt.find("files-add-privileged").is_some());
+    assert!(rt.find("files-privileged-status").is_some());
+
+    rt.update(|s, _| s.start_privileged_file_scan());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.file_privileged_loading);
+    assert!(rt.find("files-index-progress").is_some());
+    let request = host
+        .last_privileged_scan_request()
+        .expect("privileged request");
+    assert_eq!(request.generation, generation);
+    assert_eq!(request.routes, vec![protected_dir.clone()]);
+    assert!(
+        request
+            .roots
+            .iter()
+            .any(|root| crate::file_index::same_root(root, dir.path()))
+    );
+    assert_eq!(
+        request.cache_path.as_deref(),
+        Some(crate::file_index::privileged_cache_path(&cache_path).as_path())
+    );
+
+    rt.update(|s, _| {
+        s.finish_privileged_file_scan_for(
+            generation,
+            vec![crate::model::FileEntry::from_path(protected_file.clone())],
+            Vec::new(),
+            Vec::new(),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.file_privileged_loading);
+    assert!(rt.state.file_privileged_routes.is_empty());
+    assert!(
+        rt.state
+            .files
+            .iter()
+            .any(|file| file.path == protected_file)
+    );
+    assert!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("privileged folder"))
+    );
+    let roots = rt.state.effective_file_roots();
+    let privileged_cache = crate::file_index::privileged_cache_path(&cache_path);
+    let cached =
+        crate::file_index::load_cache(&privileged_cache, &roots).expect("privileged cache");
+    assert_eq!(
+        cached,
+        vec![crate::model::FileEntry::from_path(protected_file.clone())]
+    );
+
+    // Normal rescans and watcher batches keep elevated results.
+    rt.update(|s, _| s.start_file_index());
+    rt.frame(1.0 / 60.0);
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| {
+        s.finish_file_index_for(
+            generation,
+            vec![crate::model::FileEntry::from_path(normal_file.clone())],
+            Vec::new(),
+            Vec::new(),
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .files
+            .iter()
+            .any(|file| file.path == protected_file),
+        "privileged files survive a normal rescan"
+    );
+    rt.update(|s, _| {
+        s.finish_file_watch_for(
+            generation,
+            vec![crate::model::FileEntry::from_path(normal_file.clone())],
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .files
+            .iter()
+            .any(|file| file.path == protected_file),
+        "privileged files survive watcher updates"
+    );
+
+    // Turning file search off clears the privileged entries and skipped routes.
+    rt.update(|s, _| s.toggle_file_search());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files.is_empty());
+    assert!(rt.state.file_privileged_routes.is_empty());
+}
+
+#[test]
+fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.start_file_index());
+    rt.frame(1.0 / 60.0);
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| {
+        s.finish_file_index_for(
+            generation,
+            Vec::new(),
+            Vec::new(),
+            vec![std::path::PathBuf::from("C:/protected")],
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    host.set_privileged_scan_error(Some("Administrator approval was cancelled"));
+    rt.update(|s, _| s.start_privileged_file_scan());
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.file_privileged_loading);
+    assert!(rt.state.settings_notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Error && notice.text.contains("cancelled")
+    }));
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| s.start_privileged_file_scan());
+    rt.frame(1.0 / 60.0);
+    assert!(host.last_privileged_scan_request().is_none());
+    assert!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("No administrator"))
+    );
 }
 
 #[test]
@@ -3718,6 +4066,7 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
 
     rt.update(|s, _| {
         s.paths.file_index = Some(cache_path.clone());
+        s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
         let roots = s.effective_file_roots();
         crate::file_index::save_cache(&cache_path, &roots, &cached_files).unwrap();
@@ -3745,7 +4094,7 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
     let refreshed = vec![crate::model::FileEntry::from_path(refreshed_file)];
     rt.update(|s, _| {
         let generation = s.file_index_generation;
-        s.finish_file_index_for(generation, refreshed.clone(), Vec::new());
+        s.finish_file_index_for(generation, refreshed.clone(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
@@ -3756,87 +4105,70 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
 }
 
 #[test]
-fn files_tab_lists_indexed_roots_browses_them_and_hides_destructive_root_actions() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("Projects");
-    std::fs::create_dir_all(&root).unwrap();
-    let file = root.join("report.txt");
-    std::fs::write(&file, "hello").unwrap();
+fn file_index_cached_worker_result_updates_before_scan_completes() {
     let (mut rt, _host) = runtime();
-    rt.update(|s, tx| {
+    let cached = Arc::new(vec![crate::model::FileEntry::from_path(
+        std::path::PathBuf::from("C:/dev/cached.txt"),
+    )]);
+    let privileged = Arc::new(Vec::new());
+    let final_files = Arc::new(fixtures::demo_files());
+    rt.update(|s, _| {
         s.settings.file_search = true;
-        s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
-        s.files = Arc::new(vec![crate::model::FileEntry::from_path(file.clone())]);
-        s.set_scope(Scope::Files, tx);
-        s.set_query_text("");
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(
-        rt.state.results.iter().all(|row| {
-            !matches!(row.action, crate::model::Action::OpenFile { .. })
-                && matches!(row.action, crate::model::Action::BrowseFolder { .. })
-        }),
-        "empty Files tab lists folders, not the flat file index"
-    );
-    let root_index = rt
-        .state
-        .results
-        .iter()
-        .position(|row| {
-            matches!(
-                &row.action,
-                crate::model::Action::BrowseFolder { path }
-                    if crate::path_browse::same_path(path, &root)
-            )
-        })
-        .expect("custom indexed root row");
-    assert_eq!(rt.state.results[root_index].title, "Projects");
-    assert_eq!(
-        rt.state.results[root_index].subtitle,
-        root.display().to_string()
-    );
-    assert!(
-        rt.find("scope-files").is_some(),
-        "Files tab stays available"
-    );
-
-    // Root rows never expose destructive actions for the whole indexed folder.
-    rt.update(|s, tx| {
-        s.selected = root_index;
-        assert!(s.open_panel(tx));
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.panel_actions.contains(&PanelAction::OpenFolder));
-    assert!(rt.state.panel_actions.contains(&PanelAction::CopyPath));
-    for blocked in [
-        PanelAction::RecycleFile,
-        PanelAction::RenameFile,
-        PanelAction::MoveFile,
-        PanelAction::DuplicateFile,
-        PanelAction::CompressZip,
-    ] {
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_roots = vec!["C:/dev".into()];
+        s.start_file_index();
+        let generation = s.file_index_generation;
+        s.finish_file_index_cache_for(generation, Arc::clone(&cached), Arc::clone(&privileged));
+        assert_eq!(s.files.as_ref(), cached.as_ref());
         assert!(
-            !rt.state.panel_actions.contains(&blocked),
-            "root row should not offer {blocked:?}"
+            s.files_loading,
+            "cached data appears while the background scan continues"
         );
-    }
-    rt.update(|s, tx| {
-        s.panel_open = false;
-        s.activate_index(root_index, tx);
+        s.finish_file_index_cache_for(
+            generation.wrapping_sub(1),
+            Arc::new(Vec::new()),
+            Arc::clone(&privileged),
+        );
+        assert_eq!(s.files.as_ref(), cached.as_ref(), "stale cache ignored");
+        s.finish_file_index_computed_for(
+            generation,
+            Arc::clone(&final_files),
+            Arc::clone(&privileged),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(!s.files_loading);
+        assert_eq!(s.files.as_ref(), final_files.as_ref());
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.scope, Scope::Files);
-    assert!(
-        rt.state.results.iter().any(|row| row.title == "report.txt"
-            && matches!(row.action, crate::model::Action::OpenFile { .. })),
-        "Enter on a root browses its contents"
-    );
+}
 
-    // Typing still searches the flat index from the Files tab.
-    rt.update(|s, _| s.set_query_text("report"));
+#[test]
+fn file_search_triggers_from_f_keyword_only_without_files_scope_tab() {
+    let (mut rt, _host) = runtime();
+    assert!(
+        rt.find("scope-files").is_none(),
+        "the launcher has no Files scope tab"
+    );
+    assert!(rt.find("scope-all").is_some());
+    assert!(rt.find("scope-notes").is_some());
+    rt.update(|s, _| {
+        s.settings.file_search = true;
+        s.files = Arc::new(fixtures::demo_files());
+        s.set_query_text("f report");
+    });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "report.txt");
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|row| row.kind == RowKind::File));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert!(rt.find("scope-files").is_none());
+
+    rt.update(|s, _| s.set_query_text("f "));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.results.is_empty());
+    rt.update(|s, _| s.set_query_text("file report"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.results.iter().all(|row| row.kind != RowKind::File));
 }
 
 #[test]
@@ -3848,11 +4180,12 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.paths.file_index = Some(cache_path.clone());
+        s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
         s.files = Arc::new(Vec::new());
         s.start_file_index();
         let generation = s.file_index_generation;
-        s.finish_file_index_for(generation, Vec::new(), Vec::new());
+        s.finish_file_index_for(generation, Vec::new(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
 
@@ -3881,36 +4214,62 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
 fn settings_view_shows_totals_and_hidden_pinned_manager() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
-    assert!(rt.find("settings-button").is_some());
-    assert!(rt.find("settings-view").is_some());
+    assert!(rt.state.settings_window_open);
+    assert!(!rt.state.visible, "opening Settings hides the launcher");
+    assert!(rt.find("settings-window-root").is_some());
+    assert!(rt.find("settings-card").is_some());
+    assert!(rt.find("settings-sidebar").is_some());
+    assert!(rt.find("settings-logo").is_some());
+    assert!(rt.find("settings-minimize").is_none());
+    assert!(rt.find("settings-maximize").is_none());
+    assert!(rt.find("settings-close").is_some());
     assert!(rt.find("settings-tab-general").is_some());
     assert!(rt.find("settings-tab-hotkeys").is_some());
-    assert!(rt.find("settings-tab-library").is_some());
+    assert!(rt.find("settings-tab-files").is_some());
+    assert!(rt.find("settings-tab-commands").is_some());
     assert!(rt.find("settings-tab-guide").is_some());
     assert!(rt.find("settings-tab-aliases").is_some());
     assert!(rt.find("settings-tab-diagnostics").is_some());
     assert!(rt.find("hotkey-main").is_none());
     assert!(rt.find("toggle-startup").is_some());
     assert!(rt.find("toggle-clipboard").is_some());
-    assert!(rt.find("toggle-file-search").is_some());
+    assert!(rt.find("toggle-file-search").is_none());
     assert!(rt.find("settings-reload").is_some());
     tap_key(&mut rt, "settings-tab-hotkeys");
     assert!(rt.find("hotkey-main").is_some());
     assert!(rt.find("hotkey-clipboard").is_some());
-    tap_key(&mut rt, "settings-tab-library");
+    tap_key(&mut rt, "settings-tab-files");
+    assert!(rt.find("toggle-file-search").is_some());
+    assert!(rt.find("toggle-file-search-entire-system").is_none());
+    for root in crate::platform::system_index_roots() {
+        assert!(rt.find(&crate::view::file_drive_key(&root)).is_some());
+    }
+    assert!(rt.find("toggle-file-search-specific-folders").is_some());
     assert!(rt.find("lib-add-root").is_some());
     if !crate::file_index::default_root_entries().is_empty() {
         assert!(rt.find("lib-default-root-0").is_some());
     }
-    // No persistent app-count label in the main header, and no scope chip inside the input.
-    assert!(rt.find("scope-chip").is_none());
-    // Starting to type closes the subview and searches again, even with focus on a Settings
-    // control rather than the query field.
+    tap_key(&mut rt, "settings-tab-commands");
+    assert!(rt.find("lib-add-cmd").is_some());
+    assert!(rt.find("lib-add-root").is_none());
+    // Typing in the standalone Settings window never leaks into the hidden launcher query.
     for ch in ["c", "o", "d", "e"] {
         send(&mut rt, key(Key::Text(ch.into())));
     }
+    assert!(rt.state.settings_window_open);
+    assert!(rt.state.query.text.is_empty());
     assert_eq!(rt.state.subview, None);
+
+    // Closing Settings returns to the tray; the launcher can be summoned and searched normally.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.settings_window_open);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("settings-button").is_some());
+    assert!(rt.find("scope-chip").is_none());
+    for ch in ["c", "o", "d", "e"] {
+        send(&mut rt, key(Key::Text(ch.into())));
+    }
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
 
     rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
@@ -3920,34 +4279,1020 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
 }
 
 #[test]
-fn alt_s_toggles_settings_from_query_and_action_panel() {
+fn settings_window_switches_tabs_and_persists_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    rt.update(|s, _| s.paths.state = Some(state_path.clone()));
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::General), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert_eq!(rt.state.subview, None);
+
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
+
+    let placement = rune::WindowPlacement {
+        position: (120, 140),
+        content_position: (120, 140),
+        content_size: (1040, 720),
+        scale: 1.0,
+        maximized: false,
+        minimized: false,
+        full_screen: false,
+        restore: None,
+        display: None,
+        work_area: None,
+    };
+    rt.update(|s, _| s.record_settings_window_placement(placement));
+    let loaded = crate::prefs::load_file(&state_path).unwrap();
+    let saved = loaded.settings_window_placement.expect("placement saved");
+    assert_eq!(saved.position, (120, 140));
+    assert_eq!(saved.content_size, (1040, 720));
+    assert!(saved.outer_size.is_none());
+    assert!(!saved.maximized);
+}
+
+#[test]
+fn settings_window_open_failure_reports_on_launcher() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.visible = false;
+        s.settings_window_open = true;
+    });
+    rt.update(|s, tx| s.settings_window_open_failed("no display", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("no display"))
+    );
+}
+
+#[test]
+fn save_as_snippet_opens_library_settings_form() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-1") {
+            s.selected = index;
+        }
+        s.refresh_panel_actions();
+    });
+    rt.frame(1.0 / 60.0);
+    let save_index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::SaveAsSnippet)
+        .expect("text clip exposes Save as Snippet");
+    rt.update(|s, tx| s.activate_panel_index(save_index, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.settings_window_open);
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Snippet);
+    assert_eq!(
+        rt.state.lib_target.text,
+        "cargo test --workspace --all-targets"
+    );
+    assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
+}
+
+#[test]
+fn save_as_snippet_focuses_settings_when_commands_already_open() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Commands), tx));
+    settle(&mut rt);
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_scope(Scope::Clipboard, tx);
+        s.set_query_text("");
+        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-1") {
+            s.selected = index;
+        }
+        s.refresh_panel_actions();
+    });
+    rt.frame(1.0 / 60.0);
+    let save_index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|action| *action == PanelAction::SaveAsSnippet)
+        .expect("text clip exposes Save as Snippet");
+    rt.update(|s, tx| s.activate_panel_index(save_index, tx));
+    settle(&mut rt);
+    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Snippet);
+    assert!(
+        rt.state.settings_focus_request.is_none(),
+        "the mounted Commands form consumed the focus request without polling"
+    );
+    assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
+}
+
+#[test]
+fn launcher_modal_and_save_draft_do_not_leak_into_open_settings() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::General), tx);
+        s.open_alias_modal(
+            "app:visual-studio-code".into(),
+            "Visual Studio Code".into(),
+            tx,
+        );
+    });
+    settle(&mut rt);
+    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        matches!(rt.state.modal, Modal::SetAlias { .. }),
+        "Settings-owned modal survives the launcher overlay"
+    );
+    rt.update(|s, _| {
+        s.modal = Modal::KillProcess {
+            pid: 1,
+            name: "launcher process".into(),
+        };
+        s.save_draft = rune::TextEdit::new("C:/tmp/image.png");
+        s.save_error = Some("launcher save error".into());
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.modal,
+        Modal::None,
+        "launcher-owned modal is cleared instead of rendering in Settings"
+    );
+    assert!(rt.state.save_draft.text.is_empty());
+    assert!(rt.state.save_error.is_none());
+    assert!(rt.state.settings_window_open);
+}
+
+#[test]
+fn settings_left_arrow_respects_text_inputs_and_theme_grid() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("applications-search"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("applications-search"),
+        "Left belongs to the Applications text input"
+    );
+
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Appearance), tx));
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
+    send(&mut rt, key(Key::Left));
+    assert_ne!(
+        rt.presented_focus_key(),
+        Some("settings-tab-appearance"),
+        "Left stays in the theme grid instead of jumping to the sidebar"
+    );
+
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::General), tx));
+    settle(&mut rt);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
+}
+
+#[test]
+fn settings_applications_lists_filters_requests_icons_and_toggles_enabled() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.local.set_alias("app:visual-studio-code", "vsc");
+        s.local.hidden.push("app:spotify".into());
+    });
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+    assert_eq!(rt.presented_focus_key(), Some("applications-search"));
+    assert!(rt.find("settings-tab-applications").is_some());
+    assert!(rt.find("applications-row-app-visual-studio-code").is_some());
+    assert!(rt.find("applications-row-app-spotify").is_some());
+    assert!(rt.find("applications-enable-app-spotify").is_some());
+    let icon_key = host
+        .icon_requests()
+        .iter()
+        .find(|request| request.key == "app:visual-studio-code")
+        .map(|request| request.key.clone())
+        .expect("Applications requests icons for visible app rows");
+    rt.update(|s, _| {
+        s.finish_icon_batch(vec![(
+            icon_key.clone(),
+            rune::Pixels::from_rgba(1, 1, vec![0, 128, 255, 255]),
+        )]);
+    });
+    assert!(
+        rt.state.icons.contains_key(&icon_key),
+        "icon batches are cached while the Settings window is open even with the launcher hidden"
+    );
+
+    paste(&mut rt, "vsc");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.applications_filter.text, "vsc");
+    assert!(rt.find("applications-row-app-visual-studio-code").is_some());
+    assert!(rt.find("applications-row-app-microsoft-edge").is_none());
+
+    rt.update(|s, _| {
+        s.applications_filter = rune::TextEdit::new("");
+        s.applications_filter_changed();
+    });
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "applications-enable-app-spotify");
+    assert!(!rt.state.local.is_hidden("app:spotify"));
+    assert!(rt.find("applications-row-app-spotify").is_some());
+    tap_key(&mut rt, "applications-enable-app-spotify");
+    assert!(rt.state.local.is_hidden("app:spotify"));
+    assert!(rt.find("applications-row-app-spotify").is_some());
+}
+
+#[test]
+fn every_settings_pane_scrolls_with_virtualized_content() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        for i in 0..20 {
+            s.catalog.commands.push(CommandEntry {
+                id: format!("cmd:virtual-{i}"),
+                name: format!("Virtual Command {i}"),
+                subtitle: "Virtual command for settings scroll coverage".into(),
+                keywords: Vec::new(),
+                target: LaunchTarget::Url(format!("https://example.com/{i}")),
+                quicklink: None,
+                hotkey: String::new(),
+            });
+            s.local
+                .set_alias(&format!("cmd:virtual-{i}"), &format!("vc{i}"));
+            s.local.pinned.push(format!("app:orphan-{i}"));
+            s.config_issues
+                .push(format!("Virtual diagnostic issue {i}"));
+        }
+        s.invalidate_snapshot();
+    });
+    for tab in crate::model::SettingsTab::ALL {
+        rt.update(|s, tx| s.open_settings_window(Some(tab), tx));
+        settle(&mut rt);
+        let max = rt.state.settings_scroll_max;
+        if max <= 0.0 {
+            assert_eq!(rt.state.settings_scroll_offset, 0.0);
+            continue;
+        }
+        let before = rt.state.settings_scroll_offset;
+        for _ in 0..8 {
+            rt.wheel(480.0, 320.0, -240.0);
+            rt.frame(1.0 / 60.0);
+        }
+        settle(&mut rt);
+        assert!(
+            rt.state.settings_scroll_offset > before,
+            "{tab:?} should move when scrolled with the wheel (max {max})"
+        );
+    }
+    // Guide rows are virtualized too, so scrolling remounts the window rather than carrying
+    // the entire reference sheet through every frame.
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Guide), tx);
+    });
+    settle(&mut rt);
+    let guide_before = rt.state.settings_scroll_offset;
+    for _ in 0..10 {
+        rt.wheel(780.0, 300.0, -240.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    assert!(rt.state.settings_scroll_offset > guide_before);
+}
+
+#[test]
+fn settings_sidebar_scrolls_navigation_and_keeps_bottom_hint_visible() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::General), tx));
+    settle(&mut rt);
+    assert!(rt.find("settings-sidebar-nav-scroll").is_some());
+    let hint = rt
+        .presented("settings-sidebar-hint")
+        .expect("sidebar hint laid out")
+        .0;
+    let sidebar_bottom = hint[1] + hint[3];
+    let diagnostics_before = rt
+        .presented("settings-tab-diagnostics")
+        .expect("diagnostics nav item laid out")
+        .0;
+    for _ in 0..8 {
+        rt.wheel(120.0, 300.0, -240.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    let diagnostics_after = rt
+        .presented("settings-tab-diagnostics")
+        .expect("diagnostics nav item laid out after scrolling")
+        .0;
+    assert!(
+        diagnostics_after[1] < diagnostics_before[1] - 1.0,
+        "sidebar navigation scrolls with the wheel ({diagnostics_before:?} -> {diagnostics_after:?})"
+    );
+    assert!(
+        diagnostics_after[1] + diagnostics_after[3] <= sidebar_bottom,
+        "scrolled Diagnostics item stays above the fixed sidebar hint"
+    );
+    let hint_after = rt
+        .presented("settings-sidebar-hint")
+        .expect("sidebar hint remains laid out")
+        .0;
+    assert_eq!(hint_after, hint, "sidebar hint stays fixed at the bottom");
+}
+
+#[test]
+fn main_page_app_icon_requests_use_result_row_ids() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "code");
+    let row_id = rt.state.results[0].id.clone();
+    assert_eq!(row_id, "app:visual-studio-code");
+    let request = host
+        .icon_requests()
+        .into_iter()
+        .find(|request| request.key == row_id)
+        .expect("main-page app icon requests use the result row id the view looks up");
+    rt.update(|s, _| {
+        s.finish_icon_batch(vec![(
+            request.key.clone(),
+            rune::Pixels::from_rgba(1, 1, vec![255, 128, 0, 255]),
+        )]);
+    });
+    assert!(rt.state.icons.contains_key(&row_id));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].id, row_id);
+}
+
+#[test]
+fn settings_applications_virtualizes_long_install_lists() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        let base = s.catalog.apps[0].clone();
+        s.catalog.apps = (0..300)
+            .map(|i| {
+                let mut app = base.clone();
+                app.id = format!("app:virtual-{i:03}");
+                app.name = format!("Virtual App {i:03}");
+                app.path = std::path::PathBuf::from(format!("C:/Apps/Virtual App {i:03}.lnk"));
+                app.icon_key = Some(app.path.to_string_lossy().into_owned());
+                app
+            })
+            .collect();
+        s.catalog.apps_loaded = true;
+    });
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
+    });
+    settle(&mut rt);
+    let before_keys: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|element| {
+            !element.exiting
+                && element
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("applications-row-app-virtual-"))
+        })
+        .filter_map(|element| element.key)
+        .collect();
+    assert!(!before_keys.is_empty(), "Applications mounts visible rows");
+    assert!(
+        before_keys.len() < 300,
+        "Applications must virtualize long lists instead of mounting all 300 rows (mounted {})",
+        before_keys.len()
+    );
+    assert!(
+        rt.state.settings_scroll_max > 0.0,
+        "Applications scroll content is taller than its viewport"
+    );
+    let before_offset = rt.state.settings_scroll_offset;
+    for _ in 0..20 {
+        rt.wheel(600.0, 360.0, -300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    assert!(
+        rt.state.settings_scroll_offset > before_offset,
+        "Applications scroll viewport moves with the wheel"
+    );
+    let later_rows_mounted = rt.elements().into_iter().any(|element| {
+        element.key.as_deref().is_some_and(|key| {
+            key.starts_with("applications-row-app-virtual-")
+                && !before_keys.iter().any(|old| old == key)
+        })
+    });
+    assert!(
+        later_rows_mounted,
+        "scrolled Applications rows mount lazily"
+    );
+}
+
+#[test]
+fn settings_applications_preserve_cached_icons_and_retry_missed_icons() {
+    let (mut rt, host) = runtime();
+    let icon_key = "app:visual-studio-code".to_owned();
+    let edge_key = rt
+        .state
+        .catalog
+        .apps
+        .iter()
+        .map(|app| app.id.clone())
+        .find(|id| {
+            id != &icon_key
+                && !host
+                    .icon_requests()
+                    .iter()
+                    .any(|request| &request.key == id)
+        })
+        .expect("an app icon not already requested by the initial launcher rows");
+    rt.update(|s, _| {
+        s.finish_icon_batch(vec![(
+            icon_key.clone(),
+            rune::Pixels::from_rgba(1, 1, vec![0, 128, 255, 255]),
+        )]);
+    });
+    assert!(rt.state.icons.contains_key(&icon_key));
+
+    let before_open = host.icon_requests().len();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.icons.contains_key(&icon_key),
+        "icons decoded by the launcher survive opening Settings"
+    );
+    let opened = host.icon_requests();
+    assert!(
+        !opened[before_open..]
+            .iter()
+            .any(|request| request.key == icon_key),
+        "cached launcher icons are not requested again"
+    );
+    assert!(
+        opened[before_open..]
+            .iter()
+            .any(|request| request.key == edge_key),
+        "other visible applications still request icons"
+    );
+
+    // A failed extraction clears pending and is retried when Applications is entered again;
+    // before this fix its key stayed pending forever and the row remained on the letter tile.
+    rt.update(|s, _| s.finish_icon_misses(vec![edge_key.clone()]));
+    let after_miss = host.icon_requests().len();
+    rt.update(|s, _| s.set_settings_tab(crate::model::SettingsTab::General));
+    rt.update(|s, _| {
+        s.set_settings_tab(crate::model::SettingsTab::Applications);
+    });
+    assert!(
+        host.icon_requests()[after_miss..]
+            .iter()
+            .any(|request| request.key == edge_key)
+    );
+}
+
+#[test]
+fn settings_applications_alias_hotkey_and_launch_work() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
+    rt.frame(1.0 / 60.0);
+
+    let alias_key = crate::model::application_control_key("alias", "app:visual-studio-code");
+    // The taller Applications rows put the alphabetical last real app below the bottom edge of
+    // the smaller headless runtime viewport; scroll it into view before pointer activation.
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 220.0));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, &alias_key);
+    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    paste(&mut rt, "vsc");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.alias_for("app:visual-studio-code"),
+        Some("vsc")
+    );
+    assert_eq!(rt.presented_focus_key(), Some(alias_key.as_str()));
+    assert!(
+        rt.find("applications-alias-app-visual-studio-code")
+            .is_some()
+    );
+
+    // Cancelling the alias modal returns focus to the Applications alias button.
+    tap_key(&mut rt, &alias_key);
+    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.alias_for("app:visual-studio-code"),
+        Some("vsc")
+    );
+    assert_eq!(rt.presented_focus_key(), Some(alias_key.as_str()));
+
+    let record_key = format!(
+        "{}-record",
+        crate::model::entry_hotkey_key("app:visual-studio-code")
+    );
+    rt.update(|_, tx| tx.focus(&record_key, true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Entry(
+            "app:visual-studio-code".into()
+        ))
+    );
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state.local.app_hotkeys.get("app:visual-studio-code"),
+        Some(&"ctrl+shift+v".to_owned())
+    );
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("app:visual-studio-code".into())
+            && chord == "ctrl+shift+v"
+    }));
+    assert_eq!(rt.presented_focus_key(), Some(record_key.as_str()));
+
+    let clear_key = format!(
+        "{}-clear",
+        crate::model::entry_hotkey_key("app:visual-studio-code")
+    );
+    rt.update(|_, tx| tx.focus(&clear_key, true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        !rt.state
+            .local
+            .app_hotkeys
+            .contains_key("app:visual-studio-code")
+    );
+    assert_eq!(
+        host.hotkey_updates().last(),
+        Some(&(
+            crate::model::HotkeyTarget::Entry("app:visual-studio-code".into()),
+            String::new()
+        ))
+    );
+
+    // App hotkeys are registered and launch the app, and appear in the Hotkeys section too.
+    rt.update(|s, _| {
+        s.local
+            .app_hotkeys
+            .insert("app:visual-studio-code".into(), "ctrl+shift+v".into());
+        s.shortcuts_ready = true;
+        s.sync_entry_hotkeys();
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("app:visual-studio-code".into())
+            && chord == "ctrl+shift+v"
+    }));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_query_text("");
+        s.run_entry_hotkey("app:visual-studio-code", tx);
+    });
+    assert!(host.launches().iter().any(|target| match target {
+        LaunchTarget::Shortcut(path) => path.to_string_lossy().ends_with("Visual Studio Code.lnk"),
+        _ => false,
+    }));
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkeys-apps-card").is_some());
+    assert!(rt.find("hotkey-entry-app-visual-studio-code").is_some());
+
+    // A chord already assigned to another app is rejected.
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let edge_record = format!(
+        "{}-record",
+        crate::model::entry_hotkey_key("app:microsoft-edge")
+    );
+    rt.update(|_, tx| tx.focus(&edge_record, true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("Already bound to Visual Studio Code"))
+    );
+    assert!(
+        !rt.state
+            .local
+            .app_hotkeys
+            .contains_key("app:microsoft-edge")
+    );
+}
+
+#[test]
+fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(None, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+    tap_key(&mut rt, "settings-close");
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
+    // Native window close while hidden also summons the launcher.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(None, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.settings_window_closed_callback(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
+
+    // If the launcher is already visible behind Settings, closing keeps its query.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(None, tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.set_query_text("cargo");
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    rt.update(|s, tx| s.settings_window_closed_callback(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.query.text, "cargo");
+
+    // Quitting/relaunching suppresses the return-to-launcher behavior.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(None, tx);
+        s.settings_suppress_launcher_return = true;
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.settings_window_closed_callback(tx));
+    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.visible);
+
+    // Opening Settings again clears the one-shot quit/relaunch suppression.
+    rt.update(|s, tx| s.open_settings_window(None, tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.settings_window_closed_callback(tx));
+    assert!(rt.state.visible);
+}
+
+#[test]
+fn launcher_hide_preserves_open_settings_drafts_and_modals() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Commands), tx);
+        s.set_lib_mode(crate::app::LibAddMode::Command, tx);
+        s.lib_name = rune::TextEdit::new("My command");
+        s.lib_target = rune::TextEdit::new("https://example.com");
+        s.open_alias_modal("app:visual-studio-code".into(), "VS Code".into(), tx);
+        s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx);
+        s.settings_notice = Some(crate::model::Notice::info("Settings notice"));
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib_name.text, "My command");
+    assert!(
+        matches!(rt.state.modal, Modal::SetAlias { .. }),
+        "settings modal survives summoning the launcher"
+    );
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Clipboard)
+    );
+    assert!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text == "Settings notice")
+    );
+
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib_name.text, "My command");
+    assert!(rt.state.settings_window_open);
+
+    rt.update(|s, tx| s.settings_window_closed_callback(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.lib_mode == crate::app::LibAddMode::None);
+    assert!(rt.state.recording_hotkey.is_none());
+    assert!(rt.state.modal == Modal::None);
+}
+
+#[test]
+fn launcher_notice_does_not_leak_into_open_settings() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
+        s.settings_notice = Some(crate::model::Notice::success("Settings saved"));
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.notice.is_none(),
+        "preserved Settings notice is not shown in the launcher"
+    );
+    rt.update(|s, _| s.notice = Some(crate::model::Notice::info("Launcher copied")));
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Launcher copied")
+    );
+    assert_eq!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Settings saved"),
+        "launcher notice does not overwrite the Settings notice"
+    );
+    rt.update(|s, _tx| {
+        s.settings_notice = Some(crate::model::Notice::error("Settings write failed"));
+    });
+    assert_eq!(
+        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("Launcher copied"),
+        "Settings notice does not overwrite the launcher notice"
+    );
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.notice.is_none());
+    assert_eq!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Settings write failed")
+    );
+}
+
+#[test]
+fn app_uninstall_refreshes_cached_applications_rows() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
+    settle(&mut rt);
+    let path = rt.state.catalog.apps[0].path.clone();
+    let app_id = rt.state.catalog.apps[0].id.clone();
+    rt.update(|s, tx| s.finish_classic_uninstall("Visual Studio Code".into(), path, tx));
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.applications_visible_indices().len(),
+        rt.state.catalog.apps.len(),
+        "cached application indices stay aligned after uninstall"
+    );
+    assert!(
+        rt.state
+            .applications_visible_indices()
+            .iter()
+            .all(|&index| index < rt.state.catalog.apps.len())
+    );
+    assert!(!rt.state.catalog.apps.iter().any(|app| app.id == app_id));
+    assert!(
+        rt.state
+            .applications_visible_indices()
+            .iter()
+            .all(|&index| rt.state.catalog.apps[index].id != app_id)
+    );
+}
+
+#[test]
+fn incomplete_app_scans_do_not_prune_saved_app_hotkeys() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local
+            .app_hotkeys
+            .insert("app:visual-studio-code".into(), "ctrl+shift+v".into());
+    });
+    rt.update(|s, _| s.finish_app_scan(Vec::new(), vec!["scan failed".into()]));
+    assert!(
+        rt.state
+            .local
+            .app_hotkeys
+            .contains_key("app:visual-studio-code")
+    );
+    rt.update(|s, _| {
+        s.finish_app_scan(fixtures::demo_catalog().apps, vec!["partial".into()]);
+    });
+    assert!(
+        rt.state
+            .local
+            .app_hotkeys
+            .contains_key("app:visual-studio-code")
+    );
+}
+
+#[test]
+fn privileged_routes_still_unreadable_after_elevation_are_not_retried() {
+    let (mut rt, _host) = runtime();
+    let route = std::env::temp_dir().join("runecall-protected-route");
+    rt.update(|s, _| s.start_file_index());
+    rt.frame(1.0 / 60.0);
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| {
+        s.finish_file_index_for(generation, Vec::new(), Vec::new(), vec![route.clone()]);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.start_privileged_file_scan());
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        s.finish_privileged_file_scan_for(generation, Vec::new(), Vec::new(), vec![route.clone()]);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.file_privileged_loading);
+    assert!(
+        rt.state.file_privileged_routes.is_empty(),
+        "permanently unreadable routes should not loop UAC prompts"
+    );
+}
+
+#[test]
+fn privileged_scan_preserves_routes_outside_submitted_roots() {
+    let root_dir = tempfile::tempdir().unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    let submitted = root_dir.path().join("secret");
+    let outside = other_dir.path().join("secret");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_disabled_drives = crate::platform::system_index_roots()
+            .into_iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        s.settings.file_search_roots = vec![root_dir.path().to_string_lossy().into_owned()];
+        s.start_file_index();
+    });
+    rt.frame(1.0 / 60.0);
+    let generation = rt.state.file_index_generation;
+    rt.update(|s, _| {
+        s.finish_file_index_for(
+            generation,
+            Vec::new(),
+            Vec::new(),
+            vec![submitted.clone(), outside.clone()],
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.start_privileged_file_scan());
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        s.finish_privileged_file_scan_for(
+            generation,
+            Vec::new(),
+            Vec::new(),
+            vec![submitted.clone()],
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state
+            .file_privileged_routes
+            .iter()
+            .any(|route| crate::file_index::same_root(route, &submitted)),
+        "submitted route that remained unreadable is dropped"
+    );
+    assert!(
+        rt.state
+            .file_privileged_routes
+            .iter()
+            .any(|route| crate::file_index::same_root(route, &outside)),
+        "skipped route outside the submitted roots is preserved"
+    );
+}
+
+#[test]
+fn finish_app_scan_registers_persisted_app_hotkeys() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.local
+            .app_hotkeys
+            .insert("app:visual-studio-code".into(), "ctrl+shift+v".into());
+        s.local
+            .app_hotkeys
+            .insert("app:removed-app".into(), "ctrl+shift+r".into());
+        s.shortcuts_ready = true;
+    });
+    rt.update(|s, _| {
+        s.finish_app_scan(fixtures::demo_catalog().apps, Vec::new());
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("app:visual-studio-code".into())
+            && chord == "ctrl+shift+v"
+    }));
+    assert!(
+        rt.state.local.app_hotkeys.contains_key("app:removed-app"),
+        "one temporarily missing app keeps its hotkey for a grace scan"
+    );
+    rt.update(|s, _| {
+        s.finish_app_scan(fixtures::demo_catalog().apps, Vec::new());
+    });
+    assert!(
+        !rt.state.local.app_hotkeys.contains_key("app:removed-app"),
+        "app scans prune hotkeys after two consecutive missing scans"
+    );
+}
+
+#[test]
+fn settings_clear_clipboard_modal_survives_launcher_overlay() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::General), tx);
+        s.open_clear_modal(tx);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.modal,
+        Modal::ClearClipboard,
+        "Settings-owned clear modal survives the launcher overlay"
+    );
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+}
+
+#[test]
+fn alt_s_opens_settings_window_from_query_and_action_panel() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(rt.state.settings_window_open);
+    assert!(!rt.state.visible);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    // A second shortcut keeps the single Settings window open and focused.
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+
     // Command-form Alt+S (platform key event variant) works too.
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
-    send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
-    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.settings_window_open);
+    assert!(!rt.state.visible);
 
     // From the focused Action Panel filter, Alt+S closes the panel and opens Settings.
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert!(rt.state.panel_open);
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert!(!rt.state.panel_open);
+    assert!(!rt.state.visible);
 }
 
 #[test]
 fn settings_records_and_clears_hotkeys_live() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
     assert_eq!(
@@ -3957,7 +5302,7 @@ fn settings_records_and_clears_hotkeys_live() {
     // Esc cancels recording without closing Settings.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.recording_hotkey, None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 
     // Record Ctrl+Shift+V for Clipboard History.
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
@@ -3991,7 +5336,7 @@ fn settings_records_and_clears_hotkeys_live() {
 fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 
     // Super + Space (Mods::logo) records super+space.
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Main, tx));
@@ -4050,7 +5395,7 @@ fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
 fn settings_keyboard_navigation_toggles_and_tabs() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     // Enter toggles the first Settings control and keeps focus on the row.
@@ -4069,13 +5414,13 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.paused, !paused);
     assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 
     // Reload keeps focus on its button instead of jumping back to the query.
     rt.update(|_, tx| tx.focus("settings-reload", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-reload"));
 
     // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
@@ -4089,35 +5434,51 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+    assert_eq!(rt.presented_focus_key(), Some("applications-search"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-file-search"));
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
-    send(
-        &mut rt,
-        with_mods(
-            Key::Tab,
-            Mods {
-                ctrl: true,
-                cmd: true,
-                shift: true,
-                ..Mods::NONE
-            },
-        ),
+    let shift_ctrl_reverse = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    send(&mut rt, with_mods(Key::Tab, shift_ctrl_reverse));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-file-search"));
+    send(&mut rt, with_mods(Key::Tab, shift_ctrl_reverse));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
     );
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
-    assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
+    assert_eq!(rt.presented_focus_key(), Some("applications-search"));
 
-    // Only Left/Right rove through the tab bar; Up does not switch tabs and Down enters content.
+    // Sidebar Up/Down move between sections and keep focus in the sidebar; Right enters the
+    // active section body.
     rt.update(|_, tx| tx.focus("settings-tab-eval", true));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
-    assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
-    assert_eq!(rt.presented_focus_key(), Some("settings-tab-library"));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-hotkeys"));
+    rt.update(|_, tx| tx.focus("settings-tab-eval", true));
+    rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-applications"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.presented_focus_key(), Some("applications-search"));
 }
 
 #[test]
@@ -4198,6 +5559,13 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
     // Library form: Enter on + Command opens the form and focuses Name, Tab moves fields, and
     // Enter in a field submits the form and returns focus to + Command.
     send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
     send(&mut rt, key(Key::Enter));
@@ -4234,16 +5602,16 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
-    // Enter starts recording on the query field; Esc cancels and returns focus.
+    // Enter starts recording while the record button keeps focus; Esc cancels and stays put.
     send(&mut rt, key(Key::Enter));
     assert_eq!(
         rt.state.recording_hotkey,
         Some(crate::model::HotkeyTarget::Main)
     );
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.recording_hotkey, None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
     // A recorded chord saves and returns focus to the record button.
@@ -4296,7 +5664,7 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 }
 
@@ -4311,7 +5679,7 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-clear-clipboard"));
 
     // Confirming clears history; the opener disappears, but focus stays inside Settings.
@@ -4320,7 +5688,7 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert!(rt.state.clipboard.is_empty());
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     let focus = rt.presented_focus_key();
     assert_eq!(
         focus,
@@ -4341,6 +5709,13 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
@@ -4349,10 +5724,39 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     // Esc cancels the Library form and returns focus to + Command.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
 
-    // Escape in an Eval field closes Settings.
+    // Escape in an Eval field closes the Settings window and summons the launcher.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                ctrl: true,
+                cmd: true,
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
     send(
         &mut rt,
         with_mods(
@@ -4369,19 +5773,19 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     rt.update(|_, tx| tx.focus("eval-rem-base", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.settings_window_open);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.state.visible);
 
-    // Backspace on a non-text Settings control closes Settings and edits the query.
+    // Backspace on a non-text Settings control never leaks into the hidden launcher query.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cod");
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
-    assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "co");
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.state.query.text, "cod");
 }
 
 #[test]
@@ -4389,10 +5793,12 @@ fn settings_guide_alias_enter_fills_query_and_closes() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
     send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.state.query.text, "cb ");
     assert_eq!(rt.presented_focus_key(), Some("query"));
@@ -4406,7 +5812,7 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
     });
     rt.update(|s, tx| {
         s.set_settings_tab(crate::model::SettingsTab::Aliases);
-        s.open_subview(SubView::Settings, tx);
+        s.open_settings_window(None, tx);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("alias-remove-0"));
@@ -4417,17 +5823,11 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
             .aliases
             .contains_key("app:visual-studio-code")
     );
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
-    let focus = rt.presented_focus_key();
-    assert_eq!(
-        focus,
-        Some("settings-back"),
-        "removing the only alias leaves focus on Back inside Settings"
-    );
+    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_tab == crate::model::SettingsTab::Aliases);
 
     rt.update(|s, tx| {
-        s.set_settings_tab(crate::model::SettingsTab::Diagnostics);
-        s.open_subview(SubView::Settings, tx);
+        s.open_settings_window(Some(crate::model::SettingsTab::Diagnostics), tx);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
@@ -5407,6 +6807,83 @@ fn path_browsing_copy_cut_and_paste_files() {
 }
 
 #[test]
+fn file_rows_and_preview_offer_copy_only_os_drag_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.txt");
+    let b = dir.path().join("b.txt");
+    std::fs::write(&a, "alpha").unwrap();
+    std::fs::write(&b, "beta").unwrap();
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    assert_eq!(rt.state.results.len(), 2);
+    let first_id = rt.state.results[0].id.clone();
+    let row_key = result_row_layout_key(&rt, &first_id);
+    let (rx, ry) = rt.find(&row_key).expect("first file row laid out");
+    rt.pointer_down(rx, ry);
+    rt.pointer_move(rx + 20.0, ry);
+    let start = rt.take_drag_out().expect("file row starts an OS drag");
+    assert_eq!(start.item.paths(), std::slice::from_ref(&a));
+    assert!(!start.item.allows_move(), "file drags are copy-only");
+    assert!(
+        !start.item.drops_within_app(),
+        "dropping back on Runecall should not accept the file drag"
+    );
+    rt.pointer_up(rx + 20.0, ry);
+    rt.frame(1.0 / 60.0);
+
+    // Dragging a checked multi-selection carries every selected file.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    let row_key = result_row_layout_key(&rt, &first_id);
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
+    let (rx, ry) = rt.find(&row_key).expect("first file row still laid out");
+    rt.pointer_down(rx, ry);
+    rt.pointer_move(rx + 20.0, ry);
+    let batch = rt
+        .take_drag_out()
+        .expect("multi-selection starts an OS drag");
+    let mut paths = batch.item.paths().to_vec();
+    paths.sort();
+    assert_eq!(paths, vec![a.clone(), b.clone()]);
+    assert!(!batch.item.allows_move());
+    rt.pointer_up(rx + 20.0, ry);
+    rt.frame(1.0 / 60.0);
+
+    // The preview pane drags the highlighted file too.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
+    let (px, py) = rt.find("file-preview").expect("preview pane laid out");
+    rt.pointer_down(px, py);
+    rt.pointer_move(px + 20.0, py);
+    let preview = rt.take_drag_out().expect("preview starts an OS drag");
+    assert_eq!(preview.item.paths(), std::slice::from_ref(&a));
+    assert!(!preview.item.allows_move());
+    rt.pointer_up(px + 20.0, py);
+    rt.frame(1.0 / 60.0);
+
+    // A stale indexed path no longer exists and must not offer a broken CF_HDROP payload.
+    std::fs::remove_file(&a).unwrap();
+    assert!(rt.state.selected_file_drag_item().is_none());
+}
+
+#[test]
+fn non_file_rows_do_not_start_file_drags() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "code");
+    let row_id = rt.state.results[0].id.clone();
+    let row_key = result_row_layout_key(&rt, &row_id);
+    let (x, y) = rt.find(&row_key).expect("app row laid out");
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 20.0, y);
+    assert!(rt.take_drag_out().is_none());
+    rt.pointer_up(x + 20.0, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+}
+
+#[test]
 fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     let dir = tempfile::tempdir().unwrap();
     for name in ["a.txt", "b.txt", "c.txt"] {
@@ -6231,8 +7708,8 @@ fn notes_scope_after_files_lists_searches_and_opens_notes() {
         s.invalidate_snapshot();
     });
 
-    // Alt+8 jumps to the Notes scope after Files.
-    send(&mut rt, with_mods(Key::Text("8".into()), Mods::ALT));
+    // Alt+7 jumps to the Notes scope now that Files is not a scope tab.
+    send(&mut rt, with_mods(Key::Text("7".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::Notes);
     assert!(rt.find("scope-notes").is_some());
     assert_eq!(rt.state.results[0].id, "builtin:notes");
@@ -8011,14 +9488,14 @@ fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
     assert_eq!(rt.state.modal, Modal::None);
 
     // Settings -> Patch notes reopens the notes and closing returns to Settings.
-    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
     tap_key(&mut rt, "settings-patch-notes");
     assert_eq!(rt.state.modal, Modal::PatchNotes);
     assert!(rt.find("patch-notes-dialog").is_some());
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 }
 
 fn sample_dependency_prompt(command: Option<&str>) -> crate::model::DependencyPrompt {
@@ -8644,7 +10121,7 @@ fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
     });
     assert!(
         rt.state
-            .notice
+            .settings_notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
@@ -8738,7 +10215,7 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
     });
     rt.frame(1.0 / 60.0);
     let query_before = rt.state.query.text.clone();
-    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
     send(
         &mut rt,
@@ -8754,12 +10231,15 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
     );
     send(&mut rt, key(Key::Tab));
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(rt.state.query.text, query_before);
     assert!(host.copied_paths().is_empty());
     assert!(host.moved_paths().is_empty());
-    assert!(rt.state.visible);
+    assert!(
+        !rt.state.visible,
+        "the launcher stays hidden behind Settings"
+    );
 }
 
 #[test]
@@ -8932,10 +10412,10 @@ fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
 }
 
 #[test]
-fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
+fn ctrl_comma_keeps_the_focused_settings_control_open() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     tap_key(&mut rt, "settings-tab-eval");
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
@@ -8950,8 +10430,11 @@ fn ctrl_comma_closes_settings_even_after_clicking_a_button() {
         "Settings button clicks keep focus on the button for keyboard navigation"
     );
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.presented_focus_key(), Some("eval-save"));
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.settings_window_open);
 }
 
 #[test]
@@ -9101,7 +10584,7 @@ fn subview_and_same_scope_switch_reset_action_panel_filter() {
     assert_eq!(rt.state.panel_filter.text, "path");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyPath]);
 
-    rt.update(|s, tx| s.open_subview(SubView::Settings, tx));
+    rt.update(|s, tx| s.open_settings_window(None, tx));
     assert!(!rt.state.panel_open);
     assert!(rt.state.panel_filter.text.is_empty());
     assert_eq!(rt.state.panel_selected, 0);
@@ -9390,7 +10873,7 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
         );
         send(&mut rt, key(Key::Enter));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.subview, Some(SubView::Settings));
+        assert!(rt.state.settings_window_open);
         assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
         assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
         for key in [
@@ -9414,7 +10897,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     );
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
 
@@ -9433,7 +10916,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     );
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     assert!(rt.find("hotkey-main").is_some());
@@ -9472,7 +10955,10 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
         rt.state.recording_hotkey,
         Some(crate::model::HotkeyTarget::Entry("cmd:deploy".into()))
     );
-    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("hotkey-entry-cmd-deploy-record")
+    );
     send(
         &mut rt,
         with_mods(
@@ -9525,7 +11011,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     assert_eq!(deploy_hotkey(&rt), "ctrl+alt+d");
     assert!(
         rt.state
-            .notice
+            .settings_notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
@@ -9711,16 +11197,18 @@ fn system_status_queries_render_and_refresh_from_the_host() {
 }
 
 #[test]
-fn settings_header_cycle_reaches_patch_notes_and_back() {
+fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
 
     for expected in [
         crate::model::SettingsTab::Appearance,
         crate::model::SettingsTab::Hotkeys,
         crate::model::SettingsTab::Evaluation,
+        crate::model::SettingsTab::Applications,
+        crate::model::SettingsTab::Files,
         crate::model::SettingsTab::Commands,
         crate::model::SettingsTab::Guide,
         crate::model::SettingsTab::Aliases,
@@ -9730,18 +11218,10 @@ fn settings_header_cycle_reaches_patch_notes_and_back() {
         assert_eq!(rt.state.settings_tab, expected);
     }
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
-    assert_eq!(
-        rt.state.settings_tab,
-        crate::model::SettingsTab::Diagnostics
-    );
-    send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
-    send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
-    // Reverse cycling wraps through Back and Patch notes into Diagnostics.
+    // Reverse cycling wraps from General back to Diagnostics.
     let shift_ctrl = Mods {
         ctrl: true,
         cmd: true,
@@ -9749,52 +11229,26 @@ fn settings_header_cycle_reaches_patch_notes_and_back() {
         ..Mods::NONE
     };
     send(&mut rt, with_mods(Key::Tab, shift_ctrl));
-    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
-    send(&mut rt, with_mods(Key::Tab, shift_ctrl));
-    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
-    send(&mut rt, with_mods(Key::Tab, shift_ctrl));
     assert_eq!(
         rt.state.settings_tab,
         crate::model::SettingsTab::Diagnostics
     );
     assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
 
-    // Enter on Patch notes opens the modal and Esc returns focus to the button.
+    // Enter on the sidebar What's new action opens the modal and Esc returns focus to it.
     rt.update(|_, tx| tx.focus("settings-patch-notes", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 
-    // Enter on Back closes Settings and returns focus to the query.
-    rt.update(|_, tx| tx.focus("settings-back", true));
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-
-    // Plain Tab / Shift+Tab traverse the tab bar, Patch notes, Back, and content.
-    let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    rt.update(|_, tx| tx.focus("settings-tab-general", true));
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-    send(&mut rt, shift_tab());
-    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
-    send(&mut rt, shift_tab());
-    assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
-    send(&mut rt, shift_tab());
-    assert_eq!(rt.presented_focus_key(), Some("settings-tab-general"));
-    send(&mut rt, shift_tab());
-    assert_eq!(rt.presented_focus_key(), Some("settings-back"));
+    // Esc with no modal or form open closes the standalone window and summons the launcher.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.settings_window_open);
+    assert!(rt.state.visible);
 }
 
 #[test]
@@ -10512,7 +11966,7 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
     assert!(backup_path.is_file());
     assert!(
         rt.state
-            .notice
+            .settings_notice
             .as_ref()
             .unwrap()
             .text
@@ -10586,7 +12040,7 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
     assert_eq!(rt.state.settings.hotkey, "alt+space");
     assert!(
         rt.state
-            .notice
+            .settings_notice
             .as_ref()
             .unwrap()
             .text
@@ -10671,7 +12125,7 @@ fn backup_export_validates_commands_and_import_rolls_back_config_failure() {
     assert_eq!(rt.state.modal, Modal::None);
     assert!(
         rt.state
-            .notice
+            .settings_notice
             .as_ref()
             .unwrap()
             .text
@@ -10930,7 +12384,7 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     settle(&mut rt);
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
 
     let mut reached_import = false;
@@ -10963,9 +12417,11 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
         button[1],
         button[1] + button[3]
     );
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 9999.0));
+    settle(&mut rt);
     assert!(
         !rt.state.settings_fades.bottom,
-        "bottom fade should turn off once the bottom controls are in view (offset={}, max={})",
+        "bottom fade should turn off at the end of the pane (offset={}, max={})",
         rt.state.settings_scroll_offset, rt.state.settings_scroll_max
     );
 }
@@ -11003,7 +12459,7 @@ fn appearance_steppers_work_from_the_keyboard_and_pointer() {
     assert_eq!(rt.state.settings.panel_opacity, 92);
     assert_eq!(rt.state.settings.font_scale, 100);
     assert_eq!(rt.presented_focus_key(), Some("appearance-defaults"));
-    assert_eq!(rt.state.subview, Some(SubView::Settings));
+    assert!(rt.state.settings_window_open);
 
     theme::set_appearance("warm", 92, 100, true);
 }
@@ -11112,6 +12568,7 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
         notes: crate::notes::NoteStore::default(),
         timers: crate::timers::TimerState::default(),
         timer_service: None,
+        settings_window: None,
     });
     assert!(state.show_onboarding);
     let mut rt = Runtime::new(

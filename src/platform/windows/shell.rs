@@ -6,14 +6,16 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{OsStr, c_void};
+use std::ffi::{OsStr, OsString, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -28,14 +30,15 @@ use windows_sys::Win32::System::Registry::{
     RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    CREATE_SUSPENDED, GetExitCodeProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
-    FOF_SILENT, ILCreateFromPathW, SHFILEOPSTRUCTW, SHFileOperationW, SHOpenFolderAndSelectItems,
-    ShellExecuteW,
+    FOF_SILENT, ILCreateFromPathW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHFILEOPSTRUCTW,
+    SHFileOperationW, SHOpenFolderAndSelectItems, ShellExecuteExW, ShellExecuteW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 
 use crate::model::LaunchTarget;
 
@@ -158,9 +161,9 @@ fn quote_arg(arg: &str) -> String {
     out
 }
 
-fn join_args(args: &[String]) -> String {
+fn join_args<S: AsRef<OsStr>>(args: &[S]) -> String {
     args.iter()
-        .map(|a| quote_arg(a))
+        .map(|a| quote_arg(&a.as_ref().to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -540,6 +543,107 @@ pub fn launch_admin(target: &LaunchTarget) -> Result<(), String> {
             Err("Workflows cannot be launched as administrator".to_owned())
         }
         LaunchTarget::Url(_) => Err("URLs cannot be opened as administrator".to_owned()),
+    }
+}
+
+/// Launch a helper elevated through UAC and wait for it to exit. Returns an error when the user
+/// cancels the prompt, the helper fails, or `cancel` is tripped while waiting.
+pub fn run_elevated_helper(
+    program: &Path,
+    args: &[OsString],
+    cancel: &std::sync::atomic::AtomicBool,
+    cancel_path: &Path,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+
+    let verb_w = wide(OsStr::new("runas"));
+    let file_w = wide(program.as_os_str());
+    let params = join_args(args);
+    let params_w = wide(OsStr::new(&params));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lpVerb: verb_w.as_ptr(),
+        lpFile: file_w.as_ptr(),
+        lpParameters: params_w.as_ptr(),
+        lpDirectory: std::ptr::null(),
+        nShow: SW_HIDE,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: `info` is a fully initialised SHELLEXECUTEINFOW whose pointers reference wide
+    // buffers that live until ShellExecuteExW returns. UAC cancellation is reported by the API.
+    let launched = unsafe { ShellExecuteExW(&mut info) };
+    if launched == 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(1223) {
+            return Err("Administrator approval was cancelled".to_owned());
+        }
+        return Err(format!(
+            "Could not start the elevated scan helper: {} (error {})",
+            err,
+            err.raw_os_error().unwrap_or(0)
+        ));
+    }
+    let handle = info.hProcess;
+    if handle.is_null() {
+        return Err("Elevated scan helper did not expose a process handle".to_owned());
+    }
+    let finish = |handle: HANDLE| -> Result<(), String> {
+        let mut code: u32 = 0;
+        // SAFETY: `handle` is valid and `code` is a writable u32 output.
+        unsafe {
+            GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+        }
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("Privileged scan helper failed (exit code {code})"))
+        }
+    };
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            // Ask the child to stop cooperatively. The elevated process cannot be terminated from
+            // this unelevated token, so signal its cancel file and wait briefly for it to exit.
+            let _ = std::fs::write(cancel_path, b"cancel");
+            // SAFETY: `handle` is a valid process handle owned by this function.
+            let wait = unsafe { WaitForSingleObject(handle, 3000) };
+            if wait == WAIT_OBJECT_0 {
+                let _ = finish(handle);
+            } else {
+                // SAFETY: closing our handle does not terminate the elevated process, which will
+                // observe the cancel file and exit on its own.
+                unsafe {
+                    TerminateProcess(handle, 1);
+                    CloseHandle(handle);
+                }
+            }
+            return Err("Privileged scan cancelled".to_owned());
+        }
+        // SAFETY: `handle` is a valid process handle owned by this function.
+        let wait = unsafe { WaitForSingleObject(handle, 100) };
+        match wait {
+            WAIT_OBJECT_0 => return finish(handle),
+            WAIT_TIMEOUT => {}
+            WAIT_FAILED => {
+                let err = std::io::Error::last_os_error();
+                // SAFETY: `handle` is a valid process handle owned by this function.
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(format!("Could not wait for privileged scan helper: {err}"));
+            }
+            other => {
+                // SAFETY: `handle` is a valid process handle owned by this function.
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(format!(
+                    "Unexpected wait result while waiting for privileged scan helper ({other})"
+                ));
+            }
+        }
     }
 }
 
@@ -1659,7 +1763,7 @@ Default=1
             );
         }
         assert_eq!(
-            join_args(&[r"C:\Program Files\".into(), "next".into()]),
+            join_args(&[String::from(r"C:\Program Files\"), String::from("next"),]),
             r#""C:\Program Files\\" next"#
         );
         assert_eq!(quote_cmd_arg("spaced arg"), "\"spaced arg\"");

@@ -1679,6 +1679,7 @@ dependencies = [
  "dbus",
  "directories",
  "flate2",
+ "libc",
  "md-5",
  "minisign-verify",
  "notify",

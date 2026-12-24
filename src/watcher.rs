@@ -105,6 +105,91 @@ enum WatchMessage {
     Rescan,
 }
 
+fn watch_root_key(path: &Path) -> String {
+    let mut raw = path.to_string_lossy().replace('/', "\\");
+    let root_len = if cfg!(windows) { 3 } else { 1 };
+    while raw.len() > root_len && raw.ends_with('\\') {
+        raw.pop();
+    }
+    if cfg!(windows) {
+        raw.to_ascii_lowercase()
+    } else {
+        raw
+    }
+}
+
+fn watch_key_within(key: &str, parent: &str) -> bool {
+    if key == parent {
+        return true;
+    }
+    if !key.starts_with(parent) {
+        return false;
+    }
+    if parent.ends_with('\\') {
+        key.len() > parent.len()
+    } else {
+        key.as_bytes().get(parent.len()) == Some(&b'\\')
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_pseudo_root_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "proc" | "sys" | "dev" | "run" | "snap" | "tmp" | "lost+found"
+        )
+}
+
+/// Deduplicate overlapping roots (a parent already covers descendants) and, on Linux, avoid
+/// recursively watching pseudo-filesystems at `/` (which exhausts inotify watches and loops).
+fn prepare_watch_roots(mut roots: Vec<PathBuf>) -> Vec<(PathBuf, RecursiveMode)> {
+    roots.retain(|root| root.is_dir());
+    roots.sort_by_key(|root| (watch_root_key(root).len(), watch_root_key(root)));
+    let mut accepted: Vec<(String, PathBuf)> = Vec::new();
+    let mut plans: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    for root in roots {
+        let key = watch_root_key(&root);
+        if accepted
+            .iter()
+            .any(|(parent_key, _)| watch_key_within(&key, parent_key))
+        {
+            continue;
+        }
+        accepted.push((key, root.clone()));
+        #[cfg(target_os = "linux")]
+        if root == Path::new("/") {
+            plans.push((root.clone(), RecursiveMode::NonRecursive));
+            if let Ok(read) = fs::read_dir(&root) {
+                let mut children: Vec<PathBuf> = read
+                    .filter_map(Result::ok)
+                    .filter_map(|entry| {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if is_pseudo_root_dir(&name) {
+                            return None;
+                        }
+                        let file_type = entry.file_type().ok()?;
+                        if file_type.is_symlink() || !file_type.is_dir() {
+                            return None;
+                        }
+                        Some(entry.path())
+                    })
+                    .collect();
+                children.sort();
+                plans.extend(
+                    children
+                        .into_iter()
+                        .map(|child| (child, RecursiveMode::Recursive)),
+                );
+            }
+            continue;
+        }
+        plans.push((root, RecursiveMode::Recursive));
+    }
+    plans
+}
+
 /// Watch indexed roots recursively and call `AppState::on_file_paths_changed` after debounced
 /// create/remove/rename bursts. Watcher errors and buffer-overflow rescan events trigger a full
 /// background re-index. Returns an error only when no root could be watched.
@@ -112,6 +197,7 @@ pub fn spawn_file_watcher(
     handle: AppHandle<AppState>,
     roots: Vec<PathBuf>,
 ) -> Result<FileWatcher, String> {
+    let watch_plan = prepare_watch_roots(roots);
     let (tx, rx) = mpsc::channel::<WatchMessage>();
     let mut watcher = notify::recommended_watcher(move |event: Result<Event, notify::Error>| {
         let event = match event {
@@ -139,11 +225,8 @@ pub fn spawn_file_watcher(
     .map_err(|err| format!("could not create file watcher: {err}"))?;
 
     let mut watched = 0usize;
-    for root in roots {
-        if !root.is_dir() {
-            continue;
-        }
-        match watcher.watch(&root, RecursiveMode::Recursive) {
+    for (root, mode) in watch_plan {
+        match watcher.watch(&root, mode) {
             Ok(()) => watched += 1,
             Err(err) => eprintln!(
                 "runecall: could not watch file search folder {}: {err}",
@@ -203,6 +286,20 @@ pub fn spawn_file_watcher(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_watch_roots_are_deduplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let plan = prepare_watch_roots(vec![child.clone(), parent.clone()]);
+        assert_eq!(
+            plan,
+            vec![(parent.clone(), RecursiveMode::Recursive)],
+            "child root is already covered by its parent"
+        );
+    }
 
     #[test]
     fn watcher_can_be_created_and_dropped_for_an_existing_directory() {

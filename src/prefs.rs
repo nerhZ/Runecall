@@ -29,6 +29,13 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     // A hidden item cannot also be pinned.
     prefs.pinned.retain(|id| !prefs.hidden.contains(id));
     prefs.aliases.retain(|_, v| !v.trim().is_empty());
+    prefs.app_hotkeys.retain(|id, chord| {
+        let chord = chord.trim();
+        !id.trim().is_empty() && !chord.is_empty()
+    });
+    for chord in prefs.app_hotkeys.values_mut() {
+        *chord = chord.trim().to_owned();
+    }
     prefs.patch_notes_seen_version =
         crate::patch_notes::normalize_version(&prefs.patch_notes_seen_version);
     normalize_paste_stack(&mut prefs.paste_stack);
@@ -57,6 +64,13 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     let mut clean = prefs.clone();
     clean.version = 1;
     clean.pinned.retain(|id| !clean.hidden.contains(id));
+    clean.app_hotkeys.retain(|id, chord| {
+        let chord = chord.trim();
+        !id.trim().is_empty() && !chord.is_empty()
+    });
+    for chord in clean.app_hotkeys.values_mut() {
+        *chord = chord.trim().to_owned();
+    }
     normalize_paste_stack(&mut clean.paste_stack);
     let json = serde_json::to_string_pretty(&clean)
         .map_err(|err| format!("Could not encode local state: {err}"))?;
@@ -126,6 +140,31 @@ mod tests {
     }
 
     #[test]
+    fn app_hotkeys_roundtrip_and_normalize_without_breaking_legacy_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut prefs = LocalPrefs::default();
+        prefs
+            .app_hotkeys
+            .insert("app:visual-studio-code".into(), " ctrl+shift+v ".into());
+        prefs.app_hotkeys.insert("app:empty".into(), "   ".into());
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(
+            loaded.app_hotkeys.get("app:visual-studio-code"),
+            Some(&"ctrl+shift+v".to_owned())
+        );
+        assert!(!loaded.app_hotkeys.contains_key("app:empty"));
+
+        crate::secure_store::write_encrypted(
+            &path,
+            br#"{"version":1,"pinned":[],"hidden":[],"aliases":{}}"#,
+        )
+        .unwrap();
+        assert!(load_file(&path).unwrap().app_hotkeys.is_empty());
+    }
+
+    #[test]
     fn hidden_wins_over_pin_and_corrupt_json_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
@@ -134,9 +173,11 @@ mod tests {
             pinned: vec!["a".into(), "b".into(), "b".into()],
             hidden: vec!["b".into()],
             aliases: Default::default(),
+            app_hotkeys: Default::default(),
             patch_notes_seen_version: "0.4.0".into(),
             paste_stack: Vec::new(),
             onboarding_complete: None,
+            settings_window_placement: None,
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();

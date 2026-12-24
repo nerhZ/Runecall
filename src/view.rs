@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::num::NonZeroU8;
 
 use rune::{
-    Color, Cx, El, FocusGroupAxis, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span,
-    SpanFamily, Spring, SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
+    Color, Cx, El, GrowthSpec, Key, KeyEvent, Link, ScrollPos, ScrollSpec, Span, SpanFamily,
+    Spring, SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
 };
 
 use crate::app::{AppState, ListEntry};
@@ -73,6 +73,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     cx.press_on_return();
     cx.focus_ring(2.0, 1.0, theme::accent());
     if !s.visible {
+        if s.settings_window_open && (s.settings_window.is_none() || rune::is_headless()) {
+            return settings_window_view(s, cx);
+        }
         return el().key("root").w_full().h_full();
     }
     match s.aero_raw_scene {
@@ -109,6 +112,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .clip_rounded(CARD_RADIUS)
         .child(header(s))
         .children(quicklink_arg_bar(s))
@@ -116,12 +120,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .children(issue_banners(s))
         .child(body(s))
-        .children(notice_strip(s))
+        .children(notice_strip(s.notice.as_ref()))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .child(footer(s));
 
     let animated_backdrop = theme::animated_backdrop_enabled();
-    let mut card = col().key("card").w_full().h_full().radius(CARD_RADIUS);
+    let mut card = col()
+        .key("card")
+        .w_full()
+        .h_full()
+        .radius(CARD_RADIUS)
+        .continuous_corners();
     if theme::acrylic_enabled() {
         card = card.system_material(SystemMaterial::Popover);
     }
@@ -155,7 +164,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .padding(PANEL_INSET)
         .child(card);
-    if let Some(modal) = modal_overlay(s) {
+    if s.render_launcher_modal()
+        && let Some(modal) = modal_overlay(s)
+    {
         root = root.child(modal);
     }
     root
@@ -275,7 +286,7 @@ fn system_glyph(size: f32, color: Color) -> El {
         .child(slider((track_w - knob) * 0.78))
 }
 
-/// Crisp vector folder glyph for the Files tab.
+/// Crisp vector folder glyph for the Settings Files section.
 fn files_glyph(size: f32, color: Color) -> El {
     let stroke = (size * 0.10).clamp(1.1, 1.5);
     let tab_w = (size * 0.44).round();
@@ -344,7 +355,6 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Windows => windows_glyph(13.0, color),
         Scope::Clipboard => clipboard_glyph(15.0, color),
         Scope::System => system_glyph(14.0, color),
-        Scope::Files => files_glyph(14.0, color),
         Scope::Notes => text("N").font(theme::style(13.5, 750.0)).color(color),
         Scope::Commands => commands_glyph(12.5, color),
         Scope::Emoji => emoji_glyph(15.0, color),
@@ -364,7 +374,6 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
-        Scope::Files => "Search indexed files or browse folders...",
         Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search emojis & symbols (Enter pastes)...",
@@ -455,7 +464,7 @@ fn brand_mark(s: &AppState) -> El {
         }
         Scope::Windows | Scope::System => theme::green(),
         Scope::Clipboard | Scope::Emoji => theme::accent_soft(),
-        Scope::Files | Scope::Notes | Scope::Commands => theme::cyan(),
+        Scope::Notes | Scope::Commands => theme::cyan(),
     };
     let border_color = if has_eval {
         theme::alpha(theme::accent(), 0.52)
@@ -597,7 +606,7 @@ fn header(s: &AppState) -> El {
         input_slot = input_slot.mask_fade_x(fade_left, fade_right);
     }
 
-    let settings_active = s.subview == Some(SubView::Settings);
+    let settings_active = s.settings_window_open;
     let settings_btn = row()
         .key("settings-button")
         .role("button")
@@ -652,17 +661,25 @@ fn scope_bar(s: &AppState) -> El {
     for scope in s.available_scopes() {
         tabs = tabs.child(scope_tab(s, scope));
     }
-    let show_file_scan = (s.scope == Scope::Files
-        || file_index::file_prefix_len(&s.query.text).is_some())
-        && s.files_loading;
-    let trimmed_query = s.query.text.trim_start();
-    let bare_file_hint = s.scope == Scope::All
+    let show_file_scan =
+        s.scope == Scope::All && file_index::has_file_prefix(&s.query.text) && s.files_loading;
+    let trimmed_query = s.query.text.trim();
+    let bare_file_hint =
+        s.scope == Scope::All && s.settings.file_search && trimmed_query.eq_ignore_ascii_case("f");
+    let pending_file_query = s.scope == Scope::All
         && s.settings.file_search
-        && (trimmed_query.eq_ignore_ascii_case("f") || trimmed_query.eq_ignore_ascii_case("file"));
+        && file_index::has_file_prefix(&s.query.text)
+        && !file_index::has_explicit_file_prefix(&s.query.text);
     let status = if bare_file_hint {
         Some((
             "file-search-hint",
             "Press Space to search files",
+            theme::muted(),
+        ))
+    } else if pending_file_query {
+        Some((
+            "file-search-hint",
+            "Keep typing to search files",
             theme::muted(),
         ))
     } else if show_file_scan {
@@ -801,7 +818,6 @@ fn scope_tab(s: &AppState, scope: Scope) -> El {
         Scope::System => {
             crate::search::system_command_count(s.paused, s.clipboard_count > 0, &s.local.hidden)
         }
-        Scope::Files => 0,
         Scope::Notes => s.notes.notes.len(),
         Scope::Commands => {
             let hidden = &s.local.hidden;
@@ -903,8 +919,8 @@ fn issue_banners(s: &AppState) -> Vec<El> {
             .py(6.0)
             .gap(8.0)
             .radius(8.0)
-            .fill(theme::alpha(theme::amber(), 0.12))
-            .border(1.0, theme::alpha(theme::amber(), 0.28))
+            .fill(theme::mix(theme::panel_solid(), theme::amber(), 0.20))
+            .border(1.0, theme::alpha(theme::amber(), 0.55))
             .center_y()
             .child(el().size(6.0, 6.0).radius(3.0).fill(theme::amber()))
             .child(
@@ -917,8 +933,8 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     ]
 }
 
-fn notice_strip(s: &AppState) -> Option<El> {
-    let notice = s.notice.as_ref()?;
+fn notice_strip(notice: Option<&crate::model::Notice>) -> Option<El> {
+    let notice = notice?;
     let (fg, bg, border) = match notice.tone {
         NoticeTone::Info => (
             theme::iris_soft(),
@@ -1069,15 +1085,25 @@ fn file_preview_pane(s: &AppState) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(theme::inset_tint())
+        .drag_out(|s: &AppState| s.selected_file_drag_item())
         .child(
-            row().w_full().gap(8.0).center_y().child(
-                text(header)
-                    .font(theme::style(9.5, 700.0))
-                    .color(theme::green_soft())
-                    .truncate()
-                    .min_w(0.0)
-                    .grow(1.0),
-            ),
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(header)
+                        .font(theme::style(9.5, 700.0))
+                        .color(theme::green_soft())
+                        .truncate()
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(
+                    text("Drag to copy")
+                        .font(theme::style(9.5, 520.0))
+                        .color(theme::faint()),
+                ),
         )
         .child(
             text(file_name)
@@ -1397,7 +1423,7 @@ fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     if s.scope == Scope::Clipboard {
         reserved += 30.0;
     }
-    if !s.persistent_issues().is_empty() {
+    if s.has_persistent_issues() {
         reserved += 38.0;
     }
     if s.notice.is_some() {
@@ -1919,7 +1945,18 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
-        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
+    if matches!(
+        row_data.action,
+        Action::OpenFile { .. } | Action::BrowseFolder { .. }
+    ) {
+        row_el = row_el.drag_out(move |s: &AppState| {
+            s.results
+                .get(index)
+                .and_then(|result| s.file_drag_item(result))
+        });
+    }
+    row_el = row_el
         .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
             accent
         } else {
@@ -2905,7 +2942,6 @@ fn action_panel(s: &AppState) -> El {
 
 fn subview_body(s: &AppState, subview: SubView) -> El {
     match subview {
-        SubView::Settings => settings_view(s),
         SubView::HiddenPinned => hidden_pinned_view(s),
         SubView::EvalHistory => eval_history_view(s),
         SubView::ScriptOutput => script_output_view(s),
@@ -3807,11 +3843,11 @@ fn eval_history_view(s: &AppState) -> El {
                     ))
                     .focusable(true)
                     .w_full()
-                    .min_h(36.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
+                    .min_h(48.0)
+                    .px(14.0)
+                    .py(8.0)
+                    .gap(10.0)
+                    .radius(9.0)
                     .center_y()
                     .fill(theme::veil(0.025))
                     .border(1.0, theme::border_faint())
@@ -4114,7 +4150,43 @@ fn settings_action_button(
     primary: bool,
     action: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
-    small_button(key, label, primary).on_press(action)
+    let key = key.into();
+    let label = label.into();
+    let fill = if primary {
+        theme::alpha(theme::green(), 0.12)
+    } else {
+        theme::veil(0.045)
+    };
+    let border = if primary {
+        theme::alpha(theme::green(), 0.38)
+    } else {
+        theme::border_soft()
+    };
+    row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(34.0)
+        .px(14.0)
+        .radius(9.0)
+        .shrink_by(0.0)
+        .center()
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(if primary {
+            theme::alpha(theme::iris(), 0.3)
+        } else {
+            theme::veil(0.11)
+        })
+        .focus_border(theme::alpha(theme::accent(), 0.72))
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .on_press(action)
+        .child(text_glow(
+            text(label)
+                .font(theme::style(12.5, 600.0))
+                .color(theme::ink()),
+        ))
 }
 
 fn small_button(key: impl Into<String>, label: impl Into<String>, primary: bool) -> El {
@@ -4177,44 +4249,95 @@ fn subview_title(title: &str, back_key: &'static str, extra: Option<El>) -> El {
     ))
 }
 
+const SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
+const SETTINGS_CONTENT_MAX_WIDTH: f32 = 920.0;
+const SETTINGS_CONTENT_PAD_X: f32 = 34.0;
+const SETTINGS_CONTENT_PAD_TOP: f32 = 6.0;
+const SETTINGS_CONTENT_PAD_BOTTOM: f32 = 36.0;
+
 fn stat_row(label: &str, value: String) -> El {
     row()
         .w_full()
-        .gap(12.0)
-        .h(26.0)
+        .gap(16.0)
+        .min_h(46.0)
+        .px(16.0)
+        .py(8.0)
         .center_y()
         .child(
             text(label.to_owned())
-                .font(theme::style(11.5, 500.0))
+                .font(theme::style(13.0, 500.0))
                 .color(theme::muted()),
         )
         .child(el().grow(1.0))
         .child(
             text(value)
-                .font(theme::style(11.5, 550.0))
+                .font(theme::style(13.0, 550.0))
                 .color(theme::ink())
-                .max_w(430.0)
+                .max_w(470.0)
                 .truncate(),
         )
 }
 
 fn section_label(label: &str) -> El {
+    text(label.to_owned())
+        .font(theme::style(13.5, 650.0))
+        .color(theme::ink())
+        .pt(22.0)
+        .pb(8.0)
+        .px(2.0)
+}
+
+fn settings_separator() -> El {
     row()
         .w_full()
-        .pt(6.0)
-        .pb(2.0)
-        .gap(5.0)
-        .center_y()
-        .child(text_glow(
-            text("$")
-                .font(theme::style(10.0, 700.0))
-                .color(theme::prompt_green()),
-        ))
-        .child(text_glow(
-            text(label.to_uppercase())
-                .font(theme::style(9.5, 700.0))
-                .color(theme::faint()),
-        ))
+        .px(16.0)
+        .child(el().w_full().h(1.0).fill(theme::border_faint()))
+}
+
+fn settings_separated_block(key: &'static str, row: El) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .gap(0.0)
+        .child(row)
+        .child(settings_separator())
+}
+
+fn settings_row_blocks(prefix: &str, rows: Vec<El>) -> Vec<El> {
+    let last = rows.len().saturating_sub(1);
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut block = col()
+                .key(format!("{prefix}-row-{index}"))
+                .w_full()
+                .gap(0.0)
+                .child(row);
+            if index < last {
+                block = block.child(settings_separator());
+            }
+            block
+        })
+        .collect()
+}
+
+fn settings_card(key: &'static str, children: Vec<El>) -> El {
+    let mut separated: Vec<El> = Vec::with_capacity(children.len() * 2);
+    for (index, child) in children.into_iter().enumerate() {
+        if index > 0 {
+            separated.push(settings_separator());
+        }
+        separated.push(child);
+    }
+    col()
+        .key(key)
+        .w_full()
+        .padding(8.0)
+        .gap(0.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .children(separated)
 }
 
 fn settings_toggle_row(
@@ -4230,41 +4353,41 @@ fn settings_toggle_row(
         .label(format!("{label}, {}", if enabled { "on" } else { "off" }))
         .focusable(true)
         .w_full()
-        .min_h(35.0)
-        .px(10.0)
-        .py(4.0)
-        .gap(10.0)
-        .radius(8.0)
+        .min_h(60.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(14.0)
+        .radius(10.0)
         .center_y()
-        .fill(theme::veil(0.025))
-        .border(1.0, theme::border_faint())
-        .hover_fill(theme::veil(0.055))
-        .focus_fill(theme::alpha(theme::accent(), 0.11))
-        .focus_border(theme::alpha(theme::accent(), 0.62))
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
+        .hover_fill(theme::veil(0.045))
+        .focus_fill(theme::alpha(theme::accent(), 0.10))
+        .focus_border(theme::alpha(theme::accent(), 0.50))
         .no_focus_ring()
         .on_press(on_press)
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(3.0)
                 .child(
                     text(label)
-                        .font(theme::style(12.5, 560.0))
+                        .font(theme::style(13.5, 560.0))
                         .color(theme::ink()),
                 )
                 .child(
                     text(subtitle)
-                        .font(theme::style(10.5, 450.0))
+                        .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
                 ),
         )
         .child(
             row()
-                .h(20.0)
-                .px(8.0)
-                .radius(5.0)
+                .h(26.0)
+                .px(10.0)
+                .radius(7.0)
                 .center()
                 .fill(if enabled {
                     theme::alpha(theme::prompt_green(), 0.16)
@@ -4281,7 +4404,7 @@ fn settings_toggle_row(
                 )
                 .child(
                     text(if enabled { "On" } else { "Off" })
-                        .font(theme::style(10.0, 660.0))
+                        .font(theme::style(11.0, 660.0))
                         .color(if enabled {
                             theme::green_soft()
                         } else {
@@ -4298,30 +4421,30 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
         .label(format!("Try {display}: {desc}"))
         .focusable(true)
         .w_full()
-        .min_h(28.0)
-        .px(8.0)
-        .py(4.0)
-        .gap(8.0)
-        .radius(6.0)
+        .min_h(46.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(10.0)
+        .radius(9.0)
         .center_y()
-        .fill(theme::veil(0.02))
-        .border(1.0, theme::border_faint())
-        .hover_fill(theme::veil(0.055))
-        .focus_fill(theme::alpha(theme::accent(), 0.11))
-        .focus_border(theme::alpha(theme::accent(), 0.58))
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
+        .hover_fill(theme::veil(0.05))
+        .focus_fill(theme::alpha(theme::accent(), 0.10))
+        .focus_border(theme::alpha(theme::accent(), 0.50))
         .no_focus_ring()
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(prefix, tx))
         .child(alias_badge(display))
         .child(
             text(desc)
-                .font(theme::style(11.5, 480.0))
+                .font(theme::style(12.5, 480.0))
                 .color(theme::ink())
                 .grow(1.0)
                 .truncate(),
         )
         .child(
             text("Try ↵")
-                .font(theme::style(9.5, 560.0))
+                .font(theme::style(10.0, 560.0))
                 .color(theme::faint()),
         )
 }
@@ -4329,103 +4452,444 @@ fn guide_alias_row(prefix: &'static str, display: &'static str, desc: &'static s
 fn guide_key_row(key: &str, desc: &'static str) -> El {
     row()
         .w_full()
-        .min_h(24.0)
-        .gap(8.0)
+        .min_h(30.0)
+        .gap(10.0)
         .center_y()
         .child(
             row()
-                .h(18.0)
-                .px(5.5)
-                .radius(4.0)
+                .h(22.0)
+                .px(7.0)
+                .radius(6.0)
                 .center()
                 .fill(theme::surface_raised())
                 .border(1.0, theme::selection_border())
                 .child(
                     text(key.to_owned())
-                        .font(theme::style(9.5, 650.0))
+                        .font(theme::style(10.5, 650.0))
                         .color(theme::keycap_text()),
                 ),
         )
         .child(
             text(desc)
-                .font(theme::style(11.0, 460.0))
+                .font(theme::style(12.0, 460.0))
                 .color(theme::muted())
-                .truncate(),
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
         )
 }
 
-fn settings_view(s: &AppState) -> El {
-    let mut tab_bar = row()
-        .role("tablist")
-        .focus_group()
-        .focus_group_axis(FocusGroupAxis::Horizontal)
-        .gap(3.0)
-        .center_y();
-    for tab in crate::model::SettingsTab::ALL {
-        let active = s.settings_tab == tab;
-        tab_bar = tab_bar.child(
+fn settings_tab_description(tab: crate::model::SettingsTab) -> &'static str {
+    use crate::model::SettingsTab;
+    match tab {
+        SettingsTab::General => {
+            "Startup, search, clipboard capture, window behaviour, and maintenance actions."
+        }
+        SettingsTab::Appearance => {
+            "Choose a complete theme and tune the launcher panel opacity and text scale."
+        }
+        SettingsTab::Hotkeys => {
+            "Record global shortcuts for Runecall and your own library entries."
+        }
+        SettingsTab::Evaluation => {
+            "Control syntax highlighting, live lookups, and the defaults used by the evaluation engine."
+        }
+        SettingsTab::Applications => {
+            "Search installed applications and manage their aliases, global shortcuts, and search visibility."
+        }
+        SettingsTab::Files => "Choose which files and folders Runecall indexes for f search.",
+        SettingsTab::Commands => "Manage custom commands, quicklinks, and snippets.",
+        SettingsTab::Guide => "Quick reference for scopes, shortcuts, aliases, and examples.",
+        SettingsTab::Aliases => "Review custom aliases plus the items you pinned or hid.",
+        SettingsTab::Diagnostics => {
+            "Inspect indexes and locations, review issues, or open local files."
+        }
+    }
+}
+
+fn settings_appearance_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.09).clamp(1.2, 1.6);
+    let dot = (size * 0.20).max(2.4);
+    el().size(size, size)
+        .radius(size * 0.5)
+        .border(stroke, color)
+        .child(
+            el().pin(Some(size * 0.20), Some(size * 0.20), None, None)
+                .size(dot, dot)
+                .radius(dot * 0.5)
+                .fill(color),
+        )
+        .child(
+            el().pin(None, Some(size * 0.20), Some(size * 0.20), None)
+                .size(dot, dot)
+                .radius(dot * 0.5)
+                .fill(color),
+        )
+        .child(
+            el().pin(Some(size * 0.42), Some(size * 0.56), None, None)
+                .size(dot, dot)
+                .radius(dot * 0.5)
+                .fill(color),
+        )
+}
+
+fn settings_hotkeys_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.09).clamp(1.2, 1.6);
+    let dot = (size * 0.14).max(1.8);
+    let mut keys = row().gap((size * 0.11).max(1.5));
+    for _ in 0..3 {
+        keys = keys.child(el().size(dot, dot).radius(dot * 0.35).fill(color));
+    }
+    el().size(size, size)
+        .radius(3.2)
+        .border(stroke, color)
+        .child(keys.pin(
+            Some((size - (dot * 3.0 + (size * 0.22).max(3.0))) * 0.5),
+            Some(size * 0.24),
+            None,
+            None,
+        ))
+        .child(
+            el().pin(
+                Some(size * 0.24),
+                None,
+                Some(size * 0.24),
+                Some(size * 0.22),
+            )
+            .h(stroke)
+            .radius(stroke * 0.5)
+            .fill(color),
+        )
+}
+
+fn settings_apps_glyph(size: f32, color: Color) -> El {
+    let cell = (size * 0.36).max(3.0);
+    let gap = (size * 0.16).max(1.5);
+    let pair = || {
+        row()
+            .gap(gap)
+            .child(el().size(cell, cell).radius(cell * 0.28).fill(color))
+            .child(el().size(cell, cell).radius(cell * 0.28).fill(color))
+    };
+    col()
+        .size(size, size)
+        .justify_center()
+        .gap(gap)
+        .child(pair())
+        .child(pair())
+}
+
+fn settings_book_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.09).clamp(1.2, 1.6);
+    let page_w = (size * 0.40).round().max(4.0);
+    let page_h = (size * 0.68).round().max(5.0);
+    let page = || el().size(page_w, page_h).radius(2.0).border(stroke, color);
+    row()
+        .size(size, size)
+        .center()
+        .gap(1.5)
+        .child(page())
+        .child(page())
+}
+
+fn settings_info_glyph(size: f32, color: Color) -> El {
+    let stroke = (size * 0.09).clamp(1.2, 1.6);
+    el().size(size, size)
+        .radius(size * 0.5)
+        .border(stroke, color)
+        .center()
+        .child(
+            text("i")
+                .font(theme::style(size * 0.62, 720.0))
+                .color(color),
+        )
+}
+
+fn settings_tab_icon(tab: crate::model::SettingsTab, color: Color) -> El {
+    use crate::model::SettingsTab;
+    let size = 17.0;
+    match tab {
+        SettingsTab::General => system_glyph(size, color),
+        SettingsTab::Appearance => settings_appearance_glyph(size, color),
+        SettingsTab::Hotkeys => settings_hotkeys_glyph(size, color),
+        SettingsTab::Evaluation => text("=").font(theme::style(15.0, 720.0)).color(color),
+        SettingsTab::Applications => settings_apps_glyph(size, color),
+        SettingsTab::Files => files_glyph(size, color),
+        SettingsTab::Commands => text(">_").font(theme::style(11.5, 750.0)).color(color),
+        SettingsTab::Guide => settings_book_glyph(size, color),
+        SettingsTab::Aliases => text("@").font(theme::style(13.5, 680.0)).color(color),
+        SettingsTab::Diagnostics => settings_info_glyph(size, color),
+    }
+}
+
+fn settings_nav_item(s: &AppState, tab: crate::model::SettingsTab) -> El {
+    let active = s.settings_tab == tab;
+    let tab_key = format!("settings-tab-{}", tab.key());
+    row()
+        .key(tab_key)
+        .role("tab")
+        .label(format!("{} settings", tab.label()))
+        .focusable(true)
+        .focus_selected(active)
+        .a11y_selected(active)
+        .w_full()
+        .h(38.0)
+        .px(10.0)
+        .gap(11.0)
+        .center_y()
+        .radius(10.0)
+        .fill(if active {
+            theme::tab_active_fill()
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if active {
+                theme::tab_active_border()
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if active {
+            theme::tab_active_fill()
+        } else {
+            theme::veil(0.06)
+        })
+        .focus_fill(theme::alpha(theme::accent(), 0.14))
+        .focus_border(theme::alpha(theme::accent(), 0.62))
+        .no_focus_ring()
+        .no_window_drag()
+        .motion(spring_or_none(theme::TAB_MOTION))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.settings_pending_focus = None;
+            s.set_settings_tab(tab);
+            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        })
+        .child(
             row()
-                .key(format!("settings-tab-{}", tab.label().to_lowercase()))
-                .role("tab")
-                .focusable(true)
-                .focus_selected(active)
-                .a11y_selected(active)
-                .h(26.0)
-                .px(10.0)
-                .radius(6.0)
+                .size(26.0, 26.0)
+                .radius(8.0)
                 .center()
                 .fill(if active {
-                    theme::tab_active_fill()
+                    theme::alpha(theme::accent(), 0.18)
                 } else {
-                    Color::TRANSPARENT
+                    theme::veil(0.05)
                 })
                 .border(
                     1.0,
                     if active {
-                        theme::tab_active_border()
+                        theme::alpha(theme::accent(), 0.32)
                     } else {
-                        Color::TRANSPARENT
+                        theme::border_faint()
                     },
                 )
-                .hover_fill(if active {
-                    theme::tab_active_fill()
-                } else {
-                    theme::veil(0.05)
-                })
-                .focus_fill(theme::alpha(theme::accent(), 0.14))
-                .focus_border(theme::alpha(theme::accent(), 0.62))
-                .no_focus_ring()
-                .motion(spring_or_none(theme::TAB_MOTION))
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| s.set_settings_tab(tab))
-                .child({
-                    let label = text(tab.label())
-                        .font(theme::style(11.5, 600.0))
-                        .color(if active { theme::ink() } else { theme::muted() });
-                    if active { label } else { text_glow(label) }
-                }),
-        );
-    }
+                .child(settings_tab_icon(
+                    tab,
+                    if active {
+                        theme::accent_soft()
+                    } else {
+                        theme::muted()
+                    },
+                )),
+        )
+        .child(
+            text(tab.sidebar_label())
+                .font(theme::style(13.5, if active { 620.0 } else { 520.0 }))
+                .color(if active { theme::ink() } else { theme::muted() })
+                .grow(1.0)
+                .truncate(),
+        )
+}
 
-    let content = match s.settings_tab {
-        crate::model::SettingsTab::General => settings_general_tab(s),
-        crate::model::SettingsTab::Appearance => settings_appearance_tab(s),
-        crate::model::SettingsTab::Hotkeys => settings_hotkeys_tab(s),
-        crate::model::SettingsTab::Evaluation => settings_evaluation_tab(s),
-        crate::model::SettingsTab::Commands => settings_library_tab(s),
-        crate::model::SettingsTab::Guide => settings_guide_tab(s),
-        crate::model::SettingsTab::Aliases => settings_aliases_tab(s),
-        crate::model::SettingsTab::Diagnostics => settings_diagnostics_tab(s),
-    };
+fn settings_sidebar_group_label(label: &'static str) -> El {
+    text(label)
+        .font(theme::style(9.5, 720.0))
+        .color(theme::faint())
+        .pt(12.0)
+        .pb(4.0)
+        .px(10.0)
+}
 
-    let patch_notes_button = small_button("settings-patch-notes", "Patch notes", false)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.open_patch_notes(tx));
-    let header_extra = row()
-        .gap(8.0)
+fn settings_sidebar(s: &AppState) -> El {
+    use crate::model::SettingsTab;
+    let logo = crate::tray::logo_pixels();
+    let brand = row()
+        .w_full()
+        .gap(12.0)
         .center_y()
-        .child(tab_bar)
-        .child(patch_notes_button);
+        .px(2.0)
+        .pb(14.0)
+        .child(el().key("settings-logo").size(44.0, 44.0).pixels(&logo))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text("Runecall")
+                        .font(theme::style(15.5, 680.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    text(format!("Settings · v{}", crate::model::APP_VERSION))
+                        .font(theme::style(10.0, 500.0))
+                        .color(theme::faint()),
+                ),
+        );
 
-    let settings_body = scroll_fade_wrap(
+    let mut nav = col()
+        .role("tablist")
+        .label("Settings sections")
+        .w_full()
+        .gap(2.0);
+    nav = nav
+        .child(settings_sidebar_group_label("CORE"))
+        .child(settings_nav_item(s, SettingsTab::General))
+        .child(settings_nav_item(s, SettingsTab::Appearance))
+        .child(settings_nav_item(s, SettingsTab::Hotkeys))
+        .child(settings_nav_item(s, SettingsTab::Evaluation))
+        .child(settings_sidebar_group_label("WORKSPACE"))
+        .child(settings_nav_item(s, SettingsTab::Applications))
+        .child(settings_nav_item(s, SettingsTab::Files))
+        .child(settings_nav_item(s, SettingsTab::Commands))
+        .child(settings_nav_item(s, SettingsTab::Guide))
+        .child(settings_nav_item(s, SettingsTab::Aliases))
+        .child(settings_sidebar_group_label("SYSTEM"))
+        .child(settings_nav_item(s, SettingsTab::Diagnostics));
+
+    let patch_notes = row()
+        .key("settings-patch-notes")
+        .role("button")
+        .label("Open patch notes")
+        .focusable(true)
+        .w_full()
+        .h(40.0)
+        .px(12.0)
+        .gap(10.0)
+        .center_y()
+        .radius(10.0)
+        .fill(theme::veil(0.03))
+        .border(1.0, theme::border_faint())
+        .hover_fill(theme::veil(0.07))
+        .focus_fill(theme::alpha(theme::accent(), 0.12))
+        .focus_border(theme::alpha(theme::accent(), 0.58))
+        .no_focus_ring()
+        .no_window_drag()
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.open_patch_notes(tx))
+        .child(
+            text("N")
+                .font(theme::style(11.0, 720.0))
+                .color(theme::muted()),
+        )
+        .child(
+            text("What's new")
+                .font(theme::style(12.5, 560.0))
+                .color(theme::ink())
+                .grow(1.0)
+                .truncate(),
+        );
+
+    let nav_scroll = col()
+        .key("settings-sidebar-nav-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(4.0)
+        .no_window_drag()
+        .scroll(ScrollSpec::default())
+        .child(nav);
+
+    col()
+        .key("settings-sidebar")
+        .w(SETTINGS_SIDEBAR_WIDTH)
+        .h_full()
+        .padding(20.0)
+        .gap(4.0)
+        .fill(theme::settings_sidebar_bg())
+        .window_drag()
+        .child(brand)
+        .child(nav_scroll)
+        .child(patch_notes)
+        .child(
+            text("Esc returns to Runecall · Ctrl+Tab switches sections")
+                .font(theme::style(10.0, 480.0).lh(14.0))
+                .color(theme::faint())
+                .key("settings-sidebar-hint")
+                .px(2.0)
+                .pt(6.0)
+                .wrap(),
+        )
+}
+
+fn settings_window_button(
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    action: fn(&mut AppState, &mut Tx),
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(32.0)
+        .w(38.0)
+        .radius(9.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
+        .hover_fill(theme::alpha(theme::rose(), 0.18))
+        .focus_fill(theme::alpha(theme::rose(), 0.20))
+        .focus_border(theme::alpha(theme::rose(), 0.58))
+        .no_focus_ring()
+        .no_window_drag()
+        .on_press(action)
+        .child(
+            text(glyph)
+                .font(theme::style(13.5, 650.0))
+                .color(theme::mix(theme::muted(), theme::rose(), 0.25)),
+        )
+}
+
+fn settings_window_controls() -> El {
+    row()
+        .key("settings-window-controls")
+        .gap(2.0)
+        .center_y()
+        .no_window_drag()
+        .child(settings_window_button(
+            "settings-close",
+            "Close",
+            "×",
+            |s, tx| s.close_settings_window(tx),
+        ))
+}
+fn settings_tab_content(s: &AppState) -> El {
+    use crate::model::SettingsTab;
+    match s.settings_tab {
+        SettingsTab::General => settings_general_tab(s),
+        SettingsTab::Appearance => settings_appearance_tab(s),
+        SettingsTab::Hotkeys => settings_hotkeys_tab(s),
+        SettingsTab::Evaluation => settings_evaluation_tab(s),
+        SettingsTab::Applications => settings_applications_tab(s),
+        SettingsTab::Files => settings_files_tab(s),
+        SettingsTab::Commands => settings_commands_tab(s),
+        SettingsTab::Guide => settings_guide_tab(s),
+        SettingsTab::Aliases => settings_aliases_tab(s),
+        SettingsTab::Diagnostics => settings_diagnostics_tab(s),
+    }
+}
+
+/// Standalone Settings window view. Shares `AppState` with the launcher but owns its own tree,
+/// focus, and sidebar navigation.
+pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
+    cx.press_on_return();
+    cx.focus_ring(2.0, 1.0, theme::accent());
+
+    let content = settings_tab_content(s);
+    let scroll = scroll_fade_wrap(
         "settings-fade-wrap",
         col()
             .key("settings-scroll")
@@ -4441,49 +4905,145 @@ fn settings_view(s: &AppState) -> El {
                 }
             })
             .child(
-                el().key(format!("settings-tab-body-{}", s.settings_tab.label()))
+                row()
                     .w_full()
-                    .pb(SCROLL_END_PAD)
-                    .directional_focus()
-                    .transition(tab_enter_anim(0.0, 3.0))
-                    .child(content),
+                    .justify_center()
+                    .px(SETTINGS_CONTENT_PAD_X)
+                    .pt(SETTINGS_CONTENT_PAD_TOP)
+                    .pb(SETTINGS_CONTENT_PAD_BOTTOM)
+                    .child(
+                        el().key(format!("settings-tab-body-{}", s.settings_tab.key()))
+                            .w_full()
+                            .max_w(SETTINGS_CONTENT_MAX_WIDTH)
+                            .directional_focus()
+                            .transition(tab_enter_anim(0.0, 3.0))
+                            .on_mount(|s: &mut AppState, tx: &mut Tx| {
+                                if tx
+                                    .window_key()
+                                    .is_none_or(|key| key == crate::settings_window::KEY)
+                                    && let Some(key) = s.settings_pending_focus.take()
+                                {
+                                    tx.focus_when_shown(key, true);
+                                }
+                            })
+                            .child(content),
+                    ),
             ),
         s.settings_fades,
-        0.05,
+        0.06,
         0.06,
     );
-    let settings_glass = col()
-        .key("settings-glass")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .padding(10.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(theme::settings_glass_fill())
-        .border(1.0, theme::settings_glass_border());
 
-    col()
-        .key("settings-view")
+    let maximized = cx.is_maximized() || cx.is_full_screen();
+    let mut pane = col()
+        .key("settings-pane")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .gap(0.0)
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .px(SETTINGS_CONTENT_PAD_X)
+                .pt(24.0)
+                .pb(18.0)
+                .child(
+                    row()
+                        .w_full()
+                        .max_w(SETTINGS_CONTENT_MAX_WIDTH)
+                        .gap(16.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(5.0)
+                                .window_drag()
+                                .child(
+                                    text(s.settings_tab.label())
+                                        .font(theme::style(26.0, 680.0))
+                                        .color(theme::ink()),
+                                )
+                                .child(
+                                    text(settings_tab_description(s.settings_tab))
+                                        .font(theme::style(12.5, 450.0).lh(17.0))
+                                        .color(theme::muted())
+                                        .wrap(),
+                                ),
+                        )
+                        .child(settings_window_controls()),
+                ),
+        )
+        .child(
+            col()
+                .key("settings-content")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(0.0)
+                .child(scroll),
+        );
+    if let Some(notice) = notice_strip(s.settings_notice.as_ref()) {
+        pane = pane.child(
+            row()
+                .w_full()
+                .justify_center()
+                .px(SETTINGS_CONTENT_PAD_X)
+                .pb(10.0)
+                .child(
+                    col()
+                        .w_full()
+                        .max_w(SETTINGS_CONTENT_MAX_WIDTH)
+                        .child(notice),
+                ),
+        );
+    }
+
+    let radius = if maximized { 0.0 } else { theme::CARD_RADIUS };
+    let panel = row()
         .w_full()
         .h_full()
-        .padding(14.0)
-        .gap(8.0)
+        .child(settings_sidebar(s))
+        .child(
+            el().key("settings-divider")
+                .w(1.0)
+                .h_full()
+                .fill(theme::border_faint()),
+        )
+        .child(pane);
+    let card = col()
+        .key("settings-card")
+        .w_full()
+        .h_full()
+        .radius(radius)
+        .continuous_corners()
+        .clip_rounded(radius)
+        .fill(theme::settings_window_bg())
+        .border(if maximized { 0.0 } else { 1.0 }, theme::border_soft())
+        .child(panel);
+
+    let mut root = el()
+        .key("settings-window-root")
+        .w_full()
+        .h_full()
         .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_settings_key(ev, tx))
         .on_mount(|s: &mut AppState, tx: &mut Tx| {
-            // Fixture scenes set `subview` directly (without `open_subview`), so make sure the
-            // first control gets the same initial focus as a real Settings open.
-            if s.subview == Some(SubView::Settings) && !s.query.focused && tx.focused().is_none() {
-                let key = s.settings_initial_focus_key();
+            if tx
+                .window_key()
+                .is_none_or(|key| key == crate::settings_window::KEY)
+                && let Some(key) = s.settings_pending_focus.take()
+            {
                 tx.focus_when_shown(key, true);
             }
         })
-        .child(subview_title(
-            SubView::Settings.title(),
-            "settings-back",
-            Some(header_extra),
-        ))
-        .child(settings_glass.child(settings_body))
+        .child(card);
+    if s.render_settings_modal()
+        && let Some(modal) = modal_overlay(s)
+    {
+        root = root.child(modal);
+    }
+    root
 }
 
 fn settings_hotkey_row(
@@ -4506,10 +5066,13 @@ fn settings_hotkey_row(
     } else {
         crate::config::hotkey_label(current_chord)
     };
-    let mut controls = row().gap(6.0).center_y();
+    let mut controls = row().gap(8.0).center_y();
     if allow_clear && !current_chord.is_empty() && !recording {
         let clear_target = target.clone();
-        controls = controls.child(small_button(clear_key, "Clear", false).on_press(
+        controls = controls.child(settings_action_button(
+            clear_key,
+            "Clear",
+            false,
             move |s: &mut AppState, tx: &mut Tx| s.clear_recorded_hotkey(clear_target.clone(), tx),
         ));
     }
@@ -4524,9 +5087,9 @@ fn settings_hotkey_row(
                 format!("Change {label} hotkey (currently {display})")
             })
             .focusable(true)
-            .h(26.0)
-            .px(10.0)
-            .radius(6.0)
+            .h(32.0)
+            .px(12.0)
+            .radius(9.0)
             .center()
             .fill(if recording {
                 theme::alpha(theme::accent(), 0.16)
@@ -4556,7 +5119,7 @@ fn settings_hotkey_row(
             })
             .child(
                 text(display)
-                    .font(theme::style(11.0, 620.0))
+                    .font(theme::style(12.0, 620.0))
                     .color(if recording {
                         theme::accent_soft()
                     } else if current_chord.is_empty() {
@@ -4570,35 +5133,37 @@ fn settings_hotkey_row(
     row()
         .key(key)
         .w_full()
-        .min_h(37.0)
-        .px(10.0)
-        .py(4.0)
-        .gap(10.0)
-        .radius(8.0)
+        .min_h(60.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(14.0)
+        .radius(10.0)
         .center_y()
-        .fill(theme::veil(0.025))
+        .fill(Color::TRANSPARENT)
         .border(
             1.0,
             if recording {
                 theme::alpha(theme::accent(), 0.36)
             } else {
-                theme::border_faint()
+                Color::TRANSPARENT
             },
         )
+        .hover_fill(theme::veil(0.045))
+        .focus_fill(theme::alpha(theme::accent(), 0.08))
         .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(1.0)
+                .gap(3.0)
                 .child(
                     text(label.to_owned())
-                        .font(theme::style(12.5, 560.0))
+                        .font(theme::style(13.5, 560.0))
                         .color(theme::ink()),
                 )
                 .child(
                     text(subtitle.to_owned())
-                        .font(theme::style(10.5, 450.0))
+                        .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
                 ),
@@ -4615,33 +5180,35 @@ fn settings_eval_field(
 ) -> El {
     row()
         .w_full()
-        .min_h(30.0)
-        .px(10.0)
-        .py(3.0)
-        .gap(10.0)
-        .radius(7.0)
+        .min_h(56.0)
+        .px(16.0)
+        .py(8.0)
+        .gap(14.0)
+        .radius(10.0)
         .center_y()
-        .fill(theme::veil(0.025))
-        .border(1.0, theme::border_faint())
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
+        .hover_fill(theme::veil(0.045))
+        .focus_fill(theme::alpha(theme::accent(), 0.08))
         .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.52))
         .child(
             text(label)
-                .font(theme::style(11.5, 560.0))
+                .font(theme::style(13.0, 560.0))
                 .color(theme::ink())
-                .w(150.0),
+                .w(190.0),
         )
         .child(
             row()
                 .grow(1.0)
                 .min_w(0.0)
-                .h(22.0)
-                .px(7.0)
-                .radius(5.0)
+                .h(32.0)
+                .px(10.0)
+                .radius(8.0)
                 .center_y()
                 .fill(theme::surface_raised())
                 .border(1.0, theme::selection_border())
                 .child(
-                    text_input(edit, theme::style(11.5, 460.0))
+                    text_input(edit, theme::style(12.5, 460.0))
                         .key(key)
                         .label(label)
                         .single_line()
@@ -4652,7 +5219,7 @@ fn settings_eval_field(
                         .on_edit(on_edit)
                         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                             if ev.key == Key::Escape {
-                                s.handle_escape(tx);
+                                s.handle_settings_escape(tx);
                                 true
                             } else {
                                 false
@@ -4669,180 +5236,182 @@ fn settings_evaluation_tab(s: &AppState) -> El {
         crate::eval::EvalCtrlEnter::Paste => "Paste into app",
         crate::eval::EvalCtrlEnter::PutInSearchBar => "Put in search bar",
     };
-    col()
-        .key("settings-evaluation")
-        .w_full()
-        .gap(5.0)
-        .child(settings_toggle_row(
+    let rows = vec![
+        settings_toggle_row(
             "eval-opt-highlight",
             "Syntax highlighting",
             "Colour tokens in the search bar and evaluation card",
             e.syntax_highlighting,
             |s, _| s.toggle_eval_flag("highlight"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-color",
             "Colours & WCAG contrast",
             "Parse hex, rgb, hsl, hwb, lab, lch, oklch, named colours and contrast queries",
             e.enable_color_conversion,
             |s, _| s.toggle_eval_flag("color"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-weather",
             "Weather (Open-Meteo)",
-            "Keyless live weather; bare `weather` uses your location",
+            "Keyless live weather; bare weather uses your location",
             e.enable_weather,
             |s, _| s.toggle_eval_flag("weather"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-travel",
             "Travel time (OSRM)",
             "Keyless driving ETA with Maps action",
             e.enable_travel_time,
             |s, _| s.toggle_eval_flag("travel"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-public-ip",
             "Public IP (ipify)",
             "Keyless public IP lookup with Refresh action",
             e.enable_public_ip,
             |s, _| s.toggle_eval_flag("public_ip"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-sun",
             "Sunrise, sunset & golden hour (Open-Meteo)",
-            "Keyless daylight times; bare `sunrise`, `sunset` and `golden hour` use your location",
+            "Keyless daylight times; bare sunrise, sunset and golden hour use your location",
             e.enable_sun,
             |s, _| s.toggle_eval_flag("sun"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-air",
             "Air quality & UV (Open-Meteo)",
-            "Keyless AQI and UV index; bare `aqi` and `uv` use your location",
+            "Keyless AQI and UV index; bare aqi and uv use your location",
             e.enable_air_quality,
             |s, _| s.toggle_eval_flag("air_quality"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-holidays",
             "Public holidays (Nager.Date)",
-            "Keyless next bank holiday and `holidays <country>` lookups",
+            "Keyless next bank holiday and holidays <country> lookups",
             e.enable_holidays,
             |s, _| s.toggle_eval_flag("holidays"),
-        ))
-        .child(settings_toggle_row(
+        ),
+        settings_toggle_row(
             "eval-opt-dns",
             "DNS lookup (Google DoH)",
-            "Keyless `dns <domain>` and `mx <domain>` record lookups",
+            "Keyless dns <domain> and mx <domain> record lookups",
             e.enable_dns,
             |s, _| s.toggle_eval_flag("dns"),
-        ))
-        .child(
-            row()
-                .w_full()
-                .min_h(34.0)
-                .px(10.0)
-                .py(4.0)
-                .gap(10.0)
-                .radius(8.0)
-                .center_y()
-                .fill(theme::veil(0.025))
-                .border(1.0, theme::border_faint())
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            text("Ctrl+Enter action")
-                                .font(theme::style(12.0, 560.0))
-                                .color(theme::ink()),
-                        )
-                        .child(
-                            text("Default secondary action on evaluation results")
-                                .font(theme::style(10.5, 450.0))
-                                .color(theme::muted()),
-                        ),
-                )
-                .child(settings_action_button(
-                    "eval-opt-ctrl-enter",
-                    ctrl_label,
-                    false,
-                    |s: &mut AppState, _tx: &mut Tx| s.toggle_eval_flag("ctrl_enter"),
-                )),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(3.0)
-                .pt(2.0)
-                .child(settings_eval_field(
-                    "eval-rem-base",
-                    "CSS rem base (px)",
-                    "16",
-                    &s.rem_base_draft,
-                    |s| &mut s.rem_base_draft,
-                ))
-                .child(settings_eval_field(
-                    "eval-currency",
-                    "Default currency",
-                    format!("Auto ({})", s.locale.currency_code),
-                    &s.eval_currency_draft,
-                    |s| &mut s.eval_currency_draft,
-                ))
-                .child(settings_eval_field(
-                    "eval-locale",
-                    "Locale override",
-                    format!("Auto ({})", s.locale.tag),
-                    &s.eval_locale_draft,
-                    |s| &mut s.eval_locale_draft,
-                ))
-                .child(settings_eval_field(
-                    "eval-tz",
-                    "Default time zone",
-                    "Auto (system time zone)",
-                    &s.eval_tz_draft,
-                    |s| &mut s.eval_tz_draft,
-                ))
-                .child(settings_eval_field(
-                    "eval-location",
-                    "Default location",
-                    "Auto (IP geolocation)",
-                    &s.eval_location_draft,
-                    |s| &mut s.eval_location_draft,
-                )),
-        )
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .pt(2.0)
-                .child(settings_action_button(
-                    "eval-save",
-                    "Save Settings",
-                    true,
-                    |s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings(),
-                ))
-                .child(settings_action_button(
-                    "eval-refresh-fx",
-                    "Refresh Rates Now",
-                    false,
-                    |s: &mut AppState, _tx: &mut Tx| s.force_refresh_currencies(),
-                ))
-                .child(settings_action_button(
-                    "eval-open-history",
-                    "View History (90d)",
-                    false,
-                    |s: &mut AppState, tx: &mut Tx| {
-                        s.open_subview(SubView::EvalHistory, tx);
-                    },
-                )),
-        )
+        ),
+        row()
+            .key("eval-opt-ctrl-enter-row")
+            .w_full()
+            .min_h(60.0)
+            .px(16.0)
+            .py(10.0)
+            .gap(14.0)
+            .radius(10.0)
+            .center_y()
+            .fill(Color::TRANSPARENT)
+            .border(1.0, Color::TRANSPARENT)
+            .child(
+                col()
+                    .grow(1.0)
+                    .gap(3.0)
+                    .child(
+                        text("Ctrl+Enter action")
+                            .font(theme::style(13.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text("Default secondary action on evaluation results")
+                            .font(theme::style(11.5, 450.0).lh(16.0))
+                            .color(theme::muted()),
+                    ),
+            )
+            .child(settings_action_button(
+                "eval-opt-ctrl-enter",
+                ctrl_label,
+                false,
+                |s: &mut AppState, _tx: &mut Tx| s.toggle_eval_flag("ctrl_enter"),
+            )),
+        settings_eval_field(
+            "eval-rem-base",
+            "CSS rem base (px)",
+            "16",
+            &s.rem_base_draft,
+            |s| &mut s.rem_base_draft,
+        ),
+        settings_eval_field(
+            "eval-currency",
+            "Default currency",
+            format!("Auto ({})", s.locale.currency_code),
+            &s.eval_currency_draft,
+            |s| &mut s.eval_currency_draft,
+        ),
+        settings_eval_field(
+            "eval-locale",
+            "Locale override",
+            format!("Auto ({})", s.locale.tag),
+            &s.eval_locale_draft,
+            |s| &mut s.eval_locale_draft,
+        ),
+        settings_eval_field(
+            "eval-tz",
+            "Default time zone",
+            "Auto (system time zone)",
+            &s.eval_tz_draft,
+            |s| &mut s.eval_tz_draft,
+        ),
+        settings_eval_field(
+            "eval-location",
+            "Default location",
+            "Auto (IP geolocation)",
+            &s.eval_location_draft,
+            |s| &mut s.eval_location_draft,
+        ),
+        row()
+            .key("eval-actions")
+            .w_full()
+            .gap(8.0)
+            .padding(12.0)
+            .flex_wrap()
+            .child(settings_action_button(
+                "eval-save",
+                "Save Settings",
+                true,
+                |s: &mut AppState, _tx: &mut Tx| s.apply_eval_settings(),
+            ))
+            .child(settings_action_button(
+                "eval-refresh-fx",
+                "Refresh Rates Now",
+                false,
+                |s: &mut AppState, tx: &mut Tx| s.force_refresh_currencies(tx),
+            ))
+            .child(settings_action_button(
+                "eval-open-history",
+                "View History (90d)",
+                false,
+                |s: &mut AppState, tx: &mut Tx| {
+                    s.open_subview(SubView::EvalHistory, tx);
+                },
+            )),
+    ];
+    let inner = col()
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(66.0)
+        .children(settings_row_blocks("eval", rows));
+    col()
+        .key("settings-evaluation")
+        .w_full()
+        .gap(0.0)
+        .child(section_label("Features & defaults"))
+        .child(settings_card("eval-card", vec![inner]))
 }
-
 fn settings_appearance_tab(s: &AppState) -> El {
     use crate::theme::ThemePreset;
     let current = ThemePreset::from_key(&s.settings.theme);
     let light_theme = theme::theme_is_light();
-    let mut theme_grid = row().w_full().gap(8.0).flex_wrap();
+    let mut theme_grid = row().w_full().gap(10.0).flex_wrap();
     for preset in ThemePreset::ALL {
         let key = preset.key();
         theme_grid = theme_grid.child(
@@ -4853,63 +5422,77 @@ fn settings_appearance_tab(s: &AppState) -> El {
     col()
         .key("settings-appearance")
         .w_full()
-        .gap(5.0)
-        .child(section_label("Theme"))
-        .child(
-            text("Themes change the full palette: surfaces, borders, text, and highlights. Paper, Blush, and Frutiger Aero are the light themes; Frutiger Aero adds animated water, bubbles, and greenery, while dark themes support Acrylic.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted())
-                .wrap(),
-        )
-        .child(theme_grid)
-        .child(section_label("Panel"))
-        .child(settings_toggle_row(
-            "toggle-acrylic-material",
-            "Translucent material (Acrylic)",
-            if light_theme {
-                "Light themes always use a solid tint. Switch to a dark theme to use the Windows 11 popover material."
-            } else {
-                "Use the Windows 11 popover material behind the panel and HUD. Light themes always use a solid tint."
-            },
-            !light_theme && s.settings.acrylic_material,
-            |s, tx| s.toggle_acrylic_material(tx),
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(190.0)
+        .child(section_label("Theme").key("appearance-label-theme"))
+        .child(settings_card(
+            "appearance-theme-card",
+            vec![
+                text("Themes change the full palette: surfaces, borders, text, and highlights. Paper, Blush, and Frutiger Aero are the light themes; Frutiger Aero adds animated water, bubbles, and greenery, while dark themes support Acrylic.")
+                    .font(theme::style(12.0, 450.0).lh(17.0))
+                    .color(theme::muted())
+                    .wrap()
+                    .px(16.0)
+                    .pt(8.0)
+                    .pb(4.0),
+                theme_grid.px(16.0).pt(8.0).pb(4.0),
+            ],
         ))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .flex_wrap()
-                .child(appearance_stepper(
-                    "appearance-panel-opacity",
-                    "Panel opacity",
-                    s.settings.panel_opacity,
-                    theme::PANEL_OPACITY_MIN,
-                    theme::PANEL_OPACITY_MAX,
-                    |s, tx| s.adjust_panel_opacity(-1, tx),
-                    |s, tx| s.adjust_panel_opacity(1, tx),
-                ))
-                .child(appearance_stepper(
-                    "appearance-font-scale",
-                    "Font scale",
-                    s.settings.font_scale,
-                    theme::FONT_SCALE_MIN,
-                    theme::FONT_SCALE_UI_MAX,
-                    |s, tx| s.adjust_font_scale(-1, tx),
-                    |s, tx| s.adjust_font_scale(1, tx),
-                ))
-                .child(settings_action_button(
-                    "appearance-defaults",
-                    "Defaults",
-                    false,
-                    |s, tx| s.reset_appearance_sizes(tx),
-                )),
-        )
-        .child(
-            text("Arrow buttons adjust panel opacity (60 to 100%) and font scale (80 to 120%) in 1% steps. Defaults restores 92% and 100%.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted())
-                .wrap(),
-        )
+        .child(section_label("Panel").key("appearance-label-panel"))
+        .child(settings_card(
+            "appearance-panel-card",
+            vec![
+                settings_toggle_row(
+                    "toggle-acrylic-material",
+                    "Translucent material (Acrylic)",
+                    if light_theme {
+                        "Light themes always use a solid tint. Switch to a dark theme to use the Windows 11 popover material."
+                    } else {
+                        "Use the Windows 11 popover material behind the panel and HUD. Light themes always use a solid tint."
+                    },
+                    !light_theme && s.settings.acrylic_material,
+                    |s, tx| s.toggle_acrylic_material(tx),
+                ),
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .flex_wrap()
+                    .child(appearance_stepper(
+                        "appearance-panel-opacity",
+                        "Panel opacity",
+                        s.settings.panel_opacity,
+                        theme::PANEL_OPACITY_MIN,
+                        theme::PANEL_OPACITY_MAX,
+                        |s, tx| s.adjust_panel_opacity(-1, tx),
+                        |s, tx| s.adjust_panel_opacity(1, tx),
+                    ))
+                    .child(appearance_stepper(
+                        "appearance-font-scale",
+                        "Font scale",
+                        s.settings.font_scale,
+                        theme::FONT_SCALE_MIN,
+                        theme::FONT_SCALE_UI_MAX,
+                        |s, tx| s.adjust_font_scale(-1, tx),
+                        |s, tx| s.adjust_font_scale(1, tx),
+                    ))
+                    .child(settings_action_button(
+                        "appearance-defaults",
+                        "Defaults",
+                        false,
+                        |s, tx| s.reset_appearance_sizes(tx),
+                    )),
+                text("Arrow buttons adjust panel opacity (60 to 100%) and font scale (80 to 120%) in 1% steps. Defaults restores 92% and 100%.")
+                    .font(theme::style(12.0, 450.0).lh(17.0))
+                    .color(theme::muted())
+                    .wrap()
+                    .px(16.0)
+                    .pt(8.0)
+                    .pb(8.0),
+            ],
+        ))
 }
 
 fn appearance_stepper(
@@ -4925,30 +5508,30 @@ fn appearance_stepper(
     let inc_key = format!("{key}-inc");
     row()
         .key(key)
-        .h(29.0)
+        .h(34.0)
         .padding(1.0)
         .gap(1.0)
         .center_y()
-        .radius(8.0)
+        .radius(9.0)
         .fill(theme::veil(0.045))
         .border(1.0, theme::border_soft())
         .child(appearance_step_arrow(
             dec_key,
-            "‹",
+            "<",
             format!("Decrease {label}, currently {value}%"),
             value <= min,
             on_dec,
         ))
         .child(
-            row().h(27.0).px(5.0).center_y().child(
+            row().h(32.0).px(7.0).center_y().child(
                 text(format!("{label}: {value}%"))
-                    .font(theme::style(11.5, 600.0))
+                    .font(theme::style(12.5, 600.0))
                     .color(theme::ink()),
             ),
         )
         .child(appearance_step_arrow(
             inc_key,
-            "›",
+            ">",
             format!("Increase {label}, currently {value}%"),
             value >= max,
             on_inc,
@@ -4968,10 +5551,10 @@ fn appearance_step_arrow(
         .label(a11y_label)
         .aria_disabled(at_bound)
         .focusable(true)
-        .h(27.0)
-        .w(27.0)
+        .h(32.0)
+        .w(32.0)
         .center()
-        .radius(6.0)
+        .radius(8.0)
         .hover_fill(if at_bound {
             Color::TRANSPARENT
         } else {
@@ -5030,10 +5613,10 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         ))
         .a11y_selected(selected)
         .focusable(true)
-        .w(108.0)
-        .padding(8.0)
-        .gap(4.0)
-        .radius(9.0)
+        .w(117.0)
+        .padding(10.0)
+        .gap(6.0)
+        .radius(11.0)
         .fill(fill)
         .border(1.0, border)
         .hover_fill(hover)
@@ -5042,11 +5625,11 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         .child(
             row()
                 .w_full()
-                .h(28.0)
-                .padding(5.0)
-                .gap(5.0)
+                .h(34.0)
+                .padding(6.0)
+                .gap(6.0)
                 .center_y()
-                .radius(6.0)
+                .radius(8.0)
                 .fill(panel_preview)
                 .border(1.0, palette.border_soft)
                 .child(el().size(10.0, 10.0).radius(5.0).fill(accent))
@@ -5071,7 +5654,7 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         )
         .child(
             text(preset.label())
-                .font(theme::style(11.5, 650.0))
+                .font(theme::style(12.5, 650.0))
                 .color(if selected {
                     theme::accent_soft()
                 } else {
@@ -5080,47 +5663,396 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         )
         .child(
             text(preset.description())
-                .font(theme::style(9.5, 450.0))
+                .font(theme::style(10.0, 450.0).lh(13.0))
                 .color(theme::muted())
                 .wrap(),
         )
 }
 
-fn settings_hotkeys_tab(s: &AppState) -> El {
-    let mut out = col()
-        .key("settings-hotkeys")
-        .w_full()
-        .gap(5.0)
-        .child(section_label("Global hotkeys"))
-        .child(settings_hotkey_row(
-            s,
-            "hotkey-main",
-            crate::model::HotkeyTarget::Main,
-            "Toggle Runecall",
-            "Global shortcut to summon or hide the launcher.",
-            &s.settings.hotkey,
-            false,
-        ))
-        .child(settings_hotkey_row(
-            s,
-            "hotkey-clipboard",
-            crate::model::HotkeyTarget::Clipboard,
-            "Clipboard History",
-            "Optional shortcut that opens straight into clipboard history.",
-            &s.settings.clipboard_hotkey,
-            true,
-        ))
-        .child(section_label("Commands, quicklinks & snippets"));
-    if s.catalog.commands.is_empty() && s.catalog.snippets.is_empty() {
-        out = out.child(
-            text(
-                "No commands, quicklinks, or snippets yet. Add one in Library to assign a hotkey.",
+const APPLICATIONS_ROW_HEIGHT: f32 = 64.0;
+const APPLICATIONS_SEPARATOR_HEIGHT: f32 = 1.0;
+
+fn applications_separator() -> El {
+    row().w_full().px(16.0).child(
+        el().w_full()
+            .h(APPLICATIONS_SEPARATOR_HEIGHT)
+            .fill(theme::border_faint()),
+    )
+}
+
+fn application_control_button(key: String, label: String, width: f32, active: bool) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .h(34.0)
+        .w(width)
+        .px(12.0)
+        .radius(9.0)
+        .shrink_by(0.0)
+        .center()
+        .fill(if active {
+            theme::alpha(theme::accent(), 0.12)
+        } else {
+            theme::veil(0.035)
+        })
+        .border(
+            1.0,
+            if active {
+                theme::alpha(theme::accent(), 0.38)
+            } else {
+                theme::selection_border()
+            },
+        )
+        .hover_fill(if active {
+            theme::alpha(theme::accent(), 0.20)
+        } else {
+            theme::veil(0.10)
+        })
+        .focus_fill(theme::alpha(theme::accent(), 0.16))
+        .focus_border(theme::alpha(theme::accent(), 0.72))
+        .no_focus_ring()
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .child(
+            text(label)
+                .font(theme::style(12.5, 600.0))
+                .color(if active {
+                    theme::accent_soft()
+                } else {
+                    theme::ink()
+                })
+                .truncate(),
+        )
+}
+
+fn application_icon(s: &AppState, app: &crate::model::AppEntry) -> El {
+    let pixels = s
+        .icons
+        .get(&app.id)
+        .or_else(|| app.icon_key.as_deref().and_then(|key| s.icons.get(key)));
+    if let Some(pixels) = pixels {
+        el().key(crate::model::application_control_key("icon", &app.id))
+            .size(36.0, 36.0)
+            .radius(9.0)
+            .pixels(pixels)
+    } else {
+        row()
+            .key(crate::model::application_control_key("icon", &app.id))
+            .size(36.0, 36.0)
+            .radius(9.0)
+            .center()
+            .fill(theme::tile_color(&app.id))
+            .child(
+                text(theme::monogram(&app.name))
+                    .font(theme::style(12.5, 720.0))
+                    .color(theme::ink()),
             )
-            .font(theme::style(11.5, 480.0))
-            .color(theme::muted())
-            .wrap(),
+    }
+}
+
+fn applications_row(s: &AppState, app: &crate::model::AppEntry) -> El {
+    let enabled = !s.local.is_hidden(&app.id);
+    let alias = s.local.alias_for(&app.id).map(str::to_owned);
+    let alias_label = alias.clone().unwrap_or_else(|| "Add Alias".to_owned());
+    let alias_active = alias.is_some();
+    let alias_id = app.id.clone();
+    let alias_name = app.name.clone();
+    let alias_key = crate::model::application_control_key("alias", &app.id);
+
+    let chord = s
+        .local
+        .app_hotkeys
+        .get(&app.id)
+        .map(String::as_str)
+        .unwrap_or("");
+    let target = crate::model::HotkeyTarget::Entry(app.id.clone());
+    let recording = s.recording_hotkey.as_ref() == Some(&target);
+    let hotkey_label = if recording {
+        "Press keys...".to_owned()
+    } else if chord.is_empty() {
+        "Record Hotkey".to_owned()
+    } else {
+        crate::config::hotkey_label(chord)
+    };
+    let record_key = format!("{}-record", crate::model::entry_hotkey_key(&app.id));
+    let clear_key = format!("{}-clear", crate::model::entry_hotkey_key(&app.id));
+    let record_target = target.clone();
+    let mut hotkey_controls = row().gap(6.0).center_y().child(
+        application_control_button(
+            record_key,
+            hotkey_label,
+            132.0,
+            !chord.is_empty() || recording,
+        )
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            if s.recording_hotkey.as_ref() == Some(&record_target) {
+                s.cancel_recording_hotkey(tx);
+            } else {
+                s.start_recording_hotkey(record_target.clone(), tx);
+            }
+        }),
+    );
+    if !chord.is_empty() && !recording {
+        let clear_target = target.clone();
+        hotkey_controls = hotkey_controls.child(
+            row()
+                .key(clear_key)
+                .role("button")
+                .label(format!("Clear hotkey for {}", app.name))
+                .focusable(true)
+                .size(28.0, 30.0)
+                .radius(8.0)
+                .center()
+                .fill(Color::TRANSPARENT)
+                .border(1.0, Color::TRANSPARENT)
+                .hover_fill(theme::alpha(theme::rose(), 0.16))
+                .focus_fill(theme::alpha(theme::rose(), 0.18))
+                .focus_border(theme::alpha(theme::rose(), 0.58))
+                .no_focus_ring()
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.clear_recorded_hotkey(clear_target.clone(), tx);
+                })
+                .child(
+                    text("×")
+                        .font(theme::style(13.0, 650.0))
+                        .color(theme::muted()),
+                ),
         );
     }
+
+    let enable_key = crate::model::application_control_key("enable", &app.id);
+    let enable_id = app.id.clone();
+    let checkbox = row()
+        .key(enable_key)
+        .role("checkbox")
+        .label(format!("Show {} in Runecall search", app.name))
+        .checked(enabled)
+        .focusable(true)
+        .size(26.0, 26.0)
+        .radius(7.0)
+        .center()
+        .fill(if enabled {
+            theme::green()
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if enabled {
+                theme::green()
+            } else {
+                theme::selection_border()
+            },
+        )
+        .hover_fill(if enabled {
+            theme::alpha(theme::green(), 0.85)
+        } else {
+            theme::veil(0.08)
+        })
+        .focus_border(theme::alpha(theme::accent(), 0.74))
+        .no_focus_ring()
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            let next = s.local.is_hidden(&enable_id);
+            s.set_app_enabled(&enable_id, next, tx);
+        });
+    let checkbox = if enabled {
+        checkbox.child(text("✓").font(theme::style(12.0, 760.0)).color(
+            if theme::theme_is_light() {
+                Color::WHITE
+            } else {
+                theme::surface_raised()
+            },
+        ))
+    } else {
+        checkbox
+    };
+
+    row()
+        .key(crate::model::application_control_key("row", &app.id))
+        .role("listitem")
+        .w_full()
+        .h(APPLICATIONS_ROW_HEIGHT)
+        .px(14.0)
+        .py(10.0)
+        .gap(10.0)
+        .center_y()
+        .opacity(if enabled { 1.0 } else { 0.58 })
+        .child(application_icon(s, app))
+        .child(
+            text(app.name.clone())
+                .font(theme::style(13.5, 600.0))
+                .color(if enabled {
+                    theme::ink()
+                } else {
+                    theme::muted()
+                })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            application_control_button(alias_key, alias_label, 112.0, alias_active).on_press(
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.open_alias_modal(alias_id.clone(), alias_name.clone(), tx);
+                },
+            ),
+        )
+        .child(hotkey_controls)
+        .child(checkbox)
+}
+
+fn settings_applications_tab(s: &AppState) -> El {
+    #[cfg(debug_assertions)]
+    s.debug_assert_applications_cache_current();
+    let search_input = text_input(&s.applications_filter, theme::style(13.5, 480.0))
+        .key("applications-search")
+        .label("Search applications")
+        .single_line()
+        .grow(1.0)
+        .min_w(0.0)
+        .color(theme::ink())
+        .placeholder("Search applications...", theme::muted())
+        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+        .on_edit(|s: &mut AppState| &mut s.applications_filter)
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| {
+            s.applications_filter_changed();
+            s.reset_settings_scroll();
+            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        });
+    let search_row = row()
+        .key("applications-search-row")
+        .w_full()
+        .h(56.0)
+        .px(14.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            text("⌕")
+                .font(theme::style(16.0, 600.0))
+                .color(theme::faint()),
+        )
+        .child(search_input);
+
+    let indices = s.applications_visible_indices();
+    let mut card = col()
+        .key("applications-card")
+        .w_full()
+        .padding(8.0)
+        .gap(0.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .child(search_row);
+    if s.catalog.apps.is_empty() && s.apps_loading {
+        card = card.child(applications_separator()).child(
+            text("Loading installed applications...")
+                .font(theme::style(12.5, 480.0))
+                .color(theme::muted())
+                .padding(16.0),
+        );
+    } else if indices.is_empty() {
+        let message = if s.catalog.apps.is_empty() {
+            "No installed applications found.".to_owned()
+        } else {
+            format!(
+                "No applications match \"{}\".",
+                s.applications_filter.text.trim()
+            )
+        };
+        card = card.child(applications_separator()).child(
+            text(message)
+                .font(theme::style(12.5, 480.0))
+                .color(theme::muted())
+                .padding(16.0),
+        );
+    } else {
+        let count = indices.len();
+        let list = col()
+            .key("applications-list")
+            .w_full()
+            .gap(0.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                APPLICATIONS_ROW_HEIGHT + APPLICATIONS_SEPARATOR_HEIGHT,
+                |s: &AppState, i| {
+                    let key = s
+                        .applications_visible
+                        .get(i)
+                        .and_then(|&app_index| s.catalog.apps.get(app_index))
+                        .map(|app| crate::model::application_control_key("row", &app.id))
+                        .unwrap_or_else(|| format!("applications-row-missing-{i}"));
+                    Cow::Owned(key)
+                },
+                move |s: &AppState, i| {
+                    let Some(&app_index) = s.applications_visible.get(i) else {
+                        return el().w_full().h(APPLICATIONS_ROW_HEIGHT);
+                    };
+                    let Some(app) = s.catalog.apps.get(app_index) else {
+                        return el().w_full().h(APPLICATIONS_ROW_HEIGHT);
+                    };
+                    let mut cell = col().w_full().gap(0.0).child(applications_row(s, app));
+                    if i + 1 < count {
+                        cell = cell.child(applications_separator());
+                    }
+                    cell
+                },
+            )
+            .virtual_row_heights(move |_s: &AppState, i| {
+                if i + 1 < count {
+                    APPLICATIONS_ROW_HEIGHT + APPLICATIONS_SEPARATOR_HEIGHT
+                } else {
+                    APPLICATIONS_ROW_HEIGHT
+                }
+            });
+        card = card.child(applications_separator()).child(list);
+    }
+
+    let mut page = col()
+        .key("settings-applications")
+        .w_full()
+        .gap(0.0)
+        .child(card);
+    for issue in &s.entry_hotkey_issues {
+        page = page.child(
+            text(issue.clone())
+                .font(theme::style(11.5, 480.0))
+                .color(theme::warning_text())
+                .px(16.0)
+                .pt(8.0)
+                .wrap(),
+        );
+    }
+    page
+}
+
+fn settings_hotkeys_tab(s: &AppState) -> El {
+    let global = settings_card(
+        "hotkeys-global-card",
+        vec![
+            settings_hotkey_row(
+                s,
+                "hotkey-main",
+                crate::model::HotkeyTarget::Main,
+                "Toggle Runecall",
+                "Global shortcut to summon or hide the launcher.",
+                &s.settings.hotkey,
+                false,
+            ),
+            settings_hotkey_row(
+                s,
+                "hotkey-clipboard",
+                crate::model::HotkeyTarget::Clipboard,
+                "Clipboard History",
+                "Optional shortcut that opens straight into clipboard history.",
+                &s.settings.clipboard_hotkey,
+                true,
+            ),
+        ],
+    );
+
+    let mut entries = Vec::new();
     for command in &s.catalog.commands {
         let kind = if command.quicklink.is_some() {
             "Quicklink"
@@ -5128,27 +6060,74 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
             "Command"
         };
         let target = crate::model::HotkeyTarget::Entry(command.id.clone());
-        out = out.child(settings_hotkey_row(
+        entries.push(settings_hotkey_row(
             s,
             crate::model::entry_hotkey_key(&command.id),
             target,
             &command.name,
-            &format!("{kind} · saved in commands.toml"),
+            &format!("{kind} · managed in Commands & Snippets"),
             &command.hotkey,
             true,
         ));
     }
     for snippet in &s.catalog.snippets {
         let target = crate::model::HotkeyTarget::Entry(snippet.id.clone());
-        out = out.child(settings_hotkey_row(
+        entries.push(settings_hotkey_row(
             s,
             crate::model::entry_hotkey_key(&snippet.id),
             target,
             &snippet.name,
-            "Snippet · saved in commands.toml",
+            "Snippet · managed in Commands & Snippets",
             &snippet.hotkey,
             true,
         ));
+    }
+    let entries = if entries.is_empty() {
+        vec![
+            text("No commands, quicklinks, or snippets yet. Add one in Commands & Snippets to assign a hotkey.")
+                .font(theme::style(12.5, 480.0).lh(17.0))
+                .color(theme::muted())
+                .wrap()
+                .px(16.0)
+                .py(12.0),
+        ]
+    } else {
+        entries
+    };
+
+    let mut app_entries = Vec::new();
+    for app in &s.catalog.apps {
+        let Some(chord) = s.local.app_hotkeys.get(&app.id) else {
+            continue;
+        };
+        if chord.trim().is_empty() {
+            continue;
+        }
+        let target = crate::model::HotkeyTarget::Entry(app.id.clone());
+        app_entries.push(settings_hotkey_row(
+            s,
+            crate::model::entry_hotkey_key(&app.id),
+            target,
+            &app.name,
+            "Application · managed in Applications",
+            chord,
+            true,
+        ));
+    }
+    let mut out = col()
+        .key("settings-hotkeys")
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(116.0)
+        .child(section_label("Global hotkeys").key("hotkeys-label-global"))
+        .child(global)
+        .child(section_label("Commands, quicklinks & snippets").key("hotkeys-label-entries"))
+        .child(settings_card("hotkeys-entries-card", entries));
+    if !app_entries.is_empty() {
+        out = out
+            .child(section_label("Applications").key("hotkeys-label-apps"))
+            .child(settings_card("hotkeys-apps-card", app_entries));
     }
     out
 }
@@ -5176,8 +6155,8 @@ fn settings_general_tab(s: &AppState) -> El {
 
     let mut actions = row()
         .w_full()
-        .gap(8.0)
-        .pt(4.0)
+        .gap(10.0)
+        .padding(8.0)
         .flex_wrap()
         .child(reload_button)
         .child(update_button)
@@ -5207,99 +6186,116 @@ fn settings_general_tab(s: &AppState) -> El {
     }
 
     col()
+        .key("settings-general")
         .w_full()
-        .gap(3.0)
-        .child(section_label("Toggles"))
-        .child(settings_toggle_row(
-            "toggle-startup",
-            if cfg!(target_os = "linux") {
-                "Start on sign-in"
-            } else {
-                "Start with Windows"
-            },
-            "Launch Runecall automatically in the tray when you sign in.",
-            s.startup_enabled,
-            |s, _tx| s.toggle_startup(),
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(140.0)
+        .child(section_label("Startup & clipboard").key("general-label-startup"))
+        .child(settings_card(
+            "general-startup-card",
+            vec![
+                settings_toggle_row(
+                    "toggle-startup",
+                    if cfg!(target_os = "linux") {
+                        "Start on sign-in"
+                    } else {
+                        "Start with Windows"
+                    },
+                    "Launch Runecall automatically in the tray when you sign in.",
+                    s.startup_enabled,
+                    |s, _tx| s.toggle_startup(),
+                ),
+                settings_toggle_row(
+                    "toggle-clipboard",
+                    "Record clipboard history",
+                    "Capture copied text, links, colours, and images locally.",
+                    !s.paused,
+                    |s, tx| s.toggle_clipboard(tx),
+                ),
+            ],
         ))
-        .child(settings_toggle_row(
-            "toggle-clipboard",
-            "Record clipboard history",
-            "Capture copied text, links, colours, and images locally.",
-            !s.paused,
-            |s, tx| s.toggle_clipboard(tx),
+        .child(section_label("Search & capture").key("general-label-search"))
+        .child(settings_card(
+            "general-search-card",
+            vec![
+                settings_toggle_row(
+                    "toggle-ocr-images",
+                    "Text from copied images",
+                    "Read text in copied screenshots and images locally so you can search it and copy it from the image preview.",
+                    s.settings.ocr_images,
+                    |s, _tx| s.toggle_ocr_images(),
+                ),
+                settings_toggle_row(
+                    "toggle-noise",
+                    if cfg!(target_os = "linux") {
+                        "Include launcher tools & noise"
+                    } else {
+                        "Include Start Menu tools & noise"
+                    },
+                    "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
+                    s.settings.include_start_menu_noise,
+                    |s, _tx| s.toggle_include_noise(),
+                ),
+                settings_toggle_row(
+                    "toggle-web-fallback",
+                    "Web search in results",
+                    "Show a web search row using your browser's default engine (also via web ).",
+                    s.settings.web_fallback,
+                    |s, _tx| s.toggle_web_fallback(),
+                ),
+                settings_toggle_row(
+                    "toggle-run-fallback",
+                    "Run command fallback",
+                    "Offer a Run “…” row (executes only when explicitly selected).",
+                    s.settings.run_command_fallback,
+                    |s, _tx| s.toggle_run_command_fallback(),
+                ),
+            ],
         ))
-        .child(settings_toggle_row(
-            "toggle-file-search",
-            "File search",
-            "Index Desktop, Documents, and Downloads automatically (20,000-file limit); search with f or file.",
-            s.settings.file_search,
-            |s, _tx| s.toggle_file_search(),
+        .child(section_label("Window & updates").key("general-label-window"))
+        .child(settings_card(
+            "general-window-card",
+            vec![
+                settings_toggle_row(
+                    "toggle-close-on-focus-loss",
+                    "Close on focus loss",
+                    "Hide Runecall automatically when another window takes focus.",
+                    s.settings.close_on_focus_loss,
+                    |s, _tx| s.toggle_close_on_focus_loss(),
+                ),
+                settings_toggle_row(
+                    "toggle-reduced-motion",
+                    "Reduced motion",
+                    "Remove typing, list, and panel animations.",
+                    s.settings.reduced_motion,
+                    |s, tx| s.toggle_reduced_motion(tx),
+                ),
+                settings_toggle_row(
+                    "toggle-auto-update",
+                    "Auto-update on startup",
+                    "Check GitHub Releases on boot and install newer versions automatically.",
+                    s.settings.auto_update,
+                    |s, _tx| s.toggle_auto_update(),
+                ),
+            ],
         ))
-        .child(settings_toggle_row(
-            "toggle-ocr-images",
-            "Text from copied images",
-            "Read text in copied screenshots and images locally so you can search it and copy it from the image preview.",
-            s.settings.ocr_images,
-            |s, _tx| s.toggle_ocr_images(),
+        .child(section_label("Maintenance").key("general-label-maintenance"))
+        .child(settings_card(
+            "general-actions-card",
+            vec![
+                actions,
+                text(
+                    s.update_status
+                        .clone()
+                        .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
+                )
+                .font(theme::style(12.0, 480.0))
+                .color(theme::muted())
+                .px(8.0)
+                .pb(6.0),
+            ],
         ))
-        .child(settings_toggle_row(
-            "toggle-noise",
-            if cfg!(target_os = "linux") {
-                "Include launcher tools & noise"
-            } else {
-                "Include Start Menu tools & noise"
-            },
-            "Show VS prompts, admin tools, docs, and URL shortcuts by default.",
-            s.settings.include_start_menu_noise,
-            |s, _tx| s.toggle_include_noise(),
-        ))
-        .child(settings_toggle_row(
-            "toggle-web-fallback",
-            "Web search in results",
-            "Show a web search row using your browser's default engine (also via web ).",
-            s.settings.web_fallback,
-            |s, _tx| s.toggle_web_fallback(),
-        ))
-        .child(settings_toggle_row(
-            "toggle-run-fallback",
-            "Run command fallback",
-            "Offer a Run “…” row (executes only when explicitly selected).",
-            s.settings.run_command_fallback,
-            |s, _tx| s.toggle_run_command_fallback(),
-        ))
-        .child(settings_toggle_row(
-            "toggle-close-on-focus-loss",
-            "Close on focus loss",
-            "Hide Runecall automatically when another window takes focus.",
-            s.settings.close_on_focus_loss,
-            |s, _tx| s.toggle_close_on_focus_loss(),
-        ))
-        .child(settings_toggle_row(
-            "toggle-reduced-motion",
-            "Reduced motion",
-            "Remove typing, list, and panel animations.",
-            s.settings.reduced_motion,
-            |s, tx| s.toggle_reduced_motion(tx),
-        ))
-        .child(settings_toggle_row(
-            "toggle-auto-update",
-            "Auto-update on startup",
-            "Check GitHub Releases on boot and install newer versions automatically.",
-            s.settings.auto_update,
-            |s, _tx| s.toggle_auto_update(),
-        ))
-        .child(section_label("Actions"))
-        .child(actions)
-        .child(
-            text(
-                s.update_status
-                    .clone()
-                    .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
-            )
-            .font(theme::style(10.5, 480.0))
-            .color(theme::muted())
-            .pt(2.0),
-        )
 }
 
 fn settings_guide_tab(s: &AppState) -> El {
@@ -5338,7 +6334,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_key_row("Enter / Space", "Toggle or activate"))
         .child(guide_key_row(
             "Ctrl+Tab / Ctrl+Shift+Tab",
-            "Settings tabs; browse folder / parent",
+            "Settings sections; browse folder / parent",
         ))
         .child(guide_key_row(
             "Alt+Up / Alt+Left / Alt+Right",
@@ -5357,7 +6353,12 @@ fn settings_guide_tab(s: &AppState) -> El {
         .child(guide_key_row("Alt+S / Ctrl+,", "Open Settings"))
         .child(guide_key_row("Ctrl+/ / Esc", "Guide / Back or hide"));
 
-    let mut examples = row().w_full().gap(6.0).flex_wrap().pt(2.0);
+    let mut examples = row()
+        .key("guide-examples")
+        .w_full()
+        .gap(8.0)
+        .flex_wrap()
+        .pt(4.0);
     for (index, (example, desc)) in [
         ("=2+2", "Explicit calc"),
         ("10 km to mi", "Unit convert"),
@@ -5385,10 +6386,10 @@ fn settings_guide_tab(s: &AppState) -> El {
                 .role("button")
                 .label(format!("Try {example} ({desc})"))
                 .focusable(true)
-                .h(24.0)
-                .px(8.0)
-                .gap(5.0)
-                .radius(6.0)
+                .h(30.0)
+                .px(10.0)
+                .gap(6.0)
+                .radius(7.0)
                 .center_y()
                 .fill(theme::veil(0.03))
                 .border(1.0, theme::border_faint())
@@ -5399,63 +6400,74 @@ fn settings_guide_tab(s: &AppState) -> El {
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.apply_query_prefix(example, tx))
                 .child(
                     text(example)
-                        .font(theme::style(10.5, 620.0))
+                        .font(theme::style(11.5, 620.0))
                         .color(theme::accent_soft()),
                 )
                 .child(
                     text(desc)
-                        .font(theme::style(9.5, 480.0))
+                        .font(theme::style(10.5, 480.0))
                         .color(theme::faint()),
                 ),
         );
     }
 
-    col()
-        .w_full()
-        .gap(4.0)
-        .child(section_label("Section aliases (Enter to try)"))
-        .child(guide_alias_row("cb ", "cb", "Search clipboard history"))
-        .child(guide_alias_row("win ", "win", "Switch open windows"))
-        .child(guide_alias_row("app ", "app", "Search applications only"))
-        .child(guide_alias_row(
-            "cmd ",
-            "cmd",
-            "Custom commands, quicklinks & snippets",
-        ))
-        .child(guide_alias_row("snip ", "snip", "Search snippets only"))
-        .child(guide_alias_row(
+    let alias_rows = vec![
+        guide_alias_row("cb ", "cb", "Search clipboard history"),
+        guide_alias_row("win ", "win", "Switch open windows"),
+        guide_alias_row("app ", "app", "Search applications only"),
+        guide_alias_row("cmd ", "cmd", "Custom commands, quicklinks & snippets"),
+        guide_alias_row("snip ", "snip", "Search snippets only"),
+        guide_alias_row(
             "sys ",
             "sys",
             if cfg!(target_os = "linux") {
-                "System commands (lock, dark mode, mute…)"
+                "System commands (lock, dark mode, mute)"
             } else {
-                "Windows system commands (lock, dark mode, mute…)"
+                "Windows system commands (lock, dark mode, mute)"
             },
-        ))
-        .child(guide_alias_row(
-            "em ",
-            "em",
-            "Search emojis & symbols (Enter pastes)",
-        ))
-        .child(guide_alias_row(
+        ),
+        guide_alias_row("em ", "em", "Search emojis & symbols (Enter pastes)"),
+        guide_alias_row(
             "calc ",
             "calc",
             "Browse recent calculator & converter history",
-        ))
-        .child(guide_alias_row(
+        ),
+        guide_alias_row(
             "web ",
             "web",
             "Search the web in your default browser (also g / search)",
-        ))
-        .child(guide_alias_row(
+        ),
+        guide_alias_row(
             "f ",
             "f",
-            "Search indexed files (Desktop, Documents, Downloads + extra)",
-        ))
-        .child(section_label("Keyboard shortcuts"))
-        .child(row().w_full().gap(12.0).child(left_keys).child(right_keys))
-        .child(section_label("Calculator & converters"))
-        .child(examples)
+            "Search indexed files (whole system or specific folders)",
+        ),
+    ];
+    let keyboard_card = settings_card(
+        "guide-keyboard-card",
+        vec![
+            row()
+                .key("guide-keyboard")
+                .w_full()
+                .gap(24.0)
+                .padding(8.0)
+                .child(left_keys)
+                .child(right_keys),
+        ],
+    );
+    let examples_card = settings_card("guide-examples-card", vec![examples.px(8.0).py(8.0)]);
+    let inner = col()
+        .w_full()
+        .gap(1.0)
+        .growth(GrowthSpec::default())
+        .virtualize(80.0)
+        .child(section_label("Section aliases (Enter to try)").key("guide-label-aliases"))
+        .child(settings_card("guide-aliases-card", alias_rows))
+        .child(section_label("Keyboard shortcuts").key("guide-label-shortcuts"))
+        .child(keyboard_card)
+        .child(section_label("Calculator & converters").key("guide-label-calculators"))
+        .child(examples_card);
+    col().key("settings-guide").w_full().child(inner)
 }
 
 fn lib_input_box(
@@ -5465,7 +6477,7 @@ fn lib_input_box(
     edit: &rune::TextEdit,
     accessor: fn(&mut AppState) -> &mut rune::TextEdit,
 ) -> El {
-    let input = text_input(edit, theme::style(12.5, 480.0))
+    let input = text_input(edit, theme::style(13.5, 480.0))
         .key(key)
         .label(label)
         .single_line()
@@ -5485,18 +6497,18 @@ fn lib_input_box(
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx));
     col()
         .w_full()
-        .gap(3.0)
+        .gap(4.0)
         .child(
             text(label)
-                .font(theme::style(10.0, 620.0))
+                .font(theme::style(10.5, 620.0))
                 .color(theme::faint()),
         )
         .child(
             row()
                 .w_full()
-                .h(32.0)
-                .px(9.0)
-                .radius(7.0)
+                .h(36.0)
+                .px(11.0)
+                .radius(9.0)
                 .center_y()
                 .fill(theme::inset_tint())
                 .border(1.0, theme::border_soft())
@@ -5505,47 +6517,557 @@ fn lib_input_box(
         )
 }
 
-fn settings_library_tab(s: &AppState) -> El {
+pub(crate) fn file_drive_key(root: &std::path::Path) -> String {
+    let raw = root.to_string_lossy();
+    let mut label: String = raw
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect();
+    if label.is_empty() {
+        label.push_str("root");
+    }
+    format!("files-drive-{label}")
+}
+
+fn file_drive_row(s: &AppState, root: &std::path::Path) -> El {
+    let enabled = crate::file_index::drive_enabled(&s.settings, root);
+    let title = root.display().to_string();
+    let subtitle = if root == std::path::Path::new("/") {
+        "Root filesystem"
+    } else {
+        "Local drive"
+    };
+    let root_for_press = root.to_path_buf();
+    row()
+        .key(file_drive_key(root))
+        .role("switch")
+        .label(format!(
+            "{title} drive, {}",
+            if enabled { "on" } else { "off" }
+        ))
+        .focusable(true)
+        .w_full()
+        .min_h(60.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(14.0)
+        .radius(10.0)
+        .center_y()
+        .fill(Color::TRANSPARENT)
+        .border(1.0, Color::TRANSPARENT)
+        .hover_fill(theme::veil(0.045))
+        .focus_fill(theme::alpha(theme::accent(), 0.10))
+        .focus_border(theme::alpha(theme::accent(), 0.50))
+        .no_focus_ring()
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            s.toggle_file_search_drive(&root_for_press);
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    text(title)
+                        .font(theme::style(13.5, 560.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    text(subtitle)
+                        .font(theme::style(11.5, 450.0))
+                        .color(theme::muted()),
+                ),
+        )
+        .child(
+            row()
+                .h(26.0)
+                .px(10.0)
+                .radius(7.0)
+                .center()
+                .fill(if enabled {
+                    theme::alpha(theme::prompt_green(), 0.16)
+                } else {
+                    theme::surface_raised()
+                })
+                .border(
+                    1.0,
+                    if enabled {
+                        theme::alpha(theme::prompt_green(), 0.42)
+                    } else {
+                        theme::border_soft()
+                    },
+                )
+                .child(
+                    text(if enabled { "On" } else { "Off" })
+                        .font(theme::style(11.0, 660.0))
+                        .color(if enabled {
+                            theme::green_soft()
+                        } else {
+                            theme::muted()
+                        }),
+                ),
+        )
+}
+
+fn files_index_progress_card(s: &AppState) -> El {
+    let title = if s.file_privileged_loading && !s.files_loading {
+        "Indexing privileged routes..."
+    } else if s.files.is_empty() {
+        "Indexing files..."
+    } else {
+        "Refreshing file index..."
+    };
+    let count = if s.file_privileged_loading && !s.files_loading {
+        format!(
+            "Waiting for administrator approval · {} files indexed so far",
+            crate::model::format_count(s.files.len())
+        )
+    } else {
+        // Keep the regular progress counters for background indexing.
+        format!(
+            "{} files · {} folders scanned",
+            crate::model::format_count(s.file_scan_files_found),
+            crate::model::format_count(s.file_scan_dirs_scanned)
+        )
+    };
+    settings_card(
+        "files-progress-card",
+        vec![
+            col()
+                .w_full()
+                .gap(10.0)
+                .px(8.0)
+                .py(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .gap(10.0)
+                        .center_y()
+                        .child(
+                            text(title)
+                                .font(theme::style(13.5, 560.0))
+                                .color(theme::ink())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate(),
+                        )
+                        .child(
+                            text(count)
+                                .font(theme::style(11.5, 460.0))
+                                .color(theme::muted()),
+                        ),
+                )
+                .child(
+                    row()
+                        .key("files-index-progress")
+                        .role("progressbar")
+                        .label("File indexing progress")
+                        .w_full()
+                        .h(6.0)
+                        .radius(3.0)
+                        .clip_rounded(3.0)
+                        .fill(theme::veil(0.08))
+                        .child(
+                            el().key("files-index-progress-bar")
+                                .w_full()
+                                .h_full()
+                                .radius(3.0)
+                                .fill(theme::accent())
+                                .live_w_frac(&s.file_scan_progress),
+                        ),
+                ),
+        ],
+    )
+}
+
+fn files_privileged_card(s: &AppState) -> El {
+    let routes = &s.file_privileged_routes;
+    let status = if s.file_privileged_loading {
+        "Waiting for administrator approval and scanning protected folders...".to_owned()
+    } else if routes.is_empty() {
+        "No administrator or sudo folders were skipped in the last scan.".to_owned()
+    } else {
+        let preview: Vec<String> = routes
+            .iter()
+            .take(3)
+            .map(|r| r.display().to_string())
+            .collect();
+        let extra = routes.len().saturating_sub(preview.len());
+        let suffix = if extra > 0 {
+            format!(" (+{extra} more)")
+        } else {
+            String::new()
+        };
+        format!(
+            "{} protected folder(s) skipped by default: {}{suffix}",
+            routes.len(),
+            preview.join(", ")
+        )
+    };
+    let button_label = if s.file_privileged_loading {
+        "Requesting..."
+    } else {
+        "Add privileged routes"
+    };
+    let can_scan_privileged =
+        !s.file_privileged_loading && s.settings.file_search && !routes.is_empty();
+    settings_card(
+        "files-privileged-card",
+        vec![
+            col()
+                .key("files-privileged-info")
+                .w_full()
+                .gap(4.0)
+                .px(16.0)
+                .py(10.0)
+                .child(
+                    text("Protected folders")
+                        .font(theme::style(13.5, 560.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    text("Folders that need administrator or sudo access are skipped by default. Add privileged routes asks for approval once, then indexes them too.")
+                        .font(theme::style(11.5, 450.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap(),
+                ),
+            row()
+                .key("files-privileged-actions")
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(12.0)
+                .center_y()
+                .flex_wrap()
+                .child(
+                    settings_action_button(
+                        "files-add-privileged",
+                        button_label,
+                        can_scan_privileged,
+                        |s: &mut AppState, _tx: &mut Tx| s.start_privileged_file_scan(),
+                    )
+                    .disabled(!can_scan_privileged),
+                )
+                .child(
+                    text(status)
+                        .key("files-privileged-status")
+                        .font(theme::style(11.5, 460.0).lh(16.0))
+                        .color(theme::muted())
+                        .grow(1.0)
+                        .min_w(140.0)
+                        .wrap(),
+                ),
+        ],
+    )
+}
+
+fn settings_files_tab(s: &AppState) -> El {
     use crate::app::LibAddMode;
 
-    let add_bar = row().w_full().gap(6.0).flex_wrap().children([
-        small_button(
+    let master = settings_card(
+        "files-search-card",
+        vec![settings_toggle_row(
+            "toggle-file-search",
+            "File search",
+            "Index every file for f search. Turn off to disable file search completely.",
+            s.settings.file_search,
+            |s, _tx| s.toggle_file_search(),
+        )],
+    );
+
+    let drive_roots = &s.system_drives;
+    let mut drive_rows: Vec<El> = drive_roots
+        .iter()
+        .map(|root| file_drive_row(s, root))
+        .collect();
+    if drive_rows.is_empty() {
+        drive_rows.push(
+            text("No local drives were found.")
+                .font(theme::style(12.5, 450.0).lh(17.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(12.0),
+        );
+    }
+    let drives_card = settings_card("files-drives-card", drive_rows);
+    let any_drive_enabled = drive_roots
+        .iter()
+        .any(|root| crate::file_index::drive_enabled(&s.settings, root));
+
+    let add_bar = row()
+        .w_full()
+        .gap(8.0)
+        .flex_wrap()
+        .child(settings_action_button(
+            "lib-add-root",
+            "+ Add Folder",
+            s.lib_mode == LibAddMode::FileRoot,
+            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
+        ));
+    let add_rows = vec![
+        text(if !s.settings.file_search {
+            "File search is off. Turn it on above to index folders."
+        } else if s.settings.file_search_specific_folders {
+            "Add folders here. They are indexed alongside the built-in Desktop, Documents, and Downloads folders."
+        } else {
+            "Add folders here, then turn on Specific folders to index them."
+        })
+        .key("files-roots-hint")
+        .font(theme::style(12.0, 450.0).lh(17.0))
+        .color(if !s.settings.file_search {
+            theme::amber()
+        } else {
+            theme::muted()
+        })
+        .wrap()
+        .px(8.0)
+        .pt(4.0),
+        add_bar.px(0.0).py(2.0),
+    ];
+
+    let default_roots = file_index::default_root_entries();
+    let mut root_rows = Vec::new();
+    if !any_drive_enabled && !s.settings.file_search_specific_folders {
+        root_rows.push(
+            text("Nothing is being indexed. Turn on a drive above, or turn on Specific folders to use this list.")
+                .key("files-roots-empty-hint")
+                .font(theme::style(12.0, 480.0).lh(17.0))
+                .color(theme::amber())
+                .wrap()
+                .px(16.0)
+                .py(10.0),
+        );
+    }
+    if !s.settings.file_search_specific_folders {
+        root_rows.push(
+            text("Specific folders are off. Turn on the toggle above to index these folders.")
+                .key("files-specific-off-hint")
+                .font(theme::style(12.0, 460.0).lh(17.0))
+                .color(theme::muted())
+                .wrap()
+                .px(16.0)
+                .py(8.0),
+        );
+    }
+    for (i, root) in default_roots.iter().enumerate() {
+        root_rows.push(
+            row()
+                .key(format!("lib-default-root-{i}"))
+                .w_full()
+                .min_h(54.0)
+                .px(16.0)
+                .py(8.0)
+                .gap(12.0)
+                .radius(9.0)
+                .center_y()
+                .hover_fill(theme::veil(0.045))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(root.label.to_owned())
+                                .font(theme::style(13.5, 560.0))
+                                .color(if s.settings.file_search_specific_folders {
+                                    theme::ink()
+                                } else {
+                                    theme::muted()
+                                }),
+                        )
+                        .child(
+                            text(root.path.display().to_string())
+                                .font(theme::style(11.0, 450.0))
+                                .color(theme::muted())
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .h(22.0)
+                        .px(8.0)
+                        .radius(6.0)
+                        .center()
+                        .fill(theme::surface_raised())
+                        .border(1.0, theme::border_soft())
+                        .child(
+                            text("Default")
+                                .font(theme::style(10.0, 600.0))
+                                .color(theme::faint()),
+                        ),
+                ),
+        );
+    }
+    if default_roots.is_empty() {
+        root_rows.push(
+            text("No standard Desktop, Documents, or Downloads folders were found.")
+                .font(theme::style(12.0, 450.0).lh(17.0))
+                .color(theme::muted())
+                .wrap()
+                .px(16.0)
+                .py(10.0),
+        );
+    }
+    if s.settings.file_search_roots.is_empty() {
+        root_rows.push(
+            text("No extra folders added yet.")
+                .key("files-no-extra-roots")
+                .font(theme::style(12.0, 450.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(10.0),
+        );
+    } else {
+        for (i, root) in s.settings.file_search_roots.iter().enumerate() {
+            root_rows.push(
+                row()
+                    .key(format!("lib-root-{i}"))
+                    .w_full()
+                    .min_h(54.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .radius(9.0)
+                    .center_y()
+                    .hover_fill(theme::veil(0.045))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
+                    .child(
+                        text(root.clone())
+                            .font(theme::style(13.0, 480.0))
+                            .color(if s.settings.file_search_specific_folders {
+                                theme::ink()
+                            } else {
+                                theme::muted()
+                            })
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(settings_action_button(
+                        format!("lib-root-rm-{i}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_file_root(i),
+                    )),
+            );
+        }
+    }
+
+    let mut body = col()
+        .key("settings-files")
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(110.0)
+        .child(section_label("File search").key("files-label-search"))
+        .child(master);
+    if s.files_loading || s.file_privileged_loading {
+        body = body.child(files_index_progress_card(s).mt(10.0));
+    }
+    body = body
+        .child(section_label("Drives").key("files-label-drives"))
+        .child(drives_card)
+        .child(section_label("Privileged routes").key("files-label-privileged"))
+        .child(files_privileged_card(s))
+        .child(section_label("Specific folders").key("files-label-folders"))
+        .child(
+            settings_card(
+                "files-add-card",
+                std::iter::once(settings_toggle_row(
+                    "toggle-file-search-specific-folders",
+                    "Specific folders",
+                    "Index Desktop, Documents, Downloads, and the folders you add below.",
+                    s.settings.file_search_specific_folders,
+                    |s, _tx| s.toggle_file_search_specific_folders(),
+                ))
+                .chain(add_rows)
+                .collect(),
+            )
+            .mb(12.0),
+        );
+    if s.lib_mode == LibAddMode::FileRoot {
+        let form = settings_card(
+            "lib-form",
+            vec![
+                lib_input_box(
+                    "lib-target",
+                    "Folder path to index for f search",
+                    "C:/Users/you/Documents",
+                    &s.lib_target,
+                    |s| &mut s.lib_target,
+                )
+                .px(8.0)
+                .py(8.0),
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .padding(8.0)
+                    .child(el().grow(1.0))
+                    .child(settings_action_button(
+                        "lib-cancel",
+                        "Cancel",
+                        false,
+                        |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
+                    ))
+                    .child(settings_action_button(
+                        "lib-save",
+                        "Save",
+                        true,
+                        |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                    )),
+            ],
+        );
+        body = body.child(form.mb(12.0));
+    }
+    body.child(settings_card("files-roots-card", root_rows))
+}
+
+fn settings_commands_tab(s: &AppState) -> El {
+    use crate::app::LibAddMode;
+
+    let add_bar = row().w_full().gap(8.0).flex_wrap().children([
+        settings_action_button(
             "lib-add-cmd",
             "+ Command",
             s.lib_mode == LibAddMode::Command,
-        )
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Command, tx)),
-        small_button(
+            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Command, tx),
+        ),
+        settings_action_button(
             "lib-add-quicklink",
             "+ Quicklink",
             s.lib_mode == LibAddMode::Quicklink,
-        )
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Quicklink, tx)),
-        small_button(
+            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Quicklink, tx),
+        ),
+        settings_action_button(
             "lib-add-snippet",
             "+ Snippet",
             s.lib_mode == LibAddMode::Snippet,
-        )
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Snippet, tx)),
-        small_button(
-            "lib-add-root",
-            "+ Search Folder",
-            s.lib_mode == LibAddMode::FileRoot,
-        )
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx)),
+            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Snippet, tx),
+        ),
     ]);
+    let mut body = col()
+        .key("settings-commands")
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(90.0)
+        .child(settings_card("lib-add-card", vec![add_bar.px(8.0).py(4.0)]));
 
-    let mut out = col().w_full().gap(6.0).child(add_bar);
-
-    if s.lib_mode != LibAddMode::None {
+    if matches!(
+        s.lib_mode,
+        LibAddMode::Command | LibAddMode::Quicklink | LibAddMode::Snippet
+    ) {
         let mut form = col()
             .key("lib-form")
             .w_full()
-            .padding(10.0)
-            .gap(6.0)
-            .radius(9.0)
-            .fill(theme::veil(0.03))
-            .border(1.0, theme::alpha(theme::prompt_green(), 0.34));
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .on_mount(|s: &mut AppState, tx: &mut Tx| {
+                if let Some(key) = s.settings_focus_request.take() {
+                    tx.focus_when_shown(key, true);
+                }
+            });
         match s.lib_mode {
             LibAddMode::Command => {
                 form = form
@@ -5619,47 +7141,44 @@ fn settings_library_tab(s: &AppState) -> El {
                         |s| &mut s.lib_target,
                     ));
             }
-            LibAddMode::FileRoot => {
-                form = form.child(lib_input_box(
-                    "lib-target",
-                    "Folder path to index for `f ` search",
-                    "C:/Users/you/Documents",
-                    &s.lib_target,
-                    |s| &mut s.lib_target,
-                ));
-            }
-            LibAddMode::None => {}
+            LibAddMode::FileRoot | LibAddMode::None => {}
         }
-        form =
-            form.child(
-                row()
-                    .w_full()
-                    .gap(6.0)
-                    .pt(2.0)
-                    .child(el().grow(1.0))
-                    .child(small_button("lib-cancel", "Cancel", false).on_press(
-                        |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
-                    ))
-                    .child(
-                        small_button("lib-save", "Save", true)
-                            .on_press(|s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx)),
-                    ),
-            );
-        out = out.child(form);
+        form = form.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .pt(2.0)
+                .child(el().grow(1.0))
+                .child(settings_action_button(
+                    "lib-cancel",
+                    "Cancel",
+                    false,
+                    |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
+                ))
+                .child(settings_action_button(
+                    "lib-save",
+                    "Save",
+                    true,
+                    |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                )),
+        );
+        body = body.child(settings_card("lib-form-card", vec![form]).mt(12.0));
     }
 
-    let mut cmd_list = col().w_full().gap(4.0);
+    let mut command_rows = Vec::new();
     if s.catalog.commands.is_empty() {
-        cmd_list = cmd_list.child(
+        command_rows.push(
             text("No custom commands or quicklinks yet.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted()),
+                .font(theme::style(12.5, 450.0).lh(17.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(12.0),
         );
     } else {
         for (i, cmd) in s.catalog.commands.iter().enumerate() {
             let id = cmd.id.clone();
             let detail = if let Some(q) = &cmd.quicklink {
-                format!("{} → {}", q.pattern, q.url_template)
+                format!("{}  {}", q.pattern, q.url_template)
             } else if let crate::model::LaunchTarget::Workflow(workflow) = &cmd.target {
                 format!(
                     "Workflow · {} step{} · {}",
@@ -5670,305 +7189,209 @@ fn settings_library_tab(s: &AppState) -> El {
                         .iter()
                         .map(crate::model::WorkflowStep::summary)
                         .collect::<Vec<_>>()
-                        .join(" → ")
+                        .join("  ")
                 )
             } else {
                 cmd.subtitle.clone()
             };
-            cmd_list = cmd_list.child(
+            command_rows.push(
                 row()
                     .key(format!("lib-cmd-{i}"))
                     .w_full()
-                    .min_h(34.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
+                    .min_h(54.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .radius(9.0)
                     .center_y()
-                    .fill(theme::veil(0.03))
-                    .border(1.0, theme::border_faint())
+                    .hover_fill(theme::veil(0.045))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(1.0)
+                            .gap(2.0)
                             .child(
                                 text(cmd.name.clone())
-                                    .font(theme::style(12.0, 540.0))
+                                    .font(theme::style(13.5, 560.0))
                                     .color(theme::ink())
                                     .truncate(),
                             )
                             .child(
                                 text(detail)
-                                    .font(theme::style(10.0, 460.0))
+                                    .font(theme::style(11.0, 460.0))
                                     .color(theme::faint())
                                     .truncate(),
                             ),
                     )
-                    .child(
-                        small_button(format!("lib-cmd-rm-{i}"), "Remove", false).on_press(
-                            move |s: &mut AppState, _tx: &mut Tx| s.remove_library_command(&id),
-                        ),
-                    ),
+                    .child(settings_action_button(
+                        format!("lib-cmd-rm-{i}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_library_command(&id),
+                    )),
             );
         }
     }
 
-    let mut snip_list = col().w_full().gap(4.0);
+    let mut snippet_rows = Vec::new();
     if s.catalog.snippets.is_empty() {
-        snip_list = snip_list.child(
-            text("No snippets yet. Add one above or press Ctrl+K → Save as Snippet on any clipboard entry.")
-                .font(theme::style(11.0, 450.0))
+        snippet_rows.push(
+            text("No snippets yet. Add one above or press Ctrl+K and choose Save as Snippet on any clipboard entry.")
+                .font(theme::style(12.5, 450.0).lh(17.0))
                 .color(theme::muted())
-                .wrap(),
+                .wrap()
+                .px(16.0)
+                .py(12.0),
         );
     } else {
         for (i, sn) in s.catalog.snippets.iter().enumerate() {
             let id = sn.id.clone();
-            let mut title_row = row().gap(6.0).center_y().child(
+            let mut title_row = row().gap(8.0).center_y().child(
                 text(sn.name.clone())
-                    .font(theme::style(12.0, 540.0))
+                    .font(theme::style(13.5, 560.0))
                     .color(theme::ink())
                     .truncate(),
             );
             if let Some(kw) = &sn.keyword {
                 title_row = title_row.child(alias_badge(kw));
             }
-            snip_list = snip_list.child(
+            snippet_rows.push(
                 row()
                     .key(format!("lib-snip-{i}"))
                     .w_full()
-                    .min_h(34.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
+                    .min_h(54.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .radius(9.0)
                     .center_y()
-                    .fill(theme::veil(0.03))
-                    .border(1.0, theme::border_faint())
+                    .hover_fill(theme::veil(0.045))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .child(
-                        col().grow(1.0).min_w(0.0).gap(1.0).child(title_row).child(
+                        col().grow(1.0).min_w(0.0).gap(2.0).child(title_row).child(
                             text(sn.text.replace('\n', " "))
-                                .font(theme::style(10.0, 460.0))
+                                .font(theme::style(11.0, 460.0))
                                 .color(theme::faint())
                                 .truncate(),
                         ),
                     )
-                    .child(
-                        small_button(format!("lib-snip-rm-{i}"), "Remove", false).on_press(
-                            move |s: &mut AppState, _tx: &mut Tx| s.remove_library_snippet(&id),
-                        ),
-                    ),
+                    .child(settings_action_button(
+                        format!("lib-snip-rm-{i}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_library_snippet(&id),
+                    )),
             );
         }
     }
 
-    let default_roots = file_index::default_root_entries();
-    let mut root_list = col().w_full().gap(4.0);
-    if !s.settings.file_search {
-        root_list = root_list.child(
-            text("File search is off. Turn it on in General to index these folders.")
-                .font(theme::style(11.0, 500.0))
-                .color(theme::amber())
-                .wrap(),
-        );
-    }
-    for (i, root) in default_roots.iter().enumerate() {
-        root_list = root_list.child(
-            row()
-                .key(format!("lib-default-root-{i}"))
-                .w_full()
-                .min_h(32.0)
-                .px(10.0)
-                .py(4.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .fill(theme::veil(0.03))
-                .border(1.0, theme::border_faint())
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(
-                            text(root.label.to_owned())
-                                .font(theme::style(11.5, 560.0))
-                                .color(theme::ink()),
-                        )
-                        .child(
-                            text(root.path.display().to_string())
-                                .font(theme::style(10.0, 450.0))
-                                .color(theme::muted())
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    row()
-                        .h(18.0)
-                        .px(6.0)
-                        .radius(4.0)
-                        .center()
-                        .fill(theme::surface_raised())
-                        .border(1.0, theme::border_soft())
-                        .child(
-                            text("Default")
-                                .font(theme::style(9.5, 600.0))
-                                .color(theme::faint()),
-                        ),
-                ),
-        );
-    }
-    if default_roots.is_empty() {
-        root_list = root_list.child(
-            text("No standard Desktop, Documents, or Downloads folders were found.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted())
-                .wrap(),
-        );
-    }
-    if s.settings.file_search_roots.is_empty() {
-        root_list = root_list.child(
-            text("No extra folders added. Add one to search beyond the defaults.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted()),
-        );
-    } else {
-        for (i, root) in s.settings.file_search_roots.iter().enumerate() {
-            root_list = root_list.child(
-                row()
-                    .key(format!("lib-root-{i}"))
-                    .w_full()
-                    .min_h(32.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
-                    .center_y()
-                    .fill(theme::veil(0.03))
-                    .border(1.0, theme::border_faint())
-                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
-                    .child(
-                        text(root.clone())
-                            .font(theme::style(11.5, 480.0))
-                            .color(theme::ink())
-                            .grow(1.0)
-                            .truncate(),
-                    )
-                    .child(
-                        small_button(format!("lib-root-rm-{i}"), "Remove", false)
-                            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.remove_file_root(i)),
-                    ),
-            );
-        }
-    }
-
-    out.child(section_label("Commands & quicklinks"))
-        .child(cmd_list)
-        .child(section_label("Snippets"))
-        .child(snip_list)
-        .child(section_label("File search folders"))
-        .child(
-            text("Desktop, Documents, and Downloads are indexed automatically when file search is on (up to 20,000 files, depth 8). Add extra folders below.")
-                .font(theme::style(11.0, 450.0))
-                .color(theme::muted())
-                .wrap(),
-        )
-        .child(root_list)
+    body = body
+        .child(section_label("Commands & quicklinks").key("commands-label-commands"))
+        .child(settings_card("lib-commands-card", command_rows))
+        .child(section_label("Snippets").key("commands-label-snippets"))
+        .child(settings_card("lib-snippets-card", snippet_rows));
+    body
 }
 
 fn settings_aliases_tab(s: &AppState) -> El {
     let aliases = s.managed_aliases();
-    let mut alias_list = col().w_full().gap(4.0);
+    let mut alias_rows = Vec::new();
     if aliases.is_empty() {
-        alias_list = alias_list.child(
+        alias_rows.push(
             text("No custom aliases yet. Highlight any app, command, snippet, or built-in and press Ctrl+K → Set Alias…")
-                .font(theme::style(11.5, 450.0))
+                .font(theme::style(12.5, 450.0).lh(17.0))
                 .color(theme::muted())
-                .wrap(),
+                .wrap()
+                .px(16.0)
+                .py(12.0),
         );
     } else {
-        for (index, (id, alias, label)) in aliases.into_iter().enumerate() {
-            alias_list = alias_list.child(
+        for (index, (id, alias, label)) in aliases.iter().enumerate() {
+            let remove_id = id.clone();
+            alias_rows.push(
                 row()
                     .key(format!("alias-row-{index}"))
                     .w_full()
-                    .min_h(34.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
+                    .min_h(54.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .radius(9.0)
                     .center_y()
-                    .fill(theme::veil(0.03))
-                    .border(1.0, theme::border_faint())
+                    .hover_fill(theme::veil(0.045))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
-                    .child(alias_badge(&alias))
+                    .child(alias_badge(alias))
                     .child(
-                        text(label)
-                            .font(theme::style(12.0, 520.0))
+                        text(label.clone())
+                            .font(theme::style(13.5, 540.0))
                             .color(theme::ink())
                             .grow(1.0)
                             .truncate(),
                     )
-                    .child(
-                        small_button(format!("alias-remove-{index}"), "Remove", false)
-                            .on_press(move |s: &mut AppState, _tx: &mut Tx| s.remove_alias(&id)),
-                    ),
+                    .child(settings_action_button(
+                        format!("alias-remove-{index}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_alias(&remove_id),
+                    )),
             );
         }
     }
 
     let items = s.managed_items();
-    let mut managed_list = col().w_full().gap(4.0);
+    let mut managed_rows = Vec::new();
     if items.is_empty() {
-        managed_list = managed_list.child(
+        managed_rows.push(
             text("Nothing pinned or hidden yet. Press Ctrl+K on any row to Pin or Hide it.")
-                .font(theme::style(11.5, 450.0))
+                .font(theme::style(12.5, 450.0).lh(17.0))
                 .color(theme::muted())
-                .wrap(),
+                .wrap()
+                .px(16.0)
+                .py(12.0),
         );
     } else {
         for (index, (id, label, pinned, hidden)) in items.iter().enumerate() {
             let id_clone = id.clone();
-            let mut actions = row().gap(6.0).center_y();
+            let mut actions = row().gap(8.0).center_y();
             if *pinned {
-                actions = actions.child(
-                    small_button(format!("manage-unpin-{index}"), "Unpin", false)
-                        .on_press(move |s: &mut AppState, tx: &mut Tx| s.unpin_item(&id_clone, tx)),
-                );
+                actions = actions.child(settings_action_button(
+                    format!("manage-unpin-{index}"),
+                    "Unpin",
+                    false,
+                    move |s: &mut AppState, tx: &mut Tx| s.unpin_item(&id_clone, tx),
+                ));
             }
             if *hidden {
                 let id_clone = id.clone();
-                actions = actions.child(
-                    small_button(format!("manage-unhide-{index}"), "Unhide", true).on_press(
-                        move |s: &mut AppState, tx: &mut Tx| s.unhide_item(&id_clone, tx),
-                    ),
-                );
+                actions = actions.child(settings_action_button(
+                    format!("manage-unhide-{index}"),
+                    "Unhide",
+                    true,
+                    move |s: &mut AppState, tx: &mut Tx| s.unhide_item(&id_clone, tx),
+                ));
             }
-            managed_list = managed_list.child(
+            managed_rows.push(
                 row()
                     .key(format!("managed-{index}"))
                     .role("listitem")
                     .w_full()
-                    .min_h(36.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .gap(8.0)
-                    .radius(8.0)
-                    .fill(theme::veil(0.03))
-                    .border(1.0, theme::border_faint())
+                    .min_h(54.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(12.0)
+                    .radius(9.0)
+                    .hover_fill(theme::veil(0.045))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .center_y()
                     .child(
                         col()
                             .grow(1.0)
                             .min_w(0.0)
-                            .gap(1.0)
+                            .gap(2.0)
                             .child(
                                 text(label.clone())
-                                    .font(theme::style(12.0, 520.0))
+                                    .font(theme::style(13.5, 540.0))
                                     .color(theme::ink())
                                     .truncate(),
                             )
@@ -5979,7 +7402,7 @@ fn settings_aliases_tab(s: &AppState) -> El {
                                     if *pinned && *hidden { " · " } else { "" },
                                     if *hidden { "Hidden" } else { "" }
                                 ))
-                                .font(theme::style(10.0, 550.0))
+                                .font(theme::style(11.0, 550.0))
                                 .color(theme::faint()),
                             ),
                     )
@@ -5989,12 +7412,15 @@ fn settings_aliases_tab(s: &AppState) -> El {
     }
 
     col()
+        .key("settings-aliases")
         .w_full()
-        .gap(4.0)
-        .child(section_label("Custom aliases"))
-        .child(alias_list)
-        .child(section_label("Pinned & hidden"))
-        .child(managed_list)
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .virtualize(160.0)
+        .child(section_label("Custom aliases").key("aliases-label-custom"))
+        .child(settings_card("aliases-custom-card", alias_rows))
+        .child(section_label("Pinned & hidden").key("aliases-label-managed"))
+        .child(settings_card("aliases-managed-card", managed_rows))
 }
 
 fn settings_diagnostics_tab(s: &AppState) -> El {
@@ -6049,17 +7475,25 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
         "Off".to_owned()
     } else if file_roots.is_empty() {
         "On (no folders found)".to_owned()
+    } else if s.file_privileged_loading {
+        "Indexing privileged routes (waiting for administrator approval)".to_owned()
     } else if s.files_loading {
         format!(
-            "Indexing {} folder(s)… (max {} files)",
+            "Indexing {} folder(s)… {} files found",
             file_roots.len(),
-            crate::file_index::MAX_FILES
+            crate::model::format_count(s.file_scan_files_found)
+        )
+    } else if !s.file_privileged_routes.is_empty() {
+        format!(
+            "{} files · {} folder(s) · {} privileged skipped",
+            crate::model::format_count(s.files.len()),
+            file_roots.len(),
+            s.file_privileged_routes.len()
         )
     } else {
         format!(
-            "{} files of {} max · {} folder(s)",
-            s.files.len(),
-            crate::file_index::MAX_FILES,
+            "{} files · {} folder(s)",
+            crate::model::format_count(s.files.len()),
             file_roots.len()
         )
     };
@@ -6067,86 +7501,129 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
     let issues = s.persistent_issues();
     let mut view = col()
         .w_full()
-        .gap(2.0)
-        .child(section_label("Index & runtime"))
-        .child(stat_row(
-            "Applications indexed",
-            format!("{app_count} ({tools} tools · {maintenance} noise filtered)"),
+        .gap(1.0)
+        .growth(GrowthSpec::default())
+        .virtualize(52.0)
+        .child(
+            section_label("Index & runtime")
+                .key("diag-label-index")
+                .px(16.0),
+        )
+        .child(settings_separated_block(
+            "diag-block-apps",
+            stat_row(
+                "Applications indexed",
+                format!("{app_count} ({tools} tools - {maintenance} noise filtered)"),
+            )
+            .key("diag-stat-apps"),
         ))
-        .child(stat_row(
-            "Custom commands & quicklinks",
-            format!("{command_count} commands · {snippet_count} snippets"),
+        .child(settings_separated_block(
+            "diag-block-commands",
+            stat_row(
+                "Custom commands & quicklinks",
+                format!("{command_count} commands - {snippet_count} snippets"),
+            )
+            .key("diag-stat-commands"),
         ))
-        .child(stat_row("Open windows", s.window_count.to_string()))
-        .child(stat_row(
-            "Clipboard history",
-            format!("{clipboard_count} entries · {images} {image_noun}"),
+        .child(settings_separated_block(
+            "diag-block-windows",
+            stat_row("Open windows", s.window_count.to_string()).key("diag-stat-windows"),
         ))
-        .child(stat_row("File search", file_search))
-        .child(section_label("Locations"))
-        .child(stat_row("config.toml", config_path))
-        .child(stat_row("commands.toml", commands_path))
-        .child(stat_row("Data folder", data_path));
+        .child(settings_separated_block(
+            "diag-block-clipboard",
+            stat_row(
+                "Clipboard history",
+                format!("{clipboard_count} entries - {images} {image_noun}"),
+            )
+            .key("diag-stat-clipboard"),
+        ))
+        .child(settings_separated_block(
+            "diag-block-files",
+            stat_row("File search", file_search).key("diag-stat-files"),
+        ))
+        .child(
+            section_label("Locations")
+                .key("diag-label-locations")
+                .px(16.0),
+        )
+        .child(settings_separated_block(
+            "diag-block-config",
+            stat_row("config.toml", config_path).key("diag-stat-config"),
+        ))
+        .child(settings_separated_block(
+            "diag-block-commands-path",
+            stat_row("commands.toml", commands_path).key("diag-stat-commands-path"),
+        ))
+        .child(settings_separated_block(
+            "diag-block-data",
+            stat_row("Data folder", data_path).key("diag-stat-data"),
+        ));
     let edit_commands = small_button("settings-edit-commands", "Edit commands.toml", false)
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            if let Some(path) = s.paths.commands.clone() {
-                match s.host.open_in_editor(&path) {
-                    Ok(()) => s.hide(tx),
-                    Err(err) => {
-                        s.notice = Some(crate::model::Notice::error(format!(
-                            "Could not open commands.toml: {err}"
-                        )))
-                    }
-                }
+        .on_press(|s: &mut AppState, _tx: &mut Tx| {
+            if let Some(path) = s.paths.commands.clone()
+                && let Err(err) = s.host.open_in_editor(&path)
+            {
+                s.settings_notice = Some(crate::model::Notice::error(format!(
+                    "Could not open commands.toml: {err}"
+                )));
             }
         });
     let edit_config = small_button("settings-edit-config", "Edit config.toml", false).on_press(
-        |s: &mut AppState, tx: &mut Tx| {
-            if let Some(path) = s.paths.settings.clone() {
-                match s.host.open_in_editor(&path) {
-                    Ok(()) => s.hide(tx),
-                    Err(err) => {
-                        s.notice = Some(crate::model::Notice::error(format!(
-                            "Could not open config.toml: {err}"
-                        )))
-                    }
-                }
+        |s: &mut AppState, _tx: &mut Tx| {
+            if let Some(path) = s.paths.settings.clone()
+                && let Err(err) = s.host.open_in_editor(&path)
+            {
+                s.settings_notice = Some(crate::model::Notice::error(format!(
+                    "Could not open config.toml: {err}"
+                )));
             }
         },
     );
     let open_folder = small_button("settings-open-folder", "Open folder", false).on_press(
-        |s: &mut AppState, tx: &mut Tx| {
-            if let Some(path) = s.paths.config_dir.clone() {
-                match s.host.open_folder(&path) {
-                    Ok(()) => s.hide(tx),
-                    Err(err) => {
-                        s.notice = Some(crate::model::Notice::error(format!(
-                            "Could not open config folder: {err}"
-                        )))
-                    }
-                }
+        |s: &mut AppState, _tx: &mut Tx| {
+            if let Some(path) = s.paths.config_dir.clone()
+                && let Err(err) = s.host.open_folder(&path)
+            {
+                s.settings_notice = Some(crate::model::Notice::error(format!(
+                    "Could not open config folder: {err}"
+                )));
             }
         },
     );
 
     if !issues.is_empty() {
-        view = view.child(section_label("Issues"));
-        for issue in issues {
+        view = view.child(section_label("Issues").key("diag-label-issues").px(16.0));
+        for (index, issue) in issues.into_iter().enumerate() {
             view = view.child(
                 text(issue)
-                    .font(theme::style(11.0, 480.0))
+                    .key(format!("diag-issue-{index}"))
+                    .font(theme::style(12.0, 480.0).lh(17.0))
                     .color(theme::amber())
-                    .py(2.0),
+                    .px(16.0)
+                    .py(4.0)
+                    .wrap(),
             );
         }
     }
-    view.child(section_label("Advanced (local files)")).child(
-        row().w_full().gap(8.0).pt(4.0).flex_wrap().children([
-            open_folder,
-            edit_commands,
-            edit_config,
-        ]),
-    )
+    let inner = view
+        .child(
+            section_label("Advanced (local files)")
+                .key("diag-label-advanced")
+                .px(16.0),
+        )
+        .child(
+            row()
+                .key("diag-actions")
+                .w_full()
+                .gap(10.0)
+                .padding(12.0)
+                .flex_wrap()
+                .children([open_folder, edit_commands, edit_config]),
+        );
+    col()
+        .key("settings-diagnostics")
+        .w_full()
+        .child(settings_card("diagnostics-card", vec![inner]))
 }
 
 fn hidden_pinned_view(s: &AppState) -> El {
@@ -6252,6 +7729,9 @@ fn hidden_pinned_view(s: &AppState) -> El {
 fn empty_state(s: &AppState) -> El {
     let query = s.query.text.trim();
     let file_mode_title = |s: &AppState| -> Option<(String, String)> {
+        if !file_index::has_file_prefix(&s.query.text) {
+            return None;
+        }
         let needle = file_index::file_query_needle(&s.query.text)?;
         if s.files_loading {
             return Some((
@@ -6263,14 +7743,15 @@ fn empty_state(s: &AppState) -> El {
         if !s.settings.file_search {
             return Some((
                 "File search is off".to_owned(),
-                "Turn it on in Settings -> General to search Desktop, Documents, Downloads, and any folders you add."
+                "Turn it on in Settings -> Files to index enabled drives or specific folders."
                     .to_owned(),
             ));
         }
         if s.effective_file_roots().is_empty() {
             return Some((
                 "No folders to index".to_owned(),
-                "Add a folder in Settings -> Library to search files with f or file.".to_owned(),
+                "Enable a drive or add a folder in Settings -> Files to search files with f."
+                    .to_owned(),
             ));
         }
         if s.files.is_empty() {
@@ -6280,15 +7761,16 @@ fn empty_state(s: &AppState) -> El {
                     .to_owned(),
             ));
         }
-        if !needle.is_empty() {
+        if needle.is_empty() {
             return Some((
-                "No file matches".to_owned(),
-                format!(
-                    "No indexed file matched “{needle}”. Try fewer characters or a different file prefix."
-                ),
+                "Search files".to_owned(),
+                "Keep typing after f to search your indexed files.".to_owned(),
             ));
         }
-        None
+        Some((
+            "No file matches".to_owned(),
+            format!("No indexed file matched “{needle}”. Try fewer characters after f."),
+        ))
     };
     let (glyph, title, subtitle) = if let Some(error) = &s.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
@@ -6380,43 +7862,6 @@ fn empty_state(s: &AppState) -> El {
                 "Try lock, sleep, hibernate, sign out, keep awake, dark mode, mute, snap, or flush dns."
                     .to_owned(),
             ),
-            Scope::Files => {
-                if s.files_loading {
-                    (
-                        "F",
-                        "Indexing files…".to_owned(),
-                        "Scanning your indexed folders in the background. Matches appear as soon as the index is ready."
-                            .to_owned(),
-                    )
-                } else if !s.settings.file_search {
-                    (
-                        "F",
-                        "File search is off".to_owned(),
-                        "Turn it on in Settings -> General to search Desktop, Documents, Downloads, and any folders you add."
-                            .to_owned(),
-                    )
-                } else if s.effective_file_roots().is_empty() {
-                    (
-                        "F",
-                        "No folders to index".to_owned(),
-                        "Add a folder in Settings -> Library to search files with f or file."
-                            .to_owned(),
-                    )
-                } else if s.files.is_empty() {
-                    (
-                        "F",
-                        "No files indexed".to_owned(),
-                        "The indexed folders produced no indexable files. Hidden folders, system folders, and links are skipped."
-                            .to_owned(),
-                    )
-                } else {
-                    (
-                        "F",
-                        "No indexed files match".to_owned(),
-                        "Try fewer characters, or browse a path like C:\\ directly.".to_owned(),
-                    )
-                }
-            }
             Scope::Notes => (
                 "N",
                 "No notes yet".to_owned(),
@@ -6532,17 +7977,7 @@ fn footer(s: &AppState) -> El {
             .child(footer_hint("Enter", "Run"))
             .child(footer_hint("← / Esc", "Back"));
     } else if s.subview.is_some() {
-        if s.subview == Some(SubView::Settings) {
-            hints = hints
-                .child(footer_hint("Esc", "Back"))
-                .child(footer_hint("↑↓", "Select"))
-                .child(footer_hint("Enter", "Toggle / Activate"))
-                .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Focus"))
-                .child(footer_hint_choices(
-                    &["Ctrl+Tab", "Ctrl+Shift+Tab"],
-                    "Tabs & actions",
-                ));
-        } else if s.subview == Some(SubView::ScriptOutput) {
+        if s.subview == Some(SubView::ScriptOutput) {
             let running = s
                 .script_view
                 .as_ref()
@@ -6897,6 +8332,7 @@ fn onboarding_dialog(s: &AppState) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -6976,6 +8412,7 @@ fn confirm_dialog(
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -7343,6 +8780,7 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -7515,6 +8953,7 @@ fn note_zoom_dialog(s: &AppState, id: &str) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -7705,6 +9144,7 @@ fn patch_notes_dialog() -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -7819,6 +9259,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -7940,6 +9381,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -8066,6 +9508,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -8175,6 +9618,7 @@ fn save_image_dialog(s: &AppState) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -8308,6 +9752,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()
@@ -8410,6 +9855,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
             Some(PANEL_INSET),
         )
         .radius(CARD_RADIUS)
+        .continuous_corners()
         .backdrop_blur(8.0)
         .fill(theme::scrim())
         .center()

@@ -19,8 +19,8 @@ use crate::model::{
 };
 use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
-    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, ScriptRunRequest, ScriptRunResult,
-    UiHost, UninstallOutcome,
+    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, PrivilegedScanRequest,
+    ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -141,6 +141,7 @@ pub struct StateInit {
     pub notes: crate::notes::NoteStore,
     pub timers: crate::timers::TimerState,
     pub timer_service: Option<crate::timers::TimerService>,
+    pub settings_window: Option<rune::WindowHandle>,
 }
 
 /// One row of the rendered list: a muted section header or a selectable result row index.
@@ -162,24 +163,10 @@ pub enum LibAddMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SettingsHeaderStop {
-    Tab(SettingsTab),
-    PatchNotes,
-    Back,
+enum EntryHotkeyOwner {
+    Library,
+    App,
 }
-
-const SETTINGS_HEADER_STOPS: [SettingsHeaderStop; 10] = [
-    SettingsHeaderStop::Tab(SettingsTab::General),
-    SettingsHeaderStop::Tab(SettingsTab::Appearance),
-    SettingsHeaderStop::Tab(SettingsTab::Hotkeys),
-    SettingsHeaderStop::Tab(SettingsTab::Evaluation),
-    SettingsHeaderStop::Tab(SettingsTab::Commands),
-    SettingsHeaderStop::Tab(SettingsTab::Guide),
-    SettingsHeaderStop::Tab(SettingsTab::Aliases),
-    SettingsHeaderStop::Tab(SettingsTab::Diagnostics),
-    SettingsHeaderStop::PatchNotes,
-    SettingsHeaderStop::Back,
-];
 
 /// One layer of the Escape unwind chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +275,15 @@ impl Drop for AppState {
     }
 }
 
+type ManagedAliasList = Arc<Vec<(String, String, String)>>;
+type ManagedItemList = Arc<Vec<(String, String, bool, bool)>>;
+
+#[derive(Default)]
+struct ManagedListsCache {
+    aliases: Option<ManagedAliasList>,
+    items: Option<ManagedItemList>,
+}
+
 pub struct AppState {
     pub host: Box<dyn UiHost>,
     pub clipboard: Arc<ClipboardStore>,
@@ -358,6 +354,19 @@ pub struct AppState {
     pub media: crate::media::MediaState,
     media_query_active: bool,
     pub settings_tab: SettingsTab,
+    pub settings_window_open: bool,
+    pub settings_window: Option<rune::WindowHandle>,
+    pub settings_notice: Option<Notice>,
+    pub settings_pending_focus: Option<String>,
+    pub settings_focus_request: Option<String>,
+    pub settings_scroll_pending_top: bool,
+    modal_in_settings: bool,
+    settings_placement_dirty: bool,
+    settings_placement_since: Option<std::time::Instant>,
+    pub settings_suppress_launcher_return: bool,
+    pub applications_filter: TextEdit,
+    pub applications_visible: Vec<usize>,
+    managed_lists_cache: std::sync::RwLock<ManagedListsCache>,
     pub recording_hotkey: Option<HotkeyTarget>,
     registered_entry_hotkeys: HashMap<String, String>,
     pub entry_hotkey_issues: Vec<String>,
@@ -445,6 +454,7 @@ pub struct AppState {
     pub icons: HashMap<String, Pixels>,
     icon_order: VecDeque<String>,
     icon_pending: HashSet<String>,
+    icon_failed: HashSet<String>,
     /// Bounded 64 px thumbnails for clipboard image rows, loaded only while visible.
     pub clip_thumbs: HashMap<String, Pixels>,
     clip_thumb_order: VecDeque<String>,
@@ -454,13 +464,27 @@ pub struct AppState {
     clip_image_failed: HashSet<String>,
     clip_asset_generation: u64,
     clip_preview_sequence: u64,
-    /// Background-built file index (searched through `f ` / `file ` or direct paths). Shared
-    /// with `SearchSnapshot` so typing never deep-clones the 20k-entry list.
+    /// Background-built file index (searched through the `f ` keyword or direct paths). Shared
+    /// with `SearchSnapshot` so typing never deep-clones the full list.
     pub files: Arc<Vec<FileEntry>>,
     pub files_loading: bool,
+    pub file_scan_dirs_scanned: usize,
+    pub file_scan_files_found: usize,
+    /// Indeterminate progress-bar fill fraction while the background scan runs.
+    pub file_scan_progress: Live<f32>,
     pub file_issues: Vec<String>,
     pub file_index_generation: u64,
     file_index_roots: Vec<PathBuf>,
+    /// Cached fixed-drive roots for Files/Diagnostics rendering and effective-root queries.
+    pub system_drives: Vec<PathBuf>,
+    /// Protected folders skipped by the last normal scan because they need admin/sudo access.
+    pub file_privileged_routes: Vec<PathBuf>,
+    pub file_privileged_loading: bool,
+    file_privileged_scanned_routes: Vec<PathBuf>,
+    app_hotkey_missing_scans: HashMap<String, u8>,
+    /// Files found by an elevated scan, kept separately so normal rescans and watcher batches
+    /// never drop them.
+    privileged_files: Arc<Vec<FileEntry>>,
     /// Clipboard image IDs with an OCR request currently in flight.
     pub ocr_pending: HashSet<String>,
     /// Image IDs whose OCR request failed this session (retried after restart/toggle).
@@ -531,6 +555,7 @@ impl AppState {
             notes,
             timers,
             timer_service,
+            settings_window,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
@@ -631,6 +656,19 @@ impl AppState {
             media: crate::media::MediaState::Unknown,
             media_query_active: false,
             settings_tab: SettingsTab::General,
+            settings_window_open: false,
+            settings_window,
+            settings_notice: None,
+            settings_pending_focus: None,
+            settings_focus_request: None,
+            settings_scroll_pending_top: false,
+            modal_in_settings: false,
+            settings_placement_dirty: false,
+            settings_placement_since: None,
+            settings_suppress_launcher_return: false,
+            applications_filter: TextEdit::new(""),
+            applications_visible: Vec::new(),
+            managed_lists_cache: std::sync::RwLock::new(ManagedListsCache::default()),
             recording_hotkey: None,
             registered_entry_hotkeys: HashMap::new(),
             entry_hotkey_issues: Vec::new(),
@@ -713,6 +751,7 @@ impl AppState {
             icons,
             icon_order: VecDeque::new(),
             icon_pending: HashSet::new(),
+            icon_failed: HashSet::new(),
             clip_thumbs: HashMap::new(),
             clip_thumb_order: VecDeque::new(),
             clip_preview: None,
@@ -724,9 +763,18 @@ impl AppState {
             shortcut_attempts: 0,
             files: Arc::new(Vec::new()),
             files_loading: false,
+            file_scan_dirs_scanned: 0,
+            file_scan_files_found: 0,
+            file_scan_progress: Live::new(0.35),
             file_issues: Vec::new(),
             file_index_generation: 0,
             file_index_roots: Vec::new(),
+            system_drives: crate::platform::system_index_roots(),
+            file_privileged_routes: Vec::new(),
+            file_privileged_loading: false,
+            file_privileged_scanned_routes: Vec::new(),
+            app_hotkey_missing_scans: HashMap::new(),
+            privileged_files: Arc::new(Vec::new()),
             ocr_pending: HashSet::new(),
             ocr_failed: HashSet::new(),
             file_preview: None,
@@ -1012,6 +1060,12 @@ impl AppState {
 
     pub fn invalidate_snapshot(&mut self) {
         self.snapshot_dirty = true;
+        let mut cache = self
+            .managed_lists_cache
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        cache.aliases = None;
+        cache.items = None;
     }
 
     fn search_options(&self) -> SearchOptions {
@@ -1033,7 +1087,6 @@ impl AppState {
         {
             self.snapshot_builds += 1;
         }
-        let file_roots = self.effective_file_roots();
         let snapshot = Arc::new(SearchSnapshot {
             catalog: self.catalog.clone(),
             windows: self.windows.clone(),
@@ -1053,7 +1106,6 @@ impl AppState {
             live_eval: self.live_eval.clone(),
             options: self.search_options(),
             files: Arc::clone(&self.files),
-            file_roots,
             timers: self.timers.clone(),
             notes: self.notes.clone(),
             brightness: self.brightness.clone(),
@@ -1091,6 +1143,7 @@ impl AppState {
         self.icons.clear();
         self.icon_order.clear();
         self.icon_pending.clear();
+        self.icon_failed.clear();
         self.clip_thumbs.clear();
         self.clip_preview = None;
         self.clip_image_pending.clear();
@@ -1107,13 +1160,29 @@ impl AppState {
         self.cancel_inflight_live_eval();
         self.cancel_capture_operations();
         self.reset_file_preview();
+        // Save Image belongs to the launcher even while Settings stays open underneath.
+        self.save_draft = TextEdit::new("");
+        self.save_error = None;
+        if self.settings_window_open {
+            // Keep Applications icons and Settings-owned drafts/modals alive while the launcher
+            // briefly appears over the open Settings window.
+            self.clip_thumbs.clear();
+            self.clip_preview = None;
+            self.clip_image_pending.clear();
+            self.clip_image_failed.clear();
+            self.clip_thumb_order.clear();
+            self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+            self.host
+                .cancel_clipboard_images(self.clip_asset_generation);
+            self.search_snapshot = None;
+            self.snapshot_dirty = true;
+            return;
+        }
         self.release_render_caches();
         self.lib_mode = LibAddMode::None;
         self.lib_name = TextEdit::new("");
         self.lib_target = TextEdit::new("");
         self.lib_extra = TextEdit::new("");
-        self.save_draft = TextEdit::new("");
-        self.save_error = None;
         self.backup_draft = TextEdit::new("");
         self.backup_error = None;
     }
@@ -1134,7 +1203,10 @@ impl AppState {
         self.scope = Scope::All;
         self.clip_filter = ClipFilter::All;
         self.selected = 0;
-        self.modal = Modal::None;
+        if !self.modal_owned_by_settings() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
         self.notice = None;
         self.panel_open = false;
         self.panel_selected = 0;
@@ -1261,15 +1333,20 @@ impl AppState {
         self.sync_timer_worker();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
-        self.modal = Modal::None;
+        if !self.modal_owned_by_settings() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
         self.notice = None;
+        if !self.settings_window_open {
+            self.recording_hotkey = None;
+        }
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
-        self.recording_hotkey = None;
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -1344,15 +1421,20 @@ impl AppState {
         self.visible = false;
         self.entered = false;
         self.focused_once = false;
-        self.modal = Modal::None;
+        if !self.modal_owned_by_settings() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
         self.notice = None;
+        if !self.settings_window_open {
+            self.recording_hotkey = None;
+        }
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
-        self.recording_hotkey = None;
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -1914,11 +1996,7 @@ impl AppState {
     }
 
     pub fn available_scopes(&self) -> Vec<Scope> {
-        let has_files = self.settings.file_search || !self.files.is_empty();
-        Scope::ALL
-            .into_iter()
-            .filter(|&scope| scope != Scope::Files || has_files)
-            .collect()
+        Scope::ALL.to_vec()
     }
 
     pub fn cycle_scope(&mut self, backwards: bool, tx: &mut Tx) {
@@ -2734,16 +2812,7 @@ impl AppState {
                 }));
             }
             PanelAction::SetAlias => {
-                let existing = self.local.alias_for(&id).unwrap_or("").to_owned();
-                self.alias_draft = TextEdit::new(existing);
-                self.alias_draft.focused = true;
-                self.panel_open = false;
-                self.modal = Modal::SetAlias {
-                    id,
-                    label: row.title,
-                };
-                self.notice = None;
-                tx.focus_when_shown("alias-input", false);
+                self.open_alias_modal(id, row.title, tx);
             }
             PanelAction::ToggleHidden => {
                 let hidden = self.local.toggle_hidden(&id);
@@ -2881,7 +2950,7 @@ impl AppState {
             }
             PanelAction::RefreshCurrencies => {
                 self.panel_open = false;
-                self.force_refresh_currencies();
+                self.force_refresh_currencies(tx);
             }
             PanelAction::RefreshPublicIp => {
                 self.panel_open = false;
@@ -3019,15 +3088,25 @@ impl AppState {
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
+                    let was_on_commands =
+                        self.settings_window_open && self.settings_tab == SettingsTab::Commands;
                     let preview = preview_line(text, 28);
+                    self.panel_open = false;
+                    if was_on_commands {
+                        // Queue the Settings focus request before focusing the existing window so
+                        // its next poll drains a ready request.
+                        self.settings_focus_request = Some("lib-extra".to_owned());
+                    }
+                    self.open_settings_window(Some(SettingsTab::Commands), tx);
                     self.lib_name = TextEdit::new(preview);
                     self.lib_target = TextEdit::new(text.clone());
                     self.lib_extra = TextEdit::new("");
                     self.lib_mode = LibAddMode::Snippet;
-                    self.panel_open = false;
-                    self.settings_tab = SettingsTab::Commands;
-                    self.open_subview(SubView::Settings, tx);
-                    tx.focus_when_shown("lib-extra", tx.by_keys());
+                    if !was_on_commands {
+                        self.settings_pending_focus = Some("lib-extra".to_owned());
+                        self.settings_focus_request = None;
+                    }
+                    tx.focus_window(crate::settings_window::KEY);
                 }
             }
             PanelAction::SaveAsNote => {
@@ -3681,7 +3760,7 @@ impl AppState {
     pub fn open_backup_modal(&mut self, mode: crate::model::BackupMode, tx: &mut Tx) {
         use crate::model::BackupMode;
         self.panel_open = false;
-        self.notice = None;
+        self.settings_notice = None;
         self.backup_error = None;
         let draft = match mode {
             BackupMode::Export => self.default_backup_export_path(),
@@ -3691,6 +3770,7 @@ impl AppState {
         self.backup_draft.anchor = 0;
         self.backup_draft.focus = self.backup_draft.text.len();
         self.backup_draft.focused = true;
+        self.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::Backup { mode };
         tx.focus_when_shown("backup-input", false);
     }
@@ -3830,11 +3910,16 @@ impl AppState {
             Ok(()) => {
                 self.modal = Modal::None;
                 self.backup_error = None;
-                self.notice = Some(Notice::success(format!(
+                self.settings_notice = Some(Notice::success(format!(
                     "Exported backup to {}",
                     dest.display()
                 )));
-                tx.focus("query", false);
+                if self.in_settings_window(tx) {
+                    let key = self.settings_initial_focus_key();
+                    tx.focus_when_shown(key, true);
+                } else {
+                    tx.focus("query", false);
+                }
             }
             Err(err) => self.backup_error = Some(format!("Could not export backup: {err}")),
         }
@@ -3856,6 +3941,7 @@ impl AppState {
         match result {
             Ok(_) => {
                 self.backup_error = None;
+                self.modal_in_settings = self.in_settings_window(tx);
                 self.modal = Modal::ConfirmImportBackup { source };
                 tx.focus_when_shown("modal-import", true);
             }
@@ -3875,8 +3961,13 @@ impl AppState {
             Ok(backup) => self.apply_backup(backup, tx),
             Err(err) => {
                 self.modal = Modal::None;
-                self.notice = Some(Notice::error(err));
-                tx.focus("query", false);
+                self.settings_notice = Some(Notice::error(err));
+                if self.in_settings_window(tx) {
+                    let key = self.settings_initial_focus_key();
+                    tx.focus_when_shown(key, true);
+                } else {
+                    tx.focus("query", false);
+                }
             }
         }
     }
@@ -3886,13 +3977,14 @@ impl AppState {
             (self.paths.settings.clone(), self.paths.commands.clone())
         else {
             self.modal = Modal::None;
-            self.notice = Some(Notice::error("Config paths are unavailable"));
+            self.settings_notice = Some(Notice::error("Config paths are unavailable"));
             return;
         };
         let previous_config = std::fs::read(&settings_path).ok();
         if let Err(err) = crate::config::save_settings(&settings_path, &backup.settings) {
             self.modal = Modal::None;
-            self.notice = Some(Notice::error(format!("Could not write config.toml: {err}")));
+            self.settings_notice =
+                Some(Notice::error(format!("Could not write config.toml: {err}")));
             return;
         }
         if let Err(err) =
@@ -3910,7 +4002,7 @@ impl AppState {
                 message.push_str(&format!("; config rollback also failed: {rollback}"));
             }
             self.modal = Modal::None;
-            self.notice = Some(Notice::error(message));
+            self.settings_notice = Some(Notice::error(message));
             return;
         }
         let parsed = crate::config::parse_commands(&backup.commands_toml);
@@ -3967,6 +4059,7 @@ impl AppState {
         }
         self.local.aliases = backup.aliases;
         self.persist_local();
+        self.refresh_applications_visible();
         self.start_file_index();
         if self.settings.evaluation != previous_eval {
             self.cancel_inflight_live_eval();
@@ -3976,7 +4069,7 @@ impl AppState {
         self.backup_error = None;
         self.invalidate_snapshot();
         self.recompute(false);
-        self.notice = Some(match hotkey_error {
+        self.settings_notice = Some(match hotkey_error {
             Some(err) => Notice::error(format!(
                 "Imported backup, but hotkey registration failed: {err}"
             )),
@@ -3984,7 +4077,12 @@ impl AppState {
                 "Imported settings, {command_count} commands, {snippet_count} snippets, and {alias_count} aliases"
             )),
         });
-        tx.focus("query", false);
+        if self.in_settings_window(tx) {
+            let key = self.settings_initial_focus_key();
+            tx.focus_when_shown(key, true);
+        } else {
+            tx.focus("query", false);
+        }
     }
 
     fn context_path(&self, row: &ResultRow) -> Option<PathBuf> {
@@ -4325,9 +4423,7 @@ impl AppState {
 
     /// Current folder when the query is a path-browsing directory listing.
     fn path_browse_dir(&self) -> Option<PathBuf> {
-        if !matches!(self.scope, Scope::All | Scope::Files)
-            || crate::path_browse::is_unc_query(&self.query.text)
-        {
+        if self.scope != Scope::All || crate::path_browse::is_unc_query(&self.query.text) {
             return None;
         }
         let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
@@ -4340,7 +4436,7 @@ impl AppState {
 
     /// Paths targeted by a file/folder Action Panel action: the checked batch when the selected
     /// row is part of a multi-selection, otherwise just the selected row.
-    fn context_paths(&self, row: &ResultRow) -> Vec<PathBuf> {
+    pub(crate) fn context_paths(&self, row: &ResultRow) -> Vec<PathBuf> {
         let single = match &row.action {
             Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
             _ => self.context_path(row),
@@ -4367,6 +4463,35 @@ impl AppState {
             }
         }
         vec![single]
+    }
+
+    /// Copy-only OS drag payload for a file/folder row. The checked batch is included when the
+    /// dragged row is part of the multi-selection, matching the Action Panel's file operations.
+    pub(crate) fn file_drag_item(&self, row: &ResultRow) -> Option<rune::DragItem> {
+        if !matches!(
+            row.action,
+            Action::OpenFile { .. } | Action::BrowseFolder { .. }
+        ) {
+            return None;
+        }
+        let existing: Vec<PathBuf> = self
+            .context_paths(row)
+            .into_iter()
+            .filter(|path| self.host.path_exists(path))
+            .collect();
+        if existing.is_empty() {
+            return None;
+        }
+        Some(
+            existing
+                .iter()
+                .fold(rune::DragItem::new(), |item, path| item.file(path)),
+        )
+    }
+
+    /// Drag payload for the highlighted result when it represents a file or folder.
+    pub(crate) fn selected_file_drag_item(&self) -> Option<rune::DragItem> {
+        self.selected_row().and_then(|row| self.file_drag_item(row))
     }
 
     fn file_context_is_batch(&self, row: &ResultRow) -> bool {
@@ -5634,7 +5759,9 @@ impl AppState {
                     }
                 }
             }
-            BuiltinAction::OpenSettings => self.open_subview(SubView::Settings, tx),
+            BuiltinAction::OpenSettings => {
+                self.open_settings_window(Some(SettingsTab::General), tx)
+            }
             BuiltinAction::OpenAppearance => self.open_appearance(tx),
             BuiltinAction::OpenHotkeys => self.open_hotkeys(tx),
             BuiltinAction::OpenGuide => self.open_guide(tx),
@@ -5688,7 +5815,7 @@ impl AppState {
                 if self.timers.active_count() > 0 {
                     self.persist_timers();
                 }
-                self.host.quit();
+                self.quit_application();
             }
         }
     }
@@ -5743,68 +5870,223 @@ impl AppState {
     }
 
     fn persist_local(&self) {
-        if !self.local_writable {
-            return;
-        }
-        let Some(path) = &self.paths.state else {
-            return;
-        };
-        if let Err(err) = crate::prefs::save_file(path, &self.local) {
+        if let Err(err) = self.persist_local_checked() {
             eprintln!("runecall: local state: {err}");
         }
+    }
+
+    fn persist_local_checked(&self) -> Result<(), String> {
+        if !self.local_writable {
+            return Ok(());
+        }
+        let Some(path) = &self.paths.state else {
+            return Err("Local state path is unavailable".to_owned());
+        };
+        crate::prefs::save_file(path, &self.local)
+    }
+
+    pub fn quit_application(&mut self) {
+        self.flush_settings_window_placement();
+        self.settings_suppress_launcher_return = true;
+        self.host.quit();
     }
 
     // ---- Sub-views ---------------------------------------------------------------------------
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        let entering_applications = tab == SettingsTab::Applications && self.settings_tab != tab;
         self.settings_tab = tab;
+        if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
+            self.refresh_system_drives();
+        }
         if tab == SettingsTab::General {
             self.startup_enabled = self.host.startup_enabled();
         }
         self.recording_hotkey = None;
-        self.notice = None;
+        self.settings_notice = None;
         self.reset_settings_scroll();
+        if tab == SettingsTab::Applications {
+            if entering_applications {
+                self.icon_failed.clear();
+            }
+            self.refresh_applications_visible();
+            self.sync_applications_icons();
+        }
     }
 
-    /// Ctrl+Tab / Ctrl+Shift+Tab from anywhere in Settings: cycle tabs, then the Patch notes
-    /// and Back header actions, wrapping back to General. Tabs focus their first control; header
-    /// actions focus the button itself until Enter/Space activates them.
+    /// Ctrl+Tab / Ctrl+Shift+Tab from anywhere in Settings: cycle the sidebar sections,
+    /// wrapping around. Each section focuses its first control.
     pub fn cycle_settings_tab(&mut self, backwards: bool, tx: &mut Tx) {
-        let focused = tx.focused().map(str::to_owned);
-        let current = match focused.as_deref() {
-            Some("settings-patch-notes") => SETTINGS_HEADER_STOPS
-                .iter()
-                .position(|stop| *stop == SettingsHeaderStop::PatchNotes)
-                .unwrap_or(0),
-            Some("settings-back") => SETTINGS_HEADER_STOPS
-                .iter()
-                .position(|stop| *stop == SettingsHeaderStop::Back)
-                .unwrap_or(0),
-            _ => SETTINGS_HEADER_STOPS
-                .iter()
-                .position(|stop| *stop == SettingsHeaderStop::Tab(self.settings_tab))
-                .unwrap_or(0),
-        };
+        let tabs = SettingsTab::ALL;
+        let current = tabs
+            .iter()
+            .position(|tab| *tab == self.settings_tab)
+            .unwrap_or(0);
         let next = if backwards {
-            (current + SETTINGS_HEADER_STOPS.len() - 1) % SETTINGS_HEADER_STOPS.len()
+            (current + tabs.len() - 1) % tabs.len()
         } else {
-            (current + 1) % SETTINGS_HEADER_STOPS.len()
+            (current + 1) % tabs.len()
         };
         self.recording_hotkey = None;
-        self.notice = None;
-        match SETTINGS_HEADER_STOPS[next] {
-            SettingsHeaderStop::Tab(tab) => {
-                self.set_settings_tab(tab);
-                let key = self.settings_initial_focus_key();
-                tx.focus_when_shown(key, true);
-            }
-            SettingsHeaderStop::PatchNotes => {
-                tx.focus("settings-patch-notes", true);
-            }
-            SettingsHeaderStop::Back => {
-                tx.focus("settings-back", true);
-            }
+        self.settings_notice = None;
+        let tab = tabs[next];
+        self.set_settings_tab(tab);
+        tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        let key = self.settings_initial_focus_key();
+        self.settings_pending_focus = Some(key.clone());
+        tx.focus_when_shown(key, true);
+    }
+
+    /// Move sidebar selection with Up/Down, keeping focus on the sidebar item.
+    fn step_settings_sidebar_tab(&mut self, backwards: bool, tx: &mut Tx) {
+        let tabs = SettingsTab::ALL;
+        let current = tabs
+            .iter()
+            .position(|tab| *tab == self.settings_tab)
+            .unwrap_or(0);
+        let next = if backwards {
+            (current + tabs.len() - 1) % tabs.len()
+        } else {
+            (current + 1) % tabs.len()
+        };
+        let tab = tabs[next];
+        self.recording_hotkey = None;
+        self.settings_notice = None;
+        self.set_settings_tab(tab);
+        tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        self.settings_pending_focus = None;
+        tx.focus(format!("settings-tab-{}", tab.key()), true);
+    }
+
+    fn compute_applications_visible(&self) -> Vec<usize> {
+        let query = self.applications_filter.text.trim().to_ascii_lowercase();
+        let tokens: Vec<&str> = query.split_whitespace().collect();
+        let mut indices: Vec<usize> = self
+            .catalog
+            .apps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, app)| {
+                if tokens.is_empty() {
+                    return Some(index);
+                }
+                let alias = self.local.alias_for(&app.id).unwrap_or("");
+                tokens
+                    .iter()
+                    .all(|token| {
+                        contains_ascii_case_insensitive(&app.name, token)
+                            || contains_ascii_case_insensitive(alias, token)
+                            || app
+                                .keywords
+                                .iter()
+                                .any(|keyword| contains_ascii_case_insensitive(keyword, token))
+                    })
+                    .then_some(index)
+            })
+            .collect();
+        indices.sort_by(|left, right| {
+            let a = &self.catalog.apps[*left];
+            let b = &self.catalog.apps[*right];
+            cmp_ascii_case_insensitive(&a.name, &b.name).then_with(|| a.id.cmp(&b.id))
+        });
+        indices
+    }
+
+    /// Recompute the cached filtered/sorted Applications index list.
+    pub fn refresh_applications_visible(&mut self) {
+        self.applications_visible = self.compute_applications_visible();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn debug_assert_applications_cache_current(&self) {
+        debug_assert_eq!(
+            self.applications_visible,
+            self.compute_applications_visible(),
+            "applications_visible cache is stale; refresh it from the mutating path"
+        );
+    }
+
+    /// Cached installed apps matching the Applications search, sorted case-insensitively by name.
+    pub fn applications_visible_indices(&self) -> &[usize] {
+        &self.applications_visible
+    }
+
+    pub fn applications_filter_changed(&mut self) {
+        self.refresh_applications_visible();
+        self.sync_applications_icons();
+    }
+
+    pub fn sync_applications_icons(&mut self) {
+        if !self.settings_window_open || self.settings_tab != SettingsTab::Applications {
+            return;
         }
+        let mut requests = Vec::new();
+        for position in 0..self.applications_visible.len() {
+            let Some(&index) = self.applications_visible.get(position) else {
+                continue;
+            };
+            let Some(app) = self.catalog.apps.get(index) else {
+                continue;
+            };
+            if self.icons.contains_key(&app.id)
+                || self.icon_pending.contains(&app.id)
+                || self.icon_failed.contains(&app.id)
+            {
+                continue;
+            }
+            let Some(request) = self.app_icon_request(app) else {
+                continue;
+            };
+            self.icon_pending.insert(request.key.clone());
+            requests.push(request);
+        }
+        if !requests.is_empty() {
+            self.host.refresh_icons(requests);
+        }
+    }
+
+    pub fn set_app_enabled(&mut self, id: &str, enabled: bool, _tx: &mut Tx) {
+        let Some(name) = self
+            .catalog
+            .apps
+            .iter()
+            .find(|app| app.id == id)
+            .map(|app| app.name.clone())
+        else {
+            return;
+        };
+        let currently_enabled = !self.local.is_hidden(id);
+        if currently_enabled == enabled {
+            return;
+        }
+        if enabled {
+            self.local.hidden.retain(|hidden| hidden != id);
+        } else {
+            if !self.local.is_hidden(id) {
+                self.local.hidden.push(id.to_owned());
+            }
+            self.local.pinned.retain(|pinned| pinned != id);
+            self.clipboard.set_pinned(&self.local.pinned);
+        }
+        self.persist_local();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.settings_notice = Some(if enabled {
+            Notice::success(format!("{name} is shown in Runecall search"))
+        } else {
+            Notice::info(format!("{name} is hidden from Runecall search"))
+        });
+    }
+
+    pub fn open_alias_modal(&mut self, id: String, label: String, tx: &mut Tx) {
+        let existing = self.local.alias_for(&id).unwrap_or("").to_owned();
+        self.alias_draft = TextEdit::new(existing);
+        self.alias_draft.focused = true;
+        self.panel_open = false;
+        self.modal_in_settings = self.in_settings_window(tx);
+        self.modal = Modal::SetAlias { id, label };
+        self.set_notice_for_tx(None, tx);
+        tx.focus_when_shown("alias-input", false);
     }
 
     pub(crate) fn settings_initial_focus_key(&self) -> String {
@@ -5816,6 +6098,8 @@ impl AppState {
             ),
             SettingsTab::Hotkeys => "hotkey-main-record".to_owned(),
             SettingsTab::Evaluation => "eval-opt-highlight".to_owned(),
+            SettingsTab::Applications => "applications-search".to_owned(),
+            SettingsTab::Files => "toggle-file-search".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
             SettingsTab::Guide => "guide-alias-cb".to_owned(),
             SettingsTab::Aliases => {
@@ -5835,71 +6119,466 @@ impl AppState {
         }
     }
 
-    /// Header keyboard navigation: Down from the tab bar enters the active tab content, while
-    /// Tab / Shift+Tab traverse the tab bar, Patch notes, and Back deterministically.
+    /// Sidebar keyboard navigation: Up/Down move between sections, Right enters the active
+    /// section body, and Left returns to the sidebar from the active section's first control.
     pub fn handle_settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.subview != Some(SubView::Settings) || self.modal.is_open() {
+        if !self.settings_window_open || self.modal.is_open() {
             return false;
         }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
             return false;
         }
         let focused = tx.focused().map(str::to_owned);
-        if ev.key == Key::Down && !ev.mods.shift {
-            if focused
-                .as_deref()
-                .is_some_and(|key| key.starts_with("settings-tab-"))
+        let initial_key = self.settings_initial_focus_key();
+        let left_can_leave_body = !matches!(
+            self.settings_tab,
+            SettingsTab::Appearance | SettingsTab::Applications
+        ) && focused
+            .as_deref()
+            .is_some_and(|key| key == initial_key && !key.ends_with("-input"));
+        if ev.key == Key::Left && !ev.mods.shift && left_can_leave_body {
+            let key = format!("settings-tab-{}", self.settings_tab.key());
+            self.settings_pending_focus = None;
+            tx.focus(key, true);
+            return true;
+        }
+        if let Some(key) = focused.as_deref()
+            && key.starts_with("settings-tab-")
+        {
+            if let Some(tab) = SettingsTab::ALL
+                .into_iter()
+                .find(|tab| format!("settings-tab-{}", tab.key()) == key)
+                && tab != self.settings_tab
             {
-                let key = self.settings_initial_focus_key();
-                tx.focus(key, true);
+                self.set_settings_tab(tab);
+                tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+            }
+            match ev.key {
+                Key::Up if !ev.mods.shift => {
+                    self.step_settings_sidebar_tab(true, tx);
+                    return true;
+                }
+                Key::Down if !ev.mods.shift => {
+                    self.step_settings_sidebar_tab(false, tx);
+                    return true;
+                }
+                Key::Right if !ev.mods.shift => {
+                    let key = self.settings_initial_focus_key();
+                    self.settings_pending_focus = None;
+                    tx.focus(key, true);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if ev.mods.shift && ev.key == Key::Tab && focused.as_deref() == Some("settings-window-root")
+        {
+            let key = format!("settings-tab-{}", self.settings_tab.key());
+            tx.focus(key, true);
+            return true;
+        }
+        false
+    }
+
+    /// App-level key handling for the standalone Settings window (and the headless test runtime
+    /// that renders the same view).
+    pub fn handle_settings_window_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.settings_window_open {
+            return false;
+        }
+        if self.recording_hotkey.is_some() {
+            return self.handle_hotkey_record_key(ev, tx);
+        }
+        if self.handle_patch_notes_key(ev, tx) {
+            return true;
+        }
+        if self.modal.is_open() && self.modal_owned_by_settings() {
+            if ev.key == Key::Escape {
+                self.cancel_modal(tx);
                 return true;
             }
             return false;
         }
-        if ev.key != Key::Tab {
-            return false;
-        }
-        let Some(key) = focused.as_deref() else {
-            return false;
-        };
-        let active_tab_key = format!("settings-tab-{}", self.settings_tab.label().to_lowercase());
-        if key.starts_with("settings-tab-") {
-            tx.focus(
-                if ev.mods.shift {
-                    "settings-back"
-                } else {
-                    "settings-patch-notes"
-                },
-                true,
-            );
+        if ctrl_tab_shortcut(ev) {
+            self.cycle_settings_tab(ev.mods.shift, tx);
             return true;
         }
-        match key {
-            "settings-patch-notes" => {
-                tx.focus(
-                    if ev.mods.shift {
-                        active_tab_key
-                    } else {
-                        "settings-back".to_owned()
-                    },
-                    true,
-                );
-                true
-            }
-            "settings-back" => {
-                if ev.mods.shift {
-                    tx.focus("settings-patch-notes", true);
-                } else {
-                    let key = self.settings_initial_focus_key();
-                    tx.focus(key, true);
+        if ev.key == Key::Escape {
+            self.handle_settings_escape(tx);
+            return true;
+        }
+        false
+    }
+
+    pub fn handle_settings_escape(&mut self, tx: &mut Tx) {
+        if self.lib_mode != LibAddMode::None {
+            self.set_lib_mode(LibAddMode::None, tx);
+        } else {
+            self.close_settings_window(tx);
+        }
+    }
+
+    pub fn settings_window_closed(&mut self) {
+        self.flush_settings_window_placement();
+        self.settings_window_open = false;
+        self.settings_scroll_pending_top = false;
+        self.recording_hotkey = None;
+        self.applications_filter = TextEdit::new("");
+        self.refresh_applications_visible();
+        self.lib_mode = LibAddMode::None;
+        self.lib_name = TextEdit::new("");
+        self.lib_target = TextEdit::new("");
+        self.lib_extra = TextEdit::new("");
+        self.backup_draft = TextEdit::new("");
+        self.backup_error = None;
+        self.settings_pending_focus = None;
+        self.settings_focus_request = None;
+        if self.modal_owned_by_settings() {
+            self.modal = Modal::None;
+        }
+        self.modal_in_settings = false;
+        self.settings_notice = None;
+    }
+
+    pub fn settings_window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
+        self.settings_window_closed();
+        if !self.visible {
+            self.show(tx);
+        }
+        self.notice = Some(Notice::error(format!(
+            "Could not open Settings window: {reason}"
+        )));
+    }
+
+    fn next_settings_window_placement(
+        &self,
+        placement: rune::WindowPlacement,
+    ) -> Option<crate::model::SavedWindowPlacement> {
+        if placement.minimized {
+            return None;
+        }
+        let scale = if placement.scale.is_finite() && placement.scale > 0.0 {
+            placement.scale
+        } else {
+            1.0
+        };
+        let previous = self.local.settings_window_placement;
+        let (normal_position, normal_content_size, outer_size) = if placement.maximized {
+            match placement.restore {
+                Some((position, content_size)) => {
+                    let outer_size = previous.and_then(|prev| {
+                        let prev_scale = if prev.scale.is_finite() && prev.scale > 0.0 {
+                            prev.scale
+                        } else {
+                            1.0
+                        };
+                        let prev_outer = prev.outer_size?;
+                        if (prev_scale - scale).abs() <= 0.001 && prev.content_size == content_size
+                        {
+                            Some(prev_outer)
+                        } else {
+                            let border_w = ((prev_outer.0 as f32 - prev.content_size.0 as f32)
+                                / prev_scale as f32)
+                                .max(0.0);
+                            let border_h = ((prev_outer.1 as f32 - prev.content_size.1 as f32)
+                                / prev_scale as f32)
+                                .max(0.0);
+                            Some((
+                                ((content_size.0 as f32 / scale as f32 + border_w) * scale as f32)
+                                    .round()
+                                    .max(1.0) as u32,
+                                ((content_size.1 as f32 / scale as f32 + border_h) * scale as f32)
+                                    .round()
+                                    .max(1.0) as u32,
+                            ))
+                        }
+                    });
+                    (position, content_size, outer_size)
                 }
-                true
+                None => {
+                    if let Some(prev) = previous {
+                        let saved = crate::model::SavedWindowPlacement {
+                            maximized: true,
+                            restore: placement.restore.or(prev.restore),
+                            ..prev
+                        };
+                        return (Some(prev) != Some(saved)).then_some(saved);
+                    }
+                    (placement.position, placement.content_size, None)
+                }
             }
-            _ if ev.mods.shift && key == self.settings_initial_focus_key() => {
-                tx.focus("settings-back", true);
-                true
+        } else {
+            let outer_size = self
+                .settings_window
+                .as_ref()
+                .and_then(|handle| handle.outer_size())
+                .map(|(width, height)| {
+                    (
+                        (width * scale as f32).round().max(1.0) as u32,
+                        (height * scale as f32).round().max(1.0) as u32,
+                    )
+                });
+            (placement.position, placement.content_size, outer_size)
+        };
+        let saved = crate::model::SavedWindowPlacement {
+            position: normal_position,
+            content_size: normal_content_size,
+            outer_size,
+            scale: placement.scale,
+            maximized: placement.maximized,
+            restore: placement.restore,
+        };
+        (previous != Some(saved)).then_some(saved)
+    }
+
+    #[cfg(test)]
+    pub fn record_settings_window_placement(&mut self, placement: rune::WindowPlacement) {
+        let Some(saved) = self.next_settings_window_placement(placement) else {
+            return;
+        };
+        self.local.settings_window_placement = Some(saved);
+        self.settings_placement_dirty = false;
+        self.settings_placement_since = None;
+        self.persist_local();
+    }
+
+    /// Update in-memory placement while dragging/resizing; disk persistence is debounced.
+    pub fn stage_settings_window_placement(&mut self, placement: rune::WindowPlacement) -> bool {
+        let Some(saved) = self.next_settings_window_placement(placement) else {
+            return false;
+        };
+        self.local.settings_window_placement = Some(saved);
+        self.settings_placement_dirty = true;
+        self.settings_placement_since = Some(std::time::Instant::now());
+        true
+    }
+
+    pub fn flush_settings_window_placement(&mut self) {
+        if !self.settings_placement_dirty {
+            return;
+        }
+        self.settings_placement_dirty = false;
+        self.settings_placement_since = None;
+        self.persist_local();
+    }
+
+    pub fn poll_settings_window(&mut self, tx: &mut Tx) {
+        if self.settings_placement_dirty
+            && self
+                .settings_placement_since
+                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_millis(350))
+        {
+            self.flush_settings_window_placement();
+        }
+        if self.settings_window_open && self.settings_scroll_pending_top {
+            self.settings_scroll_pending_top = false;
+            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        }
+        if self.settings_window_open
+            && let Some(key) = self.settings_focus_request.take()
+        {
+            tx.focus_when_shown(key, true);
+        }
+    }
+
+    fn modal_owned_by_settings(&self) -> bool {
+        self.modal_in_settings
+            && matches!(
+                self.modal,
+                Modal::SetAlias { .. }
+                    | Modal::Backup { .. }
+                    | Modal::ConfirmImportBackup { .. }
+                    | Modal::PatchNotes
+                    | Modal::ClearClipboard
+            )
+    }
+
+    pub(crate) fn render_settings_modal(&self) -> bool {
+        self.modal.is_open() && self.modal_owned_by_settings()
+    }
+
+    pub(crate) fn render_launcher_modal(&self) -> bool {
+        self.modal.is_open() && !self.modal_owned_by_settings()
+    }
+
+    /// Route a shared action's notice to the active Settings or launcher window.
+    fn set_notice_for_tx(&mut self, notice: Option<Notice>, tx: &Tx) {
+        if self.in_settings_window(tx) {
+            self.settings_notice = notice;
+        } else {
+            self.notice = notice;
+        }
+    }
+
+    /// Route a tx-less shared action to Settings when the launcher is hidden behind it.
+    fn set_context_notice(&mut self, notice: Notice) {
+        if self.settings_window_open && !self.visible {
+            self.settings_notice = Some(notice);
+        } else {
+            self.notice = Some(notice);
+        }
+    }
+
+    pub fn in_settings_window(&self, tx: &Tx) -> bool {
+        tx.window_key() == Some(crate::settings_window::KEY)
+            || (self.settings_window_open && !self.visible)
+    }
+
+    pub fn open_settings_window(&mut self, tab: Option<SettingsTab>, tx: &mut Tx) {
+        let already_open = self.settings_window_open;
+        self.settings_suppress_launcher_return = false;
+        // Keep already decoded launcher icons across the hide so Applications can paint them
+        // immediately and avoid re-extracting icons the launcher just loaded.
+        let preserved_icons = if self.visible {
+            Some((
+                std::mem::take(&mut self.icons),
+                std::mem::take(&mut self.icon_order),
+                std::mem::take(&mut self.icon_pending),
+            ))
+        } else {
+            None
+        };
+        if self.visible {
+            self.hide(tx);
+        }
+        if let Some((icons, icon_order, icon_pending)) = preserved_icons {
+            self.icons = icons;
+            self.icon_order = icon_order;
+            self.icon_pending = icon_pending;
+        }
+        if !already_open {
+            self.icon_failed.clear();
+            self.recording_hotkey = None;
+            self.settings_notice = None;
+        }
+        let previous_tab = self.settings_tab;
+        if let Some(tab) = tab {
+            self.settings_tab = tab;
+        }
+        let tab_changed = self.settings_tab != previous_tab;
+        if (!already_open || tab_changed)
+            && matches!(
+                self.settings_tab,
+                SettingsTab::Files | SettingsTab::Diagnostics
+            )
+        {
+            self.refresh_system_drives();
+        }
+        if self.settings_tab == SettingsTab::General {
+            self.startup_enabled = self.host.startup_enabled();
+        }
+        if !already_open || tab_changed {
+            self.reset_settings_scroll();
+            self.settings_scroll_pending_top = true;
+            self.settings_focus_request = None;
+            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+        }
+        let key = self.settings_initial_focus_key();
+        self.settings_pending_focus = if already_open && !tab_changed {
+            None
+        } else {
+            Some(key)
+        };
+        self.settings_window_open = true;
+        if self.settings_tab == SettingsTab::Applications {
+            self.refresh_applications_visible();
+        }
+        self.sync_applications_icons();
+        if let Some(handle) = self.settings_window.clone() {
+            if !already_open {
+                self.place_settings_on_launcher_monitor(&handle);
             }
-            _ => false,
+            if already_open {
+                handle.focus();
+            } else {
+                handle.open();
+            }
+        } else if let Some(key) = self.settings_pending_focus.take() {
+            tx.focus_when_shown(key, true);
+        }
+    }
+
+    fn place_settings_on_launcher_monitor(&mut self, handle: &rune::WindowHandle) {
+        let Some(monitor) = self.host.launcher_monitor() else {
+            return;
+        };
+        let monitor_scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        let frame =
+            crate::settings_window::frame_on_monitor(self.local.settings_window_placement, monitor);
+        let has_native_window = handle.outer_size().is_some();
+        // Logical-coordinate monitors are already in the units Rune uses for `set_outer_frame`,
+        // so they must not be divided by the window DPI scale again.
+        let logical_scale = if monitor.logical_coordinates {
+            monitor_scale
+        } else if has_native_window {
+            handle
+                .placement()
+                .map(|placement| placement.scale)
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .or_else(|| {
+                    self.local
+                        .settings_window_placement
+                        .map(|placement| placement.scale)
+                        .filter(|scale| scale.is_finite() && *scale > 0.0)
+                })
+                .unwrap_or(monitor_scale)
+        } else {
+            monitor_scale
+        };
+        // Pre-creation `set_outer_frame` feeds the window's inner size, while on a retained
+        // native window it treats the size as the outer frame including custom-frame borders.
+        let target_size = if has_native_window {
+            (frame.size.0, frame.size.1)
+        } else {
+            (frame.content_size.0, frame.content_size.1)
+        };
+        handle.set_outer_frame(
+            (
+                frame.position.0 as f64 / logical_scale,
+                frame.position.1 as f64 / logical_scale,
+            ),
+            (
+                target_size.0 as f32 / logical_scale as f32,
+                target_size.1 as f32 / logical_scale as f32,
+            ),
+        );
+    }
+
+    pub fn open_settings_tab(&mut self, tab: SettingsTab, tx: &mut Tx) {
+        self.open_settings_window(Some(tab), tx);
+    }
+
+    pub fn close_settings_window(&mut self, tx: &mut Tx) {
+        self.settings_window_closed();
+        self.summon_launcher_after_settings(tx);
+        if tx.window_key() == Some(crate::settings_window::KEY) {
+            tx.close_window();
+        } else if let Some(handle) = &self.settings_window {
+            handle.close();
+        }
+    }
+
+    pub fn settings_window_closed_callback(&mut self, tx: &mut Tx) {
+        let was_open = self.settings_window_open;
+        self.settings_window_closed();
+        if was_open {
+            self.summon_launcher_after_settings(tx);
+        }
+        self.host.schedule_memory_trim();
+    }
+
+    fn summon_launcher_after_settings(&mut self, tx: &mut Tx) {
+        if self.settings_suppress_launcher_return {
+            return;
+        }
+        if !self.visible {
+            self.show(tx);
+        } else {
+            tx.focus_window(crate::settings_window::MAIN_WINDOW_KEY);
         }
     }
 
@@ -5929,24 +6608,26 @@ impl AppState {
     }
 
     fn restore_hotkey_focus(&self, target: &HotkeyTarget, tx: &mut Tx) {
-        if self.subview == Some(SubView::Settings) && self.modal == Modal::None {
+        if self.settings_window_open && self.modal == Modal::None {
             tx.focus(hotkey_record_key(target), true);
         }
     }
 
     pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
         self.recording_hotkey = Some(target);
-        self.notice = Some(Notice::info(
+        self.settings_notice = Some(Notice::info(
             "Press a key combination (e.g. Ctrl+Shift+V), or Esc to cancel",
         ));
-        // Capture chords (including Space and Enter) on the query field, then return focus to the
-        // record button when recording finishes or is cancelled.
-        tx.focus("query", false);
+        // In the standalone Settings window the record button keeps focus and the app-level
+        // key handler captures the chord. In the overlay fallback, capture on the query field.
+        if !self.settings_window_open {
+            tx.focus("query", false);
+        }
     }
 
     pub fn cancel_recording_hotkey(&mut self, tx: &mut Tx) {
         let target = self.recording_hotkey.take();
-        self.notice = None;
+        self.settings_notice = None;
         if let Some(target) = target {
             self.restore_hotkey_focus(&target, tx);
         }
@@ -5961,36 +6642,41 @@ impl AppState {
         self.recording_hotkey = None;
         match &target {
             HotkeyTarget::Main => {
-                self.notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
+                self.settings_notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
                 self.restore_hotkey_focus(&target, tx);
                 return;
             }
             HotkeyTarget::Clipboard => {
                 if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
-                    self.notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
                 self.settings.clipboard_hotkey.clear();
                 if let Some(err) = self.persist_settings() {
-                    self.notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err));
                 } else {
-                    self.notice = Some(Notice::info("Clipboard hotkey disabled"));
+                    self.settings_notice = Some(Notice::info("Clipboard hotkey disabled"));
                 }
             }
             HotkeyTarget::Entry(id) => {
                 let id = id.clone();
                 if let Err(err) = self.host.set_hotkey(target.clone(), "") {
-                    self.notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
                 self.registered_entry_hotkeys.remove(&id);
+                let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, "");
-                match self.persist_library_catalog() {
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                let result = match owner {
+                    Some(EntryHotkeyOwner::App) => self.persist_local_checked(),
+                    _ => self.persist_library_catalog(),
+                };
+                match result {
+                    Err(err) => self.settings_notice = Some(Notice::error(err)),
                     Ok(()) => {
-                        self.notice = Some(Notice::info(match name {
+                        self.settings_notice = Some(Notice::info(match name {
                             Some(name) => format!("Hotkey cleared for {name}"),
                             None => "Hotkey cleared".to_owned(),
                         }));
@@ -5999,6 +6685,18 @@ impl AppState {
             }
         }
         self.restore_hotkey_focus(&target, tx);
+    }
+
+    fn entry_hotkey_owner(&self, id: &str) -> Option<EntryHotkeyOwner> {
+        if self.catalog.commands.iter().any(|c| c.id == id)
+            || self.catalog.snippets.iter().any(|s| s.id == id)
+        {
+            return Some(EntryHotkeyOwner::Library);
+        }
+        if self.catalog.apps.iter().any(|app| app.id == id) {
+            return Some(EntryHotkeyOwner::App);
+        }
+        None
     }
 
     fn current_hotkey_for(&self, target: &HotkeyTarget) -> String {
@@ -6018,6 +6716,7 @@ impl AppState {
                         .find(|s| &s.id == id)
                         .map(|s| s.hotkey.clone())
                 })
+                .or_else(|| self.local.app_hotkeys.get(id).cloned())
                 .unwrap_or_default(),
         }
     }
@@ -6030,6 +6729,17 @@ impl AppState {
         if let Some(snippet) = self.catalog.snippets.iter_mut().find(|s| s.id == id) {
             snippet.hotkey = hotkey.to_owned();
             return Some(snippet.name.clone());
+        }
+        if let Some(app) = self.catalog.apps.iter().find(|app| app.id == id) {
+            let name = app.name.clone();
+            if hotkey.trim().is_empty() {
+                self.local.app_hotkeys.remove(id);
+            } else {
+                self.local
+                    .app_hotkeys
+                    .insert(id.to_owned(), hotkey.trim().to_owned());
+            }
+            return Some(name);
         }
         None
     }
@@ -6056,6 +6766,19 @@ impl AppState {
                 return Some(format!("Already bound to {}", snippet.name));
             }
         }
+        for (id, chord) in &self.local.app_hotkeys {
+            let same_target = matches!(target, HotkeyTarget::Entry(target_id) if target_id == id);
+            if !same_target && matches(chord) {
+                let name = self
+                    .catalog
+                    .apps
+                    .iter()
+                    .find(|app| &app.id == id)
+                    .map(|app| app.name.clone())
+                    .unwrap_or_else(|| id.clone());
+                return Some(format!("Already bound to {name}"));
+            }
+        }
         None
     }
 
@@ -6063,18 +6786,18 @@ impl AppState {
         let current = self.current_hotkey_for(&target);
         if current.eq_ignore_ascii_case(chord) {
             self.recording_hotkey = None;
-            self.notice = None;
+            self.settings_notice = None;
             self.restore_hotkey_focus(&target, tx);
             return;
         }
         if let Some(conflict) = self.hotkey_conflict(&target, chord) {
-            self.notice = Some(Notice::error(format!(
+            self.settings_notice = Some(Notice::error(format!(
                 "{conflict} - try another combination"
             )));
             return;
         }
         if let Err(err) = self.host.set_hotkey(target.clone(), chord) {
-            self.notice = Some(Notice::error(format!("{err} - try another combination")));
+            self.settings_notice = Some(Notice::error(format!("{err} - try another combination")));
             return;
         }
         self.recording_hotkey = None;
@@ -6084,9 +6807,9 @@ impl AppState {
                 self.settings.hotkey = chord.to_owned();
                 self.hotkey = label.clone();
                 if let Some(err) = self.persist_settings() {
-                    self.notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err));
                 } else {
-                    self.notice = Some(Notice::success(format!(
+                    self.settings_notice = Some(Notice::success(format!(
                         "Runecall hotkey updated to {label} (active now)"
                     )));
                 }
@@ -6094,9 +6817,9 @@ impl AppState {
             HotkeyTarget::Clipboard => {
                 self.settings.clipboard_hotkey = chord.to_owned();
                 if let Some(err) = self.persist_settings() {
-                    self.notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err));
                 } else {
-                    self.notice = Some(Notice::success(format!(
+                    self.settings_notice = Some(Notice::success(format!(
                         "Clipboard History hotkey updated to {label} (active now)"
                     )));
                 }
@@ -6105,11 +6828,16 @@ impl AppState {
                 let id = id.clone();
                 self.registered_entry_hotkeys
                     .insert(id.clone(), chord.to_owned());
+                let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, chord);
-                match self.persist_library_catalog() {
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                let result = match owner {
+                    Some(EntryHotkeyOwner::App) => self.persist_local_checked(),
+                    _ => self.persist_library_catalog(),
+                };
+                match result {
+                    Err(err) => self.settings_notice = Some(Notice::error(err)),
                     Ok(()) => {
-                        self.notice = Some(Notice::success(match name {
+                        self.settings_notice = Some(Notice::success(match name {
                             Some(name) => format!("{name} hotkey updated to {label} (active now)"),
                             None => format!("Hotkey updated to {label} (active now)"),
                         }));
@@ -6129,7 +6857,7 @@ impl AppState {
             return true;
         }
         let Some(chord) = shortcut_string_from_event(ev) else {
-            self.notice = Some(Notice::info(if cfg!(target_os = "linux") {
+            self.settings_notice = Some(Notice::info(if cfg!(target_os = "linux") {
                 "Hold a modifier (Super, Alt, Ctrl, or Shift) with another key, or Esc to cancel"
             } else {
                 "Hold a modifier (Win, Alt, Ctrl, or Shift) with another key, or Esc to cancel"
@@ -6140,7 +6868,8 @@ impl AppState {
         true
     }
 
-    /// Reconcile custom command/snippet hotkeys from `commands.toml` with the host.
+    /// Reconcile custom command/snippet hotkeys from `commands.toml` and installed app hotkeys
+    /// from local state with the host.
     pub fn sync_entry_hotkeys(&mut self) {
         let mut desired: Vec<(String, String, String)> = Vec::new();
         for command in &self.catalog.commands {
@@ -6159,6 +6888,14 @@ impl AppState {
                     snippet.hotkey.trim().to_owned(),
                     snippet.name.clone(),
                 ));
+            }
+        }
+        for (id, chord) in &self.local.app_hotkeys {
+            if chord.trim().is_empty() {
+                continue;
+            }
+            if let Some(app) = self.catalog.apps.iter().find(|app| &app.id == id) {
+                desired.push((app.id.clone(), chord.trim().to_owned(), app.name.clone()));
             }
         }
         let norm = |chord: &str| chord.trim().to_ascii_lowercase();
@@ -6235,7 +6972,7 @@ impl AppState {
             .unwrap_or_default()
     }
 
-    /// Run a command, quicklink, or snippet bound to a custom global hotkey.
+    /// Run a command, quicklink, snippet, or installed app bound to a global hotkey.
     pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
         self.refresh_clock();
         if let Some(command) = self
@@ -6334,35 +7071,51 @@ impl AppState {
                 },
                 tx,
             );
+            return;
+        }
+        if let Some(app) = self
+            .catalog
+            .apps
+            .iter()
+            .find(|app| app.id == entry_id)
+            .cloned()
+        {
+            self.run_action(
+                app.id.clone(),
+                Action::Launch {
+                    name: app.name.clone(),
+                    target: app.launch_target(),
+                },
+                tx,
+            );
         }
     }
 
     pub fn toggle_settings(&mut self, tx: &mut Tx) {
-        if self.subview == Some(SubView::Settings) {
-            self.close_subview(tx);
-        } else {
-            self.settings_tab = SettingsTab::General;
-            self.open_subview(SubView::Settings, tx);
-        }
+        self.open_settings_window(None, tx);
     }
 
     pub fn open_guide(&mut self, tx: &mut Tx) {
-        self.settings_tab = SettingsTab::Guide;
-        self.open_subview(SubView::Settings, tx);
+        self.open_settings_tab(SettingsTab::Guide, tx);
     }
 
     pub fn open_hotkeys(&mut self, tx: &mut Tx) {
-        self.settings_tab = SettingsTab::Hotkeys;
-        self.open_subview(SubView::Settings, tx);
+        self.open_settings_tab(SettingsTab::Hotkeys, tx);
     }
 
     pub fn open_appearance(&mut self, tx: &mut Tx) {
-        self.settings_tab = SettingsTab::Appearance;
-        self.open_subview(SubView::Settings, tx);
+        self.open_settings_tab(SettingsTab::Appearance, tx);
     }
 
     /// Fill a section alias or converter example into the search box and jump to `All` scope.
     pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
+        let from_settings = self.in_settings_window(tx);
+        if from_settings {
+            self.close_settings_window(tx);
+            if !self.visible {
+                self.show(tx);
+            }
+        }
         self.animate_if_enabled(tx);
         self.tab_switch_anim = false;
         self.abort_script_view();
@@ -6388,7 +7141,7 @@ impl AppState {
     pub fn set_currency_rates(&mut self, rates: crate::eval::CurrencyRates, notify: bool) {
         self.currency = rates;
         if notify {
-            self.notice = Some(Notice::success(if self.currency.crypto_live {
+            self.set_context_notice(Notice::success(if self.currency.crypto_live {
                 "Updated fiat & crypto rates"
             } else {
                 "Updated fiat currency rates"
@@ -6400,13 +7153,16 @@ impl AppState {
         }
     }
 
-    pub fn force_refresh_currencies(&mut self) {
+    pub fn force_refresh_currencies(&mut self, tx: &mut Tx) {
         if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
             let cache = dir.join("currency.json");
             self.host.refresh_currency(cache, self.now, true);
-            self.notice = Some(Notice::info("Refreshing currency & crypto rates…"));
+            self.set_notice_for_tx(
+                Some(Notice::info("Refreshing currency & crypto rates…")),
+                tx,
+            );
         } else {
-            self.notice = Some(Notice::info("Currency cache path unavailable"));
+            self.set_notice_for_tx(Some(Notice::info("Currency cache path unavailable")), tx);
         }
     }
 
@@ -6583,7 +7339,7 @@ impl AppState {
         }
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation = before;
-            self.notice = Some(Notice::error(format!(
+            self.settings_notice = Some(Notice::error(format!(
                 "Could not save evaluation settings: {err}"
             )));
         }
@@ -6601,7 +7357,7 @@ impl AppState {
             .ok()
             .filter(|px| px.is_finite() && (4.0..=128.0).contains(px))
         else {
-            self.notice = Some(Notice::error(
+            self.settings_notice = Some(Notice::error(
                 "CSS rem base must be a number between 4 and 128 px",
             ));
             return;
@@ -6624,7 +7380,7 @@ impl AppState {
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation = before_eval;
             self.locale = before_locale;
-            self.notice = Some(Notice::error(format!(
+            self.settings_notice = Some(Notice::error(format!(
                 "Could not save evaluation settings: {err}"
             )));
             return;
@@ -6637,7 +7393,7 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        self.notice = Some(Notice::success("Saved evaluation settings"));
+        self.settings_notice = Some(Notice::success("Saved evaluation settings"));
     }
 
     pub fn toggle_startup(&mut self) {
@@ -6645,7 +7401,7 @@ impl AppState {
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
                 self.startup_enabled = next;
-                self.notice = Some(Notice::success(if next {
+                self.settings_notice = Some(Notice::success(if next {
                     if cfg!(target_os = "linux") {
                         "Runecall will start automatically on sign-in"
                     } else {
@@ -6659,7 +7415,7 @@ impl AppState {
                     }
                 }));
             }
-            Err(err) => self.notice = Some(Notice::error(err)),
+            Err(err) => self.settings_notice = Some(Notice::error(err)),
         }
     }
 
@@ -6668,7 +7424,7 @@ impl AppState {
         self.lib_name = TextEdit::new("");
         self.lib_target = TextEdit::new("");
         self.lib_extra = TextEdit::new("");
-        self.notice = None;
+        self.settings_notice = None;
         if mode != LibAddMode::None {
             tx.focus_when_shown(
                 if mode == LibAddMode::FileRoot {
@@ -6678,7 +7434,7 @@ impl AppState {
                 },
                 tx.by_keys(),
             );
-        } else if self.subview == Some(SubView::Settings) {
+        } else if self.settings_window_open {
             tx.focus_when_shown("lib-add-cmd", true);
         }
     }
@@ -6713,7 +7469,7 @@ impl AppState {
             LibAddMode::None => {}
             LibAddMode::Command => {
                 if name.is_empty() || target.is_empty() {
-                    self.notice = Some(Notice::error("Name and URL/path are required"));
+                    self.settings_notice = Some(Notice::error("Name and URL/path are required"));
                     return;
                 }
                 let is_url = target.starts_with("http://") || target.starts_with("https://");
@@ -6746,14 +7502,15 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.notice = Some(Notice::success(format!("Added command “{name}”")));
+                        self.settings_notice =
+                            Some(Notice::success(format!("Added command “{name}”")));
                     }
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::Quicklink => {
                 if name.is_empty() || target.is_empty() || extra.is_empty() {
-                    self.notice = Some(Notice::error(
+                    self.settings_notice = Some(Notice::error(
                         "Name, keyword pattern, and URL/path are required",
                     ));
                     return;
@@ -6761,7 +7518,7 @@ impl AppState {
                 let quicklink = match crate::config::build_quicklink(&extra, &target) {
                     Ok(quicklink) => quicklink,
                     Err(err) => {
-                        self.notice = Some(Notice::error(err));
+                        self.settings_notice = Some(Notice::error(err));
                         return;
                     }
                 };
@@ -6800,14 +7557,16 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.notice = Some(Notice::success(format!("Added quicklink “{name}”")));
+                        self.settings_notice =
+                            Some(Notice::success(format!("Added quicklink “{name}”")));
                     }
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::Snippet => {
                 if name.is_empty() || target.is_empty() {
-                    self.notice = Some(Notice::error("Name and snippet text are required"));
+                    self.settings_notice =
+                        Some(Notice::error("Name and snippet text are required"));
                     return;
                 }
                 let id = format!("snippet:{}", crate::catalog::slugify(&name));
@@ -6828,7 +7587,7 @@ impl AppState {
                 ) {
                     Ok(snippet) => snippet,
                     Err(err) => {
-                        self.notice = Some(Notice::error(err));
+                        self.settings_notice = Some(Notice::error(err));
                         return;
                     }
                 };
@@ -6837,24 +7596,26 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.notice = Some(Notice::success(format!("Saved snippet “{name}”")));
+                        self.settings_notice =
+                            Some(Notice::success(format!("Saved snippet “{name}”")));
                     }
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::FileRoot => {
                 if target.is_empty() {
-                    self.notice = Some(Notice::error("Folder path is required"));
+                    self.settings_notice = Some(Notice::error("Folder path is required"));
                     return;
                 }
                 let Some(path) = crate::path_browse::expand_user_path(&target) else {
-                    self.notice = Some(Notice::error(
+                    self.settings_notice = Some(Notice::error(
                         "Enter an absolute folder path (for example C:\\ or ~\\Documents)",
                     ));
                     return;
                 };
                 if !self.host.path_is_dir(&path) {
-                    self.notice = Some(Notice::error(format!("Folder does not exist: {target}")));
+                    self.settings_notice =
+                        Some(Notice::error(format!("Folder does not exist: {target}")));
                     return;
                 }
                 let display_path = path.to_string_lossy().into_owned();
@@ -6867,9 +7628,13 @@ impl AppState {
                         .iter()
                         .any(|root| crate::file_index::same_root(&root.path, &path));
                 let pushed = !already_indexed;
+                let previous_specific = self.settings.file_search_specific_folders;
                 if pushed {
                     self.settings.file_search_roots.push(display_path.clone());
                 }
+                // A configured folder only takes effect with specific-folder indexing on;
+                // enable it so the add action has an immediate result.
+                self.settings.file_search_specific_folders = true;
                 if let Some(err) = self.persist_settings() {
                     if pushed
                         && self.settings.file_search_roots.last().map(String::as_str)
@@ -6877,12 +7642,13 @@ impl AppState {
                     {
                         self.settings.file_search_roots.pop();
                     }
-                    self.notice = Some(Notice::error(err));
+                    self.settings.file_search_specific_folders = previous_specific;
+                    self.settings_notice = Some(Notice::error(err));
                     return;
                 }
                 self.start_file_index();
                 self.set_lib_mode(LibAddMode::None, tx);
-                self.notice = Some(Notice::success(if already_indexed {
+                self.settings_notice = Some(Notice::success(if already_indexed {
                     format!("Folder already indexed: {display_path}")
                 } else {
                     format!("Added folder {display_path}")
@@ -6894,18 +7660,18 @@ impl AppState {
     pub fn remove_library_command(&mut self, id: &str) {
         self.catalog.commands.retain(|c| c.id != id);
         if let Err(err) = self.persist_library_catalog() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         } else {
-            self.notice = Some(Notice::info("Removed command"));
+            self.settings_notice = Some(Notice::info("Removed command"));
         }
     }
 
     pub fn remove_library_snippet(&mut self, id: &str) {
         self.catalog.snippets.retain(|s| s.id != id);
         if let Err(err) = self.persist_library_catalog() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         } else {
-            self.notice = Some(Notice::info("Removed snippet"));
+            self.settings_notice = Some(Notice::info("Removed snippet"));
         }
     }
 
@@ -6915,17 +7681,52 @@ impl AppState {
         }
         self.settings.file_search_roots.remove(index);
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
             return;
         }
         self.start_file_index();
-        self.notice = Some(Notice::info("Removed file search folder"));
+        self.settings_notice = Some(Notice::info("Removed file search folder"));
     }
 
     pub fn toggle_file_search(&mut self) {
         self.settings.file_search = !self.settings.file_search;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
+        }
+        self.start_file_index();
+    }
+
+    pub fn toggle_file_search_drive(&mut self, root: &Path) {
+        let enabled = crate::file_index::drive_enabled(&self.settings, root);
+        if enabled {
+            if !self
+                .settings
+                .file_search_disabled_drives
+                .iter()
+                .any(|disabled| crate::file_index::same_root(Path::new(disabled.trim()), root))
+            {
+                self.settings
+                    .file_search_disabled_drives
+                    .push(root.to_string_lossy().into_owned());
+            }
+        } else {
+            self.settings
+                .file_search_disabled_drives
+                .retain(|disabled| {
+                    !disabled.trim().is_empty()
+                        && !crate::file_index::same_root(Path::new(disabled.trim()), root)
+                });
+        }
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
+        }
+        self.start_file_index();
+    }
+
+    pub fn toggle_file_search_specific_folders(&mut self) {
+        self.settings.file_search_specific_folders = !self.settings.file_search_specific_folders;
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -6933,7 +7734,7 @@ impl AppState {
     pub fn toggle_ocr_images(&mut self) {
         self.settings.ocr_images = !self.settings.ocr_images;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
         if self.settings.ocr_images {
             self.ensure_clipboard_ocr();
@@ -6953,7 +7754,7 @@ impl AppState {
     pub fn toggle_include_noise(&mut self) {
         self.settings.include_start_menu_noise = !self.settings.include_start_menu_noise;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -6962,7 +7763,7 @@ impl AppState {
     pub fn toggle_web_fallback(&mut self) {
         self.settings.web_fallback = !self.settings.web_fallback;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -6971,7 +7772,7 @@ impl AppState {
     pub fn toggle_run_command_fallback(&mut self) {
         self.settings.run_command_fallback = !self.settings.run_command_fallback;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -6980,9 +7781,9 @@ impl AppState {
     pub fn toggle_close_on_focus_loss(&mut self) {
         self.settings.close_on_focus_loss = !self.settings.close_on_focus_loss;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         } else {
-            self.notice = Some(Notice::info(if self.settings.close_on_focus_loss {
+            self.settings_notice = Some(Notice::info(if self.settings.close_on_focus_loss {
                 "Close on focus loss enabled"
             } else {
                 "Close on focus loss disabled"
@@ -7003,7 +7804,7 @@ impl AppState {
         self.host.set_reduced_motion(self.settings.reduced_motion);
         self.activate_aero_backdrop(tx);
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
     }
 
@@ -7047,13 +7848,13 @@ impl AppState {
     fn persist_appearance_change(&mut self, tx: &mut Tx) {
         self.apply_appearance();
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(format!(
+            self.settings_notice = Some(Notice::error(format!(
                 "Could not save appearance settings: {err}"
             )));
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        if self.subview.is_none() {
+        if self.subview.is_none() && !self.in_settings_window(tx) {
             tx.focus("query", false);
         }
     }
@@ -7125,7 +7926,7 @@ impl AppState {
     pub fn toggle_auto_update(&mut self) {
         self.settings.auto_update = !self.settings.auto_update;
         if let Some(err) = self.persist_settings() {
-            self.notice = Some(Notice::error(err));
+            self.settings_notice = Some(Notice::error(err));
         }
     }
 
@@ -7195,7 +7996,7 @@ impl AppState {
                 if self.timers.active_count() > 0 {
                     self.persist_timers();
                 }
-                self.host.quit();
+                self.quit_application();
             }
             UpdateCheckEvent::Finished(result) => self.finish_update_check(result, tx),
         }
@@ -7311,60 +8112,65 @@ impl AppState {
         if self.local.aliases.remove(id).is_some() {
             self.persist_local();
             self.invalidate_snapshot();
+            self.refresh_applications_visible();
             self.recompute(false);
-            self.notice = Some(Notice::info("Removed alias"));
+            self.settings_notice = Some(Notice::info("Removed alias"));
         }
     }
 
-    pub fn managed_aliases(&self) -> Vec<(String, String, String)> {
-        self.local
+    pub fn managed_aliases(&self) -> ManagedAliasList {
+        if let Some(cached) = self
+            .managed_lists_cache
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
             .aliases
-            .iter()
-            .map(|(id, alias)| {
-                let label = self
-                    .catalog
-                    .apps
-                    .iter()
-                    .find(|a| &a.id == id)
-                    .map(|a| a.name.clone())
-                    .or_else(|| {
-                        self.catalog
-                            .commands
-                            .iter()
-                            .find(|c| &c.id == id)
-                            .map(|c| c.name.clone())
-                    })
-                    .or_else(|| {
-                        self.catalog
-                            .snippets
-                            .iter()
-                            .find(|sn| &sn.id == id)
-                            .map(|sn| sn.name.clone())
-                    })
-                    .unwrap_or_else(|| id.clone());
-                (id.clone(), alias.clone(), label)
-            })
-            .collect()
+            .as_ref()
+        {
+            return Arc::clone(cached);
+        }
+        let mut labels: HashMap<&str, &str> = HashMap::new();
+        for app in &self.catalog.apps {
+            labels.insert(app.id.as_str(), app.name.as_str());
+        }
+        for command in &self.catalog.commands {
+            labels.insert(command.id.as_str(), command.name.as_str());
+        }
+        for snippet in &self.catalog.snippets {
+            labels.insert(snippet.id.as_str(), snippet.name.as_str());
+        }
+        let aliases = Arc::new(
+            self.local
+                .aliases
+                .iter()
+                .map(|(id, alias)| {
+                    let label = labels
+                        .get(id.as_str())
+                        .map(|label| (*label).to_owned())
+                        .unwrap_or_else(|| id.clone());
+                    (id.clone(), alias.clone(), label)
+                })
+                .collect::<Vec<_>>(),
+        );
+        let mut cache = self
+            .managed_lists_cache
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(existing) = &cache.aliases {
+            Arc::clone(existing)
+        } else {
+            cache.aliases = Some(Arc::clone(&aliases));
+            aliases
+        }
     }
 
     pub fn tray_open_settings(&mut self, tx: &mut Tx) {
-        if !self.visible {
-            self.show(tx);
-        }
-        self.settings_tab = SettingsTab::General;
-        self.open_subview(SubView::Settings, tx);
+        self.open_settings_window(Some(SettingsTab::General), tx);
     }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
         let previous = self.subview;
         if self.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
             self.abort_script_view();
-        }
-        if self.subview == Some(SubView::Settings) && view != SubView::Settings {
-            self.lib_mode = LibAddMode::None;
-            self.lib_name = TextEdit::new("");
-            self.lib_target = TextEdit::new("");
-            self.lib_extra = TextEdit::new("");
         }
         self.reset_panel_state();
         self.subview = Some(view);
@@ -7386,11 +8192,6 @@ impl AppState {
         self.rebuild_entries();
         self.refresh_panel_actions();
         match view {
-            SubView::Settings => {
-                self.startup_enabled = self.host.startup_enabled();
-                let key = self.settings_initial_focus_key();
-                tx.focus_when_shown(key, true);
-            }
             SubView::HiddenPinned => {
                 let key = self.hidden_pinned_initial_focus_key();
                 tx.focus_when_shown(key, true);
@@ -7414,17 +8215,10 @@ impl AppState {
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
         let was_notes = self.subview == Some(SubView::Notes);
-        let was_settings = self.subview == Some(SubView::Settings);
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
         if self.subview.take().is_some() {
-            if was_settings {
-                self.lib_mode = LibAddMode::None;
-                self.lib_name = TextEdit::new("");
-                self.lib_target = TextEdit::new("");
-                self.lib_extra = TextEdit::new("");
-            }
             self.reset_list_scroll();
             self.reset_preview_scroll();
             self.reset_settings_scroll();
@@ -8590,7 +9384,16 @@ impl AppState {
     }
 
     /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).
-    pub fn managed_items(&self) -> Vec<(String, String, bool, bool)> {
+    pub fn managed_items(&self) -> ManagedItemList {
+        if let Some(cached) = self
+            .managed_lists_cache
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .items
+            .as_ref()
+        {
+            return Arc::clone(cached);
+        }
         let mut out: Vec<(String, String, bool, bool)> = Vec::new();
         let mut emitted: HashSet<String> = HashSet::new();
         let mut push = |id: String, label: String| {
@@ -8649,28 +9452,38 @@ impl AppState {
                 out.push((id.clone(), id.clone(), pinned, hidden));
             }
         }
-        out
+        let items = Arc::new(out);
+        let mut cache = self
+            .managed_lists_cache
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(existing) = &cache.items {
+            Arc::clone(existing)
+        } else {
+            cache.items = Some(Arc::clone(&items));
+            items
+        }
     }
 
     /// Unhide/unpin an item from the Hidden & Pinned manager.
-    pub fn unhide_item(&mut self, id: &str, _tx: &mut Tx) {
+    pub fn unhide_item(&mut self, id: &str, tx: &mut Tx) {
         if self.local.hidden.iter().any(|h| h == id) {
             self.local.toggle_hidden(id);
             self.persist_local();
             self.invalidate_snapshot();
             self.recompute(false);
-            self.notice = Some(Notice::success("Visible in results again"));
+            self.set_notice_for_tx(Some(Notice::success("Visible in results again")), tx);
         }
     }
 
-    pub fn unpin_item(&mut self, id: &str, _tx: &mut Tx) {
+    pub fn unpin_item(&mut self, id: &str, tx: &mut Tx) {
         if self.local.pinned.iter().any(|p| p == id) {
             self.local.toggle_pin(id);
             self.clipboard.set_pinned(&self.local.pinned);
             self.persist_local();
             self.invalidate_snapshot();
             self.recompute(false);
-            self.notice = Some(Notice::info("Unpinned"));
+            self.set_notice_for_tx(Some(Notice::info("Unpinned")), tx);
         }
     }
 
@@ -8772,19 +9585,22 @@ impl AppState {
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {
         if self.clipboard.is_empty() {
             self.modal = Modal::None;
-            self.notice = Some(Notice::info("Clipboard history is already empty"));
+            self.modal_in_settings = false;
+            self.set_notice_for_tx(Some(Notice::info("Clipboard history is already empty")), tx);
             return;
         }
+        self.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::ClearClipboard;
         self.panel_open = false;
-        self.notice = None;
+        self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("modal-clear", true);
     }
 
     pub fn open_patch_notes(&mut self, tx: &mut Tx) {
+        self.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::PatchNotes;
         self.panel_open = false;
-        self.notice = None;
+        self.set_notice_for_tx(None, tx);
         self.reset_patch_notes_scroll();
         tx.focus_when_shown("patch-notes-dialog", true);
     }
@@ -8922,15 +9738,25 @@ impl AppState {
             self.complete_onboarding();
         }
         let was_note_zoom = matches!(self.modal, Modal::NoteZoom { .. });
+        let alias_id = match &self.modal {
+            Modal::SetAlias { id, .. } => Some(id.clone()),
+            _ => None,
+        };
         self.modal = Modal::None;
         self.rename_error = None;
         self.create_error = None;
         self.move_error = None;
         self.save_error = None;
         self.backup_error = None;
-        if was_note_zoom && self.subview == Some(SubView::Notes) {
+        if let Some(id) = alias_id {
+            if self.in_settings_window(tx) {
+                self.focus_after_alias_close(Some(&id), tx);
+            } else if self.subview.is_none() {
+                tx.focus("query", false);
+            }
+        } else if was_note_zoom && self.subview == Some(SubView::Notes) {
             tx.focus("notes-filter", false);
-        } else if self.subview.is_none() {
+        } else if self.subview.is_none() && !self.in_settings_window(tx) {
             tx.focus("query", false);
         }
     }
@@ -8943,13 +9769,16 @@ impl AppState {
         if removed > 0 {
             self.host.clipboard_command(ClipboardCommand::Persist);
             let noun = if removed == 1 { "entry" } else { "entries" };
-            self.notice = Some(Notice::success(format!(
-                "Cleared {removed} clipboard {noun}"
-            )));
+            self.set_notice_for_tx(
+                Some(Notice::success(format!(
+                    "Cleared {removed} clipboard {noun}"
+                ))),
+                tx,
+            );
             self.invalidate_snapshot();
         }
         self.recompute(false);
-        if self.subview == Some(SubView::Settings) {
+        if self.in_settings_window(tx) {
             tx.focus_when_shown("settings-check-updates", true);
         } else {
             tx.focus("query", false);
@@ -9009,6 +9838,7 @@ impl AppState {
         });
         let changed = self.catalog.apps.len() != before;
         if changed {
+            self.refresh_applications_visible();
             self.invalidate_snapshot();
         }
         changed
@@ -9030,11 +9860,15 @@ impl AppState {
     ) {
         if result.is_ok() {
             let family = packaged_family_prefix(&packaged_id);
+            let before = self.catalog.apps.len();
             self.catalog.apps.retain(|app| {
                 app.packaged_id
                     .as_deref()
                     .is_none_or(|id| !packaged_family_prefix(id).eq_ignore_ascii_case(family))
             });
+            if self.catalog.apps.len() != before {
+                self.refresh_applications_visible();
+            }
         }
         self.finish_uninstall_app(name, result, tx);
     }
@@ -9080,6 +9914,24 @@ impl AppState {
         }
     }
 
+    fn focus_after_alias_close(&self, id: Option<&str>, tx: &mut Tx) {
+        if self.in_settings_window(tx) {
+            let still_visible = id.is_some_and(|id| {
+                self.applications_visible_indices()
+                    .iter()
+                    .any(|&index| self.catalog.apps.get(index).is_some_and(|app| app.id == id))
+            });
+            let key = if still_visible {
+                crate::model::application_control_key("alias", id.unwrap_or_default())
+            } else {
+                "applications-search".to_owned()
+            };
+            tx.focus_when_shown(key, true);
+        } else {
+            tx.focus("query", false);
+        }
+    }
+
     pub fn confirm_set_alias(&mut self, tx: &mut Tx) {
         let Modal::SetAlias { id, label } = self.modal.clone() else {
             return;
@@ -9088,12 +9940,16 @@ impl AppState {
         self.persist_local();
         self.modal = Modal::None;
         self.invalidate_snapshot();
+        self.refresh_applications_visible();
         self.recompute(false);
-        self.notice = Some(match saved {
-            Some(alias) => Notice::success(format!("Alias “{alias}” set for {label}")),
-            None => Notice::info(format!("Cleared alias for {label}")),
-        });
-        tx.focus("query", false);
+        self.set_notice_for_tx(
+            Some(match saved {
+                Some(alias) => Notice::success(format!("Alias \"{alias}\" set for {label}")),
+                None => Notice::info(format!("Cleared alias for {label}")),
+            }),
+            tx,
+        );
+        self.focus_after_alias_close(Some(&id), tx);
     }
 
     pub fn clear_alias(&mut self, tx: &mut Tx) {
@@ -9189,10 +10045,46 @@ impl AppState {
     }
 
     pub fn finish_app_scan(&mut self, apps: Vec<AppEntry>, issues: Vec<String>) {
+        let complete_scan = issues.is_empty() && !apps.is_empty();
         self.catalog.apps = apps;
         self.catalog.scan_issues = issues;
         self.catalog.apps_loaded = true;
         self.apps_loading = false;
+        self.refresh_applications_visible();
+        if complete_scan {
+            let before = self.local.app_hotkeys.len();
+            let known_apps = &self.catalog.apps;
+            let missing: Vec<String> = self
+                .local
+                .app_hotkeys
+                .keys()
+                .filter(|id| !known_apps.iter().any(|app| app.id.as_str() == id.as_str()))
+                .cloned()
+                .collect();
+            // Keep a temporarily missing app's hotkey for one scan before pruning it.
+            let mut prune: HashSet<String> = HashSet::new();
+            for id in &missing {
+                let count = self.app_hotkey_missing_scans.entry(id.clone()).or_insert(0);
+                *count = count.saturating_add(1);
+                if *count >= 2 {
+                    prune.insert(id.clone());
+                }
+            }
+            if !prune.is_empty() {
+                self.local.app_hotkeys.retain(|id, _| !prune.contains(id));
+            }
+            self.app_hotkey_missing_scans.retain(|id, _| {
+                !known_apps.iter().any(|app| &app.id == id)
+                    && self.local.app_hotkeys.contains_key(id)
+            });
+            if self.local.app_hotkeys.len() != before {
+                self.persist_local();
+            }
+        }
+        if self.shortcuts_ready {
+            self.sync_entry_hotkeys();
+        }
+        self.sync_applications_icons();
         self.invalidate_snapshot();
         self.recompute(false);
     }
@@ -9209,22 +10101,7 @@ impl AppState {
             }
             RowKind::App => {
                 let app = self.catalog.apps.iter().find(|app| app.id == row.id)?;
-                let key = row.icon_key.clone().unwrap_or_else(|| app.id.clone());
-                // `shell:AppsFolder` AUMIDs are Windows-only; Linux Flatpak entries use the
-                // desktop `Icon=` key stored in `app.icon_key`.
-                #[cfg(windows)]
-                if let Some(app_id) = &app.packaged_id {
-                    return Some(IconRequest {
-                        key,
-                        source: format!("shell:AppsFolder\\{app_id}"),
-                        shell_parse: true,
-                    });
-                }
-                return app.icon_key.clone().map(|source| IconRequest {
-                    key,
-                    source,
-                    shell_parse: false,
-                });
+                return self.app_icon_request(app);
             }
             RowKind::Command | RowKind::Quicklink => {
                 let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
@@ -9249,6 +10126,28 @@ impl AppState {
         })
     }
 
+    fn app_icon_request(&self, app: &AppEntry) -> Option<IconRequest> {
+        // Result rows look up app icons by their stable row/app id, while Applications rows can
+        // fall back from `icon_key` to the same id. Keying requests by `app.id` lets both views
+        // share one cached entry.
+        let key = app.id.clone();
+        // `shell:AppsFolder` AUMIDs are Windows-only; Linux Flatpak entries use the
+        // desktop `Icon=` key stored in `app.icon_key`.
+        #[cfg(windows)]
+        if let Some(app_id) = &app.packaged_id {
+            return Some(IconRequest {
+                key,
+                source: format!("shell:AppsFolder\\{app_id}"),
+                shell_parse: true,
+            });
+        }
+        app.icon_key.clone().map(|source| IconRequest {
+            key,
+            source,
+            shell_parse: false,
+        })
+    }
+
     /// Request icons only for rows in the current results list, with a bounded pixel cache.
     pub fn sync_visible_icons(&mut self) {
         if !self.visible || self.subview.is_some() {
@@ -9261,7 +10160,10 @@ impl AppState {
             .collect();
         let mut requests = Vec::new();
         for request in candidates {
-            if self.icons.contains_key(&request.key) || self.icon_pending.contains(&request.key) {
+            if self.icons.contains_key(&request.key)
+                || self.icon_pending.contains(&request.key)
+                || self.icon_failed.contains(&request.key)
+            {
                 continue;
             }
             self.icon_pending.insert(request.key.clone());
@@ -9524,18 +10426,26 @@ impl AppState {
     /// Receive a batch of extracted icons from the native host worker.
     pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
         const MAX_CACHED_ICONS: usize = 192;
-        if !self.visible {
+        if !self.visible && !self.settings_window_open {
             return;
         }
+        // Applications can request an icon for every installed app, so allow enough room for
+        // one icon per app while the Settings window is open to avoid evicting rows mid-list.
+        let max_cached = if self.settings_window_open {
+            MAX_CACHED_ICONS.max(self.catalog.apps.len())
+        } else {
+            MAX_CACHED_ICONS
+        };
         for (key, pixels) in batch {
             self.icon_pending.remove(&key);
+            self.icon_failed.remove(&key);
             if self.icons.contains_key(&key) {
                 self.icon_order.retain(|existing| existing != &key);
             }
             self.icons.insert(key.clone(), pixels);
             self.icon_order.push_back(key);
         }
-        while self.icons.len() > MAX_CACHED_ICONS {
+        while self.icons.len() > max_cached {
             let Some(oldest) = self.icon_order.pop_front() else {
                 break;
             };
@@ -9543,9 +10453,26 @@ impl AppState {
         }
     }
 
+    /// Receive icon requests the host could not resolve so they leave the pending set and can
+    /// be retried later instead of leaving their rows on the letter fallback forever.
+    pub fn finish_icon_misses(&mut self, keys: Vec<String>) {
+        if !self.visible && !self.settings_window_open {
+            return;
+        }
+        for key in keys {
+            if self.icon_pending.remove(&key) {
+                self.icon_failed.insert(key);
+            }
+        }
+    }
+
+    pub fn refresh_system_drives(&mut self) {
+        self.system_drives = crate::platform::system_index_roots();
+    }
+
     /// Effective roots for background file search: defaults plus custom folders.
     pub fn effective_file_roots(&self) -> Vec<PathBuf> {
-        crate::file_index::configured_roots(&self.settings)
+        crate::file_index::configured_roots_with_drives(&self.settings, &self.system_drives)
     }
 
     fn save_file_index_cache(&self) {
@@ -9564,26 +10491,32 @@ impl AppState {
         }
     }
 
-    /// Start (or clear) the background file index for the effective roots. A matching disk cache
-    /// is loaded synchronously first so `f ` works immediately on startup, then a background scan
-    /// refreshes it.
+    /// Start (or clear) the background file index for the effective roots. The native host
+    /// loads a matching disk cache on its worker before scanning so startup stays fast; headless
+    /// tests load synchronously for deterministic results.
     pub fn start_file_index(&mut self) {
+        self.refresh_system_drives();
         self.file_index_generation = self.file_index_generation.wrapping_add(1);
         let generation = self.file_index_generation;
         self.file_issues.clear();
+        self.file_scan_dirs_scanned = 0;
+        self.file_scan_files_found = 0;
+        self.file_scan_progress.set(0.15);
+        self.file_privileged_routes.clear();
+        self.file_privileged_loading = false;
+        self.file_privileged_scanned_routes.clear();
         let roots = self.effective_file_roots();
         if !self.settings.file_search || roots.is_empty() {
             self.files = Arc::new(Vec::new());
+            self.privileged_files = Arc::new(Vec::new());
             self.file_index_roots.clear();
             self.files_loading = false;
-            if self.scope == Scope::Files {
-                self.scope = Scope::All;
-                self.selected = 0;
-            }
             self.host.refresh_files(FileScanRequest {
                 generation,
                 roots: Vec::new(),
                 cache_path: self.paths.file_index.clone(),
+                privileged_files: Arc::clone(&self.privileged_files),
+                load_cache: false,
             });
             self.invalidate_snapshot();
             if self.visible {
@@ -9598,16 +10531,45 @@ impl AppState {
                     .iter()
                     .any(|old| crate::file_index::same_root(root, old))
             });
-        let mut cache_loaded = false;
-        if let Some(path) = self.paths.file_index.as_deref()
-            && (self.files.is_empty() || roots_changed)
-            && let Some(cached) = crate::file_index::load_cache(path, &roots)
-        {
-            self.files = Arc::new(cached);
-            cache_loaded = true;
+        if roots_changed && !self.privileged_files.is_empty() {
+            crate::file_index::retain_files_under_roots(
+                Arc::make_mut(&mut self.privileged_files),
+                &roots,
+            );
         }
-        if !cache_loaded && !self.files.is_empty() {
-            crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
+        let async_cache = self.host.loads_file_index_cache_async();
+        let needs_cache_load =
+            self.paths.file_index.is_some() && (self.files.is_empty() || roots_changed);
+        if async_cache {
+            if roots_changed && !self.files.is_empty() {
+                crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
+            }
+        } else {
+            let mut cache_loaded = false;
+            let mut privileged_loaded = false;
+            if let Some(path) = self.paths.file_index.as_deref()
+                && needs_cache_load
+            {
+                if let Some(cached) = crate::file_index::load_cache(path, &roots) {
+                    self.files = Arc::new(cached);
+                    cache_loaded = true;
+                }
+                let privileged_path = crate::file_index::privileged_cache_path(path);
+                if let Some(cached) = crate::file_index::load_cache(&privileged_path, &roots) {
+                    self.privileged_files = Arc::new(cached);
+                    privileged_loaded = true;
+                }
+            }
+            if !cache_loaded && !self.files.is_empty() {
+                crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
+            }
+            if (cache_loaded || privileged_loaded) && !self.privileged_files.is_empty() {
+                let base = Arc::unwrap_or_clone(std::mem::take(&mut self.files));
+                self.files = Arc::new(crate::file_index::merge_file_lists(
+                    base,
+                    &self.privileged_files,
+                ));
+            }
         }
         self.files_loading = true;
         self.file_index_roots = roots.clone();
@@ -9615,7 +10577,63 @@ impl AppState {
             generation,
             roots,
             cache_path: self.paths.file_index.clone(),
+            privileged_files: Arc::clone(&self.privileged_files),
+            load_cache: async_cache && needs_cache_load,
         });
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    /// Start an elevated scan for protected folders discovered by the normal file scan.
+    pub fn start_privileged_file_scan(&mut self) {
+        if !self.settings.file_search {
+            self.settings_notice = Some(Notice::error(
+                "Turn on File search before indexing protected folders",
+            ));
+            return;
+        }
+        if self.file_privileged_loading {
+            return;
+        }
+        let roots = self.effective_file_roots();
+        if roots.is_empty() {
+            self.settings_notice = Some(Notice::error("No folders are enabled for file search"));
+            return;
+        }
+        let routes: Vec<PathBuf> = self
+            .file_privileged_routes
+            .iter()
+            .filter(|route| crate::file_index::path_within_roots(route, &roots))
+            .cloned()
+            .collect();
+        if routes.is_empty() {
+            self.settings_notice = Some(Notice::info(
+                "No administrator or sudo folders were skipped by the last scan",
+            ));
+            return;
+        }
+        self.file_privileged_loading = true;
+        self.file_privileged_scanned_routes = routes.clone();
+        self.file_scan_progress.set(0.15);
+        let request = PrivilegedScanRequest {
+            generation: self.file_index_generation,
+            roots,
+            routes,
+            cache_path: self
+                .paths
+                .file_index
+                .as_deref()
+                .map(crate::file_index::privileged_cache_path),
+            existing_files: Arc::clone(&self.files),
+            existing_privileged: Arc::clone(&self.privileged_files),
+        };
+        if let Err(err) = self.host.scan_privileged_routes(request) {
+            self.file_privileged_loading = false;
+            self.file_privileged_scanned_routes.clear();
+            self.settings_notice = Some(Notice::error(err));
+        }
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -9626,22 +10644,106 @@ impl AppState {
     #[cfg(test)]
     pub fn finish_file_index(&mut self, files: Vec<FileEntry>, issues: Vec<String>) {
         let generation = self.file_index_generation;
-        self.finish_file_index_for(generation, files, issues);
+        self.finish_file_index_for(generation, files, issues, Vec::new());
     }
 
-    /// Completion hook carrying the scan generation so stale scans are ignored.
+    /// Live counters from the background scan worker while `files_loading` is true.
+    pub fn update_file_scan_progress(
+        &mut self,
+        generation: u64,
+        dirs_scanned: usize,
+        files_found: usize,
+    ) {
+        if generation != self.file_index_generation
+            || !self.settings.file_search
+            || !self.files_loading
+        {
+            return;
+        }
+        self.file_scan_dirs_scanned = dirs_scanned;
+        self.file_scan_files_found = files_found;
+    }
+
+    /// Pulses the indeterminate indexing bar while the Files section is open.
+    pub fn poll_file_scan_progress(&mut self, now: f64, tx: &mut Tx) {
+        if !(self.files_loading || self.file_privileged_loading) || !self.settings_window_open {
+            return;
+        }
+        if self.settings_tab != SettingsTab::Files {
+            return;
+        }
+        if self.settings.reduced_motion {
+            self.file_scan_progress.set(0.35);
+            return;
+        }
+        let wave = ((now * 4.2).sin() * 0.5 + 0.5) as f32;
+        self.file_scan_progress.set(0.10 + 0.80 * wave);
+        tx.wake_after(std::time::Duration::from_millis(16));
+    }
+
+    /// Completion hook carrying raw scan results (used by tests and headless hosts).
+    #[cfg(test)]
     pub fn finish_file_index_for(
         &mut self,
         generation: u64,
         files: Vec<FileEntry>,
         issues: Vec<String>,
+        privileged_routes: Vec<PathBuf>,
     ) {
         if generation != self.file_index_generation || !self.settings.file_search {
             return;
         }
-        self.files = Arc::new(files);
+        let merged = crate::file_index::merge_file_lists(files, &self.privileged_files);
+        self.finish_file_index_computed_for(
+            generation,
+            Arc::new(merged),
+            Arc::clone(&self.privileged_files),
+            issues,
+            privileged_routes,
+        );
+    }
+
+    /// Completion hook for a cached index decoded and merged on the file worker. The
+    /// background scan is still running, so `files_loading` stays true.
+    pub fn finish_file_index_cache_for(
+        &mut self,
+        generation: u64,
+        files: Arc<Vec<FileEntry>>,
+        privileged_files: Arc<Vec<FileEntry>>,
+    ) {
+        if generation != self.file_index_generation
+            || !self.settings.file_search
+            || !self.files_loading
+        {
+            return;
+        }
+        self.files = files;
+        self.privileged_files = privileged_files;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    /// Completion hook for a background scan whose merge/sort already ran on the worker.
+    pub fn finish_file_index_computed_for(
+        &mut self,
+        generation: u64,
+        files: Arc<Vec<FileEntry>>,
+        privileged_files: Arc<Vec<FileEntry>>,
+        issues: Vec<String>,
+        privileged_routes: Vec<PathBuf>,
+    ) {
+        if generation != self.file_index_generation || !self.settings.file_search {
+            return;
+        }
+        self.files = files;
+        self.privileged_files = privileged_files;
         self.file_issues = issues;
+        self.file_privileged_routes = privileged_routes;
         self.files_loading = false;
+        self.file_scan_dirs_scanned = 0;
+        self.file_scan_files_found = 0;
         #[cfg(test)]
         self.save_file_index_cache();
         self.reset_list_scroll();
@@ -9651,13 +10753,147 @@ impl AppState {
         }
     }
 
-    /// Completion hook for a background incremental file-index update.
+    /// Completion hook for the elevated scan of protected folders (raw scan results).
+    #[cfg(test)]
+    pub fn finish_privileged_file_scan_for(
+        &mut self,
+        generation: u64,
+        files: Vec<FileEntry>,
+        issues: Vec<String>,
+        privileged_routes: Vec<PathBuf>,
+    ) {
+        if generation != self.file_index_generation
+            || !self.settings.file_search
+            || !self.file_privileged_loading
+        {
+            return;
+        }
+        let roots = self.effective_file_roots();
+        let scanned_routes = if self.file_privileged_scanned_routes.is_empty() {
+            self.file_privileged_routes.clone()
+        } else {
+            self.file_privileged_scanned_routes.clone()
+        };
+        let (merged, merged_privileged, added) = crate::file_index::merge_privileged_scan(
+            &self.files,
+            &self.privileged_files,
+            &scanned_routes,
+            &roots,
+            files,
+        );
+        let privileged_files = Arc::new(merged_privileged);
+        if let Some(path) = self.paths.file_index.as_deref() {
+            let privileged_path = crate::file_index::privileged_cache_path(path);
+            if let Err(err) =
+                crate::file_index::save_cache(&privileged_path, &roots, &privileged_files)
+            {
+                eprintln!("runecall: privileged file index cache: {err}");
+            }
+        }
+        self.finish_privileged_file_scan_computed_for(
+            generation,
+            Arc::new(merged),
+            privileged_files,
+            added,
+            scanned_routes.len(),
+            issues,
+            privileged_routes,
+        );
+    }
+
+    /// Completion hook for an elevated scan whose merge/sort already ran on the worker thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_privileged_file_scan_computed_for(
+        &mut self,
+        generation: u64,
+        files: Arc<Vec<FileEntry>>,
+        privileged_files: Arc<Vec<FileEntry>>,
+        added: usize,
+        routes_scanned: usize,
+        issues: Vec<String>,
+        privileged_routes: Vec<PathBuf>,
+    ) {
+        if generation != self.file_index_generation
+            || !self.settings.file_search
+            || !self.file_privileged_loading
+        {
+            return;
+        }
+        self.files = files;
+        self.privileged_files = privileged_files;
+        self.file_issues.extend(issues);
+        // Routes that remained unreadable even after elevation would only cause an endless UAC
+        // prompt loop, so drop anything under the routes that were just submitted, while
+        // preserving skipped routes outside this submission.
+        let scanned_routes = std::mem::take(&mut self.file_privileged_scanned_routes);
+        let prior_routes = std::mem::take(&mut self.file_privileged_routes);
+        let mut remaining: Vec<PathBuf> = prior_routes
+            .into_iter()
+            .filter(|route| {
+                !scanned_routes.iter().any(|scanned| {
+                    crate::file_index::path_within_roots(route, std::slice::from_ref(scanned))
+                })
+            })
+            .collect();
+        for route in privileged_routes {
+            if scanned_routes.iter().any(|scanned| {
+                crate::file_index::path_within_roots(&route, std::slice::from_ref(scanned))
+            }) {
+                continue;
+            }
+            if !remaining
+                .iter()
+                .any(|existing| crate::file_index::same_root(existing, &route))
+            {
+                remaining.push(route);
+            }
+        }
+        self.file_privileged_routes = remaining;
+        self.file_privileged_loading = false;
+        self.file_scan_progress.set(0.0);
+        self.settings_notice = Some(if added == 0 {
+            Notice::info("Privileged routes scanned - no extra files found")
+        } else {
+            Notice::success(format!(
+                "Indexed {} file(s) from {routes_scanned} privileged folder(s)",
+                crate::model::format_count(added)
+            ))
+        });
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+    }
+
+    /// Completion hook when privileged elevation was cancelled or failed.
+    pub fn finish_privileged_file_scan_error_for(&mut self, generation: u64, error: String) {
+        if generation != self.file_index_generation || !self.file_privileged_loading {
+            return;
+        }
+        self.file_privileged_loading = false;
+        self.file_privileged_scanned_routes.clear();
+        self.file_scan_progress.set(0.0);
+        self.settings_notice = Some(Notice::error(error));
+    }
+
+    /// Completion hook for a raw incremental file-index update (used by tests).
+    #[cfg(test)]
     pub fn finish_file_watch_for(&mut self, generation: u64, files: Vec<FileEntry>) {
         if generation != self.file_index_generation || !self.settings.file_search {
             return;
         }
+        let merged = crate::file_index::merge_file_lists(files, &self.privileged_files);
+        self.finish_file_watch_computed_for(generation, Arc::new(merged));
+    }
+
+    /// Completion hook for a watcher batch already merged with privileged files off-thread.
+    pub fn finish_file_watch_computed_for(&mut self, generation: u64, files: Arc<Vec<FileEntry>>) {
+        if generation != self.file_index_generation || !self.settings.file_search {
+            return;
+        }
         let prev_id = self.previous_row_id();
-        self.files = Arc::new(files);
+        self.files = files;
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -9721,6 +10957,15 @@ impl AppState {
             Some(existing) => format!("{existing} - {message}"),
             None => message,
         });
+    }
+
+    /// Whether any persistent warning banner would be shown, without cloning issue strings.
+    pub fn has_persistent_issues(&self) -> bool {
+        self.startup_warning.is_some()
+            || !self.config_issues.is_empty()
+            || !self.entry_hotkey_issues.is_empty()
+            || !self.file_issues.is_empty()
+            || self.catalog.all_issues().next().is_some()
     }
 
     /// Issues shown in the persistent warning banner(s).
@@ -10439,6 +11684,33 @@ pub fn on_window_closed(s: &mut AppState, _tx: &mut Tx) {
     s.host.schedule_memory_trim();
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut left = left.bytes().map(|byte| byte.to_ascii_lowercase());
+    let mut right = right.bytes().map(|byte| byte.to_ascii_lowercase());
+    loop {
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) => match a.cmp(&b) {
+                std::cmp::Ordering::Equal => continue,
+                other => return other,
+            },
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
 /// App poll hook used to register global shortcuts once the native event loop is running and to
 /// advance the Frutiger Aero `Live<f32>` animation clock while visible and ready.
 pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
@@ -10481,12 +11753,16 @@ pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         }
     }
     s.poll_aero_animation(now, tx);
+    s.poll_file_scan_progress(now, tx);
     changed
 }
 
 /// App-level key fallback used when focus is not in the query field.
 pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.visible {
+        if s.settings_window_open {
+            return s.handle_settings_window_key(ev, tx);
+        }
         return false;
     }
     if s.recording_hotkey.is_some() {
@@ -10510,10 +11786,6 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.panel_open {
         return s.handle_panel_filter_key(ev, tx);
-    }
-    if s.modal == Modal::None && s.subview == Some(SubView::Settings) && ctrl_tab_shortcut(ev) {
-        s.cycle_settings_tab(ev.mods.shift, tx);
-        return true;
     }
     if s.modal == Modal::None
         && s.subview == Some(SubView::ScreenOcr)

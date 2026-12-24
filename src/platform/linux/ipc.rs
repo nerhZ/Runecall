@@ -197,7 +197,7 @@ fn spawn_server_at(
                         }
                     }
                     IpcCommand::Quit => {
-                        handle.update(|s: &mut AppState, _tx: &mut Tx| s.host.quit());
+                        handle.update(|s: &mut AppState, _tx: &mut Tx| s.quit_application());
                         "ok"
                     }
                     IpcCommand::Trigger(id) => {

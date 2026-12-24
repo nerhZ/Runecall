@@ -28,9 +28,10 @@ fn rounded_rect_sdf(px: f32, py: f32, half: f32, radius: f32) -> f32 {
     out + qx.max(qy).min(0.0) - radius
 }
 
-/// Programmatic 44×44 tray glyph matching the `Warm Carbon` / `Prompt + Dot` mark:
-/// matte carbon rounded tile, subtle charcoal rim, crisp white `>` chevron, and warm orange dot.
-pub fn tray_icon() -> TrayIcon {
+/// Programmatic 44×44 tray glyph matching the `Warm Carbon` / `Prompt + Dot` mark.
+/// Shared by the tray icon and the in-app Settings header: matte carbon rounded tile, subtle
+/// charcoal rim, crisp white terminal chevron, and warm orange dot.
+fn logo_rgba() -> (u32, Vec<u8>) {
     const SIZE: u32 = 44;
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
     let bg = [21u8, 20, 18]; // #151412
@@ -76,7 +77,28 @@ pub fn tray_icon() -> TrayIcon {
             ]);
         }
     }
-    TrayIcon::rgba(SIZE, SIZE, pixels)
+    (SIZE, pixels)
+}
+
+/// The Runecall logo as RGBA pixels for in-app rendering (cached per UI thread so repeated view
+/// rebuilds reuse the same texture).
+pub fn logo_pixels() -> rune::Pixels {
+    thread_local! {
+        static LOGO: std::cell::OnceCell<rune::Pixels> = const { std::cell::OnceCell::new() };
+    }
+    LOGO.with(|cell| {
+        cell.get_or_init(|| {
+            let (size, rgba) = logo_rgba();
+            rune::Pixels::from_rgba(size, size, rgba)
+        })
+        .clone()
+    })
+}
+
+/// System tray glyph built from the shared Runecall logo pixels.
+pub fn tray_icon() -> TrayIcon {
+    let (size, pixels) = logo_rgba();
+    TrayIcon::rgba(size, size, pixels)
 }
 
 /// Minimal tray menu: open the launcher, open Settings, or quit.
@@ -114,7 +136,9 @@ pub fn spawn(app: &App<AppState>, tooltip: &str, paused: bool) -> (TraySlot, Opt
                 tray_app.update(|s: &mut AppState, tx: &mut Tx| s.tray_open_settings(tx));
             }
             "quit" => {
-                tray_app.update(|s: &mut AppState, _tx: &mut Tx| s.host.quit());
+                tray_app.update(|s: &mut AppState, _tx: &mut Tx| {
+                    s.quit_application();
+                });
             }
             _ => {}
         },

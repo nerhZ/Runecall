@@ -11,7 +11,7 @@ use crate::media::{MediaAction, MediaCommandAck, MediaInfo, MediaPlayback, Media
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
     AppUninstallRequest, ClipImageRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest,
-    OcrRequest, ScriptRunRequest, UiHost, UninstallOutcome,
+    LauncherMonitor, OcrRequest, PrivilegedScanRequest, ScriptRunRequest, UiHost, UninstallOutcome,
 };
 
 #[derive(Clone, Debug)]
@@ -146,6 +146,8 @@ struct FakeHostInner {
     memory_trim_requests: Cell<u32>,
     file_scan_roots: RefCell<Vec<PathBuf>>,
     file_scan_requests: RefCell<Vec<FileScanRequest>>,
+    privileged_scan_requests: RefCell<Vec<PrivilegedScanRequest>>,
+    privileged_scan_error: RefCell<Option<String>>,
     file_index_flushes: Cell<u32>,
     blocking_file_index_flushes: Cell<u32>,
     ocr_requests: RefCell<Vec<OcrRequest>>,
@@ -177,6 +179,7 @@ struct FakeHostInner {
     hotkeys: RefCell<Vec<(HotkeyTarget, String)>>,
     startup: Cell<bool>,
     defer_entrance: Cell<bool>,
+    launcher_monitor: RefCell<Option<LauncherMonitor>>,
 }
 
 /// Shared handle around recorded host calls. Cloning keeps pointing at the same log.
@@ -194,6 +197,11 @@ impl FakeHost {
     /// Mimic the real host's deferred entrance so tests can inspect the transparent first frame.
     pub fn set_defer_entrance(&self, deferred: bool) {
         self.inner.defer_entrance.set(deferred);
+    }
+
+    /// Configure the monitor the launcher is considered to be on for Settings placement tests.
+    pub fn set_launcher_monitor(&self, monitor: Option<LauncherMonitor>) {
+        *self.inner.launcher_monitor.borrow_mut() = monitor;
     }
 
     pub fn with_windows(windows: Vec<WindowEntry>) -> Self {
@@ -437,6 +445,18 @@ impl FakeHost {
         self.inner.file_scan_requests.borrow().last().cloned()
     }
 
+    pub fn privileged_scan_requests(&self) -> Vec<PrivilegedScanRequest> {
+        self.inner.privileged_scan_requests.borrow().clone()
+    }
+
+    pub fn last_privileged_scan_request(&self) -> Option<PrivilegedScanRequest> {
+        self.inner.privileged_scan_requests.borrow().last().cloned()
+    }
+
+    pub fn set_privileged_scan_error(&self, message: Option<&str>) {
+        *self.inner.privileged_scan_error.borrow_mut() = message.map(str::to_owned);
+    }
+
     pub fn ocr_requests(&self) -> Vec<OcrRequest> {
         self.inner.ocr_requests.borrow().clone()
     }
@@ -604,6 +624,10 @@ impl FakeHost {
 }
 
 impl UiHost for FakeHost {
+    fn launcher_monitor(&self) -> Option<LauncherMonitor> {
+        *self.inner.launcher_monitor.borrow()
+    }
+
     fn set_visible(&self, visible: bool, tx: &mut Tx) {
         self.inner.visible.set(visible);
         if visible {
@@ -959,6 +983,17 @@ impl UiHost for FakeHost {
             .borrow_mut()
             .extend(request.roots.iter().cloned());
         self.inner.file_scan_requests.borrow_mut().push(request);
+    }
+
+    fn scan_privileged_routes(&self, request: PrivilegedScanRequest) -> Result<(), String> {
+        if let Some(message) = self.inner.privileged_scan_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        self.inner
+            .privileged_scan_requests
+            .borrow_mut()
+            .push(request);
+        Ok(())
     }
 
     fn apply_file_watch(&self, _request: crate::platform::FileWatchRequest) -> bool {

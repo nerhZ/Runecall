@@ -341,6 +341,9 @@ pub fn apply_demo(state: &mut AppState) {
     state.reset_palette_scroll();
     state.palette_selected = 0;
     state.subview = None;
+    state.settings_window_open = false;
+    state.settings_pending_focus = None;
+    state.settings_tab = crate::model::SettingsTab::General;
     state
         .clip_thumbs
         .insert("clip-demo-image".to_owned(), demo_image_pixels());
@@ -355,6 +358,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.apps_loading = false;
     state.invalidate_snapshot();
     state.set_query_text("");
+    state.refresh_applications_visible();
 }
 
 /// Prime demo data but arm the overlay hidden, matching the real app's startup state. Headless
@@ -516,14 +520,24 @@ pub fn scene_action_panel(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+fn open_settings_scene(state: &mut AppState, tab: crate::model::SettingsTab) {
+    state.visible = false;
+    state.entered = false;
+    state.focused_once = false;
+    state.query.focused = false;
+    state.settings_window_open = true;
+    state.settings_tab = tab;
+    let key = state.settings_initial_focus_key();
+    state.settings_pending_focus = Some(key);
+    state.refresh_overlays();
+}
+
 pub fn scene_settings(state: &mut AppState) {
     apply_demo(state);
     state.local.pinned = vec!["app:visual-studio-code".into()];
     state.local.hidden = vec!["app:spotify".into()];
     state.refresh_overlays();
-    state.query.focused = false;
-    state.subview = Some(SubView::Settings);
-    state.refresh_overlays();
+    open_settings_scene(state, crate::model::SettingsTab::General);
 }
 
 pub fn scene_settings_appearance(state: &mut AppState) {
@@ -533,10 +547,18 @@ pub fn scene_settings_appearance(state: &mut AppState) {
     state.settings.font_scale = 110;
     crate::theme::set_appearance("ocean", 88, 110, true);
     state.refresh_overlays();
-    state.query.focused = false;
-    state.subview = Some(SubView::Settings);
-    state.settings_tab = crate::model::SettingsTab::Appearance;
-    state.refresh_overlays();
+    open_settings_scene(state, crate::model::SettingsTab::Appearance);
+}
+
+pub fn scene_settings_applications(state: &mut AppState) {
+    apply_demo(state);
+    state.local.set_alias("app:visual-studio-code", "vsc");
+    state
+        .local
+        .app_hotkeys
+        .insert("app:visual-studio-code".into(), "ctrl+alt+v".into());
+    state.local.hidden.push("app:spotify".into());
+    open_settings_scene(state, crate::model::SettingsTab::Applications);
 }
 
 fn scene_theme(state: &mut AppState, key: &str) {
@@ -594,9 +616,7 @@ pub fn scene_theme_oled(state: &mut AppState) {
 
 pub fn scene_theme_paper_settings(state: &mut AppState) {
     scene_theme(state, "paper");
-    state.query.focused = false;
-    state.subview = Some(SubView::Settings);
-    state.refresh_overlays();
+    open_settings_scene(state, crate::model::SettingsTab::General);
 }
 
 pub fn scene_theme_paper_confirm(state: &mut AppState) {
@@ -977,6 +997,7 @@ pub const SCENES: &[Scene] = &[
     ("clipboard-image", scene_clipboard_image),
     ("action-panel", scene_action_panel),
     ("settings", scene_settings),
+    ("settings-applications", scene_settings_applications),
     ("settings-appearance", scene_settings_appearance),
     ("theme-paper", scene_theme_paper),
     ("theme-blush", scene_theme_blush),

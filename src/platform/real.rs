@@ -4,7 +4,7 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -30,8 +30,9 @@ use crate::platform::windows as native;
 
 use crate::platform::{
     AppUninstallRequest, CaptureCancel, ClipImageKind, ClipImageRequest, ClipboardCommand,
-    FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, RegionCapture,
-    ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
+    FilePreviewRequest, FileScanRequest, FileWatchRequest, IconRequest, LauncherMonitor,
+    OcrRequest, PrivilegedScanRequest, RegionCapture, ScriptRunRequest, ScriptRunResult, UiHost,
+    UninstallOutcome,
 };
 use crate::theme;
 use crate::tray::{self, TraySlot};
@@ -67,6 +68,24 @@ fn ocr_screen_capture(
 impl Drop for ResetFlag {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Clears the icon worker's in-flight flag under the pending-queue lock so a concurrent
+/// `refresh_icons` call can never enqueue work after the worker has decided to exit.
+struct IconWorkerReset {
+    in_flight: Arc<AtomicBool>,
+    pending: Arc<Mutex<Vec<IconRequest>>>,
+    disarmed: bool,
+}
+
+impl Drop for IconWorkerReset {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        let _pending = self.pending.lock().unwrap_or_else(|err| err.into_inner());
+        self.in_flight.store(false, Ordering::Release);
     }
 }
 
@@ -279,9 +298,11 @@ struct CachedFileIndex {
     generation: u64,
     roots: Vec<PathBuf>,
     cache_path: PathBuf,
-    files: Vec<FileEntry>,
+    files: Arc<Vec<FileEntry>>,
+    keys: BTreeSet<Box<str>>,
     dirty: bool,
     last_change: Instant,
+    revision: u64,
 }
 
 #[derive(Default)]
@@ -292,9 +313,29 @@ struct FileIndexCache {
     epoch: AtomicU64,
     /// Generation floor after a clear: watch requests from older generations are stale.
     cleared_generation: AtomicU64,
+    /// Monotonic state revision for rejecting stale debounced flushes.
+    revision: AtomicU64,
+}
+
+fn next_cache_revision(cache: &FileIndexCache) -> u64 {
+    cache.revision.fetch_add(1, Ordering::AcqRel) + 1
 }
 
 type FileIndexCacheSlot = Arc<FileIndexCache>;
+/// Generation-tagged snapshot of elevated-only file entries shared with worker threads.
+type PrivilegedFilesSlot = Arc<Mutex<(u64, Arc<Vec<FileEntry>>)>>;
+
+fn privileged_files_for_generation(
+    slot: &PrivilegedFilesSlot,
+    generation: u64,
+) -> Arc<Vec<FileEntry>> {
+    let guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+    if guard.0 == generation {
+        Arc::clone(&guard.1)
+    } else {
+        Arc::new(Vec::new())
+    }
+}
 
 enum FileWatchMessage {
     Apply(FileWatchRequest),
@@ -311,6 +352,7 @@ fn file_index_flush_delay(cache: &FileIndexCacheSlot) -> Option<Duration> {
     Some(FILE_INDEX_SAVE_DEBOUNCE.saturating_sub(state.last_change.elapsed()))
 }
 
+#[cfg(test)]
 fn restore_flushed_state(cache: &FileIndexCacheSlot, epoch: u64, state: CachedFileIndex) {
     let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
     if cache.epoch.load(Ordering::Acquire) == epoch && slot.is_none() {
@@ -319,26 +361,68 @@ fn restore_flushed_state(cache: &FileIndexCacheSlot, epoch: u64, state: CachedFi
 }
 
 fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
-    {
+    let snapshot = {
         let slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
-        if !slot.as_ref().is_some_and(|state| state.dirty) {
-            return;
-        }
-    }
-    let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-    let (epoch, mut state) = {
-        let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
         let Some(state) = slot.as_ref() else {
             return;
         };
         if !state.dirty {
             return;
         }
-        let epoch = cache.epoch.load(Ordering::Acquire);
-        let state = slot.take().expect("checked above");
-        (epoch, state)
+        (
+            cache.epoch.load(Ordering::Acquire),
+            state.revision,
+            state.cache_path.clone(),
+            state.roots.clone(),
+            Arc::clone(&state.files),
+        )
     };
-    match crate::file_index::save_cache(&state.cache_path, &state.roots, &state.files) {
+    let (epoch, revision, cache_path, roots, files) = snapshot;
+    // JSON serialization, DPAPI encryption, and the temporary-file write/fsync are potentially
+    // expensive on a multi-million-file index; perform them without holding either cache lock.
+    let prepared = match crate::file_index::encode_cache(&roots, &files)
+        .and_then(|bytes| crate::config::prepare_atomic_bytes(&cache_path, &bytes))
+    {
+        Ok(tmp) => tmp,
+        Err(err) => {
+            let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
+            if cache.epoch.load(Ordering::Acquire) == epoch
+                && let Some(state) = slot.as_mut()
+                && state.revision == revision
+                && state.cache_path == cache_path
+            {
+                // Retry after another debounce window instead of spinning on every loop.
+                state.last_change = Instant::now();
+            }
+            eprintln!("runecall: file index cache: {err}");
+            return;
+        }
+    };
+    let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+    let still_current = {
+        let slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
+        cache.epoch.load(Ordering::Acquire) == epoch
+            && slot
+                .as_ref()
+                .is_some_and(|state| state.revision == revision && state.cache_path == cache_path)
+    };
+    if !still_current {
+        let _ = std::fs::remove_file(&prepared);
+        return;
+    }
+    // Drop the state lock across the short atomic rename so readers are not blocked by disk I/O.
+    let result = crate::config::commit_atomic_bytes(&prepared, &cache_path);
+    let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
+    if cache.epoch.load(Ordering::Acquire) != epoch {
+        return;
+    }
+    let Some(state) = slot.as_mut() else {
+        return;
+    };
+    if state.revision != revision || state.cache_path != cache_path {
+        return;
+    }
+    match result {
         Ok(()) => state.dirty = false,
         Err(err) => {
             // Retry after another debounce window instead of spinning on every loop.
@@ -346,13 +430,13 @@ fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
             eprintln!("runecall: file index cache: {err}");
         }
     }
-    restore_flushed_state(cache, epoch, state);
 }
 
 fn spawn_file_watch_worker(
     handle: AppHandle<AppState>,
     index_lock: Arc<Mutex<()>>,
     cache: FileIndexCacheSlot,
+    privileged_files: PrivilegedFilesSlot,
 ) -> mpsc::Sender<FileWatchMessage> {
     let (tx, rx) = mpsc::channel::<FileWatchMessage>();
     let spawned = std::thread::Builder::new()
@@ -420,7 +504,13 @@ fn spawn_file_watch_worker(
                                 }
                             }
                         }
-                        apply_file_watch_request(&handle, &index_lock, &cache, request);
+                        apply_file_watch_request(
+                            &handle,
+                            &index_lock,
+                            &cache,
+                            &privileged_files,
+                            request,
+                        );
                         if flush_requested {
                             flush_file_index_cache(&cache, &index_lock);
                             for ack in flush_acks {
@@ -438,7 +528,7 @@ fn spawn_file_watch_worker(
 }
 
 enum FileWatchOutcome {
-    Updated(Vec<FileEntry>),
+    Updated(Arc<Vec<FileEntry>>),
     Unchanged,
     MissingCache,
     Stale,
@@ -476,22 +566,31 @@ fn apply_file_watch_to_cache_locked(
             let Some(files) = crate::file_index::load_cache(cache_path, roots) else {
                 return FileWatchOutcome::MissingCache;
             };
+            let keys = crate::file_index::file_index_keys(&files);
             CachedFileIndex {
                 generation,
                 roots: roots.to_vec(),
                 cache_path: cache_path.to_path_buf(),
-                files,
+                files: Arc::new(files),
+                keys,
                 dirty: false,
                 last_change: Instant::now(),
+                revision: next_cache_revision(cache),
             }
         }
     };
-    let modified = crate::file_index::apply_path_changes(&mut state.files, roots, changed);
+    let modified = crate::file_index::apply_path_changes_to_arc(
+        &mut state.files,
+        &mut state.keys,
+        roots,
+        changed,
+    );
     if modified {
         state.dirty = true;
         state.last_change = Instant::now();
+        state.revision = next_cache_revision(cache);
     }
-    let files = modified.then(|| state.files.clone());
+    let files = modified.then(|| Arc::clone(&state.files));
     let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
     if cache.epoch.load(Ordering::Acquire) != epoch {
         return FileWatchOutcome::Stale;
@@ -520,6 +619,7 @@ fn apply_file_watch_request(
     handle: &AppHandle<AppState>,
     index_lock: &Mutex<()>,
     cache: &FileIndexCacheSlot,
+    privileged_files: &PrivilegedFilesSlot,
     request: FileWatchRequest,
 ) {
     let FileWatchRequest {
@@ -531,8 +631,17 @@ fn apply_file_watch_request(
     let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
     match apply_file_watch_to_cache_locked(cache, generation, &roots, &changed, &cache_path) {
         FileWatchOutcome::Updated(files) => {
+            let privileged = privileged_files_for_generation(privileged_files, generation);
+            let merged = if privileged.is_empty() {
+                files
+            } else {
+                Arc::new(crate::file_index::merge_file_lists(
+                    (*files).clone(),
+                    &privileged,
+                ))
+            };
             handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                s.finish_file_watch_for(generation, files);
+                s.finish_file_watch_computed_for(generation, merged);
             });
         }
         FileWatchOutcome::MissingCache => {
@@ -580,8 +689,10 @@ pub struct RealHost {
     clip_image_preview_sequence: Arc<AtomicU64>,
     clip_image_sender: mpsc::Sender<ClipImageRequest>,
     file_scan_schedule: Arc<Mutex<FileScanSchedule>>,
+    privileged_scan_cancel: Mutex<Option<Arc<AtomicBool>>>,
     file_index_lock: Arc<Mutex<()>>,
     file_index_cache: FileIndexCacheSlot,
+    privileged_files: PrivilegedFilesSlot,
     file_index_shutdown_flushed: AtomicBool,
     file_watch_sender: mpsc::Sender<FileWatchMessage>,
     script_children: Arc<Mutex<HashMap<u64, ScriptChildSlot>>>,
@@ -613,6 +724,9 @@ pub struct RealHost {
     keep_awake: Mutex<Option<system::KeepAwakeGuard>>,
     media_worker: Option<win_media::MediaWorker>,
     reduced_motion: Arc<AtomicBool>,
+    /// Monitor last used to place the launcher, reused when Settings opens while the launcher is
+    /// hidden.
+    launcher_monitor: Mutex<Option<LauncherMonitor>>,
 }
 
 impl RealHost {
@@ -672,10 +786,12 @@ impl RealHost {
         let preview_sender = spawn_preview_worker(handle.clone());
         let file_index_lock = Arc::new(Mutex::new(()));
         let file_index_cache: FileIndexCacheSlot = Arc::new(FileIndexCache::default());
+        let privileged_files: PrivilegedFilesSlot = Arc::new(Mutex::new((0, Arc::new(Vec::new()))));
         let file_watch_sender = spawn_file_watch_worker(
             handle.clone(),
             Arc::clone(&file_index_lock),
             Arc::clone(&file_index_cache),
+            Arc::clone(&privileged_files),
         );
         Self {
             handle,
@@ -686,8 +802,10 @@ impl RealHost {
             clip_image_preview_sequence,
             clip_image_sender,
             file_scan_schedule: Arc::new(Mutex::new(FileScanSchedule::default())),
+            privileged_scan_cancel: Mutex::new(None),
             file_index_lock,
             file_index_cache,
+            privileged_files,
             file_index_shutdown_flushed: AtomicBool::new(false),
             file_watch_sender,
             script_children: Arc::new(Mutex::new(HashMap::new())),
@@ -717,6 +835,7 @@ impl RealHost {
             keep_awake: Mutex::new(None),
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
+            launcher_monitor: Mutex::new(None),
         }
     }
 
@@ -810,6 +929,7 @@ impl RealHost {
         let schedule = Arc::clone(&self.file_scan_schedule);
         let index_lock = Arc::clone(&self.file_index_lock);
         let cache_slot = Arc::clone(&self.file_index_cache);
+        let privileged_slot = Arc::clone(&self.privileged_files);
         let watch_sender = self.file_watch_sender.clone();
         let spawned = std::thread::Builder::new()
             .name("runecall-files".to_owned())
@@ -836,10 +956,89 @@ impl RealHost {
                     {
                         let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
                         let epoch = cache_slot.epoch.load(Ordering::Acquire);
-                        let scan = crate::file_index::scan_file_roots_cancellable(
+                        if request.load_cache
+                            && let Some(cache_path) = request.cache_path.as_deref()
+                        {
+                            let privileged_path =
+                                crate::file_index::privileged_cache_path(cache_path);
+                            let mut loaded_privileged: Option<Arc<Vec<FileEntry>>> = None;
+                            if let Some(cached) =
+                                crate::file_index::load_cache(&privileged_path, &request.roots)
+                            {
+                                let loaded = Arc::new(cached);
+                                let mut slot = privileged_slot
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
+                                if slot.0 == generation {
+                                    *slot = (generation, Arc::clone(&loaded));
+                                    loaded_privileged = Some(loaded);
+                                }
+                            }
+                            let privileged =
+                                privileged_files_for_generation(&privileged_slot, generation);
+                            if !cancel.load(Ordering::Acquire)
+                                && cache_slot.epoch.load(Ordering::Acquire) == epoch
+                                && let Some(cached) =
+                                    crate::file_index::load_cache(cache_path, &request.roots)
+                            {
+                                let keys = crate::file_index::file_index_keys(&cached);
+                                let cached = Arc::new(cached);
+                                let merged = if privileged.is_empty() {
+                                    Arc::clone(&cached)
+                                } else {
+                                    Arc::new(crate::file_index::merge_file_lists(
+                                        (*cached).clone(),
+                                        &privileged,
+                                    ))
+                                };
+                                let mut slot = cache_slot
+                                    .slot
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
+                                if cache_slot.epoch.load(Ordering::Acquire) == epoch
+                                    && !cancel.load(Ordering::Acquire)
+                                {
+                                    *slot = Some(CachedFileIndex {
+                                        generation,
+                                        roots: request.roots.clone(),
+                                        cache_path: cache_path.to_path_buf(),
+                                        files: cached,
+                                        keys,
+                                        dirty: false,
+                                        last_change: Instant::now(),
+                                        revision: next_cache_revision(&cache_slot),
+                                    });
+                                    drop(slot);
+                                    let privileged = loaded_privileged.unwrap_or(privileged);
+                                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                        s.finish_file_index_cache_for(
+                                            generation, merged, privileged,
+                                        );
+                                    });
+                                }
+                            }
+                        }
+                        let mut last_progress = Instant::now();
+                        let progress_handle = handle.clone();
+                        let scan = crate::file_index::scan_file_roots_with_progress(
                             &request.roots,
                             Some(&cancel),
+                            &mut |progress| {
+                                if last_progress.elapsed() >= Duration::from_millis(120) {
+                                    last_progress = Instant::now();
+                                    progress_handle.update(
+                                        move |s: &mut AppState, _tx: &mut Tx| {
+                                            s.update_file_scan_progress(
+                                                generation,
+                                                progress.dirs_scanned,
+                                                progress.files_found,
+                                            );
+                                        },
+                                    );
+                                }
+                            },
                         );
+                        let scan_files = Arc::new(scan.files);
                         if cancel.load(Ordering::Acquire)
                             || cache_slot.epoch.load(Ordering::Acquire) != epoch
                         {
@@ -850,7 +1049,7 @@ impl RealHost {
                                 let save_result = crate::file_index::save_cache(
                                     cache_path,
                                     &request.roots,
-                                    &scan.files,
+                                    &scan_files,
                                 );
                                 let dirty = match save_result {
                                     Ok(()) => false,
@@ -870,9 +1069,11 @@ impl RealHost {
                                         generation,
                                         roots: request.roots.clone(),
                                         cache_path: cache_path.clone(),
-                                        files: scan.files.clone(),
+                                        files: Arc::clone(&scan_files),
+                                        keys: crate::file_index::file_index_keys(&scan_files),
                                         dirty,
                                         last_change: Instant::now(),
+                                        revision: next_cache_revision(&cache_slot),
                                     });
                                     nudge = dirty;
                                     stored = true;
@@ -884,10 +1085,26 @@ impl RealHost {
                                 stored = false;
                             }
                             if stored && !cancelled {
+                                let privileged =
+                                    privileged_files_for_generation(&privileged_slot, generation);
+                                let merged = if privileged.is_empty() {
+                                    Arc::clone(&scan_files)
+                                } else {
+                                    Arc::new(crate::file_index::merge_file_lists(
+                                        (*scan_files).clone(),
+                                        &privileged,
+                                    ))
+                                };
                                 // Queue the UI update while still holding the index lock so any
                                 // watcher batch computed on top of this scan is delivered after it.
                                 handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                                    s.finish_file_index_for(generation, scan.files, scan.issues);
+                                    s.finish_file_index_computed_for(
+                                        generation,
+                                        merged,
+                                        privileged,
+                                        scan.issues,
+                                        scan.privileged_routes,
+                                    );
                                 });
                             } else {
                                 cancelled = true;
@@ -939,6 +1156,15 @@ impl RealHost {
 }
 
 impl UiHost for RealHost {
+    fn launcher_monitor(&self) -> Option<LauncherMonitor> {
+        crate::platform::active_monitor().or_else(|| {
+            *self
+                .launcher_monitor
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+        })
+    }
+
     fn set_visible(&self, visible: bool, tx: &mut Tx) {
         self.capture_cancel.cancel();
         if visible {
@@ -956,7 +1182,14 @@ impl UiHost for RealHost {
             {
                 self.previous_foreground.store(previous, Ordering::Release);
             }
-            let margin = win_windows::top_anchor_margin(theme::WINDOW_SIZE.1);
+            let monitor = crate::platform::active_monitor();
+            if let Some(monitor) = monitor {
+                *self
+                    .launcher_monitor
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner()) = Some(monitor);
+            }
+            let margin = win_windows::top_anchor_margin(theme::WINDOW_SIZE.1, monitor);
             self.handle.place(
                 DisplayTarget::UnderPointer,
                 OverlayPlacement::Edge {
@@ -971,7 +1204,10 @@ impl UiHost for RealHost {
             } else {
                 self.handle.open();
             }
-            tx.focus_when_shown("query", false);
+            // Focus the primary launcher window explicitly: Settings actions may call
+            // show() from the shared Settings window's transaction.
+            let primary = self.handle.clone();
+            primary.update(|_, tx| tx.focus_when_shown("query", false));
             self.clipboard_worker.send(ClipboardCommand::Wake);
             if let Some(worker) = &self.media_worker {
                 worker.refresh();
@@ -1261,25 +1497,42 @@ impl UiHost for RealHost {
         if requests.is_empty() {
             return;
         }
-        if self.icon_scan_in_flight.swap(true, Ordering::AcqRel) {
-            // Queue the latest batch so reloads/scans never silently drop icons.
+        {
             let mut pending = self.icon_pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.extend(requests);
-            return;
+            if self.icon_scan_in_flight.swap(true, Ordering::AcqRel) {
+                // Queue the latest batch so reloads/scans never silently drop icons.
+                return;
+            }
         }
         let handle = self.handle.clone();
         let in_flight = Arc::clone(&self.icon_scan_in_flight);
         let pending_queue = Arc::clone(&self.icon_pending);
         let cache_dir = self.icon_cache_dir.clone();
+        let worker_in_flight = Arc::clone(&in_flight);
+        let worker_pending = Arc::clone(&pending_queue);
         let spawned = std::thread::Builder::new()
             .name("runecall-icons".to_owned())
             .spawn(move || {
-                let _reset = ResetFlag(in_flight);
+                let mut reset = IconWorkerReset {
+                    in_flight: worker_in_flight,
+                    pending: worker_pending,
+                    disarmed: false,
+                };
                 #[allow(clippy::let_unit_value)]
                 let _com = icons::init_com_guard();
-                let mut current = requests;
                 let own_pid = std::process::id();
                 loop {
+                    let current = {
+                        let mut pending = pending_queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let current = std::mem::take(&mut *pending);
+                        if current.is_empty() {
+                            reset.in_flight.store(false, Ordering::Release);
+                            reset.disarmed = true;
+                            break;
+                        }
+                        current
+                    };
                     let mut window_sources: HashMap<String, String> = HashMap::new();
                     if current.iter().any(|request| request.source.is_empty()) {
                         for window in win_windows::list_windows(own_pid) {
@@ -1295,11 +1548,15 @@ impl UiHost for RealHost {
                         }
                     }
                     let mut batch: Vec<(String, Pixels)> = Vec::new();
+                    let mut missed: Vec<String> = Vec::new();
                     for request in current {
                         let source = if request.source.is_empty() {
                             match window_sources.get(&request.key) {
                                 Some(source) => source.as_str(),
-                                None => continue,
+                                None => {
+                                    missed.push(request.key);
+                                    continue;
+                                }
                             }
                         } else {
                             request.source.as_str()
@@ -1310,7 +1567,10 @@ impl UiHost for RealHost {
                             request.shell_parse,
                         ) {
                             Ok(icon) => icon,
-                            Err(_) => continue,
+                            Err(_) => {
+                                missed.push(request.key);
+                                continue;
+                            }
                         };
                         batch.push((request.key, Pixels::from_rgba(width, height, rgba)));
                         // Publish in small batches so cold caches fill rows progressively.
@@ -1326,18 +1586,27 @@ impl UiHost for RealHost {
                             s.finish_icon_batch(batch);
                         });
                     }
-                    let next = {
-                        let mut pending = pending_queue.lock().unwrap_or_else(|e| e.into_inner());
-                        std::mem::take(&mut *pending)
-                    };
-                    if next.is_empty() {
-                        break;
+                    if !missed.is_empty() {
+                        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.finish_icon_misses(missed);
+                        });
                     }
-                    current = next;
                 }
             });
         if let Err(err) = spawned {
-            self.icon_scan_in_flight.store(false, Ordering::Release);
+            let missed: Vec<String> = {
+                let mut pending = self.icon_pending.lock().unwrap_or_else(|e| e.into_inner());
+                self.icon_scan_in_flight.store(false, Ordering::Release);
+                std::mem::take(&mut *pending)
+                    .into_iter()
+                    .map(|request| request.key)
+                    .collect()
+            };
+            if !missed.is_empty() {
+                self.handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                    s.finish_icon_misses(missed);
+                });
+            }
             eprintln!("runecall: could not start icon worker: {err}");
         }
     }
@@ -1427,7 +1696,26 @@ impl UiHost for RealHost {
         }
     }
 
+    fn loads_file_index_cache_async(&self) -> bool {
+        true
+    }
+
     fn refresh_files(&self, request: FileScanRequest) {
+        if let Some(cancel) = self
+            .privileged_scan_cancel
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        {
+            cancel.store(true, Ordering::Release);
+        }
+        {
+            let mut slot = self
+                .privileged_files
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            *slot = (request.generation, Arc::clone(&request.privileged_files));
+        }
         self.sync_file_watcher(&request.roots);
         if request.roots.is_empty() {
             // A generation bump in the app already discards any in-flight result.
@@ -1485,6 +1773,143 @@ impl UiHost for RealHost {
             schedule.pending = Some((request, cancel));
         }
         self.spawn_file_scan();
+    }
+
+    fn scan_privileged_routes(&self, request: PrivilegedScanRequest) -> Result<(), String> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(previous) = self
+            .privileged_scan_cancel
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .replace(Arc::clone(&cancel))
+        {
+            previous.store(true, Ordering::Release);
+        }
+        let handle = self.handle.clone();
+        let index_lock = Arc::clone(&self.file_index_lock);
+        let cache_slot = Arc::clone(&self.file_index_cache);
+        let privileged_slot = Arc::clone(&self.privileged_files);
+        let spawned = std::thread::Builder::new()
+            .name("runecall-files-privileged".to_owned())
+            .spawn(move || {
+                let PrivilegedScanRequest {
+                    generation,
+                    roots,
+                    routes,
+                    cache_path,
+                    existing_files,
+                    existing_privileged: _,
+                } = request;
+                let routes_scanned = routes.len();
+                match crate::privileged_scan::run_elevated_scan(&routes, &cancel) {
+                    Ok(outcome) => {
+                        let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
+                        if cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let up_to_date = {
+                            let slot = privileged_slot
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner());
+                            slot.0 == generation
+                        };
+                        if !up_to_date {
+                            return;
+                        }
+                        let existing_privileged =
+                            privileged_files_for_generation(&privileged_slot, generation);
+                        // Rebase onto the latest normal cache so watcher updates made while the
+                        // elevated helper was running are preserved.
+                        let current_normal = {
+                            let slot = cache_slot
+                                .slot
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner());
+                            slot.as_ref()
+                                .filter(|state| {
+                                    state.generation == generation && state.roots == roots
+                                })
+                                .map(|state| Arc::clone(&state.files))
+                        };
+                        let (merged, merged_privileged, added) = match current_normal {
+                            Some(normal) => {
+                                let (_, merged_privileged, added) =
+                                    crate::file_index::merge_privileged_scan(
+                                        &[],
+                                        &existing_privileged,
+                                        &routes,
+                                        &roots,
+                                        outcome.files,
+                                    );
+                                let merged = if merged_privileged.is_empty() {
+                                    normal
+                                } else {
+                                    Arc::new(crate::file_index::merge_file_lists(
+                                        (*normal).clone(),
+                                        &merged_privileged,
+                                    ))
+                                };
+                                (merged, merged_privileged, added)
+                            }
+                            None => {
+                                let (merged, privileged, added) =
+                                    crate::file_index::merge_privileged_scan(
+                                        &existing_files,
+                                        &existing_privileged,
+                                        &routes,
+                                        &roots,
+                                        outcome.files,
+                                    );
+                                (Arc::new(merged), privileged, added)
+                            }
+                        };
+                        if let Some(cache_path) = &cache_path
+                            && let Err(err) = crate::file_index::save_cache(
+                                cache_path,
+                                &roots,
+                                &merged_privileged,
+                            )
+                        {
+                            eprintln!("runecall: privileged file index cache: {err}");
+                        }
+                        let merged_privileged = Arc::new(merged_privileged);
+                        {
+                            let mut slot = privileged_slot
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner());
+                            if slot.0 != generation {
+                                return;
+                            }
+                            *slot = (generation, Arc::clone(&merged_privileged));
+                        }
+                        // Queue the UI update while holding the index lock so watcher batches
+                        // either appear before this result or merge against the new privileged set.
+                        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.finish_privileged_file_scan_computed_for(
+                                generation,
+                                merged,
+                                merged_privileged,
+                                added,
+                                routes_scanned,
+                                outcome.issues,
+                                outcome.privileged_routes,
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        if cancel.load(Ordering::Acquire) {
+                            return;
+                        }
+                        handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.finish_privileged_file_scan_error_for(generation, err);
+                        });
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            return Err(format!("Could not start privileged scan worker: {err}"));
+        }
+        Ok(())
     }
 
     fn apply_file_watch(&self, request: FileWatchRequest) -> bool {
@@ -2035,6 +2460,67 @@ mod tests {
     }
 
     #[test]
+    fn noop_watch_events_do_not_clone_shared_file_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let keep = root.join("keep.txt");
+        std::fs::write(&keep, "x").unwrap();
+        let ignored = root.join(".git").join("index");
+        std::fs::write(&ignored, "y").unwrap();
+        let roots = vec![root.clone()];
+        let files = vec![FileEntry::from_path(keep.clone())];
+        let shared = Arc::new(files.clone());
+        let cache: FileIndexCacheSlot = Arc::new(FileIndexCache::default());
+        let lock = Mutex::new(());
+        let cache_path = dir.path().join("file-index.json");
+        *cache.slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(CachedFileIndex {
+            generation: 1,
+            roots: roots.clone(),
+            cache_path: cache_path.clone(),
+            files: Arc::clone(&shared),
+            keys: crate::file_index::file_index_keys(&files),
+            dirty: false,
+            last_change: Instant::now(),
+            revision: 1,
+        });
+        let outcome = apply_file_watch_to_cache(
+            &cache,
+            &lock,
+            1,
+            &roots,
+            std::slice::from_ref(&ignored),
+            &cache_path,
+        );
+        assert!(matches!(outcome, FileWatchOutcome::Unchanged));
+        let slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
+        let state = slot.as_ref().expect("state restored");
+        assert!(
+            Arc::ptr_eq(&state.files, &shared),
+            "ignored watcher event must not deep-clone the shared index"
+        );
+        drop(slot);
+
+        let empty_dir = root.join("empty");
+        std::fs::create_dir(&empty_dir).unwrap();
+        let outcome = apply_file_watch_to_cache(
+            &cache,
+            &lock,
+            1,
+            &roots,
+            std::slice::from_ref(&empty_dir),
+            &cache_path,
+        );
+        assert!(matches!(outcome, FileWatchOutcome::Unchanged));
+        let slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
+        let state = slot.as_ref().expect("state restored");
+        assert!(
+            Arc::ptr_eq(&state.files, &shared),
+            "empty new directory must not deep-clone the shared index"
+        );
+    }
+
+    #[test]
     fn file_watch_cache_reuses_memory_and_debounces_disk_writes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
@@ -2129,9 +2615,11 @@ mod tests {
             generation: 5,
             roots: roots.clone(),
             cache_path: cache_path.clone(),
-            files: files.clone(),
+            files: Arc::new(files.clone()),
+            keys: crate::file_index::file_index_keys(&files),
             dirty: false,
             last_change: Instant::now(),
+            revision: 1,
         };
         let epoch = cache.epoch.load(Ordering::Acquire);
         restore_flushed_state(&cache, epoch, make_state());

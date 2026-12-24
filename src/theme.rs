@@ -13,7 +13,7 @@ use rune::{Color, Spring, SpringPair, TextStyle};
 /// clipped rectangular shadow halo appears around rounded corners on Windows.
 pub const WINDOW_SIZE: (f32, f32) = (960.0, 608.0);
 pub const PANEL_INSET: f32 = 0.0;
-pub const CARD_RADIUS: f32 = 18.0;
+pub const CARD_RADIUS: f32 = 28.0;
 
 pub const HEADER_HEIGHT: f32 = 58.0;
 pub const TABS_HEIGHT: f32 = 34.0;
@@ -1205,22 +1205,39 @@ pub fn text_glow() -> (f32, Color) {
     }
 }
 
-/// Fill for the framed container around the Settings body across all themes.
-pub fn settings_glass_fill() -> Color {
-    if animated_backdrop_enabled() {
-        from_srgb8([244, 252, 255]).alpha(0.76)
-    } else {
-        inset_tint()
-    }
+/// Opaque background for the standalone Settings window content pane.
+pub fn settings_window_bg() -> Color {
+    with_palette(|p| Color {
+        r: p.surface_soft.r,
+        g: p.surface_soft.g,
+        b: p.surface_soft.b,
+        a: 1.0,
+    })
 }
 
-/// Border for the framed container around the Settings body across all themes.
-pub fn settings_glass_border() -> Color {
-    if animated_backdrop_enabled() {
-        from_srgb8([255, 255, 255]).alpha(0.72)
-    } else {
-        border_faint()
-    }
+/// Opaque sidebar surface for the standalone Settings window.
+pub fn settings_sidebar_bg() -> Color {
+    with_palette(|p| Color {
+        r: p.panel.r,
+        g: p.panel.g,
+        b: p.panel.b,
+        a: 1.0,
+    })
+}
+
+/// Card surface used for grouped Settings rows.
+pub fn settings_card_fill() -> Color {
+    with_palette(|p| Color {
+        r: p.surface_raised.r,
+        g: p.surface_raised.g,
+        b: p.surface_raised.b,
+        a: 1.0,
+    })
+}
+
+/// Card border used for grouped Settings rows.
+pub fn settings_card_border() -> Color {
+    border_soft()
 }
 
 pub fn ink() -> Color {
@@ -1691,25 +1708,32 @@ mod tests {
         let (aero_r, aero_c) = text_glow();
         assert!((aero_r - 3.5).abs() < 1e-6);
         assert!((aero_c.r - 1.0).abs() < 1e-5 && (aero_c.a - 0.88).abs() < 1e-6);
-        assert!((settings_glass_fill().a - 0.76).abs() < 1e-6);
-        assert!((settings_glass_border().a - 0.72).abs() < 1e-6);
+        assert!((settings_window_bg().a - 1.0).abs() < 1e-6);
+        assert!((settings_sidebar_bg().a - 1.0).abs() < 1e-6);
+        assert!((settings_card_fill().a - 1.0).abs() < 1e-6);
 
         set_appearance("paper", 92, 100, true);
         let (paper_r, paper_c) = text_glow();
         assert!((paper_r - 3.0).abs() < 1e-6);
         assert!((paper_c.r - 1.0).abs() < 1e-5 && (paper_c.a - 0.72).abs() < 1e-6);
-        assert_eq!(settings_glass_fill(), inset_tint());
-        assert_eq!(settings_glass_border(), border_faint());
+        assert_eq!(settings_window_bg(), surface_soft());
+        assert_eq!(settings_sidebar_bg(), panel_solid());
+        let card = settings_card_fill();
+        let raised = surface_raised();
+        assert!((card.r - raised.r).abs() < 1e-6 && (card.a - 1.0).abs() < 1e-6);
 
         set_appearance("warm", 92, 100, true);
         let (warm_r, warm_c) = text_glow();
-        assert!((warm_r - 3.0).abs() < 1e-6);
+        assert_eq!(warm_r, 3.0);
         assert_eq!(warm_c.r, 0.0);
         assert_eq!(warm_c.g, 0.0);
         assert_eq!(warm_c.b, 0.0);
         assert!((warm_c.a - 0.62).abs() < 1e-6);
-        assert_eq!(settings_glass_fill(), inset_tint());
-        assert_eq!(settings_glass_border(), border_faint());
+        assert_eq!(settings_window_bg(), surface_soft());
+        assert_eq!(settings_sidebar_bg(), panel_solid());
+        let card = settings_card_fill();
+        let raised = surface_raised();
+        assert!((card.r - raised.r).abs() < 1e-6 && (card.a - 1.0).abs() < 1e-6);
     }
 
     #[test]

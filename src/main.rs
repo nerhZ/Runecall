@@ -28,10 +28,12 @@ mod patch_notes;
 mod path_browse;
 mod platform;
 mod prefs;
+mod privileged_scan;
 mod quicklink;
 mod screen_ocr;
 mod search;
 mod secure_store;
+mod settings_window;
 mod snippets;
 mod system_status;
 mod theme;
@@ -86,6 +88,9 @@ fn window_options() -> WindowOptions {
 }
 
 fn main() {
+    if let Some(code) = privileged_scan::run_cli_if_requested() {
+        std::process::exit(code);
+    }
     let headless = rune::is_headless();
 
     // Vicinae-style CLI control commands on Linux (`runecall toggle|open|close|clipboard|emoji|state|quit`).
@@ -177,6 +182,17 @@ fn main() {
     {
         app = app.prewarm_shaders([aero::shader_spec()]);
     }
+    let pre_init_local = if headless {
+        Ok(model::LocalPrefs::default())
+    } else {
+        prefs::load_file(&app_paths.state)
+    };
+    let saved_settings_placement = pre_init_local
+        .as_ref()
+        .ok()
+        .and_then(|local| local.settings_window_placement);
+    let init_settings_window =
+        app.shared_window(settings_window::window_spec(saved_settings_placement));
 
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()
@@ -251,8 +267,8 @@ fn main() {
         let mut local_writable = true;
         let mut local = if headless {
             model::LocalPrefs::default()
-        } else if let Some(state_path) = &paths.state {
-            match prefs::load_file(state_path) {
+        } else {
+            match pre_init_local {
                 Ok(local) => local,
                 Err(err) => {
                     local_writable = false;
@@ -262,8 +278,6 @@ fn main() {
                     model::LocalPrefs::default()
                 }
             }
-        } else {
-            model::LocalPrefs::default()
         };
         if !headless {
             if let Err(err) = prefs::initialize_patch_notes_seen(
@@ -424,6 +438,7 @@ fn main() {
             notes,
             timers,
             timer_service,
+            settings_window: Some(init_settings_window),
         });
         state.hotkey = init_hotkey;
         state.local_writable = local_writable;

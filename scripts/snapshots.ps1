@@ -22,6 +22,13 @@ $readmeScenes = @(
     "theme-oled"
 )
 
+$sceneSizes = @{
+    "settings" = "1120x740"
+    "settings-applications" = "1120x740"
+    "settings-appearance" = "1120x740"
+    "theme-paper-settings" = "1120x740"
+}
+
 $allScenes = @(
     "default",
     "search",
@@ -41,6 +48,7 @@ $allScenes = @(
     "clipboard-image",
     "action-panel",
     "settings",
+    "settings-applications",
     "settings-appearance",
     "theme-paper",
     "theme-blush",
@@ -116,7 +124,8 @@ try {
         $out = Join-Path $OutDir "$scene.png"
         Remove-Item $out -ErrorAction SilentlyContinue
         $global:LASTEXITCODE = 0
-        & $Exe --scene $scene --snap $out --size 960x608 --scale $Scale 2>$null | Out-Null
+        $size = if ($sceneSizes.ContainsKey($scene)) { $sceneSizes[$scene] } else { "960x608" }
+        & $Exe --scene $scene --snap $out --size $size --scale $Scale 2>$null | Out-Null
         $code = $LASTEXITCODE
         if ($code -ne 0 -or -not (Test-Path $out)) {
             throw "Snapshot failed for scene '$scene' (exit $code)"

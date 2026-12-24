@@ -360,9 +360,65 @@ pub fn is_shell_window(hwnd: isize) -> bool {
     )
 }
 
-/// Fixed top anchor: ~22% down the active (pointer) monitor's work area, clamped so the panel
-/// fits smaller screens. The panel never re-centres when query results change height.
-pub fn top_anchor_margin(window_height: f32) -> f32 {
+/// Disable DWM non-client rendering on a custom-framed transparent window so Windows does not
+/// paint a native border, shadow, or rounded-corner outline outside the app's own silhouette.
+pub fn disable_native_frame(hwnd_raw: isize) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd: HWND = std::ptr::without_provenance_mut::<c_void>(hwnd_raw as usize);
+    let policy = DWMNCRP_DISABLED;
+    // SAFETY: `hwnd` is a live top-level window owned by this thread and `policy` is a valid
+    // DWMNCRENDERINGPOLICY value read by DwmSetWindowAttribute.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY as u32,
+            (&raw const policy).cast(),
+            std::mem::size_of_val(&policy) as u32,
+        );
+    }
+}
+
+/// Fixed local drive roots (for example `C:\`) for whole-system file indexing.
+pub fn system_index_roots() -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDriveStringsW};
+    const DRIVE_FIXED: u32 = 3;
+
+    let mut buf = [0u16; 1024];
+    // SAFETY: buffer pointer and length describe the stack array; the API writes a
+    // NUL-delimited list and returns its length.
+    let needed = unsafe { GetLogicalDriveStringsW(buf.len() as u32, buf.as_mut_ptr()) };
+    if needed == 0 || needed as usize >= buf.len() {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    let mut index = 0usize;
+    let len = needed as usize;
+    while index < len && buf[index] != 0 {
+        let start = index;
+        while index < len && buf[index] != 0 {
+            index += 1;
+        }
+        if index >= len || buf.get(index).copied() != Some(0) {
+            break;
+        }
+        let end = index;
+        let root = String::from_utf16_lossy(&buf[start..end]);
+        // SAFETY: `buf[start..=end]` is NUL-terminated because `end` indexes the terminator.
+        if !root.is_empty() && unsafe { GetDriveTypeW(buf[start..=end].as_ptr()) } == DRIVE_FIXED {
+            roots.push(std::path::PathBuf::from(root));
+        }
+        index += 1;
+    }
+    roots
+}
+
+/// Monitor under the pointer (the same target `DisplayTarget::UnderPointer` and the launcher use).
+pub fn active_monitor() -> Option<crate::platform::LauncherMonitor> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -378,29 +434,53 @@ pub fn top_anchor_margin(window_height: f32) -> f32 {
         } else {
             MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTONEAREST)
         };
+        if monitor.is_null() {
+            return None;
+        }
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             rcMonitor: std::mem::zeroed(),
             rcWork: std::mem::zeroed(),
             dwFlags: 0,
         };
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
         let mut dpi = GetDpiForSystem().max(96);
-        if !monitor.is_null() {
-            let (mut dx, mut dy) = (0u32, 0u32);
-            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dy > 0 {
-                dpi = dy.max(96);
-            }
+        let (mut dx, mut dy) = (0u32, 0u32);
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dy > 0 {
+            dpi = dy.max(96);
         }
-        let scale = dpi as f32 / 96.0;
-        if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
-            let work_h = (info.rcWork.bottom - info.rcWork.top) as f32 / scale;
-            let ideal = work_h * 0.22;
-            let max_fit = work_h - window_height - 16.0;
-            return ideal.min(max_fit).max(16.0);
-        }
-        let work_h = 1040.0f32;
-        (work_h * 0.22).min(work_h - window_height - 16.0).max(16.0)
+        let width = (info.rcWork.right - info.rcWork.left).max(0) as u32;
+        let height = (info.rcWork.bottom - info.rcWork.top).max(0) as u32;
+        Some(crate::platform::LauncherMonitor {
+            work_area: ((info.rcWork.left, info.rcWork.top), (width, height)),
+            scale: dpi as f64 / 96.0,
+            logical_coordinates: false,
+        })
     }
+}
+
+/// Fixed top anchor: ~22% down the active (pointer) monitor's work area, clamped so the panel
+/// fits smaller screens. The panel never re-centres when query results change height.
+pub fn top_anchor_margin(
+    window_height: f32,
+    monitor: Option<crate::platform::LauncherMonitor>,
+) -> f32 {
+    let work_h = match monitor.or_else(active_monitor) {
+        Some(monitor) if monitor.work_area.1.1 > 0 => {
+            let scale = if monitor.scale > 0.0 {
+                monitor.scale as f32
+            } else {
+                1.0
+            };
+            monitor.work_area.1.1 as f32 / scale
+        }
+        _ => 1040.0,
+    };
+    let ideal = work_h * 0.22;
+    let max_fit = work_h - window_height - 16.0;
+    ideal.min(max_fit).max(16.0)
 }
 
 /// Full image path of a process, when it can be queried without elevation.
@@ -557,7 +637,7 @@ pub fn snap_window(hwnd_raw: isize, action: crate::model::SystemAction) -> Resul
     if hwnd_raw == 0 {
         return Err("No target window found".to_owned());
     }
-    let hwnd = hwnd_raw as HWND;
+    let hwnd: HWND = std::ptr::without_provenance_mut::<c_void>(hwnd_raw as usize);
     // SAFETY: validates window handle before operating on it.
     if unsafe { IsWindow(hwnd) } == 0 {
         return Err("That window is no longer open".to_owned());
