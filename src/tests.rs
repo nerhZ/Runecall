@@ -4115,17 +4115,18 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
 
 #[test]
 fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let protected = dir.path().join("protected");
     let (mut rt, host) = runtime();
-    rt.update(|s, _| s.start_file_index());
+    rt.update(|s, _| {
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
+        s.start_file_index();
+    });
     rt.frame(1.0 / 60.0);
     let generation = rt.state.file_index_generation;
     rt.update(|s, _| {
-        s.finish_file_index_for(
-            generation,
-            Vec::new(),
-            Vec::new(),
-            vec![std::path::PathBuf::from("C:/protected")],
-        );
+        s.finish_file_index_for(generation, Vec::new(), Vec::new(), vec![protected.clone()]);
     });
     rt.frame(1.0 / 60.0);
     host.set_privileged_scan_error(Some("Administrator approval was cancelled"));
@@ -13716,6 +13717,7 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
         s.local_writable = true;
         s.local.onboarding_complete = Some(false);
         s.show_onboarding = true;
+        s.settings.close_on_focus_loss = true;
     });
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));

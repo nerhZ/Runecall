@@ -553,9 +553,19 @@ pub fn run_elevated_scan(
 mod tests {
     use super::*;
 
+    fn private_tempdir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        dir
+    }
+
     #[test]
     fn private_request_and_response_files_roundtrip_owner_only() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let path = dir.path().join("message.json");
         create_private_file(&path, b"one").unwrap();
         assert!(create_private_file(&path, b"again").is_err());
@@ -593,7 +603,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn private_file_helpers_refuse_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let target = dir.path().join("target.json");
         let link = dir.path().join("link.json");
         fs::write(&target, b"secret").unwrap();
@@ -609,7 +619,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn private_file_helpers_refuse_hardlinks_and_world_readable_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_tempdir();
         let path = dir.path().join("message.json");
         create_private_file(&path, b"one").unwrap();
         let hardlink = dir.path().join("alias.json");
