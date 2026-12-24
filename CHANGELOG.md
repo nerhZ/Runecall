@@ -1,5 +1,13 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Standalone Settings window: opens centered on the active Runecall monitor, remembers its size, uses a rounded custom frame with only a close button, and includes General, Appearance, Hotkeys, Evaluation, Applications, Files, Commands & Snippets, Guide, Aliases, and Diagnostics sections with wheel-scrollable virtualized panes and keyboard navigation.
+- File search: every enabled fixed local drive is indexed by default with no file-count or depth cap, per-drive On/Off toggles, Specific folders, live progress counters, an encrypted disk cache loaded off the startup path, and incremental watcher updates. The Files scope tab was removed; file search triggers only from `f `, waits for a follow-up query, and bare `f` shows a hint.
+- Privileged file indexing: administrator- or root-only folders are skipped quietly by default; **Add privileged routes** requests elevation through UAC on Windows or `pkexec` on Linux, scans only the requested routes, and merges and caches the results while preserving them across rescans and watcher updates.
+- Settings polish: Applications now lists installed apps with cached icons, alias editing, per-app global hotkeys, and show-in-search toggles; evaluation and appearance options, backup export/import, aliases, pinned/hidden management, Guides, Diagnostics, and filesystem actions are all managed from Settings.
+- Reliability and performance: hybrid window placement and HiDPI handling, separate notice scoping per window, safer privileged IPC and Windows workspace ACLs, stable scroll/focus behavior, cached Applications filtering and settings lists, and faster file-index scans, startup, and watcher processing.
+
 ## 0.10.5
 
 - Appearance: polished **Frutiger Aero** with higher-contrast text and accents, a longer arched bridge and updated backdrop, soft text halos for legibility across light, dark, and animated themes, framed glass Settings content, and refreshed Notes pane borders and editor fills.
