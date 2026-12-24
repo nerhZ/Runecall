@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.11.0
 
 - Navigation: the launcher now opens on a clean dashboard with **Recent**, **Tools & Views**, and **Commands** instead of a permanent tab strip. Type `app `, `cb `, `win `, `note `, `em `, `sys `, or `cmd ` to open Applications, Clipboard History, Switch Windows, Notes, Emoji & Symbols, System & Controls, or Commands & Snippets with the rest of the text as a filter; bare keywords put an Open view row first. `app ` lists every application, `sys ` lists every built-in system command, `snip ` narrows root searches, and Esc or the header breadcrumb returns to the dashboard. Alt+1-7 and Tab scope cycling were removed from the launcher (Tab still moves between quicklink/script arguments and Settings controls).
 - Emoji fonts: bundled Google Noto Color Emoji 18.0 (`Noto-COLRv1.ttf`, SIL OFL 1.1) with a 9-glyph COLRv1 Emoji 18 fallback subset, registered process-wide and selected as the preferred emoji family so glyph artwork and Unicode 18 coverage are identical on Windows and Linux. Emoji 18 additions (Cracking Face, thumb signs, Monarch Butterfly, Pickle, Lighthouse, Meteor, Eraser, Net with Handle) render alongside flags, keycaps, skin tones, and ZWJ sequences without depending on installed OS emoji fonts.
