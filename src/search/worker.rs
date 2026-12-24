@@ -12,7 +12,7 @@ use rune::{AppHandle, Tx};
 
 use crate::app::AppState;
 use crate::model::Scope;
-use crate::search::{SearchSnapshot, search_snapshot};
+use crate::search::{SearchSnapshot, search_snapshot_with_cancel};
 
 pub struct SearchRequest {
     pub generation: u64,
@@ -68,15 +68,23 @@ fn worker_loop(rx: Receiver<SearchRequest>, latest: Arc<AtomicU64>, handle: AppH
                     Err(_) => return,
                 }
             }
-            let output = search_snapshot(&request.snapshot, &request.query, request.scope);
-            if generation < latest.load(Ordering::Acquire)
-                && let Ok(next) = rx.try_recv()
-            {
+            let output = search_snapshot_with_cancel(
+                &request.snapshot,
+                &request.query,
+                request.scope,
+                Some((&latest, generation)),
+            );
+            if generation < latest.load(Ordering::Acquire) {
                 // A newer request arrived while computing; skip delivery and compute it instead.
-                if next.generation >= request.generation {
-                    request = next;
+                match rx.recv() {
+                    Ok(next) => {
+                        if next.generation >= request.generation {
+                            request = next;
+                        }
+                        continue;
+                    }
+                    Err(_) => return,
                 }
-                continue;
             }
             let snapshot = Arc::clone(&request.snapshot);
             handle.update(move |s: &mut AppState, tx: &mut Tx| {

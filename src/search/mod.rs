@@ -4,7 +4,8 @@ pub mod url;
 pub mod worker;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
@@ -133,10 +134,24 @@ impl Default for SearchOptions {
     }
 }
 
+/// Cooperative cancellation for a background search generation.
+#[derive(Clone, Copy)]
+pub struct SearchCancel<'a> {
+    latest: &'a AtomicU64,
+    generation: u64,
+}
+
+impl SearchCancel<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.latest.load(AtomicOrdering::Acquire) > self.generation
+    }
+}
+
 /// Everything search needs, borrowed for the duration of one computation.
 pub struct SearchInput<'a> {
     pub query: &'a str,
     pub scope: Scope,
+    pub cancel: Option<SearchCancel<'a>>,
     pub catalog: &'a Catalog,
     pub windows: &'a [WindowEntry],
     pub clipboard: &'a [ClipEntry],
@@ -162,6 +177,9 @@ pub struct SearchInput<'a> {
     pub audio: &'a AudioState,
     pub media: &'a MediaState,
     pub paste_stack: &'a [String],
+    pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoji_skin_tone: u8,
+    pub view_keywords: &'a BTreeMap<String, String>,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -192,13 +210,26 @@ pub struct SearchSnapshot {
     pub audio: AudioState,
     pub media: MediaState,
     pub paste_stack: Vec<String>,
+    pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoji_skin_tone: u8,
+    pub view_keywords: BTreeMap<String, String>,
 }
 
 impl SearchSnapshot {
     pub fn input<'a>(&'a self, query: &'a str, scope: Scope) -> SearchInput<'a> {
+        self.input_with_cancel(query, scope, None)
+    }
+
+    pub fn input_with_cancel<'a>(
+        &'a self,
+        query: &'a str,
+        scope: Scope,
+        cancel: Option<SearchCancel<'a>>,
+    ) -> SearchInput<'a> {
         SearchInput {
             query,
             scope,
+            cancel,
             catalog: &self.catalog,
             windows: &self.windows,
             clipboard: &self.clipboard,
@@ -224,6 +255,9 @@ impl SearchSnapshot {
             audio: &self.audio,
             media: &self.media,
             paste_stack: &self.paste_stack,
+            emoji_category: self.emoji_category,
+            emoji_skin_tone: self.emoji_skin_tone,
+            view_keywords: &self.view_keywords,
         }
     }
 }
@@ -238,6 +272,17 @@ pub struct SearchOutput {
 /// Run one search from an owned snapshot (used by workers and tests).
 pub fn search_snapshot(snapshot: &SearchSnapshot, query: &str, scope: Scope) -> SearchOutput {
     search(&snapshot.input(query, scope))
+}
+
+/// Run one search that can cooperatively abandon stale background generations.
+pub fn search_snapshot_with_cancel(
+    snapshot: &SearchSnapshot,
+    query: &str,
+    scope: Scope,
+    latest: Option<(&AtomicU64, u64)>,
+) -> SearchOutput {
+    let cancel = latest.map(|(latest, generation)| SearchCancel { latest, generation });
+    search(&snapshot.input_with_cancel(query, scope, cancel))
 }
 
 /// Run one search.
@@ -281,19 +326,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         };
     }
 
-    // Emoji & symbol picker: `em ` / `emoji ` prefix (or bare `emoji`).
+    // Browse recent calculation history via `calc ` in root scope.
     if input.scope == Scope::All {
         let lower_raw = input.query.trim_start().to_ascii_lowercase();
-        let emoji_needle = if let Some(rest) = lower_raw.strip_prefix("emoji ") {
-            Some(rest)
-        } else if lower_raw == "emoji" {
-            Some("")
-        } else {
-            lower_raw.strip_prefix("em ")
-        };
-        if let Some(q) = emoji_needle {
-            return emoji_search_output(input, q);
-        }
         if let Some(rest) = lower_raw.strip_prefix("calc ")
             && rest.trim().is_empty()
             && !input.eval_history.is_empty()
@@ -480,10 +515,10 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         };
     }
 
-    // Section alias queries (`cb `, `win `, `app `, `cmd `, `sys `, `snip ` followed by space)
-    // filter strictly to that section without hijacking bare prefixes like `winrar`.
+    // Root-only collection filters (`snip `). View keywords route in the app before search,
+    // and bare prefixes never hijack words like `winrar` or `snippy`.
     let alias_filter = if input.scope == Scope::All {
-        parse_section_alias(input.query)
+        crate::model::route_root_filter(input.query)
     } else {
         None
     };
@@ -495,16 +530,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     };
     let needle: &str = &needle_storage;
     let alias_kind = alias_filter.map(|(k, _)| k);
-    let allow_apps = alias_kind.is_none() || alias_kind == Some(AliasSection::Apps);
-    let allow_commands = alias_kind.is_none() || alias_kind == Some(AliasSection::Commands);
-    let allow_snippets = alias_kind.is_none()
-        || matches!(
-            alias_kind,
-            Some(AliasSection::Commands | AliasSection::Snippets)
-        );
-    let allow_windows = alias_kind.is_none() || alias_kind == Some(AliasSection::Windows);
-    let allow_clipboard = alias_kind.is_none() || alias_kind == Some(AliasSection::Clipboard);
-    let allow_builtins = alias_kind.is_none() || alias_kind == Some(AliasSection::System);
+    let allow_apps = alias_kind.is_none();
+    let allow_commands = alias_kind.is_none();
+    let allow_snippets =
+        alias_kind.is_none() || alias_kind == Some(crate::model::RootFilter::Snippets);
+    let allow_windows = alias_kind.is_none();
+    let allow_clipboard = alias_kind.is_none();
+    let allow_builtins = alias_kind.is_none();
 
     match input.scope {
         Scope::Clipboard if needle.is_empty() => {
@@ -552,6 +584,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut dynamic = Vec::new();
+    let mut route_prompt: Option<ResultRow> = None;
     let calc_error: Option<String> = None;
     if input.scope == Scope::All && alias_kind.is_none() {
         if let Some(eval_res) = crate::eval::evaluate(raw_query, &eval_ctx) {
@@ -580,12 +613,15 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 .in_section(Section::Top),
             );
         }
+        if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
+            route_prompt = Some(view_prompt_row(scope, input.view_keywords));
+        }
     }
 
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut order = 0usize;
 
-    if matches!(input.scope, Scope::All) && allow_apps {
+    if matches!(input.scope, Scope::All | Scope::Applications) && allow_apps {
         let query_tokens = alphanumeric_tokens(raw_query);
         let has_strong_app_match = query_tokens.len() == 1
             && input.catalog.apps.iter().any(|app| {
@@ -608,12 +644,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 }
             });
 
+        let applications_view = input.scope == Scope::Applications;
         for app in &input.catalog.apps {
             if input.hidden.iter().any(|h| h == &app.id) {
                 continue;
             }
             let exact_alias = is_exact_user_alias(&app.id, needle, input.aliases);
-            if !exact_alias && !needle.is_empty() {
+            if !exact_alias && !needle.is_empty() && !applications_view {
                 match app.tier {
                     AppTier::App => {}
                     AppTier::Noise => {
@@ -633,7 +670,10 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         }
                     }
                 }
-            } else if needle.is_empty() && app.tier != AppTier::App && !input.options.include_noise
+            } else if needle.is_empty()
+                && !applications_view
+                && app.tier != AppTier::App
+                && !input.options.include_noise
             {
                 continue;
             }
@@ -1328,7 +1368,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    let remaining = input.max_rows.saturating_sub(hints.len() + dynamic.len());
+    // Applications and System are complete browsers: never clip their lists at the normal
+    // per-query row cap.
+    let row_limit = if matches!(input.scope, Scope::Applications | Scope::System) {
+        usize::MAX
+    } else {
+        input.max_rows
+    };
+    let remaining = row_limit.saturating_sub(hints.len() + dynamic.len());
     let mut non_clipboard_candidates = Vec::new();
     let mut clipboard_candidates = Vec::new();
     for candidate in candidates.into_iter().take(remaining) {
@@ -1338,7 +1385,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             non_clipboard_candidates.push(candidate.row);
         }
     }
-    let mut rows: Vec<ResultRow> = hints;
+    let mut rows: Vec<ResultRow> = route_prompt.into_iter().collect();
+    rows.extend(hints);
     rows.extend(dynamic);
     rows.extend(non_clipboard_candidates);
     rows.extend(fallback_rows);
@@ -1355,7 +1403,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             rows.insert(insert_at + offset, row);
         }
     }
-    rows.truncate(input.max_rows);
+    rows.truncate(row_limit);
     for row in &mut rows {
         if row.kind != RowKind::Calculator {
             row.spans = highlight_spans(&row.title, needle, &mut matcher);
@@ -1395,18 +1443,9 @@ fn section_order(section: Section) -> u8 {
         Section::Files => 9,
         Section::Fallbacks => 10,
         Section::Recent => 11,
-        Section::Clipboard => 12,
+        Section::ToolsAndViews => 12,
+        Section::Clipboard => 13,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AliasSection {
-    Apps,
-    Commands,
-    Snippets,
-    Windows,
-    Clipboard,
-    System,
 }
 
 /// Match an explicit web search alias prefix followed by whitespace (`"web "`, `"search "`, `"g "`).
@@ -1419,30 +1458,6 @@ fn parse_web_alias(query: &str) -> Option<&str> {
             && trimmed.is_char_boundary(prefix.len())
         {
             return Some(&trimmed[prefix.len()..]);
-        }
-    }
-    None
-}
-
-/// Match an explicit section alias prefix followed by whitespace (e.g. `"cb "`, `"win code"`).
-/// Requiring whitespace avoids hijacking normal typing like `"winrar"` or `"apple"`.
-fn parse_section_alias(query: &str) -> Option<(AliasSection, &str)> {
-    let trimmed = query.trim_start();
-    let lower = trimmed.to_ascii_lowercase();
-    for (prefix, section) in [
-        ("cb", AliasSection::Clipboard),
-        ("clip", AliasSection::Clipboard),
-        ("win", AliasSection::Windows),
-        ("app", AliasSection::Apps),
-        ("cmd", AliasSection::Commands),
-        ("snip", AliasSection::Snippets),
-        ("sys", AliasSection::System),
-    ] {
-        if let Some(rest) = lower.strip_prefix(prefix)
-            && rest.starts_with(char::is_whitespace)
-            && trimmed.is_char_boundary(prefix.len())
-        {
-            return Some((section, &trimmed[prefix.len()..]));
         }
     }
     None
@@ -1551,11 +1566,36 @@ fn tool_allowed(
 }
 
 /// Build the curated idle state: Pinned, Recent, Open Windows, Commands, Applications.
+/// Fixed first-row entry for a view keyword typed without trailing whitespace. Enter opens the
+/// complete view instead of running a partial fuzzy match.
+fn view_prompt_row(scope: Scope, view_keywords: &BTreeMap<String, String>) -> ResultRow {
+    ResultRow::new(
+        format!("view-prompt:{}", scope.key()),
+        RowKind::Action,
+        scope.view_title().unwrap_or(scope.label()),
+        format!("Open view - {}", scope.view_description().unwrap_or("")),
+        Action::Builtin(BuiltinAction::SwitchScope(scope)),
+    )
+    .with_alias(Some(crate::model::view_keyword_for(scope, view_keywords)))
+    .in_section(Section::Top)
+}
+
+/// Dashboard row that opens a first-class view.
+fn view_row(scope: Scope, view_keywords: &BTreeMap<String, String>) -> ResultRow {
+    ResultRow::new(
+        format!("view:{}", scope.key()),
+        RowKind::Action,
+        scope.view_title().unwrap_or(scope.label()),
+        scope.view_description().unwrap_or(""),
+        Action::Builtin(BuiltinAction::SwitchScope(scope)),
+    )
+    .with_alias(Some(crate::model::view_keyword_for(scope, view_keywords)))
+    .in_section(Section::ToolsAndViews)
+}
+
 fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
-    const RECENT_LIMIT: usize = 3;
-    const WINDOW_LIMIT: usize = 3;
-    const CLIPBOARD_LIMIT: usize = 3;
-    const COMMAND_LIMIT: usize = 3;
+    const RECENT_LIMIT: usize = 2;
+    const COMMAND_LIMIT: usize = 2;
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
@@ -1635,19 +1675,41 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         rows.push(row.in_section(Section::Recent));
     }
 
-    // 3. Active open windows.
-    let mut window_count = 0usize;
-    for window in input.windows {
-        if window_count >= WINDOW_LIMIT {
-            break;
-        }
-        let id = window.id();
-        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
-            continue;
-        }
-        included.push(id);
-        rows.push(window_row(window, false).in_section(Section::OpenWindows));
-        window_count += 1;
+    // 3. Tools & Views entry points (the Option 4 dashboard list).
+    for scope in [
+        Scope::Clipboard,
+        Scope::Windows,
+        Scope::Notes,
+        Scope::Emoji,
+        Scope::System,
+        Scope::Commands,
+    ] {
+        rows.push(view_row(scope, input.view_keywords));
+    }
+    for (id, title, subtitle, action) in [
+        (
+            "tool:settings",
+            "Settings",
+            "Themes, hotkeys, aliases, and diagnostics",
+            BuiltinAction::OpenSettings,
+        ),
+        (
+            "tool:guide",
+            "Guide",
+            "Keyboard shortcuts, section aliases, and examples",
+            BuiltinAction::OpenGuide,
+        ),
+    ] {
+        rows.push(
+            ResultRow::new(
+                id,
+                RowKind::Action,
+                title,
+                subtitle,
+                Action::Builtin(action),
+            )
+            .in_section(Section::ToolsAndViews),
+        );
     }
 
     // 4. Custom commands and snippets (maintenance built-ins stay out of idle).
@@ -1682,50 +1744,6 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         command_count += 1;
     }
 
-    // Collect recent clipboard entries up front so we can reserve trailing slots for them
-    // after Applications (Clipboard stays last because it has its own dedicated tab).
-    let mut clip_rows: Vec<ResultRow> = Vec::new();
-    for clip in input.clipboard {
-        if clip_rows.len() >= CLIPBOARD_LIMIT {
-            break;
-        }
-        if input.hidden.iter().any(|h| h == &clip.id) || included.iter().any(|x| x == &clip.id) {
-            continue;
-        }
-        included.push(clip.id.clone());
-        clip_rows.push(clip_row(clip, input.now).in_section(Section::Clipboard));
-    }
-
-    // 5. Fill remaining slots (ahead of clipboard) with alphabetically first apps.
-    let app_cap = input
-        .max_rows
-        .min(SUGGESTION_LIMIT)
-        .saturating_sub(clip_rows.len());
-    let mut order: Vec<usize> = (0..input.catalog.apps.len()).collect();
-    order.sort_by(|&a, &b| {
-        let left = &input.catalog.apps[a];
-        let right = &input.catalog.apps[b];
-        cmp_name_case_insensitive(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
-    });
-    for index in order {
-        if rows.len() >= app_cap {
-            break;
-        }
-        let app = &input.catalog.apps[index];
-        if input.hidden.iter().any(|h| h == &app.id)
-            || included.iter().any(|x| x == &app.id)
-            || (app.tier != AppTier::App && !input.options.include_noise)
-        {
-            continue;
-        }
-        let row = app_row(app, false).in_section(Section::Applications);
-        included.push(app.id.clone());
-        rows.push(row);
-    }
-
-    // 6. Recent clipboard entries always come last in idle `All` (pinned ones led above).
-    rows.extend(clip_rows);
-
     for row in &mut rows {
         if row.alias.is_none() {
             row.alias = alias_for(input, &row.id);
@@ -1736,18 +1754,44 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
 }
 
 fn emoji_search_output(input: &SearchInput<'_>, query: &str) -> SearchOutput {
-    let mut items = crate::emoji::search(query);
-    items.sort_by(|a, b| {
-        let ha = input.usage.hotness(&format!("emoji:{}", a.name), input.now);
-        let hb = input.usage.hotness(&format!("emoji:{}", b.name), input.now);
-        hb.total_cmp(&ha)
-    });
-    let rows = items
+    let picker = input.scope == Scope::Emoji;
+    let category = if picker {
+        input.emoji_category
+    } else {
+        crate::emoji::EmojiCategory::All
+    };
+    let explicit_tone = crate::emoji::mentions_skin_tone(query);
+    let items = crate::emoji::query(category, query, picker && explicit_tone);
+    let hidden = &input.hidden;
+    let pinned_list = &input.pinned;
+
+    let mut candidates: Vec<(String, &crate::emoji::EmojiItem, bool, usize)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in items {
+        let resolved = if explicit_tone {
+            item
+        } else {
+            crate::emoji::resolve_skin_tone(item, input.emoji_skin_tone)
+        };
+        let row_id = format!("emoji:{}", item.id);
+        if hidden.iter().any(|hidden| hidden == &row_id) || !seen.insert(row_id.clone()) {
+            continue;
+        }
+        let pin_pos = pinned_list.iter().position(|pinned| pinned == &row_id);
+        candidates.push((
+            row_id,
+            resolved,
+            pin_pos.is_some(),
+            pin_pos.unwrap_or(usize::MAX),
+        ));
+    }
+    candidates.sort_by_key(|(_, _, pinned, pin_pos)| (!*pinned, *pin_pos));
+    let rows = candidates
         .into_iter()
-        .take(input.max_rows)
-        .map(|item| {
+        .take(if picker { usize::MAX } else { input.max_rows })
+        .map(|(row_id, item, pinned, _)| {
             ResultRow::new(
-                format!("emoji:{}", item.name),
+                row_id,
                 RowKind::Emoji,
                 format!("{}  {}", item.ch, item.name),
                 item.keywords,
@@ -1756,6 +1800,7 @@ fn emoji_search_output(input: &SearchInput<'_>, query: &str) -> SearchOutput {
                     name: item.name.to_owned(),
                 },
             )
+            .pinned(pinned)
             .in_section(Section::Top)
         })
         .collect();
@@ -1825,78 +1870,367 @@ fn cmp_name_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn cmp_ranked_file(
-    a: &(bool, f32, u8, &FileEntry),
-    b: &(bool, f32, u8, &FileEntry),
-) -> std::cmp::Ordering {
-    b.0.cmp(&a.0)
-        .then_with(|| b.1.total_cmp(&a.1))
-        .then_with(|| a.2.cmp(&b.2))
-        .then_with(|| cmp_name_case_insensitive(&a.3.name, &b.3.name))
-        .then_with(|| a.3.path.cmp(&b.3.path))
+#[derive(Clone, Copy)]
+struct FileMatch<'a> {
+    index: usize,
+    pinned: bool,
+    score: f32,
+    rank: u8,
+    file: &'a FileEntry,
+}
+
+impl PartialEq for FileMatch<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for FileMatch<'_> {}
+
+impl PartialOrd for FileMatch<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for FileMatch<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Greater means lower priority, so BinaryHeap keeps the current worst match on top.
+        other
+            .pinned
+            .cmp(&self.pinned)
+            .then_with(|| other.score.total_cmp(&self.score))
+            .then_with(|| self.rank.cmp(&other.rank))
+            .then_with(|| cmp_name_case_insensitive(&self.file.name, &other.file.name))
+            .then_with(|| self.file.path.cmp(&other.file.path))
+    }
+}
+
+fn push_file_match<'a>(
+    heap: &mut BinaryHeap<FileMatch<'a>>,
+    max_rows: usize,
+    candidate: FileMatch<'a>,
+) {
+    if max_rows == 0 {
+        return;
+    }
+    if heap.len() < max_rows {
+        heap.push(candidate);
+        return;
+    }
+    if heap
+        .peek()
+        .is_some_and(|worst| candidate.cmp(worst) == std::cmp::Ordering::Less)
+    {
+        heap.pop();
+        heap.push(candidate);
+    }
+}
+
+fn is_name_boundary(name_lower: &str, position: usize) -> bool {
+    if position == 0 {
+        return true;
+    }
+    if !name_lower.is_char_boundary(position) {
+        return true;
+    }
+    name_lower[..position]
+        .chars()
+        .next_back()
+        .is_none_or(|ch| !ch.is_alphanumeric())
+}
+
+fn is_subsequence_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let mut needle = needle_lower.bytes();
+        let mut want = needle.next().unwrap_or(0);
+        for byte in haystack.bytes() {
+            if byte == want {
+                match needle.next() {
+                    Some(next) => want = next,
+                    None => return true,
+                }
+            }
+        }
+        false
+    } else {
+        let lower = haystack.to_lowercase();
+        let hay = lower.as_bytes();
+        let needle = needle_lower.as_bytes();
+        let mut index = 0usize;
+        for &byte in needle {
+            while index < hay.len() && hay[index] != byte {
+                index += 1;
+            }
+            if index >= hay.len() {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+}
+
+fn direct_file_name_score(name_lower: &str, tokens: &[String]) -> Option<f32> {
+    if tokens.is_empty() {
+        return Some(0.0);
+    }
+    if tokens.len() == 1 {
+        let token = tokens[0].as_str();
+        let position = name_lower.find(token)?;
+        if name_lower == token {
+            return Some(1.0);
+        }
+        let stem = name_lower
+            .rsplit_once('.')
+            .map_or(name_lower, |(stem, _)| stem);
+        if !stem.is_empty() && stem == token {
+            return Some(0.98);
+        }
+        if position == 0 {
+            return Some(0.95);
+        }
+        return Some(if is_name_boundary(name_lower, position) {
+            0.85
+        } else {
+            0.72
+        });
+    }
+    let mut all_on_boundaries = true;
+    for token in tokens {
+        let position = name_lower.find(token.as_str())?;
+        if !is_name_boundary(name_lower, position) {
+            all_on_boundaries = false;
+        }
+    }
+    Some(if all_on_boundaries { 0.84 } else { 0.70 })
+}
+
+fn direct_file_path_match(search_lower: &str, tokens: &[String]) -> bool {
+    match tokens {
+        [token] => search_lower.contains(token.as_str()),
+        _ => tokens
+            .iter()
+            .all(|token| search_lower.contains(token.as_str())),
+    }
+}
+
+fn fuzzy_file_score(
+    file: &FileEntry,
+    name_lower: &str,
+    compact_lower: &str,
+    matcher: &mut Matcher,
+) -> Option<f32> {
+    // Fuzzy fallback only checks lowercased basenames behind a cheap subsequence gate, so sparse
+    // typo queries never fuzzy-score million-file path strings.
+    if !is_subsequence_ignore_case(name_lower, compact_lower) {
+        return None;
+    }
+    let score = fuzzy_score(&file.name, compact_lower, matcher)?;
+    let mut score = score as f32;
+    if name_lower == compact_lower {
+        score *= 1.5;
+    } else if name_lower.starts_with(compact_lower) {
+        score *= 1.2;
+    }
+    Some(score * file_index::file_search_weight_for_rank(file.rank))
 }
 
 fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchOutput {
     let needle_storage = compact_query(raw_needle);
     let needle: &str = &needle_storage;
-    if input.files.is_empty() {
+    if input.files.is_empty() || input.max_rows == 0 {
         return SearchOutput::default();
     }
+    let tokens: Vec<String> = raw_needle
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    let compact_lower = tokens.join("");
     let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut ranked: Vec<(bool, f32, u8, &FileEntry)> = Vec::new();
-    if needle.is_empty() {
-        for file in input.files {
-            if input.hidden.iter().any(|h| file.id_matches(h)) {
+    let mut heap: BinaryHeap<FileMatch<'_>> = BinaryHeap::with_capacity(input.max_rows + 1);
+    let mut direct_count = 0usize;
+
+    let has_hidden = !input.hidden.is_empty();
+    let pinned_file_ids: Vec<&str> = input
+        .pinned
+        .iter()
+        .filter(|id| id.starts_with("file:"))
+        .map(String::as_str)
+        .collect();
+    let pinned_indices: HashSet<usize> = if pinned_file_ids.is_empty() {
+        HashSet::new()
+    } else {
+        input
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| pinned_file_ids.iter().any(|pinned| file.id_matches(pinned)))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let has_pinned = !pinned_indices.is_empty();
+    if tokens.is_empty() {
+        for (index, file) in input.files.iter().enumerate() {
+            if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                return SearchOutput::default();
+            }
+            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
                 continue;
             }
-            let pinned = input.pinned.iter().any(|p| file.id_matches(p));
-            ranked.push((pinned, 0.0, file_index::file_search_rank(&file.name), file));
+            direct_count += 1;
+            let pinned = pinned_indices.contains(&index);
+            push_file_match(
+                &mut heap,
+                input.max_rows,
+                FileMatch {
+                    index,
+                    pinned,
+                    score: 0.0,
+                    rank: file.rank,
+                    file,
+                },
+            );
         }
     } else {
-        let lower = needle.to_lowercase();
-        for file in input.files {
-            if input.hidden.iter().any(|h| file.id_matches(h)) {
+        // Pass 1: basename matches only. This is the common case and skips path scanning once
+        // enough basename matches have filled the bounded result heap.
+        for (index, file) in input.files.iter().enumerate() {
+            if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                return SearchOutput::default();
+            }
+            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
                 continue;
             }
-            let name_score = fuzzy_score(&file.name, needle, &mut matcher).map(|s| {
-                let mut score = s as f32;
-                if file.name.eq_ignore_ascii_case(needle) {
-                    score *= 1.5;
-                } else if starts_with_ignore_case(&file.name, &lower) {
-                    score *= 1.2;
+            if let Some(base) = direct_file_name_score(file.lower_name(), &tokens) {
+                direct_count += 1;
+                let score = base * file_index::file_search_weight_for_rank(file.rank);
+                let pinned = pinned_indices.contains(&index);
+                push_file_match(
+                    &mut heap,
+                    input.max_rows,
+                    FileMatch {
+                        index,
+                        pinned,
+                        score,
+                        rank: file.rank,
+                        file,
+                    },
+                );
+            }
+        }
+        // Pass 2: path-only matches rank below every basename match, so they are only needed
+        // when the heap is not already full of basename hits.
+        if direct_count < input.max_rows {
+            let direct_indices: HashSet<usize> =
+                heap.iter().map(|candidate| candidate.index).collect();
+            for (index, file) in input.files.iter().enumerate() {
+                if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                    return SearchOutput::default();
                 }
-                score
-            });
-            let path_score =
-                fuzzy_score(&file.search, needle, &mut matcher).map(|s| s as f32 * 0.35);
-            if let Some(score) = name_score
-                .into_iter()
-                .chain(path_score)
-                .fold(None, |best, s| Some(best.map_or(s, |b: f32| b.max(s))))
-            {
-                let pinned = input.pinned.iter().any(|p| file.id_matches(p));
-                let rank = file_index::file_search_rank(&file.name);
-                let score = score * file_index::file_search_weight_for_rank(rank);
-                ranked.push((pinned, score, rank, file));
+                if direct_indices.contains(&index)
+                    || (has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)))
+                {
+                    continue;
+                }
+                if direct_file_path_match(&file.search, &tokens) {
+                    direct_count += 1;
+                    let score = 0.06 * file_index::file_search_weight_for_rank(file.rank);
+                    let pinned = pinned_indices.contains(&index);
+                    push_file_match(
+                        &mut heap,
+                        input.max_rows,
+                        FileMatch {
+                            index,
+                            pinned,
+                            score,
+                            rank: file.rank,
+                            file,
+                        },
+                    );
+                }
             }
         }
     }
-    if ranked.len() > input.max_rows {
-        if input.max_rows == 0 {
-            ranked.clear();
-        } else {
-            ranked.select_nth_unstable_by(input.max_rows - 1, cmp_ranked_file);
-            ranked.truncate(input.max_rows);
+
+    // Fuzzy matching is only a fallback for sparse/typo queries so common substring queries
+    // never pay the full fuzzy cost across a multi-million-file index.
+    if !tokens.is_empty() && direct_count < input.max_rows {
+        let direct_indices: HashSet<usize> = heap.iter().map(|candidate| candidate.index).collect();
+        for (index, file) in input.files.iter().enumerate() {
+            if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                return SearchOutput::default();
+            }
+            if direct_indices.contains(&index)
+                || (has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)))
+            {
+                continue;
+            }
+            let name_lower = file.lower_name();
+            if let Some(score) = fuzzy_file_score(file, name_lower, &compact_lower, &mut matcher) {
+                let pinned = pinned_indices.contains(&index);
+                push_file_match(
+                    &mut heap,
+                    input.max_rows,
+                    FileMatch {
+                        index,
+                        pinned,
+                        score,
+                        rank: file.rank,
+                        file,
+                    },
+                );
+            }
         }
     }
-    ranked.sort_unstable_by(cmp_ranked_file);
+
+    // Pinned file rows outrank unpinned matches, so evaluate any pinned file skipped by the
+    // basename threshold or path/fuzzy fallback passes above.
+    if has_pinned && !tokens.is_empty() {
+        for &index in &pinned_indices {
+            if heap.iter().any(|candidate| candidate.index == index) {
+                continue;
+            }
+            let Some(file) = input.files.get(index) else {
+                continue;
+            };
+            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
+                continue;
+            }
+            let name_lower = file.lower_name();
+            let weight = file_index::file_search_weight_for_rank(file.rank);
+            let score = direct_file_name_score(name_lower, &tokens)
+                .map(|base| base * weight)
+                .or_else(|| direct_file_path_match(&file.search, &tokens).then_some(0.06 * weight))
+                .or_else(|| fuzzy_file_score(file, name_lower, &compact_lower, &mut matcher));
+            if let Some(score) = score {
+                push_file_match(
+                    &mut heap,
+                    input.max_rows,
+                    FileMatch {
+                        index,
+                        pinned: true,
+                        score,
+                        rank: file.rank,
+                        file,
+                    },
+                );
+            }
+        }
+    }
+
+    let ranked = heap.into_sorted_vec();
     let mut rows: Vec<ResultRow> = ranked
         .into_iter()
-        .map(|(pinned, _, _, file)| {
+        .map(|candidate| {
+            let file = candidate.file;
             let parent = file
                 .path
                 .parent()
-                .map(|p| p.display().to_string())
+                .map(|path| path.display().to_string())
                 .unwrap_or_default();
             let id = file.id();
             let mut row = ResultRow::new(
@@ -1908,7 +2242,7 @@ fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchO
                     path: file.path.clone(),
                 },
             )
-            .pinned(pinned)
+            .pinned(candidate.pinned)
             .in_section(Section::Files)
             .with_alias(alias_for(input, &id));
             if !needle.is_empty() {
@@ -3205,7 +3539,8 @@ fn system_builtin(
     }
 }
 
-/// Count visible built-in system commands (excluding hidden IDs) for the `System` tab badge.
+/// Count visible built-in system commands (excluding hidden IDs).
+#[cfg(test)]
 pub fn system_command_count(paused: bool, has_clips: bool, hidden: &[String]) -> usize {
     builtin_candidates(paused, has_clips)
         .iter()
@@ -4653,6 +4988,9 @@ mod tests {
         system_status: SystemStatusInfo,
         audio: AudioState,
         media: MediaState,
+        emoji_category: crate::emoji::EmojiCategory,
+        emoji_skin_tone: u8,
+        view_keywords: BTreeMap<String, String>,
     }
 
     impl Default for Fixture {
@@ -4709,6 +5047,9 @@ mod tests {
                     app: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
                     playback: crate::media::MediaPlayback::Playing,
                 }),
+                emoji_category: crate::emoji::EmojiCategory::All,
+                emoji_skin_tone: 0,
+                view_keywords: BTreeMap::new(),
             }
         }
     }
@@ -4722,6 +5063,7 @@ mod tests {
             search(&SearchInput {
                 query,
                 scope,
+                cancel: None,
                 catalog: &self.catalog,
                 windows: &self.windows,
                 clipboard: &self.clipboard,
@@ -4747,6 +5089,9 @@ mod tests {
                 audio: &self.audio,
                 media: &self.media,
                 paste_stack: &[],
+                emoji_category: self.emoji_category,
+                emoji_skin_tone: self.emoji_skin_tone,
+                view_keywords: &self.view_keywords,
             })
         }
     }
@@ -5027,9 +5372,14 @@ mod tests {
     fn idle_state_is_curated_without_maintenance_commands() {
         let mut f = Fixture::default();
         let idle = f.run("", Scope::All);
-        assert!(idle.rows.len() > 8);
+        assert!(idle.rows.len() >= 8);
         assert!(idle.rows.len() <= SUGGESTION_LIMIT);
         for row in &idle.rows {
+            if row.id.starts_with("view:")
+                || matches!(row.id.as_str(), "tool:settings" | "tool:guide")
+            {
+                continue;
+            }
             assert!(
                 !matches!(row.action.builtin(), Some(b) if b.maintenance()),
                 "idle rows must not contain maintenance commands: {}",
@@ -5037,32 +5387,63 @@ mod tests {
             );
         }
         let sections: Vec<Section> = idle.rows.iter().map(|r| r.section).collect();
-        // With no usage: Open Windows, Commands, Applications, Clipboard (last) in that order.
-        let first_window = sections.iter().position(|s| *s == Section::OpenWindows);
-        let first_command = sections.iter().position(|s| *s == Section::Commands);
-        let first_app = sections.iter().position(|s| *s == Section::Applications);
-        let first_clipboard = sections.iter().position(|s| *s == Section::Clipboard);
-        assert!(first_window.is_some());
-        assert!(first_window < first_command);
-        assert!(first_command < first_app);
-        assert!(first_app < first_clipboard);
-        assert_eq!(sections.last().copied(), Some(Section::Clipboard));
-        assert!(
-            idle.rows.iter().any(|r| r.kind == RowKind::Clipboard),
-            "idle All surfaces recent clipboard entries, not only apps"
+        // Option 4 dashboard: Tools & Views then Commands. No Open Windows/Clipboard/app fill.
+        let view_ids: Vec<&str> = idle
+            .rows
+            .iter()
+            .filter(|r| r.id.starts_with("view:"))
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(
+            view_ids,
+            [
+                "view:clipboard",
+                "view:windows",
+                "view:notes",
+                "view:emoji",
+                "view:system",
+                "view:commands"
+            ]
         );
-        assert!(
-            idle.rows.iter().filter(|r| r.kind == RowKind::App).count() < idle.rows.len(),
-            "applications do not crowd out every other section"
-        );
+        assert!(sections.iter().all(|s| matches!(
+            s,
+            Section::ToolsAndViews | Section::Commands | Section::Recent | Section::Pinned
+        )));
+        let first_views = sections
+            .iter()
+            .position(|s| *s == Section::ToolsAndViews)
+            .expect("views section");
+        let first_command = sections
+            .iter()
+            .position(|s| *s == Section::Commands)
+            .expect("commands section");
+        assert!(first_views < first_command);
+        let view_aliases: Vec<&str> = idle
+            .rows
+            .iter()
+            .filter(|r| r.id.starts_with("view:"))
+            .filter_map(|r| r.alias.as_deref())
+            .collect();
+        assert_eq!(view_aliases, ["cb", "win", "note", "em", "sys", "cmd"]);
+        let tool_ids: Vec<&str> = idle
+            .rows
+            .iter()
+            .filter(|r| r.id.starts_with("tool:"))
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(tool_ids, ["tool:settings", "tool:guide"]);
 
-        // Usage moves an app into Recent, ahead of windows and commands.
+        // Usage adds apps to Recent (capped at two), ahead of Tools & Views and Commands.
         for _ in 0..5 {
             f.usage.record("app:terminal", NOW);
         }
+        f.usage.record("app:microsoft-edge", NOW);
         let idle = f.run("", Scope::All);
         assert_eq!(idle.rows[0].title, "Terminal");
         assert_eq!(idle.rows[0].section, Section::Recent);
+        assert_eq!(idle.rows[1].title, "Microsoft Edge");
+        assert_eq!(idle.rows[1].section, Section::Recent);
+        assert_eq!(idle.rows[2].section, Section::ToolsAndViews);
 
         // Pinned items lead.
         f.pinned = vec!["app:calculator".into()];
@@ -5810,6 +6191,7 @@ mod tests {
         let out = search(&SearchInput {
             query: "",
             scope: Scope::Windows,
+            cancel: None,
             catalog: &f.catalog,
             windows: &windows_many,
             clipboard: &[],
@@ -5835,6 +6217,9 @@ mod tests {
             audio: &f.audio,
             media: &f.media,
             paste_stack: &[],
+            emoji_category: crate::emoji::EmojiCategory::All,
+            emoji_skin_tone: 0,
+            view_keywords: &f.view_keywords,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -5849,38 +6234,58 @@ mod tests {
         assert_eq!(aliased.rows[0].section, Section::Top);
         assert_eq!(aliased.rows[0].alias.as_deref(), Some("v"));
 
-        // Exact built-in alias `cb` jumps to Clipboard History as Top Result.
+        // Exact view keyword `cb` puts the clipboard view prompt at Top Result.
         let cb = f.run("cb", Scope::All);
+        assert_eq!(cb.rows[0].id, "view-prompt:clipboard");
         assert_eq!(
             cb.rows[0].action,
             Action::Builtin(BuiltinAction::SwitchScope(Scope::Clipboard))
         );
         assert_eq!(cb.rows[0].alias.as_deref(), Some("cb"));
+        assert_eq!(cb.rows[0].category(), "View");
 
-        // Section alias with space filters strictly to that section.
-        let cb_list = f.run("cb ", Scope::All);
+        // Clipboard view lists only clipboard items; its own filter narrows within it.
+        let cb_list = f.run("", Scope::Clipboard);
         assert!(!cb_list.rows.is_empty());
         assert!(cb_list.rows.iter().all(|r| r.kind == RowKind::Clipboard));
-        let cb_git = f.run("cb git", Scope::All);
+        let cb_git = f.run("git", Scope::Clipboard);
         assert!(cb_git.rows.iter().all(|r| r.kind == RowKind::Clipboard));
         assert!(cb_git.rows.iter().any(|r| r.title.contains("git rebase")));
 
-        // Bare `win` does not swallow apps named WinRAR.
+        // Bare `win` keeps WinRAR searchable below the Windows view prompt.
         f.catalog.apps.push(app("WinRAR"));
         let win_bare = f.run("win", Scope::All);
-        assert!(win_bare.rows.iter().any(|r| r.title == "WinRAR"));
-        let win_scoped = f.run("win ", Scope::All);
+        assert_eq!(win_bare.rows[0].id, "view-prompt:windows");
+        assert!(
+            win_bare
+                .rows
+                .iter()
+                .any(|r| r.id == "app:winrar" || r.title == "WinRAR")
+        );
+        let win_scoped = f.run("", Scope::Windows);
+        assert!(!win_scoped.rows.is_empty());
         assert!(win_scoped.rows.iter().all(|r| r.kind == RowKind::Window));
 
-        // Clipboard type filter restricts Clipboard scope entries.
+        // Clipboard type filter restricts Clipboard view entries.
         f.clip_filter = ClipFilter::Color;
         let colors = f.run("", Scope::Clipboard);
         assert_eq!(colors.rows.len(), 1);
         assert!(colors.rows[0].title.contains("#7c88ff"));
         f.clip_filter = ClipFilter::All;
 
-        // System commands are searchable via `sys ` and direct keywords.
-        let sys = f.run("sys lock", Scope::All);
+        // System view exposes the complete built-in catalogue and filters within it.
+        let all_sys = f.run("", Scope::System);
+        assert!(
+            all_sys.rows.len() >= system_command_count(false, true, &[]),
+            "System view must not clip the built-in command catalogue"
+        );
+        assert!(
+            all_sys
+                .rows
+                .iter()
+                .all(|r| r.kind == RowKind::Action && r.section == Section::Actions)
+        );
+        let sys = f.run("lock", Scope::System);
         assert!(
             sys.rows
                 .iter()
@@ -5896,11 +6301,17 @@ mod tests {
     #[test]
     fn emoji_calc_history_currency_and_window_snaps() {
         let mut f = Fixture::default();
-        // Emoji picker via `em ` and `emoji `.
-        let em = f.run("em rocket", Scope::All);
+        // Emoji view via `em ` / `emoji ` routing (search-side: Scope::Emoji).
+        let em = f.run("rocket", Scope::Emoji);
         assert!(!em.rows.is_empty());
         assert_eq!(em.rows[0].kind, RowKind::Emoji);
         assert!(em.rows[0].title.contains('🚀'));
+        let em_prompt = f.run("em", Scope::All);
+        assert_eq!(em_prompt.rows[0].id, "view-prompt:emoji");
+        assert_eq!(
+            em_prompt.rows[0].action,
+            Action::Builtin(BuiltinAction::SwitchScope(Scope::Emoji))
+        );
 
         // Calc history via empty `=` and `calc `.
         f.eval_history.push(crate::eval::EvalHistoryEntry {
@@ -5922,8 +6333,8 @@ mod tests {
         let fx = f.run("100 usd to gbp", Scope::All);
         assert!(fx.rows[0].title.contains("79.00 GBP"));
 
-        // Window snap commands via `sys`.
-        let snap = f.run("sys left", Scope::All);
+        // Window snap commands inside the System view.
+        let snap = f.run("left", Scope::System);
         assert!(snap
             .rows
             .iter()
@@ -5978,6 +6389,9 @@ mod tests {
             audio: f.audio.clone(),
             media: f.media.clone(),
             paste_stack: Vec::new(),
+            emoji_category: f.emoji_category,
+            emoji_skin_tone: f.emoji_skin_tone,
+            view_keywords: f.view_keywords.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);
@@ -6059,6 +6473,121 @@ mod tests {
         // Without the prefix, files never leak into normal results.
         let out = f.run("main", Scope::All);
         assert!(out.rows.iter().all(|r| r.kind != RowKind::File));
+    }
+
+    #[test]
+    fn file_search_matches_tokens_paths_and_ranks_exact_names_first() {
+        let f = Fixture {
+            files: vec![
+                FileEntry::from_path("C:/dev/report.txt".into()),
+                FileEntry::from_path("C:/dev/report-final.txt".into()),
+                FileEntry::from_path("C:/dev/my-report.txt".into()),
+                FileEntry::from_path("C:/dev/blog/2026/release-report.md".into()),
+                FileEntry::from_path("C:/dev/src/main.rs".into()),
+                FileEntry::from_path("C:/dev/other.txt".into()),
+            ],
+            ..Fixture::default()
+        };
+
+        let ranked = f.run("f report", Scope::All);
+        let titles: Vec<&str> = ranked.rows.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            &titles[..3],
+            &["report.txt", "report-final.txt", "my-report.txt"],
+            "exact, prefix, and word-boundary names rank in order"
+        );
+
+        let path = f.run("f src main", Scope::All);
+        assert_eq!(path.rows.len(), 1);
+        assert_eq!(path.rows[0].title, "main.rs");
+
+        let tokens = f.run("f report 2026", Scope::All);
+        assert!(
+            tokens
+                .rows
+                .iter()
+                .any(|row| row.title == "release-report.md")
+        );
+        assert!(
+            tokens.rows.iter().all(|row| row.title != "report.txt"),
+            "every token must match the name or path"
+        );
+
+        let fuzzy = f.run("f repot", Scope::All);
+        assert!(
+            fuzzy.rows.iter().any(|row| row.title == "report.txt"),
+            "fuzzy fallback still finds sparse typo matches"
+        );
+    }
+
+    #[test]
+    fn pinned_path_only_file_match_survives_full_basename_heap() {
+        let pinned = FileEntry::from_path("C:/Reports/2026/archive.csv".into());
+        let pinned_id = pinned.id();
+        let mut files: Vec<FileEntry> = (0..MAX_ROWS + 6)
+            .map(|index| FileEntry::from_path(format!("C:/dev/report-{index:02}.txt").into()))
+            .collect();
+        files.push(pinned);
+        let f = Fixture {
+            files,
+            pinned: vec![pinned_id],
+            ..Fixture::default()
+        };
+        let out = f.run("f report", Scope::All);
+        assert!(
+            out.rows.len() <= MAX_ROWS,
+            "file results stay bounded to the row cap"
+        );
+        assert_eq!(
+            out.rows[0].title, "archive.csv",
+            "a pinned path-only match is kept above full basename hits"
+        );
+        assert!(out.rows[0].pinned);
+    }
+
+    #[test]
+    fn file_search_can_abandon_a_stale_generation() {
+        let f = Fixture {
+            files: vec![FileEntry::from_path("C:/dev/report.txt".into())],
+            ..Fixture::default()
+        };
+        let snapshot = SearchSnapshot {
+            catalog: f.catalog.clone(),
+            windows: f.windows.clone(),
+            clipboard: f.clipboard.clone(),
+            usage: f.usage.clone(),
+            paused: f.paused,
+            now: NOW,
+            max_rows: MAX_ROWS,
+            pinned: f.pinned.clone(),
+            hidden: f.hidden.clone(),
+            aliases: f.aliases.clone(),
+            clip_filter: f.clip_filter,
+            eval_history: f.eval_history.clone(),
+            currency: f.currency.clone(),
+            eval_config: f.eval_config.clone(),
+            locale: f.locale.clone(),
+            live_eval: None,
+            options: f.options.clone(),
+            files: Arc::new(f.files.clone()),
+            timers: f.timers.clone(),
+            notes: f.notes.clone(),
+            brightness: f.brightness.clone(),
+            system_status: f.system_status.clone(),
+            audio: f.audio.clone(),
+            media: f.media.clone(),
+            paste_stack: Vec::new(),
+            emoji_category: f.emoji_category,
+            emoji_skin_tone: f.emoji_skin_tone,
+            view_keywords: f.view_keywords.clone(),
+        };
+        let latest = std::sync::atomic::AtomicU64::new(2);
+        let cancelled =
+            search_snapshot_with_cancel(&snapshot, "f report", Scope::All, Some((&latest, 1)));
+        assert!(
+            cancelled.rows.is_empty(),
+            "a stale file search stops before delivering rows"
+        );
     }
 
     #[test]
@@ -6222,6 +6751,7 @@ mod tests {
             Scope::ALL,
             [
                 Scope::All,
+                Scope::Applications,
                 Scope::Windows,
                 Scope::Clipboard,
                 Scope::System,
@@ -6231,6 +6761,13 @@ mod tests {
             ]
         );
         let f = Fixture::default();
+        let apps = f.run("", Scope::Applications);
+        assert!(!apps.rows.is_empty());
+        assert!(apps.rows.iter().all(|r| r.kind == RowKind::App));
+        let apps_filtered = f.run("terminal", Scope::Applications);
+        assert_eq!(apps_filtered.rows.len(), 1);
+        assert_eq!(apps_filtered.rows[0].kind, RowKind::App);
+        assert!(apps_filtered.rows[0].title.contains("Terminal"));
         let sys = f.run("", Scope::System);
         assert!(!sys.rows.is_empty());
         assert!(sys.rows.iter().all(|r| r.kind == RowKind::Action));
@@ -6250,6 +6787,42 @@ mod tests {
             notes.rows[0].action,
             Action::Builtin(BuiltinAction::OpenNotes)
         ));
+    }
+
+    #[test]
+    fn applications_view_includes_tool_and_noise_tier_apps() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(tool_app("Windows PowerShell ISE"));
+        f.catalog.apps.push(noisy_app("ReadMe Website"));
+        let all = f.run("", Scope::Applications);
+        assert!(
+            all.rows
+                .iter()
+                .any(|row| row.title.contains("PowerShell ISE")),
+            "Tool-tier apps are listed in the Applications view"
+        );
+        assert!(
+            all.rows
+                .iter()
+                .any(|row| row.title.contains("ReadMe Website")),
+            "Noise-tier apps are listed in the Applications view"
+        );
+        let short = f.run("ise", Scope::Applications);
+        assert!(
+            short
+                .rows
+                .iter()
+                .any(|row| row.title.contains("PowerShell ISE")),
+            "short filters still find Tool-tier apps in the Applications view"
+        );
+        let all_scope = f.run("", Scope::All);
+        assert!(
+            all_scope
+                .rows
+                .iter()
+                .all(|row| !row.title.contains("ReadMe Website")),
+            "root All search still suppresses Noise-tier shortcuts"
+        );
     }
 
     #[test]
@@ -6352,7 +6925,8 @@ mod tests {
         });
         f.notes.active_id = Some("Release notes.md".into());
         let out = f.run("note", Scope::All);
-        assert_eq!(out.rows[0].id, "builtin:notes");
+        assert_eq!(out.rows[0].id, "view-prompt:notes");
+        assert!(out.rows.iter().any(|row| row.id == "builtin:notes"));
         assert!(
             out.rows.iter().any(|row| row.id == "app:notepad"),
             "Notepad should remain visible for note query"
@@ -6378,10 +6952,11 @@ mod tests {
         f.notes.active_id = Some("Old archive notes.md".into());
         let note_id = format!("note:{}", f.notes.notes[0].id);
 
-        let app_only = f.run("app notepad", Scope::All);
+        let app_only = f.run("notepad", Scope::Applications);
+        assert!(!app_only.rows.is_empty());
         assert!(
-            app_only.rows.iter().all(|row| row.kind != RowKind::Note),
-            "explicit app alias must not mix saved notes into applications"
+            app_only.rows.iter().all(|row| row.kind == RowKind::App),
+            "Applications view must not mix saved notes into applications"
         );
 
         let normal = f.run("archive", Scope::All);

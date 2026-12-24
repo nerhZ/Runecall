@@ -25,6 +25,9 @@ $readmeScenes = @(
 $sceneSizes = @{
     "settings" = "1120x740"
     "settings-applications" = "1120x740"
+    "settings-files" = "1120x740"
+    "settings-hotkeys" = "1120x740"
+    "settings-guide" = "1120x740"
     "settings-appearance" = "1120x740"
     "theme-paper-settings" = "1120x740"
 }
@@ -49,6 +52,9 @@ $allScenes = @(
     "action-panel",
     "settings",
     "settings-applications",
+    "settings-files",
+    "settings-hotkeys",
+    "settings-guide",
     "settings-appearance",
     "theme-paper",
     "theme-blush",
@@ -61,6 +67,9 @@ $allScenes = @(
     "theme-paper-settings",
     "theme-paper-confirm",
     "onboarding",
+    "emoji",
+    "emoji-18",
+    "applications",
     "hidden-pinned",
     "files",
     "paused",

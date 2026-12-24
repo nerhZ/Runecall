@@ -13,6 +13,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Scope {
     #[default]
     All,
+    Applications,
     Windows,
     Clipboard,
     System,
@@ -22,8 +23,10 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 7] = [
+    #[cfg(test)]
+    pub const ALL: [Scope; 8] = [
         Scope::All,
+        Scope::Applications,
         Scope::Windows,
         Scope::Clipboard,
         Scope::System,
@@ -36,24 +39,26 @@ impl Scope {
     pub const fn index(self) -> usize {
         match self {
             Scope::All => 0,
-            Scope::Windows => 1,
-            Scope::Clipboard => 2,
-            Scope::System => 3,
-            Scope::Commands => 4,
-            Scope::Emoji => 5,
-            Scope::Notes => 6,
+            Scope::Applications => 1,
+            Scope::Windows => 2,
+            Scope::Clipboard => 3,
+            Scope::System => 4,
+            Scope::Commands => 5,
+            Scope::Emoji => 6,
+            Scope::Notes => 7,
         }
     }
 
     #[cfg(test)]
     pub const fn from_index(index: usize) -> Self {
         match index {
-            1 => Scope::Windows,
-            2 => Scope::Clipboard,
-            3 => Scope::System,
-            4 => Scope::Commands,
-            5 => Scope::Emoji,
-            6 => Scope::Notes,
+            1 => Scope::Applications,
+            2 => Scope::Windows,
+            3 => Scope::Clipboard,
+            4 => Scope::System,
+            5 => Scope::Commands,
+            6 => Scope::Emoji,
+            7 => Scope::Notes,
             _ => Scope::All,
         }
     }
@@ -61,6 +66,7 @@ impl Scope {
     pub const fn label(self) -> &'static str {
         match self {
             Scope::All => "All",
+            Scope::Applications => "Applications",
             Scope::Windows => "Windows",
             Scope::Clipboard => "Clipboard",
             Scope::System => "System",
@@ -73,12 +79,55 @@ impl Scope {
     pub const fn key(self) -> &'static str {
         match self {
             Scope::All => "all",
+            Scope::Applications => "applications",
             Scope::Windows => "windows",
             Scope::Clipboard => "clipboard",
             Scope::System => "system",
             Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
+        }
+    }
+
+    /// Display title for a first-class view (the root dashboard and breadcrumb use these).
+    pub const fn view_title(self) -> Option<&'static str> {
+        match self {
+            Scope::All => None,
+            Scope::Applications => Some("Applications"),
+            Scope::Clipboard => Some("Clipboard History"),
+            Scope::Windows => Some("Switch Windows"),
+            Scope::Notes => Some("Notes"),
+            Scope::Emoji => Some("Emoji & Symbols"),
+            Scope::System => Some("System & Controls"),
+            Scope::Commands => Some("Commands & Snippets"),
+        }
+    }
+
+    /// Short description shown on dashboard view rows.
+    pub const fn view_description(self) -> Option<&'static str> {
+        match self {
+            Scope::All => None,
+            Scope::Applications => Some("Installed and packaged applications"),
+            Scope::Clipboard => Some("Search copied text, links, images, and files"),
+            Scope::Windows => Some("Focus or snap open apps"),
+            Scope::Notes => Some("Read-only Markdown scratchpad"),
+            Scope::Emoji => Some("Search and copy any emoji or symbol"),
+            Scope::System => Some("Commands, brightness, volume, and window snapping"),
+            Scope::Commands => Some("Custom commands, quicklinks, and snippets"),
+        }
+    }
+
+    /// Primary root keyword displayed on pills and in the Guide.
+    pub const fn view_keyword(self) -> &'static str {
+        match self {
+            Scope::All => "",
+            Scope::Applications => "app",
+            Scope::Clipboard => "cb",
+            Scope::Windows => "win",
+            Scope::Notes => "note",
+            Scope::Emoji => "em",
+            Scope::System => "sys",
+            Scope::Commands => "cmd",
         }
     }
 
@@ -91,6 +140,197 @@ impl Scope {
     pub const fn previous(self) -> Self {
         Self::from_index((self.index() + Self::ALL.len() - 1) % Self::ALL.len())
     }
+}
+
+/// First-class views whose root keywords can be customized (Guide order).
+pub const VIEW_SCOPES: [Scope; 7] = [
+    Scope::Clipboard,
+    Scope::Windows,
+    Scope::Notes,
+    Scope::Emoji,
+    Scope::System,
+    Scope::Commands,
+    Scope::Applications,
+];
+
+/// Root keywords that route into a first-class view. Longer forms are listed after their
+/// short forms; matching always requires a word boundary or trailing whitespace.
+pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
+    ("app", Scope::Applications),
+    ("apps", Scope::Applications),
+    ("cb", Scope::Clipboard),
+    ("clip", Scope::Clipboard),
+    ("clipboard", Scope::Clipboard),
+    ("win", Scope::Windows),
+    ("windows", Scope::Windows),
+    ("note", Scope::Notes),
+    ("notes", Scope::Notes),
+    ("em", Scope::Emoji),
+    ("emoji", Scope::Emoji),
+    ("emojis", Scope::Emoji),
+    ("sys", Scope::System),
+    ("system", Scope::System),
+    ("cmd", Scope::Commands),
+    ("commands", Scope::Commands),
+];
+
+const RESERVED_ROOT_KEYWORDS: [&str; 11] = [
+    "snip",
+    "snippets",
+    "calc",
+    "gen",
+    "generator",
+    "generators",
+    "web",
+    "g",
+    "search",
+    "f",
+    "settings",
+];
+
+/// Validate and normalize a custom root keyword for a first-class view.
+pub fn clean_view_keyword(raw: &str) -> Result<String, &'static str> {
+    let keyword = raw.trim().to_ascii_lowercase();
+    if keyword.is_empty() {
+        return Err("Enter a keyword");
+    }
+    if keyword.len() > 16 {
+        return Err("Use at most 16 characters");
+    }
+    if !keyword
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("Use only letters, numbers, - or _");
+    }
+    if !keyword
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        return Err("Start with a letter or number");
+    }
+    if RESERVED_ROOT_KEYWORDS.contains(&keyword.as_str()) {
+        return Err("That keyword is reserved by another search shortcut");
+    }
+    Ok(keyword)
+}
+
+/// Effective primary keyword for `scope`, falling back to its built-in keyword.
+pub fn view_keyword_for(scope: Scope, overrides: &BTreeMap<String, String>) -> String {
+    overrides
+        .get(scope.key())
+        .and_then(|raw| clean_view_keyword(raw).ok())
+        .unwrap_or_else(|| scope.view_keyword().to_owned())
+}
+
+/// Return the other scope already using `keyword`, if any. Built-in long aliases stay reserved
+/// for their own view.
+pub fn view_keyword_conflict(
+    scope: Scope,
+    keyword: &str,
+    overrides: &BTreeMap<String, String>,
+) -> Option<Scope> {
+    for other in VIEW_SCOPES {
+        if other == scope {
+            continue;
+        }
+        if view_keyword_for(other, overrides).eq_ignore_ascii_case(keyword) {
+            return Some(other);
+        }
+        if VIEW_KEYWORDS.iter().any(|&(builtin, owner)| {
+            owner == other && builtin != other.view_keyword() && builtin == keyword
+        }) {
+            return Some(other);
+        }
+    }
+    None
+}
+
+/// Active keyword table: effective primary keywords first, then built-in long aliases.
+pub fn view_route_keywords(overrides: &BTreeMap<String, String>) -> Vec<(String, Scope)> {
+    let mut out: Vec<(String, Scope)> = Vec::new();
+    for scope in VIEW_SCOPES {
+        let keyword = view_keyword_for(scope, overrides);
+        if !out
+            .iter()
+            .any(|(seen, _)| seen.eq_ignore_ascii_case(&keyword))
+        {
+            out.push((keyword, scope));
+        }
+    }
+    for &(keyword, scope) in VIEW_KEYWORDS {
+        if keyword == scope.view_keyword() {
+            continue;
+        }
+        if !out
+            .iter()
+            .any(|(seen, _)| seen.eq_ignore_ascii_case(keyword))
+        {
+            out.push((keyword.to_owned(), scope));
+        }
+    }
+    out
+}
+
+/// Match `<view keyword><whitespace><filter>` at the start of a root query.
+pub fn route_view_prefix<'a>(
+    query: &'a str,
+    overrides: &BTreeMap<String, String>,
+) -> Option<(Scope, &'a str)> {
+    let trimmed = query.trim_start();
+    for (keyword, scope) in view_route_keywords(overrides) {
+        if trimmed.len() < keyword.len() || !trimmed.is_char_boundary(keyword.len()) {
+            continue;
+        }
+        if !trimmed[..keyword.len()].eq_ignore_ascii_case(&keyword) {
+            continue;
+        }
+        let rest = &trimmed[keyword.len()..];
+        if rest.chars().next().is_some_and(char::is_whitespace) {
+            return Some((scope, rest.trim_start()));
+        }
+    }
+    None
+}
+
+/// Match a root query that is exactly a view keyword (for the top "open view" prompt row).
+pub fn exact_view_keyword(query: &str, overrides: &BTreeMap<String, String>) -> Option<Scope> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    view_route_keywords(overrides)
+        .into_iter()
+        .find(|(keyword, _)| trimmed.eq_ignore_ascii_case(keyword))
+        .map(|(_, scope)| scope)
+}
+
+/// Root-only section filters (no dedicated view): `snip / snippets`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootFilter {
+    Snippets,
+}
+
+/// Match a root filter followed by whitespace without hijacking words like `snippy`.
+pub fn route_root_filter(query: &str) -> Option<(RootFilter, &str)> {
+    let trimmed = query.trim_start();
+    for (keyword, filter) in [
+        ("snip", RootFilter::Snippets),
+        ("snippets", RootFilter::Snippets),
+    ] {
+        if trimmed.len() < keyword.len() || !trimmed.is_char_boundary(keyword.len()) {
+            continue;
+        }
+        if !trimmed[..keyword.len()].eq_ignore_ascii_case(keyword) {
+            continue;
+        }
+        let rest = &trimmed[keyword.len()..];
+        if rest.chars().next().is_some_and(char::is_whitespace) {
+            return Some((filter, rest.trim_start()));
+        }
+    }
+    None
 }
 
 /// The visual family of a result row; also drives its icon and category label.
@@ -175,6 +415,7 @@ pub enum Section {
     Timers,
     Pinned,
     Recent,
+    ToolsAndViews,
     OpenWindows,
     Clipboard,
     Commands,
@@ -193,6 +434,7 @@ impl Section {
             Section::Timers => "Timers",
             Section::Pinned => "Pinned",
             Section::Recent => "Recent",
+            Section::ToolsAndViews => "Tools & Views",
             Section::OpenWindows => "Open Windows",
             Section::Clipboard => "Clipboard",
             Section::Commands => "Commands",
@@ -215,9 +457,12 @@ impl Section {
             Section::Files => Some("f"),
             Section::Actions => Some("sys"),
             Section::Fallbacks => Some("web"),
-            Section::Top | Section::Timers | Section::Pinned | Section::Recent | Section::Notes => {
-                None
-            }
+            Section::Top
+            | Section::Timers
+            | Section::Pinned
+            | Section::Recent
+            | Section::ToolsAndViews
+            | Section::Notes => None,
         }
     }
 }
@@ -856,8 +1101,8 @@ impl Action {
             Action::FocusWindow { .. } => "Switch",
             Action::PasteClipboard { .. }
             | Action::PasteSnippet { .. }
-            | Action::PasteStackNext
-            | Action::PasteEmoji { .. } => "Paste",
+            | Action::PasteStackNext => "Paste",
+            Action::PasteEmoji { .. } => "Copy",
             Action::Timer(action) => action.primary_verb(),
             Action::Brightness(action) => action.primary_verb(),
             Action::Audio(action) => action.primary_verb(),
@@ -1016,6 +1261,16 @@ impl ResultRow {
         }
         if matches!(self.action, Action::CompleteQuery { .. }) {
             return "Eval";
+        }
+        if matches!(
+            self.action,
+            Action::Builtin(
+                BuiltinAction::SwitchScope(_)
+                    | BuiltinAction::OpenSettings
+                    | BuiltinAction::OpenGuide
+            )
+        ) {
+            return "View";
         }
         if matches!(self.action, Action::BrowseFolder { .. }) {
             return "Folder";
@@ -1234,19 +1489,49 @@ impl WindowEntry {
 pub struct FileEntry {
     pub path: PathBuf,
     pub name: String,
-    /// Lowercased full path used as secondary fuzzy text.
+    /// Lowercased full path used as secondary search text.
     pub search: String,
+    /// Byte offset of the lowercased basename inside `search`.
+    pub name_offset: u32,
+    /// Precomputed relevance tier so search does not re-parse every extension.
+    pub rank: u8,
 }
 
 impl FileEntry {
     pub fn from_path(path: PathBuf) -> Self {
+        Self::from_path_and_rank(path, None)
+    }
+
+    /// Rebuild an entry from cache using its stored relevance rank.
+    pub fn from_path_with_rank(path: PathBuf, rank: u8) -> Self {
+        Self::from_path_and_rank(path, Some(rank))
+    }
+
+    fn from_path_and_rank(path: PathBuf, rank: Option<u8>) -> Self {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_owned();
-        let search = normalized_file_path_text(&path).to_lowercase();
-        Self { path, name, search }
+        let search = normalized_lower_path_text(&path);
+        let name_offset = match (search.rfind('/'), search.rfind('\\')) {
+            (Some(slash), Some(backslash)) => slash.max(backslash) + 1,
+            (Some(index), None) | (None, Some(index)) => index + 1,
+            (None, None) => 0,
+        };
+        let rank = rank.unwrap_or_else(|| crate::file_index::file_search_rank(&name));
+        Self {
+            path,
+            name,
+            search,
+            name_offset: name_offset as u32,
+            rank,
+        }
+    }
+
+    /// Lowercased basename slice, already precomputed inside `search`.
+    pub fn lower_name(&self) -> &str {
+        &self.search[self.name_offset as usize..]
     }
 
     pub fn id(&self) -> String {
@@ -1283,6 +1568,35 @@ fn normalized_file_path_text(path: &Path) -> String {
     } else {
         text.into_owned()
     }
+}
+
+/// Lowercased normalized path text without a second intermediate allocation on the ASCII fast
+/// path, used for every indexed file's secondary search text.
+fn normalized_lower_path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let mut out = String::with_capacity(text.len());
+    if text.is_ascii() {
+        for byte in text.bytes() {
+            let byte = if cfg!(windows) && byte == b'/' {
+                b'\\'
+            } else {
+                byte.to_ascii_lowercase()
+            };
+            out.push(char::from(byte));
+        }
+    } else {
+        for ch in text.chars() {
+            let ch = if cfg!(windows) && ch == '/' { '\\' } else { ch };
+            if ch.is_ascii() {
+                out.push(ch.to_ascii_lowercase());
+            } else {
+                for lower in ch.to_lowercase() {
+                    out.push(lower);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Clipboard entry classification.
@@ -1822,6 +2136,9 @@ pub enum Modal {
         id: String,
         label: String,
     },
+    SetViewKeyword {
+        scope: Scope,
+    },
     RenameFile {
         path: PathBuf,
         name: String,
@@ -2083,6 +2400,7 @@ pub enum PanelAction {
     MediaPrevious,
     MediaCopyInfo,
     Regenerate,
+    PasteEmoji,
 }
 
 impl PanelAction {
@@ -2153,6 +2471,7 @@ impl PanelAction {
             PanelAction::MediaPrevious => "Previous Track".to_owned(),
             PanelAction::MediaCopyInfo => "Copy Track Info".to_owned(),
             PanelAction::Regenerate => "Regenerate".to_owned(),
+            PanelAction::PasteEmoji => "Paste Emoji".to_owned(),
         }
     }
 
@@ -2247,6 +2566,7 @@ impl PanelAction {
             PanelAction::MediaPrevious => "media previous prev skip back track music song",
             PanelAction::MediaCopyInfo => "copy track song title artist album info media",
             PanelAction::Regenerate => "regenerate reroll refresh random new",
+            PanelAction::PasteEmoji => "paste emoji insert type",
         }
     }
 
@@ -2264,6 +2584,7 @@ impl PanelAction {
             PanelAction::CopyPath => Some("Ctrl+Shift+C"),
             PanelAction::NewFolder => Some("Ctrl+Shift+N"),
             PanelAction::NewFile => Some("Ctrl+Alt+N"),
+            PanelAction::PasteEmoji => Some("Ctrl+Shift+V"),
             PanelAction::PathBack => Some("Alt+Left"),
             PanelAction::PathForward => Some("Alt+Right"),
             PanelAction::PasteFiles => Some("Ctrl+Shift+V"),
@@ -2315,6 +2636,15 @@ pub struct LocalPrefs {
     /// Last size and position of the standalone Settings window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_window_placement: Option<SavedWindowPlacement>,
+    /// Preferred emoji skin tone (0 = default yellow, 1..5 = Fitzpatrick tones).
+    #[serde(default)]
+    pub emoji_skin_tone: u8,
+    /// Preferred emoji category filter index (0 = all categories).
+    #[serde(default)]
+    pub emoji_category: u8,
+    /// Custom root keywords for first-class views, keyed by `Scope::key()`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub view_keywords: BTreeMap<String, String>,
 }
 
 impl LocalPrefs {
@@ -2376,8 +2706,97 @@ mod tests {
     use super::*;
 
     #[test]
+    fn view_keyword_routing_is_root_only_and_word_bounded() {
+        use crate::model::{
+            RootFilter, Scope, VIEW_KEYWORDS, clean_view_keyword, exact_view_keyword,
+            route_root_filter, route_view_prefix, view_keyword_conflict, view_keyword_for,
+        };
+        let none = BTreeMap::new();
+
+        assert_eq!(
+            route_view_prefix("sys lock", &none),
+            Some((Scope::System, "lock"))
+        );
+        assert_eq!(route_view_prefix("sys ", &none), Some((Scope::System, "")));
+        assert_eq!(
+            route_view_prefix("  Clipboard  cargo ", &none),
+            Some((Scope::Clipboard, "cargo "))
+        );
+        assert_eq!(
+            route_view_prefix("Sys lock", &none),
+            Some((Scope::System, "lock"))
+        );
+        assert_eq!(route_view_prefix("sys", &none), None);
+        assert_eq!(route_view_prefix("systematic", &none), None);
+        assert_eq!(route_view_prefix("winrar", &none), None);
+        assert_eq!(route_view_prefix("emma", &none), None);
+        assert_eq!(exact_view_keyword(" notes ", &none), Some(Scope::Notes));
+        assert_eq!(exact_view_keyword("note", &none), Some(Scope::Notes));
+        assert_eq!(exact_view_keyword("note ", &none), Some(Scope::Notes));
+        assert_eq!(exact_view_keyword("winrar", &none), None);
+        assert_eq!(
+            route_view_prefix("app edge", &none),
+            Some((Scope::Applications, "edge"))
+        );
+        assert_eq!(
+            route_view_prefix("apps code", &none),
+            Some((Scope::Applications, "code"))
+        );
+        assert_eq!(
+            route_view_prefix("emojis rocket", &none),
+            Some((Scope::Emoji, "rocket"))
+        );
+        assert_eq!(exact_view_keyword("emojis", &none), Some(Scope::Emoji));
+        assert_eq!(route_view_prefix("apple", &none), None);
+        assert_eq!(exact_view_keyword("app", &none), Some(Scope::Applications));
+        for keyword in ["app", "cb", "win", "note", "em", "sys", "cmd"] {
+            assert!(
+                VIEW_KEYWORDS.iter().any(|&(k, _)| k == keyword),
+                "primary keyword {keyword} missing"
+            );
+        }
+        assert_eq!(route_root_filter("snip "), Some((RootFilter::Snippets, "")));
+        assert_eq!(
+            route_root_filter("snippets tea"),
+            Some((RootFilter::Snippets, "tea"))
+        );
+        assert_eq!(route_root_filter("snippy"), None);
+
+        let mut custom = BTreeMap::new();
+        custom.insert(Scope::System.key().to_owned(), "s".to_owned());
+        assert_eq!(
+            route_view_prefix("s brightness", &custom),
+            Some((Scope::System, "brightness"))
+        );
+        assert_eq!(route_view_prefix("sys brightness", &custom), None);
+        assert_eq!(
+            route_view_prefix("system brightness", &custom),
+            Some((Scope::System, "brightness"))
+        );
+        assert_eq!(view_keyword_for(Scope::System, &custom), "s");
+        assert_eq!(
+            view_keyword_conflict(Scope::Commands, "s", &custom),
+            Some(Scope::System)
+        );
+        assert_eq!(
+            view_keyword_conflict(Scope::Commands, "system", &custom),
+            Some(Scope::System)
+        );
+        assert_eq!(
+            view_keyword_conflict(Scope::Commands, "cmds", &custom),
+            None
+        );
+        assert!(clean_view_keyword("My View").is_err());
+        assert!(clean_view_keyword("snip").is_err());
+        assert!(clean_view_keyword("gen").is_err());
+        assert!(clean_view_keyword("generators").is_err());
+        assert_eq!(clean_view_keyword(" Cmds ").unwrap(), "cmds");
+    }
+
+    #[test]
     fn scope_cycles_both_ways() {
-        assert_eq!(Scope::All.next(), Scope::Windows);
+        assert_eq!(Scope::All.next(), Scope::Applications);
+        assert_eq!(Scope::Applications.next(), Scope::Windows);
         assert_eq!(Scope::Windows.next(), Scope::Clipboard);
         assert_eq!(Scope::Clipboard.next(), Scope::System);
         assert_eq!(Scope::System.next(), Scope::Commands);

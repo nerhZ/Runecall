@@ -299,7 +299,9 @@ struct CachedFileIndex {
     roots: Vec<PathBuf>,
     cache_path: PathBuf,
     files: Arc<Vec<FileEntry>>,
-    keys: BTreeSet<Box<str>>,
+    /// Built lazily on the first watcher mutation so cache startup does not allocate a
+    /// normalized path tree for millions of indexed files.
+    keys: Option<BTreeSet<Box<str>>>,
     dirty: bool,
     last_change: Instant,
     revision: u64,
@@ -566,25 +568,21 @@ fn apply_file_watch_to_cache_locked(
             let Some(files) = crate::file_index::load_cache(cache_path, roots) else {
                 return FileWatchOutcome::MissingCache;
             };
-            let keys = crate::file_index::file_index_keys(&files);
             CachedFileIndex {
                 generation,
                 roots: roots.to_vec(),
                 cache_path: cache_path.to_path_buf(),
                 files: Arc::new(files),
-                keys,
+                keys: None,
                 dirty: false,
                 last_change: Instant::now(),
                 revision: next_cache_revision(cache),
             }
         }
     };
-    let modified = crate::file_index::apply_path_changes_to_arc(
-        &mut state.files,
-        &mut state.keys,
-        roots,
-        changed,
-    );
+    let CachedFileIndex { files, keys, .. } = &mut state;
+    let keys = keys.get_or_insert_with(|| crate::file_index::file_index_keys(files));
+    let modified = crate::file_index::apply_path_changes_to_arc(files, keys, roots, changed);
     if modified {
         state.dirty = true;
         state.last_change = Instant::now();
@@ -953,6 +951,8 @@ impl RealHost {
                     let generation = request.generation;
                     let mut cancelled = false;
                     let mut nudge = false;
+                    let mut cache_hit = false;
+                    let mut rewrite_cache = false;
                     {
                         let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
                         let epoch = cache_slot.epoch.load(Ordering::Acquire);
@@ -978,10 +978,12 @@ impl RealHost {
                                 privileged_files_for_generation(&privileged_slot, generation);
                             if !cancel.load(Ordering::Acquire)
                                 && cache_slot.epoch.load(Ordering::Acquire) == epoch
-                                && let Some(cached) =
-                                    crate::file_index::load_cache(cache_path, &request.roots)
+                                && let Some((cached, legacy)) =
+                                    crate::file_index::load_cache_with_legacy(
+                                        cache_path,
+                                        &request.roots,
+                                    )
                             {
-                                let keys = crate::file_index::file_index_keys(&cached);
                                 let cached = Arc::new(cached);
                                 let merged = if privileged.is_empty() {
                                     Arc::clone(&cached)
@@ -1003,113 +1005,131 @@ impl RealHost {
                                         roots: request.roots.clone(),
                                         cache_path: cache_path.to_path_buf(),
                                         files: cached,
-                                        keys,
-                                        dirty: false,
+                                        keys: None,
+                                        dirty: legacy,
                                         last_change: Instant::now(),
                                         revision: next_cache_revision(&cache_slot),
                                     });
                                     drop(slot);
+                                    cache_hit = true;
+                                    rewrite_cache = legacy;
                                     let privileged = loaded_privileged.unwrap_or(privileged);
+                                    // A matching cache is ready immediately; do not rescan every
+                                    // drive on startup. Explicit refreshes bypass cache loading.
                                     handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                                        s.finish_file_index_cache_for(
+                                        s.finish_file_index_cache_ready_for(
                                             generation, merged, privileged,
                                         );
                                     });
                                 }
                             }
                         }
-                        let mut last_progress = Instant::now();
-                        let progress_handle = handle.clone();
-                        let scan = crate::file_index::scan_file_roots_with_progress(
-                            &request.roots,
-                            Some(&cancel),
-                            &mut |progress| {
-                                if last_progress.elapsed() >= Duration::from_millis(120) {
-                                    last_progress = Instant::now();
-                                    progress_handle.update(
-                                        move |s: &mut AppState, _tx: &mut Tx| {
-                                            s.update_file_scan_progress(
-                                                generation,
-                                                progress.dirs_scanned,
-                                                progress.files_found,
-                                            );
-                                        },
-                                    );
-                                }
-                            },
-                        );
-                        let scan_files = Arc::new(scan.files);
-                        if cancel.load(Ordering::Acquire)
-                            || cache_slot.epoch.load(Ordering::Acquire) != epoch
-                        {
-                            cancelled = true;
+                        if cache_hit {
+                            // Leave the index guard before the loop tail sends a flush request.
                         } else {
-                            let mut stored = request.cache_path.is_none();
-                            if let Some(cache_path) = &request.cache_path {
-                                let save_result = crate::file_index::save_cache(
-                                    cache_path,
-                                    &request.roots,
-                                    &scan_files,
-                                );
-                                let dirty = match save_result {
-                                    Ok(()) => false,
-                                    Err(err) => {
-                                        eprintln!("runecall: file index cache: {err}");
-                                        true
+                            let mut last_progress = Instant::now();
+                            let progress_handle = handle.clone();
+                            let scan = crate::file_index::scan_file_roots_with_progress(
+                                &request.roots,
+                                Some(&cancel),
+                                &mut |progress| {
+                                    if last_progress.elapsed() >= Duration::from_millis(120) {
+                                        last_progress = Instant::now();
+                                        progress_handle.update(
+                                            move |s: &mut AppState, _tx: &mut Tx| {
+                                                s.update_file_scan_progress(
+                                                    generation,
+                                                    progress.dirs_scanned,
+                                                    progress.files_found,
+                                                );
+                                            },
+                                        );
                                     }
-                                };
-                                let mut slot = cache_slot
-                                    .slot
-                                    .lock()
-                                    .unwrap_or_else(|err| err.into_inner());
-                                if cache_slot.epoch.load(Ordering::Acquire) == epoch
-                                    && !cancel.load(Ordering::Acquire)
-                                {
-                                    *slot = Some(CachedFileIndex {
-                                        generation,
-                                        roots: request.roots.clone(),
-                                        cache_path: cache_path.clone(),
-                                        files: Arc::clone(&scan_files),
-                                        keys: crate::file_index::file_index_keys(&scan_files),
-                                        dirty,
-                                        last_change: Instant::now(),
-                                        revision: next_cache_revision(&cache_slot),
-                                    });
-                                    nudge = dirty;
-                                    stored = true;
-                                }
-                            } else if cancel.load(Ordering::Acquire)
+                                },
+                            );
+                            let scan_files = Arc::new(scan.files);
+                            if cancel.load(Ordering::Acquire)
                                 || cache_slot.epoch.load(Ordering::Acquire) != epoch
                             {
                                 cancelled = true;
-                                stored = false;
-                            }
-                            if stored && !cancelled {
-                                let privileged =
-                                    privileged_files_for_generation(&privileged_slot, generation);
-                                let merged = if privileged.is_empty() {
-                                    Arc::clone(&scan_files)
-                                } else {
-                                    Arc::new(crate::file_index::merge_file_lists(
-                                        (*scan_files).clone(),
-                                        &privileged,
-                                    ))
-                                };
-                                // Queue the UI update while still holding the index lock so any
-                                // watcher batch computed on top of this scan is delivered after it.
-                                handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                                    s.finish_file_index_computed_for(
-                                        generation,
-                                        merged,
-                                        privileged,
-                                        scan.issues,
-                                        scan.privileged_routes,
-                                    );
-                                });
                             } else {
-                                cancelled = true;
+                                let mut stored = request.cache_path.is_none();
+                                if let Some(cache_path) = &request.cache_path {
+                                    let save_result = crate::file_index::save_cache(
+                                        cache_path,
+                                        &request.roots,
+                                        &scan_files,
+                                    );
+                                    let dirty = match save_result {
+                                        Ok(()) => false,
+                                        Err(err) => {
+                                            eprintln!("runecall: file index cache: {err}");
+                                            true
+                                        }
+                                    };
+                                    let mut slot = cache_slot
+                                        .slot
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner());
+                                    if cache_slot.epoch.load(Ordering::Acquire) == epoch
+                                        && !cancel.load(Ordering::Acquire)
+                                    {
+                                        *slot = Some(CachedFileIndex {
+                                            generation,
+                                            roots: request.roots.clone(),
+                                            cache_path: cache_path.clone(),
+                                            files: Arc::clone(&scan_files),
+                                            keys: Some(crate::file_index::file_index_keys(
+                                                &scan_files,
+                                            )),
+                                            dirty,
+                                            last_change: Instant::now(),
+                                            revision: next_cache_revision(&cache_slot),
+                                        });
+                                        nudge = dirty;
+                                        stored = true;
+                                    }
+                                } else if cancel.load(Ordering::Acquire)
+                                    || cache_slot.epoch.load(Ordering::Acquire) != epoch
+                                {
+                                    cancelled = true;
+                                    stored = false;
+                                }
+                                if stored && !cancelled {
+                                    let privileged = privileged_files_for_generation(
+                                        &privileged_slot,
+                                        generation,
+                                    );
+                                    let merged = if privileged.is_empty() {
+                                        Arc::clone(&scan_files)
+                                    } else {
+                                        Arc::new(crate::file_index::merge_file_lists(
+                                            (*scan_files).clone(),
+                                            &privileged,
+                                        ))
+                                    };
+                                    // Queue the UI update while still holding the index lock so any
+                                    // watcher batch computed on top of this scan is delivered after it.
+                                    handle.update(move |s: &mut AppState, _tx: &mut Tx| {
+                                        s.finish_file_index_computed_for(
+                                            generation,
+                                            merged,
+                                            privileged,
+                                            scan.issues,
+                                            scan.privileged_routes,
+                                        );
+                                    });
+                                } else {
+                                    cancelled = true;
+                                }
                             }
                         }
+                    }
+                    if cache_hit {
+                        if rewrite_cache {
+                            let _ = watch_sender.send(FileWatchMessage::Flush(None));
+                        }
+                        continue;
                     }
                     if cancelled {
                         continue;
@@ -2479,7 +2499,7 @@ mod tests {
             roots: roots.clone(),
             cache_path: cache_path.clone(),
             files: Arc::clone(&shared),
-            keys: crate::file_index::file_index_keys(&files),
+            keys: Some(crate::file_index::file_index_keys(&files)),
             dirty: false,
             last_change: Instant::now(),
             revision: 1,
@@ -2616,7 +2636,7 @@ mod tests {
             roots: roots.clone(),
             cache_path: cache_path.clone(),
             files: Arc::new(files.clone()),
-            keys: crate::file_index::file_index_keys(&files),
+            keys: Some(crate::file_index::file_index_keys(&files)),
             dirty: false,
             last_change: Instant::now(),
             revision: 1,

@@ -354,6 +354,9 @@ pub fn apply_demo(state: &mut AppState) {
     state.query = rune::TextEdit::new("");
     state.query.focused = true;
     state.scope = Scope::All;
+    state.emoji_category = crate::emoji::EmojiCategory::All;
+    state.emoji_menu = None;
+    state.emoji_menu_index = 0;
     state.selected = 0;
     state.apps_loading = false;
     state.invalidate_snapshot();
@@ -561,6 +564,31 @@ pub fn scene_settings_applications(state: &mut AppState) {
     open_settings_scene(state, crate::model::SettingsTab::Applications);
 }
 
+pub fn scene_settings_files(state: &mut AppState) {
+    apply_demo(state);
+    state.settings.file_search = true;
+    state.settings.file_search_specific_folders = true;
+    state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Projects".into()];
+    state.files = std::sync::Arc::new(demo_files());
+    state.files_loading = false;
+    open_settings_scene(state, crate::model::SettingsTab::Files);
+}
+
+pub fn scene_settings_hotkeys(state: &mut AppState) {
+    apply_demo(state);
+    state
+        .local
+        .app_hotkeys
+        .insert("app:visual-studio-code".into(), "ctrl+alt+v".into());
+    state.local.set_alias("app:visual-studio-code", "vsc");
+    open_settings_scene(state, crate::model::SettingsTab::Hotkeys);
+}
+
+pub fn scene_settings_guide(state: &mut AppState) {
+    apply_demo(state);
+    open_settings_scene(state, crate::model::SettingsTab::Guide);
+}
+
 fn scene_theme(state: &mut AppState, key: &str) {
     apply_demo(state);
     state.settings.theme = key.into();
@@ -624,6 +652,56 @@ pub fn scene_theme_paper_confirm(state: &mut AppState) {
     state.scope = Scope::Clipboard;
     state.set_query_text("");
     state.modal = Modal::ClearClipboard;
+}
+
+pub fn scene_emoji(state: &mut AppState) {
+    apply_demo(state);
+    state.local.pinned = vec![
+        "emoji:1f496".into(),
+        "emoji:1f44b".into(),
+        "emoji:1f44d".into(),
+        "emoji:1f680".into(),
+        "emoji:1f389".into(),
+        "emoji:1f64f".into(),
+    ];
+    state.emoji_category = crate::emoji::EmojiCategory::All;
+    state.emoji_menu = None;
+    state.emoji_menu_index = 0;
+    state.panel_open = false;
+    state.scope = Scope::Emoji;
+    state.selected = 0;
+    state.invalidate_snapshot();
+    state.set_query_text("");
+    state.refresh_overlays();
+}
+
+pub fn scene_emoji_18(state: &mut AppState) {
+    apply_demo(state);
+    state.local.pinned = vec![
+        "emoji:1faeb".into(),
+        "emoji:1faf9".into(),
+        "emoji:1fafa".into(),
+        "emoji:1facc".into(),
+        "emoji:1fadd".into(),
+        "emoji:1f6d9".into(),
+        "emoji:1fa8b".into(),
+        "emoji:1fa8c".into(),
+        "emoji:1fa8d".into(),
+        "emoji:1f1ec-1f1e7".into(),
+        "emoji:0031-fe0f-20e3".into(),
+        "emoji:1f468-200d-1f469-200d-1f467-200d-1f466".into(),
+        "emoji:1f469-200d-1f4bb".into(),
+    ];
+    state.emoji_category = crate::emoji::EmojiCategory::All;
+    state.emoji_menu = None;
+    state.emoji_menu_index = 0;
+    state.panel_open = false;
+    state.local.emoji_skin_tone = 3;
+    state.scope = Scope::Emoji;
+    state.selected = 0;
+    state.invalidate_snapshot();
+    state.set_query_text("");
+    state.refresh_overlays();
 }
 
 pub fn scene_onboarding(state: &mut AppState) {
@@ -849,6 +927,12 @@ pub fn scene_commands(state: &mut AppState) {
     state.set_query_text("my");
 }
 
+pub fn scene_applications(state: &mut AppState) {
+    apply_demo(state);
+    state.scope = Scope::Applications;
+    state.set_query_text("");
+}
+
 pub fn scene_notes_scope(state: &mut AppState) {
     apply_demo(state);
     state.notes = demo_notes();
@@ -998,6 +1082,9 @@ pub const SCENES: &[Scene] = &[
     ("action-panel", scene_action_panel),
     ("settings", scene_settings),
     ("settings-applications", scene_settings_applications),
+    ("settings-files", scene_settings_files),
+    ("settings-hotkeys", scene_settings_hotkeys),
+    ("settings-guide", scene_settings_guide),
     ("settings-appearance", scene_settings_appearance),
     ("theme-paper", scene_theme_paper),
     ("theme-blush", scene_theme_blush),
@@ -1012,6 +1099,9 @@ pub const SCENES: &[Scene] = &[
     ("theme-paper-settings", scene_theme_paper_settings),
     ("theme-paper-confirm", scene_theme_paper_confirm),
     ("onboarding", scene_onboarding),
+    ("emoji", scene_emoji),
+    ("emoji-18", scene_emoji_18),
+    ("applications", scene_applications),
     ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),
     ("empty", scene_empty),

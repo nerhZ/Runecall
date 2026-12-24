@@ -287,7 +287,7 @@ fn arrows_wrap_and_skip_headers() {
 #[test]
 fn window_switch_hides_first_then_focuses() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
+    paste(&mut rt, "win ");
     assert_eq!(rt.state.scope, Scope::Windows);
     paste(&mut rt, "rust");
     assert_eq!(rt.state.results[0].kind, RowKind::Window);
@@ -298,41 +298,103 @@ fn window_switch_hides_first_then_focuses() {
 }
 
 #[test]
-fn scope_switching_uses_tab_alt_digits_and_clicks() {
+fn view_prefixes_route_from_root_and_tab_alt_are_unbound() {
     let (mut rt, _host) = runtime();
+
+    // Plain Tab and Alt+digits no longer switch views.
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
-    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::Window));
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert!(
-        rt.find("clip-preview").is_some(),
-        "clipboard opens split view"
-    );
-    // Shift+Tab goes back one scope.
-    send(
-        &mut rt,
-        with_mods(
-            Key::Tab,
-            Mods {
-                shift: true,
-                ..Mods::NONE
-            },
-        ),
-    );
-    assert_eq!(rt.state.scope, Scope::Windows);
-    // Ctrl+Tab remains a compatible alias.
-    send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    // Alt+3 jumps to Clipboard; Alt+1 back to All.
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    send(&mut rt, with_mods(Key::Text("1".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::All);
-    // Clicking a scope tab switches scope and keeps focus in the query.
-    tap_key(&mut rt, "scope-windows");
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert!(rt.find("scope-all").is_none());
+    assert!(rt.find("scope-windows").is_none());
+
+    // Keyword + space consumes the keyword and opens the complete view.
+    paste(&mut rt, "sys ");
+    assert_eq!(rt.state.scope, Scope::System);
+    assert_eq!(rt.state.query.text, "");
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::Action));
+    assert!(rt.find("view-breadcrumb").is_some());
+    paste(&mut rt, "lock");
+    assert_eq!(rt.state.query.text, "lock");
+    assert!(rt.state.results.iter().any(|r| matches!(
+        r.action,
+        crate::model::Action::Builtin(crate::model::BuiltinAction::System(
+            crate::model::SystemAction::LockScreen
+        ))
+    )));
+
+    // Esc backs out to the empty dashboard; a second Esc hides.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.state.results.iter().any(|r| r.id == "view:system"));
+
+    // Bare keyword puts the open-view prompt first; Enter opens the full view.
+    paste(&mut rt, "sys");
+    assert_eq!(rt.state.results[0].id, "view-prompt:system");
+    rt.update(|s, _| s.selected = 0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.scope, Scope::System);
+    assert_eq!(rt.state.query.text, "");
+
+    // Pasting keyword and filter together routes and keeps the filter.
+    send(&mut rt, key(Key::Escape));
+    paste(&mut rt, "win rust");
     assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.query.text, "rust");
+    assert_eq!(rt.state.results[0].kind, RowKind::Window);
+
+    // A bare keyword never hijacks a longer word.
+    send(&mut rt, key(Key::Escape));
+    paste(&mut rt, "winrar");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "winrar");
+
+    // Clicking a breadcrumb returns to the empty dashboard.
+    rt.update(|s, tx| s.enter_view(Scope::Clipboard, "cargo", tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.query.text, "cargo");
+    assert!(rt.find("clip-preview").is_some());
+    tap_key(&mut rt, "view-breadcrumb");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.query.text, "");
     assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // The remaining view keywords route into Applications and Commands & Snippets.
+    paste(&mut rt, "cmd ");
+    assert_eq!(rt.state.scope, Scope::Commands);
+    assert_eq!(rt.state.query.text, "");
+
+    send(&mut rt, key(Key::Escape));
+    paste(&mut rt, "app code");
+    assert_eq!(rt.state.scope, Scope::Applications);
+    assert_eq!(rt.state.query.text, "code");
+    assert!(rt.find("view-breadcrumb").is_some());
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::App));
+
+    // Bare `app` puts the Open Applications prompt first; Enter opens the complete view.
+    send(&mut rt, key(Key::Escape));
+    paste(&mut rt, "app");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.results[0].id, "view-prompt:applications");
+    rt.update(|s, _| s.selected = 0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.scope, Scope::Applications);
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.find("view-breadcrumb").is_some());
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::App));
+
+    // Root-only collection filters still narrow All without opening a view.
+    send(&mut rt, key(Key::Escape));
+    paste(&mut rt, "snip ");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::Snippet));
 }
 
 #[test]
@@ -775,20 +837,21 @@ fn calculator_runs_inline_and_copies_formatted_result() {
 // ---- Tab scope switching & Esc unwind ---------------------------------------------------------
 
 #[test]
-fn tab_cycles_scopes_without_rewriting_the_query() {
+fn tab_cycles_arguments_only_and_never_switches_scopes() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "vis");
     assert_eq!(rt.state.results[0].title, "Visual Studio Code");
     assert!(
         rt.find("completion-hint").is_none(),
-        "ghost completion is gone now that Tab switches scopes"
+        "ghost completion is gone"
     );
 
+    // Without an invocation context, plain Tab and Shift+Tab are inert.
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(rt.state.query.text, "vis", "Tab keeps the query intact");
     assert_eq!(rt.state.selected, 0);
-
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
     send(
         &mut rt,
         with_mods(
@@ -801,7 +864,6 @@ fn tab_cycles_scopes_without_rewriting_the_query() {
     );
     assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(rt.state.query.text, "vis");
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
 
     // Quicklinks with argument placeholders use Tab to enter their argument flow instead.
     let (mut rt, _host) = runtime();
@@ -870,15 +932,11 @@ fn escape_unwinds_one_layer_at_a_time() {
     });
     rt.frame(1.0 / 60.0);
 
-    // Non-All scope layer, then query, then hide.
+    // Leaving a view clears its filter and returns to the empty dashboard.
     assert_eq!(rt.state.esc_layer(), EscLayer::Scope);
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.query.text, "cargo");
-    assert_eq!(rt.state.esc_layer(), EscLayer::Query);
-    send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.query.text, "");
-    assert!(rt.state.visible);
     assert_eq!(rt.state.esc_layer(), EscLayer::Hide);
     send(&mut rt, key(Key::Escape));
     assert!(!rt.state.visible);
@@ -989,7 +1047,7 @@ fn right_arrow_only_enters_action_panel_at_query_end() {
 #[test]
 fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     assert!(rt.find("clip-preview").is_some());
     assert!(rt.find("action-panel").is_some());
     assert!(!rt.state.panel_open);
@@ -1112,7 +1170,7 @@ fn action_panel_uninstall_flow_confirms_and_reports_errors() {
 
     // Non-app rows do not offer Uninstall.
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(!rt.state.panel_actions.contains(&PanelAction::Uninstall));
 
@@ -1397,7 +1455,7 @@ fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
 #[test]
 fn action_panel_filters_actions_by_typing_and_clears_on_close() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
+    paste(&mut rt, "win ");
     paste(&mut rt, "terminal");
     assert_eq!(rt.state.results[0].title, "Windows Terminal");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
@@ -1474,7 +1532,7 @@ fn action_panel_direct_shortcuts_run_available_actions() {
 
     // Ctrl+Enter in the panel copies a clipboard item without pasting.
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied().len(), 1);
@@ -1483,7 +1541,7 @@ fn action_panel_direct_shortcuts_run_available_actions() {
 
     // Ctrl+Del deletes the selected clipboard item from inside the panel.
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     let before = rt.state.clipboard.len();
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     send(&mut rt, with_mods(Key::Delete, ctrl()));
@@ -1499,7 +1557,7 @@ fn action_panel_direct_shortcuts_run_available_actions() {
 #[test]
 fn action_panel_filters_and_runs_clipboard_transform() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.state.results[1].id, "clip-demo-2");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
@@ -1616,7 +1674,7 @@ fn action_panel_pins_hides_and_restores_items() {
 #[test]
 fn kill_process_requires_confirmation_and_then_terminates() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("2".into()), Mods::ALT));
+    paste(&mut rt, "win ");
     paste(&mut rt, "terminal");
     assert_eq!(rt.state.results[0].title, "Windows Terminal");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
@@ -1669,7 +1727,7 @@ fn kill_process_requires_confirmation_and_then_terminates() {
 #[test]
 fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     assert_eq!(rt.state.scope, Scope::Clipboard);
     assert_eq!(rt.state.results[0].id, "clip-demo-1");
     assert!(rt.find("clip-preview").is_some());
@@ -1690,7 +1748,7 @@ fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
 
     // Ctrl+Enter copies only, never pastes.
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
     let text = match &rt.state.results[1].action {
         crate::model::Action::PasteClipboard { text, .. } => text.clone(),
@@ -1707,7 +1765,7 @@ fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
 fn failed_paste_stays_copied_and_reports_through_hud() {
     let (mut rt, host) = runtime();
     host.set_paste_error(Some("the previous window did not regain focus"));
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied().len(), 1, "the item is still copied");
     assert!(host.pasted().is_empty());
@@ -1720,7 +1778,7 @@ fn failed_paste_stays_copied_and_reports_through_hud() {
 #[test]
 fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
     let second_id = rt.state.results[1].id.clone();
     let before = rt.state.clipboard.len();
@@ -1766,7 +1824,7 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
 #[test]
 fn clipboard_split_preview_renders_text_color_and_image_entries() {
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     // Multi-line text.
     rt.update(|s, _| s.selected = 1);
     rt.frame(1.0 / 60.0);
@@ -2561,7 +2619,7 @@ fn clipboard_split_rows_use_simplified_titles_short_ages_and_scope_placeholders(
     );
 
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     rt.frame(1.0 / 30.0);
     let tree = rt.accessibility_tree();
     let labels: Vec<String> = tree
@@ -3427,13 +3485,17 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
         crate::path_browse::dir_query(&crate::path_browse::parent_dir(dir.path()).unwrap())
     );
 
-    // Tab on a file keeps its normal scope-switching behaviour.
+    // Plain Tab no longer switches views while a file is selected in path browsing.
     rt.update(|s, tx| s.browse_folder(dir.path(), tx));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.state.results[rt.state.selected].title, "root.txt");
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(
+        rt.state.query.text,
+        crate::path_browse::dir_query(dir.path())
+    );
 }
 
 #[test]
@@ -4105,8 +4167,8 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
 }
 
 #[test]
-fn file_index_cached_worker_result_updates_before_scan_completes() {
-    let (mut rt, _host) = runtime();
+fn file_index_cached_worker_result_marks_ready_and_refresh_forces_scan() {
+    let (mut rt, host) = runtime();
     let cached = Arc::new(vec![crate::model::FileEntry::from_path(
         std::path::PathBuf::from("C:/dev/cached.txt"),
     )]);
@@ -4118,18 +4180,32 @@ fn file_index_cached_worker_result_updates_before_scan_completes() {
         s.settings.file_search_roots = vec!["C:/dev".into()];
         s.start_file_index();
         let generation = s.file_index_generation;
-        s.finish_file_index_cache_for(generation, Arc::clone(&cached), Arc::clone(&privileged));
+        s.finish_file_index_cache_ready_for(
+            generation,
+            Arc::clone(&cached),
+            Arc::clone(&privileged),
+        );
         assert_eq!(s.files.as_ref(), cached.as_ref());
         assert!(
-            s.files_loading,
-            "cached data appears while the background scan continues"
+            !s.files_loading,
+            "a matching cache is ready without waiting for a full scan"
         );
-        s.finish_file_index_cache_for(
+        s.finish_file_index_cache_ready_for(
             generation.wrapping_sub(1),
             Arc::new(Vec::new()),
             Arc::clone(&privileged),
         );
         assert_eq!(s.files.as_ref(), cached.as_ref(), "stale cache ignored");
+
+        s.refresh_file_index();
+        assert!(s.files_loading);
+        let request = host.last_file_scan_request().expect("refresh scan");
+        assert!(
+            !request.load_cache,
+            "explicit refresh scans instead of silently reloading the cache"
+        );
+
+        let generation = s.file_index_generation;
         s.finish_file_index_computed_for(
             generation,
             Arc::clone(&final_files),
@@ -4144,14 +4220,72 @@ fn file_index_cached_worker_result_updates_before_scan_completes() {
 }
 
 #[test]
+fn file_search_shows_searching_and_loading_indicators() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.settings.file_search = true;
+        s.settings.file_search_specific_folders = true;
+        s.settings.file_search_roots = vec!["C:/dev".into()];
+        s.files = Arc::new(fixtures::demo_files());
+        s.files_loading = false;
+        s.set_query_text("f no-such-report");
+        s.search_pending = true;
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("file-search-status").is_some(),
+        "pending file search shows a visible searching indicator"
+    );
+
+    rt.update(|s, _| {
+        s.search_pending = false;
+        s.files_loading = true;
+        s.file_scan_dirs_scanned = 0;
+        s.file_scan_files_found = 0;
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("index-status").is_some());
+    assert!(rt.find("file-search-status").is_none());
+
+    rt.update(|s, _| {
+        s.file_scan_dirs_scanned = 42;
+        s.file_scan_files_found = 1200;
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("index-status").is_some());
+}
+
+#[test]
+fn files_settings_refresh_button_forces_a_scan() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Files), tx));
+    settle(&mut rt);
+    assert!(rt.find("files-refresh-index").is_some());
+    let before = host.file_scan_requests().len();
+    tap_key(&mut rt, "files-refresh-index");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.files_loading);
+    let requests = host.file_scan_requests();
+    assert!(requests.len() > before);
+    let request = requests.last().expect("refresh scan request");
+    assert!(
+        !request.load_cache,
+        "refresh scans instead of touching the disk cache path"
+    );
+    assert!(!request.roots.is_empty());
+}
+
+#[test]
 fn file_search_triggers_from_f_keyword_only_without_files_scope_tab() {
     let (mut rt, _host) = runtime();
     assert!(
         rt.find("scope-files").is_none(),
         "the launcher has no Files scope tab"
     );
-    assert!(rt.find("scope-all").is_some());
-    assert!(rt.find("scope-notes").is_some());
+    assert!(
+        rt.find("scope-all").is_none() && rt.find("scope-notes").is_none(),
+        "the launcher has no permanent scope rail"
+    );
     rt.update(|s, _| {
         s.settings.file_search = true;
         s.files = Arc::new(fixtures::demo_files());
@@ -5488,6 +5622,7 @@ fn settings_arrows_stay_in_the_active_tab_body() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+    assert!(rt.find("guide-keyboard-card").is_some());
 
     let assert_in_guide_body = |rt: &Runtime<AppState>| {
         let focus = rt.presented_focus_key();
@@ -5516,7 +5651,10 @@ fn settings_arrows_stay_in_the_active_tab_body() {
     for _ in 0..4 {
         send(&mut rt, key(Key::Up));
         assert_in_guide_body(&rt);
-        assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
+        assert!(matches!(
+            rt.presented_focus_key(),
+            Some("guide-alias-cb" | "guide-open-hotkeys")
+        ));
     }
 }
 
@@ -5789,7 +5927,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
 }
 
 #[test]
-fn settings_guide_alias_enter_fills_query_and_closes() {
+fn settings_guide_alias_enter_opens_view_and_closes() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
@@ -5800,8 +5938,10 @@ fn settings_guide_alias_enter_fills_query_and_closes() {
     assert!(!rt.state.settings_window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "cb ");
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.query.text, "");
     assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.find("view-breadcrumb").is_some());
 }
 
 #[test]
@@ -5815,7 +5955,14 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
         s.open_settings_window(None, tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.presented_focus_key(), Some("alias-remove-0"));
+    assert_eq!(rt.presented_focus_key(), Some("alias-edit-0"));
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("alias-edit-0"));
+    rt.update(|_, tx| tx.focus("alias-remove-0", true));
+    rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(
         !rt.state
@@ -5833,6 +5980,149 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
     assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("settings-edit-commands"));
+}
+
+#[test]
+fn clearing_one_alias_keeps_focus_on_a_remaining_alias_row() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.set_alias("app:visual-studio-code", "vsc");
+        s.local.set_alias("app:spotify", "spot");
+    });
+    rt.update(|s, tx| {
+        s.set_settings_tab(crate::model::SettingsTab::Aliases);
+        s.open_settings_window(None, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("alias-edit-1", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    rt.update(|s, _| {
+        let focused = s.alias_draft.focused;
+        s.alias_draft = rune::TextEdit::new("");
+        s.alias_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.local.aliases.len(), 1);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("alias-edit-0"),
+        "clearing a trailing alias focuses the remaining alias row instead of a missing key"
+    );
+}
+
+#[test]
+fn guide_initial_focus_follows_custom_clipboard_keyword() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.local.view_keywords.insert("clipboard".into(), "c".into());
+    });
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("guide-alias-c").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("guide-alias-c"));
+    send(&mut rt, key(Key::Left));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("settings-tab-guide"));
+}
+
+#[test]
+fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkeys-keywords-card").is_some());
+    assert!(rt.find("hotkeys-aliases-card").is_some());
+    rt.update(|_, tx| tx.focus("hotkeys-app-aliases-open", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.settings_tab,
+        crate::model::SettingsTab::Applications
+    );
+
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "guide-open-hotkeys");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+
+    // Section aliases are editable from Hotkeys, reject conflicts, and update the Guide.
+    rt.update(|_, tx| tx.focus("hotkeys-keyword-edit-system", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::SetViewKeyword {
+            scope: Scope::System
+        }
+    ));
+    rt.update(|s, _| {
+        let focused = s.view_keyword_draft.focused;
+        s.view_keyword_draft = rune::TextEdit::new("s");
+        s.view_keyword_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state
+            .local
+            .view_keywords
+            .get("system")
+            .map(String::as_str),
+        Some("s")
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("hotkeys-keyword-edit-system")
+    );
+    rt.update(|s, _| {
+        assert_eq!(
+            crate::model::route_view_prefix("s brightness", &s.local.view_keywords),
+            Some((Scope::System, "brightness"))
+        );
+        assert_eq!(
+            crate::model::route_view_prefix("sys brightness", &s.local.view_keywords),
+            None
+        );
+    });
+
+    rt.update(|_, tx| tx.focus("hotkeys-keyword-edit-commands", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    rt.update(|s, _| {
+        let focused = s.view_keyword_draft.focused;
+        s.view_keyword_draft = rune::TextEdit::new("s");
+        s.view_keyword_draft.focused = focused;
+    });
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::SetViewKeyword {
+            scope: Scope::Commands
+        }
+    ));
+    assert!(
+        rt.state
+            .view_keyword_error
+            .as_deref()
+            .is_some_and(|error| error.contains("System & Controls"))
+    );
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+
+    rt.update(|s, tx| s.open_guide(tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("guide-alias-s").is_some());
+    tap_key(&mut rt, "guide-alias-s");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.scope, Scope::System);
+    assert_eq!(rt.state.query.text, "");
 }
 
 #[test]
@@ -6382,7 +6672,7 @@ fn text_modals_support_keyboard_button_navigation() {
 #[test]
 fn clipboard_capture_updates_open_split_view() {
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     assert_eq!(rt.state.clipboard_count, 7);
     rt.update(|s, _tx| {
         s.clipboard.upsert(
@@ -6452,25 +6742,64 @@ fn overflow_cue_appears_only_when_content_exceeds_viewport() {
     settle(&mut rt);
     assert!(
         view::content_overflows(&rt.state),
-        "idle state has more content than fits"
+        "the dashboard with Settings and Guide needs scrolling"
+    );
+    assert!(
+        rt.state.results.iter().any(|r| r.id == "view:clipboard"),
+        "dashboard exposes Tools & Views rows"
+    );
+    assert!(
+        rt.state.results.iter().any(|r| r.id == "tool:settings")
+            && rt.state.results.iter().any(|r| r.id == "tool:guide"),
+        "dashboard exposes Settings and Guide in Tools & Views"
     );
     assert!(
         rt.find("list-scrollbar-thumb").is_some(),
-        "overflowing idle list shows the scrollbar cue"
+        "overflowing dashboard shows the scrollbar cue"
     );
+
+    // Pin enough items to exceed the viewport; the scrollbar cue must appear.
+    rt.update(|s, _| {
+        for app in &s.catalog.apps {
+            s.local.toggle_pin(&app.id);
+        }
+        for command in s.catalog.commands.iter().filter(|c| c.quicklink.is_none()) {
+            s.local.toggle_pin(&command.id);
+        }
+        for snippet in &s.catalog.snippets {
+            s.local.toggle_pin(&snippet.id);
+        }
+        for window in &s.windows {
+            s.local.toggle_pin(&window.id());
+        }
+        s.set_query_text("");
+    });
+    settle(&mut rt);
+    assert!(
+        view::content_overflows(&rt.state),
+        "pinned overflow exceeds the viewport"
+    );
+    assert!(
+        rt.find("list-scrollbar-thumb").is_some(),
+        "overflowing list shows the scrollbar cue"
+    );
+
     paste(&mut rt, "visual");
+    settle(&mut rt);
     assert!(
         !view::content_overflows(&rt.state),
-        "short result list fits without overflow"
+        "short result list fits without overflow (query {:?}, {} results, max {} viewport {} measured {})",
+        rt.state.query.text,
+        rt.state.results.len(),
+        rt.state.list_scroll_max,
+        rt.state.list_scroll_viewport,
+        rt.state.list_scroll_measured
     );
     assert!(
         rt.find("list-scrollbar-thumb").is_none(),
         "scrollbar disappears when results fit"
     );
-    // Scope counts remain in the scope rail, never as a persistent indexed label.
     assert!(rt.find("index-status").is_none());
-    assert!(rt.find("scope-windows").is_some());
-    assert!(rt.find("scope-clipboard").is_some());
 }
 
 #[test]
@@ -7172,7 +7501,8 @@ fn notes_view_browses_read_only_files_and_copies_only_contents() {
         s.invalidate_snapshot();
     });
 
-    paste(&mut rt, "notes");
+    paste(&mut rt, "notes ");
+    assert_eq!(rt.state.scope, Scope::Notes);
     assert_eq!(rt.state.results[0].id, "builtin:notes");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Notes));
@@ -7192,7 +7522,7 @@ fn notes_view_browses_read_only_files_and_copies_only_contents() {
     // Reopen, switch notes with Alt+Up, and copy the new body.
     rt.update(|s, tx| {
         s.show(tx);
-        s.set_query_text("notes");
+        s.enter_view(Scope::Notes, "", tx);
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
@@ -7208,7 +7538,7 @@ fn notes_view_browses_read_only_files_and_copies_only_contents() {
     // Typing filters the list and arrows select a matching file.
     rt.update(|s, tx| {
         s.show(tx);
-        s.set_query_text("notes");
+        s.enter_view(Scope::Notes, "", tx);
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
@@ -7708,10 +8038,11 @@ fn notes_scope_after_files_lists_searches_and_opens_notes() {
         s.invalidate_snapshot();
     });
 
-    // Alt+7 jumps to the Notes scope now that Files is not a scope tab.
-    send(&mut rt, with_mods(Key::Text("7".into()), Mods::ALT));
+    // The `note` keyword opens the Notes view from the dashboard.
+    paste(&mut rt, "note ");
     assert_eq!(rt.state.scope, Scope::Notes);
-    assert!(rt.find("scope-notes").is_some());
+    assert!(rt.find("view-breadcrumb").is_some());
+    assert!(rt.find("scope-notes").is_none());
     assert_eq!(rt.state.results[0].id, "builtin:notes");
     assert_eq!(rt.state.results[1].kind, RowKind::Note);
     assert_eq!(rt.state.results[1].title, "Ideas");
@@ -10252,7 +10583,7 @@ fn notes_refresh_invalidates_search_results_when_returning_to_all() {
         s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
         s.invalidate_snapshot();
     });
-    paste(&mut rt, "notes");
+    paste(&mut rt, "notes ");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Notes));
     std::fs::write(notes_dir.join("Alpha.md"), "unique body text").unwrap();
@@ -10262,6 +10593,7 @@ fn notes_refresh_invalidates_search_results_when_returning_to_all() {
     send(&mut rt, key(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.scope, Scope::Notes);
     rt.update(|s, _| s.set_query_text("unique body"));
     rt.frame(1.0 / 60.0);
     assert!(
@@ -10310,9 +10642,9 @@ fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
 }
 
 #[test]
-fn emoji_scope_alt_six_searches_and_pastes_selected_emoji() {
+fn emoji_scope_alt_six_searches_and_copies_selected_emoji() {
     let (mut rt, host) = runtime();
-    send(&mut rt, with_mods(Key::Text("6".into()), Mods::ALT));
+    paste(&mut rt, "em ");
     assert_eq!(rt.state.scope, Scope::Emoji);
     paste(&mut rt, "rocket");
     assert!(!rt.state.results.is_empty());
@@ -10323,9 +10655,362 @@ fn emoji_scope_alt_six_searches_and_pastes_selected_emoji() {
     };
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert_eq!(host.copied(), vec![ch.clone()]);
-    assert_eq!(host.pasted(), vec![(ch, 0)]);
-    assert_eq!(host.paste_restore_flags(), vec![true]);
+    assert_eq!(host.copied(), vec![ch]);
+    assert!(
+        host.pasted().is_empty(),
+        "Enter copies the emoji to the clipboard instead of auto-pasting"
+    );
+    assert_eq!(host.paste_restore_flags(), Vec::<bool>::new());
+}
+
+#[test]
+fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.local.pinned = vec!["emoji:1f680".into(), "emoji:1f44d".into()];
+        s.invalidate_snapshot();
+        s.set_scope(Scope::Emoji, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("emoji-picker").is_some());
+    assert!(rt.find("emoji-grid").is_some());
+    assert!(rt.find("emoji-cell-0").is_some());
+    assert!(rt.find("emoji-category-button").is_some());
+    assert!(rt.find("emoji-tone-button").is_some());
+    assert!(rt.find("action-panel").is_none());
+    assert!(rt.find("emoji-actions-menu").is_none());
+    assert!(rt.find("file-preview").is_none());
+    assert!(rt.find("footer-pos").is_none());
+    assert_eq!(rt.state.emoji_pinned_count(), 2);
+    let first = &rt.state.results[0];
+    assert!(first.pinned);
+    assert_eq!(first.id, "emoji:1f680");
+
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(!rt.state.panel_open);
+    assert!(rt.find("action-panel").is_none());
+    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert!(
+        !rt.state
+            .panel_actions
+            .contains(&crate::model::PanelAction::ToggleHidden)
+    );
+}
+
+#[test]
+fn emojis_keyword_routes_to_emoji_view() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "emojis ");
+    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert!(!rt.state.results.is_empty());
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "emojis");
+    assert_eq!(rt.state.scope, Scope::All);
+    assert_eq!(rt.state.results[0].id, "view-prompt:emoji");
+}
+
+#[test]
+fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert_eq!(rt.state.selected, 0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.selected, 1);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(
+        rt.state.selected,
+        1 + crate::emoji::GRID_COLUMNS,
+        "Down moves by one grid row"
+    );
+    send(&mut rt, key(Key::End));
+    assert_eq!(rt.state.selected, rt.state.results.len() - 1);
+    send(&mut rt, key(Key::Home));
+    assert_eq!(rt.state.selected, 0);
+    let grid_y = rt.find("emoji-grid").unwrap().1;
+
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert_eq!(
+        rt.state.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Category)
+    );
+    assert!(rt.find("emoji-category-menu").is_some());
+    assert!(rt.find("emoji-category-8").is_some());
+    assert!(rt.find("emoji-grid").is_some(), "grid stays mounted");
+    assert_eq!(
+        rt.find("emoji-grid").unwrap().1,
+        grid_y,
+        "dropdown overlays the grid without pushing it down"
+    );
+    assert_eq!(rt.state.emoji_menu_index, 0);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.emoji_menu_index, 1);
+    assert_eq!(rt.state.emoji_category, crate::emoji::EmojiCategory::All);
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.scope, Scope::Emoji, "Esc closes the menu first");
+    assert_eq!(rt.state.emoji_category, crate::emoji::EmojiCategory::All);
+
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.emoji_category,
+        crate::emoji::EmojiCategory::SmileysPeople
+    );
+    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(
+        rt.state.local.emoji_category,
+        crate::emoji::EmojiCategory::SmileysPeople.index() as u8
+    );
+
+    tap_key(&mut rt, "emoji-category-button");
+    assert!(rt.find("emoji-category-menu").is_some());
+    tap_key(&mut rt, "emoji-category-2");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoji_category,
+        crate::emoji::EmojiCategory::AnimalsNature
+    );
+    assert_eq!(rt.state.emoji_menu, None);
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.len() < crate::emoji::EMOJIS.len());
+
+    tap_key(&mut rt, "emoji-category-button");
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.emoji_category,
+        crate::emoji::EmojiCategory::FoodDrink,
+        "dropdown stays keyboard-navigable after opening it with the pointer"
+    );
+}
+
+#[test]
+fn emoji_pin_and_paste_keybinds_work() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("rocket");
+    });
+    rt.frame(1.0 / 60.0);
+    let pinned_id = rt.state.results[0].id.clone();
+    let ctrl_shift = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(rt.state.local.is_pinned(&pinned_id));
+    assert!(rt.state.results[0].pinned);
+    assert!(rt.state.visible);
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(!rt.state.local.is_pinned(&pinned_id));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(rt.state.local.is_pinned(&pinned_id));
+
+    send(&mut rt, with_mods(Key::Command('v'), ctrl_shift));
+    assert_eq!(host.pasted().len(), 1, "Ctrl+Shift+V auto-pastes emoji");
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn emoji_scroll_metrics_reserve_issue_and_notice_banners() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("rocket");
+        s.list_scroll_measured = false;
+        s.startup_warning = None;
+        s.notice = None;
+    });
+    let base_viewport = view::list_scroll_metrics(&rt.state).1;
+    rt.update(|s, _| {
+        s.startup_warning = Some("Test warning".into());
+        s.notice = Some(crate::model::Notice::info("Test notice"));
+    });
+    let shrunk_viewport = view::list_scroll_metrics(&rt.state).1;
+    assert_eq!(
+        base_viewport - shrunk_viewport,
+        72.0,
+        "issue (38 px) and notice (34 px) banners shrink the emoji grid viewport"
+    );
+}
+
+#[test]
+fn emoji_variant_pin_state_matches_toggled_identity() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("waving hand");
+    });
+    rt.frame(1.0 / 60.0);
+    let ctrl_shift = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    let base_id = rt.state.results[0].id.clone();
+    assert_eq!(base_id, "emoji:1f44b");
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(rt.state.local.is_pinned(&base_id));
+
+    rt.update(|s, _| s.set_query_text("waving hand dark skin"));
+    rt.frame(1.0 / 60.0);
+    let variant_id = "emoji:1f44b-1f3ff";
+    let variant_pos = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.id == variant_id)
+        .expect("dark variant row");
+    assert!(
+        !rt.state.results[variant_pos].pinned,
+        "pinning the base emoji must not mark a variant row pinned"
+    );
+    rt.update(|s, _| s.selected = variant_pos);
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(rt.state.local.is_pinned(variant_id));
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .find(|row| row.id == variant_id)
+            .is_some_and(|row| row.pinned)
+    );
+    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(!rt.state.local.is_pinned(variant_id));
+    assert!(rt.state.local.is_pinned(&base_id));
+}
+
+#[test]
+fn emoji_hide_keybind_is_gone_and_enter_still_copies() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("rocket");
+    });
+    rt.frame(1.0 / 60.0);
+    let ch = match &rt.state.results[0].action {
+        crate::model::Action::PasteEmoji { ch, .. } => ch.clone(),
+        other => panic!("unexpected emoji action: {other:?}"),
+    };
+    let id = rt.state.results[0].id.clone();
+    let ctrl_shift = Mods {
+        ctrl: true,
+        cmd: true,
+        shift: true,
+        ..Mods::NONE
+    };
+    send(&mut rt, with_mods(Key::Command('h'), ctrl_shift));
+    assert!(!rt.state.local.is_hidden(&id));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.scope, Scope::Emoji);
+
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.visible);
+    assert_eq!(host.copied(), vec![ch]);
+}
+
+#[test]
+fn emoji_skin_tone_preference_resolves_variants() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("waving hand");
+    });
+    rt.frame(1.0 / 60.0);
+    let default = rt.state.results[0].title.clone();
+    assert!(default.contains("Waving Hand"));
+    assert!(!default.contains("Skin Tone"));
+    rt.update(|s, tx| s.set_emoji_skin_tone(5, tx));
+    rt.frame(1.0 / 60.0);
+    let dark = rt.state.results[0].title.clone();
+    assert!(dark.contains("Dark Skin Tone"), "got {dark:?}");
+    assert_eq!(rt.state.results[0].id, "emoji:1f44b");
+
+    rt.update(|s, _| s.set_query_text("waving hand dark skin"));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "emoji:1f44b-1f3ff"),
+        "explicit tone search exposes the variant sequence"
+    );
+}
+
+#[test]
+fn emoji_skin_tone_dropdown_changes_tone_and_persists_when_picker_closes() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+        s.set_query_text("waving hand");
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('y'), ctrl()));
+    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    assert!(rt.find("emoji-tone-menu").is_some());
+    assert!(rt.find("emoji-tone-5").is_some());
+    assert_eq!(rt.state.emoji_menu_index, 0);
+    for _ in 0..5 {
+        send(&mut rt, key(Key::Down));
+    }
+    assert_eq!(rt.state.emoji_menu_index, 5);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.local.emoji_skin_tone, 5);
+    assert!(rt.state.results[0].title.contains("Dark Skin Tone"));
+
+    tap_key(&mut rt, "emoji-tone-button");
+    assert!(rt.find("emoji-tone-menu").is_some());
+    tap_key(&mut rt, "emoji-tone-0");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.local.emoji_skin_tone, 0);
+    assert_eq!(rt.state.emoji_menu, None);
+
+    rt.update(|s, tx| {
+        s.local.emoji_skin_tone = 5;
+        s.local.emoji_category = crate::emoji::EmojiCategory::AnimalsNature.index() as u8;
+        s.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
+        s.prepare_for_open(tx);
+    });
+    assert_eq!(
+        rt.state.emoji_category,
+        crate::emoji::EmojiCategory::AnimalsNature
+    );
+    assert_eq!(rt.state.local.emoji_skin_tone, 5);
+}
+
+#[test]
+fn emoji_dropdown_keybinds_work() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.set_scope(Scope::Emoji, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert_eq!(
+        rt.state.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Category)
+    );
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.scope, Scope::Emoji);
+
+    send(&mut rt, with_mods(Key::Command('y'), ctrl()));
+    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    assert!(rt.find("emoji-tone-menu").is_some());
+    send(&mut rt, key(Key::Escape));
+
+    tap_key(&mut rt, "emoji-tone-button");
+    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.local.emoji_skin_tone, 1);
 }
 
 #[test]
@@ -10673,7 +11358,7 @@ fn background_search_auto_close_restores_query_focus() {
 #[test]
 fn clip_filter_closes_action_panel_and_restores_query_focus() {
     let (mut rt, _host) = runtime();
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    paste(&mut rt, "cb ");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     assert!(!rt.state.query.focused);
@@ -11280,12 +11965,10 @@ fn folder_ctrl_tab_and_ctrl_shift_tab_drill_in_and_go_to_parent() {
         rt.state.results.first().map(|row| &row.action),
         Some(crate::model::Action::BrowseFolder { .. })
     ));
-    // Plain Tab stays reserved for top tabs even on a highlighted folder.
+    // Plain Tab is inert on a highlighted folder; Ctrl+Tab drills in.
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::Windows);
+    assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(rt.state.query.text, before);
-    rt.update(|s, tx| s.set_scope(Scope::All, tx));
-    rt.frame(1.0 / 60.0);
 
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(rt.state.query.text, inside);
@@ -13017,7 +13700,7 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
             row.title
         );
     }
-    rt.update(|s, _| s.set_query_text("em rocket"));
+    rt.update(|s, tx| s.enter_view(Scope::Emoji, "rocket", tx));
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state

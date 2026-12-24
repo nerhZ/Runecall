@@ -16,7 +16,6 @@ pub const PANEL_INSET: f32 = 0.0;
 pub const CARD_RADIUS: f32 = 28.0;
 
 pub const HEADER_HEIGHT: f32 = 58.0;
-pub const TABS_HEIGHT: f32 = 34.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
 /// Compact single-line row height. 10 rows + 2 section headers fit inside the list viewport.
 pub const ROW_HEIGHT: f32 = 38.0;
@@ -1740,7 +1739,7 @@ mod tests {
     fn layout_tokens_fit_ten_rows_and_two_headers() {
         // Inner card height = window - 2*inset.
         let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
-        let chrome = HEADER_HEIGHT + TABS_HEIGHT + FOOTER_HEIGHT + 2.0;
+        let chrome = HEADER_HEIGHT + FOOTER_HEIGHT + 2.0;
         let list_h = card_h - chrome - 12.0; // list padding
         let content = 10.0 * ROW_HEIGHT + 2.0 * SECTION_HEIGHT;
         assert!(

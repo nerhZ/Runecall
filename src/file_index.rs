@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::model::{FileEntry, Settings};
 
 const MAX_ISSUES: usize = 6;
-const CACHE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefaultRoot {
@@ -211,55 +210,8 @@ fn push_privileged_route(routes: &mut Vec<PathBuf>, path: &Path) {
     *routes = set.into_routes();
 }
 
-fn cmp_ascii_lower(a: &str, b: &str) -> std::cmp::Ordering {
-    let mut left = a.bytes().map(|byte| byte.to_ascii_lowercase());
-    let mut right = b.bytes().map(|byte| byte.to_ascii_lowercase());
-    loop {
-        match (left.next(), right.next()) {
-            (Some(x), Some(y)) => match x.cmp(&y) {
-                std::cmp::Ordering::Equal => continue,
-                other => return other,
-            },
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-        }
-    }
-}
-
-fn cmp_name_lower(a: &str, b: &str) -> std::cmp::Ordering {
-    cmp_ascii_lower(a, b)
-}
-
-fn normalized_path_byte(byte: u8) -> u8 {
-    let byte = if byte == b'/' { b'\\' } else { byte };
-    if cfg!(windows) {
-        byte.to_ascii_lowercase()
-    } else {
-        byte
-    }
-}
-
-fn cmp_path_order(a: &Path, b: &Path) -> std::cmp::Ordering {
-    let left = a.to_string_lossy();
-    let right = b.to_string_lossy();
-    let mut left = left.bytes().map(normalized_path_byte);
-    let mut right = right.bytes().map(normalized_path_byte);
-    loop {
-        match (left.next(), right.next()) {
-            (Some(x), Some(y)) => match x.cmp(&y) {
-                std::cmp::Ordering::Equal => continue,
-                other => return other,
-            },
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-        }
-    }
-}
-
 fn cmp_file_order(a: &FileEntry, b: &FileEntry) -> std::cmp::Ordering {
-    cmp_name_lower(&a.name, &b.name).then_with(|| cmp_path_order(&a.path, &b.path))
+    a.search.cmp(&b.search).then_with(|| a.path.cmp(&b.path))
 }
 
 fn is_file_list_sorted(files: &[FileEntry]) -> bool {
@@ -268,7 +220,7 @@ fn is_file_list_sorted(files: &[FileEntry]) -> bool {
         .all(|pair| cmp_file_order(&pair[0], &pair[1]) != std::cmp::Ordering::Greater)
 }
 
-/// Merge normal and privileged file lists, sorting by name then path and removing duplicates.
+/// Merge normal and privileged file lists, sorting by normalized path and removing duplicates.
 /// Already-sorted inputs are merged linearly so large whole-drive indexes stay cheap.
 pub fn merge_file_lists(mut base: Vec<FileEntry>, extra: &[FileEntry]) -> Vec<FileEntry> {
     if extra.is_empty() {
@@ -356,13 +308,6 @@ pub fn merge_privileged_scan(
 
 pub fn dir_read_is_privileged(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::PermissionDenied
-}
-
-#[derive(Serialize, Deserialize)]
-struct FileIndexCache {
-    version: u32,
-    roots: Vec<String>,
-    files: Vec<String>,
 }
 
 fn is_reparse_or_symlink(path: &Path, metadata: &fs::Metadata, file_type: fs::FileType) -> bool {
@@ -496,23 +441,150 @@ fn skipped_dir_path(path: &Path, name: &str) -> bool {
 }
 
 fn sort_and_dedup(files: &mut Vec<FileEntry>) {
-    files.sort_by_cached_key(|file| {
-        (
-            file.name.to_ascii_lowercase(),
-            normalized_path_key(&file.path),
-        )
-    });
+    files.sort_unstable_by(cmp_file_order);
     files.dedup_by(|a, b| normalized_path_key(&a.path) == normalized_path_key(&b.path));
 }
 
-/// Load a cached index when the version and effective root set match.
-pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
-    if roots.is_empty() {
+const CACHE_MAGIC: &[u8; 8] = b"RNCIDX3\0";
+const LEGACY_CACHE_VERSION: u32 = 2;
+
+#[derive(Serialize, Deserialize)]
+struct LegacyFileIndexCache {
+    version: u32,
+    roots: Vec<String>,
+    files: Vec<String>,
+}
+
+fn push_varint(out: &mut Vec<u8>, mut value: u32) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn take_varint(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut value = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*pos)?;
+        *pos += 1;
+        if shift >= 32 {
+            return None;
+        }
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+    }
+}
+
+fn encode_binary_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>, String> {
+    let root_strings: Vec<String> = roots
+        .iter()
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
+    let root_keys = sorted_root_keys(roots);
+    let mut key_buf = String::new();
+    let mut selected: Vec<&FileEntry> = Vec::with_capacity(files.len());
+    for file in files {
+        normalized_path_key_into(&file.path, &mut key_buf);
+        if root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key_buf, root))
+        {
+            selected.push(file);
+        }
+    }
+    let file_count =
+        u32::try_from(selected.len()).map_err(|_| "File index is too large to cache".to_owned())?;
+    let mut out = Vec::with_capacity(selected.len().saturating_mul(21) + 64);
+    out.extend_from_slice(CACHE_MAGIC);
+    push_varint(&mut out, root_strings.len() as u32);
+    for root in &root_strings {
+        let len = u32::try_from(root.len())
+            .map_err(|_| "File search root is too long to cache".to_owned())?;
+        push_varint(&mut out, len);
+        out.extend_from_slice(root.as_bytes());
+    }
+    push_varint(&mut out, file_count);
+    let mut previous: Vec<u8> = Vec::new();
+    for file in selected {
+        let raw = file.path.to_string_lossy();
+        let bytes = raw.as_bytes();
+        let mut prefix = 0usize;
+        let max_prefix = previous.len().min(bytes.len());
+        while prefix < max_prefix && previous[prefix] == bytes[prefix] {
+            prefix += 1;
+        }
+        let suffix = &bytes[prefix..];
+        push_varint(&mut out, prefix as u32);
+        push_varint(&mut out, suffix.len() as u32);
+        out.extend_from_slice(suffix);
+        out.push(file.rank);
+        previous.clear();
+        previous.extend_from_slice(bytes);
+    }
+    Ok(out)
+}
+
+fn decode_binary_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
+    if !bytes.starts_with(CACHE_MAGIC) {
         return None;
     }
-    let bytes = crate::secure_store::read_bytes(path).ok()??;
-    let cache: FileIndexCache = serde_json::from_slice(&bytes).ok()?;
-    if cache.version != CACHE_VERSION {
+    let mut pos = CACHE_MAGIC.len();
+    let root_count = take_varint(bytes, &mut pos)? as usize;
+    if root_count > 64 {
+        return None;
+    }
+    let mut cached_roots = Vec::with_capacity(root_count);
+    for _ in 0..root_count {
+        let len = take_varint(bytes, &mut pos)? as usize;
+        let end = pos.checked_add(len)?;
+        let raw = bytes.get(pos..end)?;
+        pos = end;
+        cached_roots.push(String::from_utf8(raw.to_vec()).ok()?);
+    }
+    if sorted_root_keys(&cached_roots.iter().map(PathBuf::from).collect::<Vec<_>>())
+        != sorted_root_keys(roots)
+    {
+        return None;
+    }
+    let file_count = take_varint(bytes, &mut pos)? as usize;
+    if file_count > bytes.len().saturating_sub(pos) {
+        return None;
+    }
+    let mut files = Vec::with_capacity(file_count);
+    let mut previous = Vec::<u8>::new();
+    for _ in 0..file_count {
+        let prefix = take_varint(bytes, &mut pos)? as usize;
+        let suffix_len = take_varint(bytes, &mut pos)? as usize;
+        if prefix > previous.len() {
+            return None;
+        }
+        let end = pos.checked_add(suffix_len)?;
+        let suffix = bytes.get(pos..end)?;
+        pos = end;
+        let rank = *bytes.get(pos)?;
+        pos += 1;
+        let mut raw = Vec::with_capacity(prefix + suffix_len);
+        raw.extend_from_slice(&previous[..prefix]);
+        raw.extend_from_slice(suffix);
+        let text = String::from_utf8(raw).ok()?;
+        previous.clear();
+        previous.extend_from_slice(text.as_bytes());
+        files.push(FileEntry::from_path_with_rank(PathBuf::from(text), rank));
+    }
+    if pos != bytes.len() {
+        return None;
+    }
+    Some(files)
+}
+
+fn decode_legacy_json_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
+    let cache: LegacyFileIndexCache = serde_json::from_slice(bytes).ok()?;
+    if cache.version != LEGACY_CACHE_VERSION {
         return None;
     }
     let cached_roots: Vec<PathBuf> = cache.roots.iter().map(PathBuf::from).collect();
@@ -536,6 +608,24 @@ pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
     Some(files)
 }
 
+/// Load a cached index plus whether it came from the legacy JSON format.
+pub fn load_cache_with_legacy(path: &Path, roots: &[PathBuf]) -> Option<(Vec<FileEntry>, bool)> {
+    if roots.is_empty() {
+        return None;
+    }
+    let bytes = crate::secure_store::read_bytes(path).ok()??;
+    if bytes.starts_with(CACHE_MAGIC) {
+        decode_binary_cache(&bytes, roots).map(|files| (files, false))
+    } else {
+        decode_legacy_json_cache(&bytes, roots).map(|files| (files, true))
+    }
+}
+
+/// Load a cached index when the version and effective root set match.
+pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
+    load_cache_with_legacy(path, roots).map(|(files, _)| files)
+}
+
 /// Cache file holding files found by an elevated privileged-route scan.
 pub fn privileged_cache_path(index_cache: &Path) -> PathBuf {
     let name = index_cache
@@ -551,19 +641,7 @@ pub fn privileged_cache_path(index_cache: &Path) -> PathBuf {
 
 /// Serialize and encrypt a file index cache without touching the disk.
 pub fn encode_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>, String> {
-    let cache = FileIndexCache {
-        version: CACHE_VERSION,
-        roots: roots
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-        files: files
-            .iter()
-            .map(|f| f.path.to_string_lossy().into_owned())
-            .collect(),
-    };
-    let bytes = serde_json::to_vec(&cache)
-        .map_err(|err| format!("Could not serialise file index cache: {err}"))?;
+    let bytes = encode_binary_cache(roots, files)?;
     crate::secure_store::encrypt_bytes(&bytes)
 }
 
@@ -580,7 +658,7 @@ pub struct FileScanProgress {
 }
 
 /// Scan the given roots without following links/reparse points. Files are returned sorted by
-/// name then path so empty-prefix results are deterministic.
+/// normalized path so cache front-coding and incremental merges stay linear.
 #[cfg(test)]
 fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
     scan_file_roots_with_progress(roots, None, &mut |_| {})
@@ -1357,10 +1435,11 @@ mod tests {
             names.contains(&"too-deep.txt"),
             "every depth is indexed: {names:?}"
         );
-        // Sorted by name.
-        let mut sorted = names.clone();
-        sorted.sort_by_key(|n| n.to_ascii_lowercase());
-        assert_eq!(names, sorted);
+        // Sorted by normalized path (the cache can front-code neighbouring paths).
+        let keys: Vec<&str> = scan.files.iter().map(|f| f.search.as_str()).collect();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        assert_eq!(keys, sorted);
         assert!(scan.issues.is_empty(), "{:?}", scan.issues);
     }
 
@@ -1687,13 +1766,41 @@ mod tests {
         assert!(crate::secure_store::is_encrypted(&encrypted));
 
         let plain = crate::secure_store::read_bytes(&path).unwrap().unwrap();
-        let mut raw: serde_json::Value = serde_json::from_slice(&plain).unwrap();
-        raw["version"] = serde_json::json!(CACHE_VERSION + 1);
-        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert!(
+            plain.starts_with(CACHE_MAGIC),
+            "cache uses compact binary format"
+        );
+        let mut future = plain.clone();
+        future[CACHE_MAGIC.len() - 1] = b'9';
+        crate::secure_store::write_encrypted(&path, &future).unwrap();
         assert!(load_cache(&path, &roots).is_none(), "future version");
 
-        fs::write(&path, b"not json").unwrap();
+        crate::secure_store::write_encrypted(&path, b"not a cache").unwrap();
         assert!(load_cache(&path, &roots).is_none(), "corrupt cache");
+
+        // Legacy JSON caches still load once and are upgraded on the next write.
+        let legacy_path = dir.path().join("legacy-index.json");
+        let legacy = LegacyFileIndexCache {
+            version: LEGACY_CACHE_VERSION,
+            roots: roots
+                .iter()
+                .map(|root| root.to_string_lossy().into_owned())
+                .collect(),
+            files: vec![file.to_string_lossy().into_owned()],
+        };
+        let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+        crate::secure_store::write_encrypted(&legacy_path, &legacy_bytes).unwrap();
+        let (migrated, was_legacy) =
+            load_cache_with_legacy(&legacy_path, &roots).expect("legacy cache loads");
+        assert!(was_legacy);
+        assert_eq!(migrated, files);
+        let future_legacy = serde_json::json!({"version": 9, "roots": [], "files": []});
+        crate::secure_store::write_encrypted(
+            &legacy_path,
+            &serde_json::to_vec(&future_legacy).unwrap(),
+        )
+        .unwrap();
+        assert!(load_cache(&legacy_path, &roots).is_none());
     }
 
     #[test]

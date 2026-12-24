@@ -14,6 +14,7 @@ mod color_palette;
 mod color_picker;
 mod config;
 mod emoji;
+mod emoji_font;
 mod eval;
 mod file_index;
 mod file_preview;
@@ -40,6 +41,7 @@ mod theme;
 mod timers;
 mod transforms;
 mod tray;
+mod ui_icons;
 mod updater;
 mod usage;
 mod view;
@@ -149,10 +151,17 @@ fn main() {
     let initial_paused = !clipboard_enabled;
     let hotkey_label = config::hotkey_label(&hotkey);
 
+    // Register the bundled colour emoji font process-wide without replacing Rune's bundled
+    // Inter faces (`AppSpec::fonts` would replace the default faces).
+    rune::ensure_el_hooks();
+    let _ = rune::text::add_static_font(emoji_font::BYTES);
+    let _ = rune::text::add_static_font(emoji_font::EMOJI18_BYTES);
+
     let spec = AppSpec::<AppState> {
         on_key: Some(app::handle_app_key),
         poll: if headless { None } else { Some(app::poll_app) },
         scenes: fixtures::SCENES,
+        families: (emoji_font::SANS_STACK, emoji_font::MONO_STACK),
         ..AppSpec::new(
             "Runecall",
             theme::WINDOW_SIZE,
@@ -161,6 +170,7 @@ fn main() {
         )
     };
     let mut app = App::new(spec)
+        .emoji_family(emoji_font::FAMILY)
         .tab_visits_controls(true)
         .window_options(window_options())
         .windowless()
@@ -479,5 +489,11 @@ fn main() {
         }
         state
     });
+    // Rune does not load the executable's icon resource by itself; build.rs embeds
+    // `icons\icon.ico` as resource ID 1 for every window's title bar, taskbar, and Alt+Tab icon.
+    #[cfg(target_os = "windows")]
+    if !headless {
+        rune::set_app_icon_resource(1);
+    }
     app.run();
 }

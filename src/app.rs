@@ -173,6 +173,7 @@ enum EntryHotkeyOwner {
 pub enum EscLayer {
     Modal,
     ActionPanel,
+    EmojiMenu,
     SubView,
     ClipFilter,
     Scope,
@@ -299,6 +300,9 @@ pub struct AppState {
     // Query + results.
     pub query: TextEdit,
     pub alias_draft: TextEdit,
+    pub alias_opener_key: Option<String>,
+    pub view_keyword_draft: TextEdit,
+    pub view_keyword_error: Option<String>,
     pub rename_draft: TextEdit,
     pub rename_error: Option<String>,
     pub create_draft: TextEdit,
@@ -317,6 +321,9 @@ pub struct AppState {
     pub path_back: Vec<String>,
     pub path_forward: Vec<String>,
     pub scope: Scope,
+    pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoji_menu: Option<crate::emoji::EmojiDropdown>,
+    pub emoji_menu_index: usize,
     pub clip_filter: ClipFilter,
     pub selected: usize,
     pub results: Vec<ResultRow>,
@@ -606,6 +613,9 @@ impl AppState {
             startup_warning,
             query,
             alias_draft: TextEdit::new(""),
+            alias_opener_key: None,
+            view_keyword_draft: TextEdit::new(""),
+            view_keyword_error: None,
             rename_draft: TextEdit::new(""),
             rename_error: None,
             create_draft: TextEdit::new(""),
@@ -621,6 +631,11 @@ impl AppState {
             path_back: Vec::new(),
             path_forward: Vec::new(),
             scope: Scope::All,
+            emoji_category: crate::emoji::EmojiCategory::from_index(usize::from(
+                local.emoji_category,
+            )),
+            emoji_menu: None,
+            emoji_menu_index: 0,
             clip_filter: ClipFilter::All,
             selected: 0,
             results: Vec::new(),
@@ -1113,6 +1128,9 @@ impl AppState {
             audio: self.audio.clone(),
             media: self.media.clone(),
             paste_stack: self.local.paste_stack.clone(),
+            emoji_category: self.emoji_category,
+            emoji_skin_tone: self.local.emoji_skin_tone,
+            view_keywords: self.local.view_keywords.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -1201,6 +1219,10 @@ impl AppState {
         self.live_intent_active = false;
         self.query.focused = true;
         self.scope = Scope::All;
+        self.emoji_category =
+            crate::emoji::EmojiCategory::from_index(usize::from(self.local.emoji_category));
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
         self.clip_filter = ClipFilter::All;
         self.selected = 0;
         if !self.modal_owned_by_settings() {
@@ -1615,12 +1637,69 @@ impl AppState {
             .unwrap_or_else(|| format!("list-{row_index}"))
     }
 
+    /// Enter a first-class view from the root dashboard, consuming the prefix keyword and
+    /// starting the view with `filter` as its query.
+    pub fn enter_view(&mut self, scope: Scope, filter: &str, tx: &mut Tx) {
+        let len = filter.len();
+        self.query = TextEdit::new(filter);
+        self.query.focused = true;
+        self.query.anchor = len;
+        self.query.focus = len;
+        if self.scope != scope {
+            self.set_scope(scope, tx);
+            return;
+        }
+        self.reset_panel_state();
+        self.abort_script_view();
+        self.subview = None;
+        self.tab_switch_anim = true;
+        self.selected = 0;
+        self.notice = None;
+        if scope == Scope::Notes {
+            self.refresh_notes();
+        }
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.lib_mode = LibAddMode::None;
+        self.cancel_capture_operations();
+        self.reset_file_preview();
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.invalidate_snapshot();
+        self.maybe_schedule_live_eval();
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        if scope == Scope::Emoji {
+            tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        }
+        tx.focus("query", false);
+    }
+
+    /// Leave a view for the empty root dashboard (Esc or the header breadcrumb).
+    pub fn back_to_all(&mut self, tx: &mut Tx) {
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.set_scope(Scope::All, tx);
+    }
+
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
         self.animate_if_enabled(tx);
+        if self.scope == Scope::All
+            && self.subview.is_none()
+            && !self.modal.is_open()
+            && let Some((scope, rest)) =
+                crate::model::route_view_prefix(&self.query.text, &self.local.view_keywords)
+        {
+            let rest = rest.to_owned();
+            self.enter_view(scope, &rest, tx);
+            return;
+        }
         self.notice = None;
         self.panel_open = false;
         self.panel_selected = 0;
         self.panel_filter = TextEdit::new("");
+        self.emoji_menu = None;
         self.reset_panel_scroll();
         self.abort_script_view();
         self.subview = None;
@@ -1634,6 +1713,9 @@ impl AppState {
         self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        if self.scope == Scope::Emoji {
+            tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        }
     }
 
     /// Typing while focus sits on a non-text subview control closes the subview and resumes
@@ -1677,6 +1759,121 @@ impl AppState {
 
     pub fn selected_row(&self) -> Option<&ResultRow> {
         self.results.get(self.selected)
+    }
+
+    pub fn emoji_pinned_count(&self) -> usize {
+        self.results
+            .iter()
+            .take_while(|row| row.pinned && row.kind == RowKind::Emoji)
+            .count()
+    }
+
+    pub fn emoji_dropdown_open(&self, dropdown: crate::emoji::EmojiDropdown) -> bool {
+        self.emoji_menu == Some(dropdown)
+    }
+
+    fn open_emoji_dropdown(&mut self, dropdown: crate::emoji::EmojiDropdown, tx: &mut Tx) {
+        if self.scope != Scope::Emoji || self.modal.is_open() || self.subview.is_some() {
+            return;
+        }
+        if self.panel_open {
+            self.reset_panel_state();
+        }
+        self.emoji_menu = Some(dropdown);
+        self.emoji_menu_index = match dropdown {
+            crate::emoji::EmojiDropdown::Category => self.emoji_category.index(),
+            crate::emoji::EmojiDropdown::Tone => usize::from(self.local.emoji_skin_tone.min(5)),
+        };
+        self.notice = None;
+        tx.focus("query", false);
+    }
+
+    pub fn toggle_emoji_dropdown(&mut self, dropdown: crate::emoji::EmojiDropdown, tx: &mut Tx) {
+        if self.emoji_menu == Some(dropdown) {
+            self.close_emoji_dropdown(tx);
+        } else {
+            self.open_emoji_dropdown(dropdown, tx);
+        }
+    }
+
+    pub fn close_emoji_dropdown(&mut self, tx: &mut Tx) {
+        self.emoji_menu = None;
+        tx.focus("query", false);
+    }
+
+    pub fn hover_emoji_menu(&mut self, index: usize) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        if index < dropdown.option_count() && self.emoji_menu_index != index {
+            self.emoji_menu_index = index;
+        }
+    }
+
+    pub fn move_emoji_menu(&mut self, delta: isize) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        let len = dropdown.option_count() as isize;
+        if len > 0 {
+            self.emoji_menu_index =
+                (self.emoji_menu_index as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    pub fn select_emoji_menu_option(&mut self, index: usize, tx: &mut Tx) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        if index >= dropdown.option_count() {
+            return;
+        }
+        self.emoji_menu_index = index;
+        match dropdown {
+            crate::emoji::EmojiDropdown::Category => {
+                self.set_emoji_category(crate::emoji::EmojiCategory::from_index(index), tx);
+            }
+            crate::emoji::EmojiDropdown::Tone => self.set_emoji_skin_tone(index as u8, tx),
+        }
+    }
+
+    fn confirm_emoji_menu(&mut self, tx: &mut Tx) {
+        self.select_emoji_menu_option(self.emoji_menu_index, tx);
+    }
+
+    pub fn set_emoji_category(&mut self, category: crate::emoji::EmojiCategory, tx: &mut Tx) {
+        self.emoji_category = category;
+        self.local.emoji_category = category.index() as u8;
+        self.persist_local();
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn set_emoji_skin_tone(&mut self, tone: u8, tx: &mut Tx) {
+        let tone = tone.min(5);
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        if self.local.emoji_skin_tone == tone {
+            tx.focus("query", false);
+            return;
+        }
+        let previous_id = self.selected_row().map(|row| row.id.clone());
+        self.local.emoji_skin_tone = tone;
+        self.persist_local();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        if self.search_service.is_none() {
+            self.select_preserving_id(previous_id);
+        } else {
+            self.pending_selection = previous_id;
+        }
+        tx.focus("query", false);
     }
 
     /// Active invocation-pattern argument context for the selected quicklink, parameterised
@@ -1918,6 +2115,125 @@ impl AppState {
         true
     }
 
+    fn handle_emoji_picker_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let ctrl = ev.mods.ctrl || ev.mods.cmd;
+        if ctrl && ev.mods.shift && !ev.mods.alt {
+            let ch = match &ev.key {
+                Key::Command(c) => Some(*c),
+                Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
+                _ => None,
+            };
+            if let Some(ch) = ch {
+                match ch.to_ascii_lowercase() {
+                    'p' => {
+                        self.emoji_menu = None;
+                        self.run_panel_action(PanelAction::TogglePin, tx);
+                        return true;
+                    }
+                    'v' => {
+                        self.emoji_menu = None;
+                        self.run_panel_action(PanelAction::PasteEmoji, tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(dropdown) = self.emoji_menu {
+            if let Some(ch) = ctrl_char(ev) {
+                match ch {
+                    't' => {
+                        self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx);
+                        return true;
+                    }
+                    'y' => {
+                        self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Tone, tx);
+                        return true;
+                    }
+                    _ => {
+                        self.emoji_menu = None;
+                        return false;
+                    }
+                }
+            }
+            if !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt {
+                match &ev.key {
+                    Key::Up => {
+                        self.move_emoji_menu(-1);
+                        return true;
+                    }
+                    Key::Down => {
+                        self.move_emoji_menu(1);
+                        return true;
+                    }
+                    Key::Home => {
+                        self.emoji_menu_index = 0;
+                        return true;
+                    }
+                    Key::End => {
+                        self.emoji_menu_index = dropdown.option_count().saturating_sub(1);
+                        return true;
+                    }
+                    Key::Enter => {
+                        self.confirm_emoji_menu(tx);
+                        return true;
+                    }
+                    Key::Escape => {
+                        self.close_emoji_dropdown(tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            self.emoji_menu = None;
+        }
+        if let Some(ch) = ctrl_char(ev) {
+            match ch {
+                't' => {
+                    self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx);
+                    return true;
+                }
+                'y' => {
+                    self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Tone, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+            return false;
+        }
+        let direction = match &ev.key {
+            Key::Left => "left",
+            Key::Right => "right",
+            Key::Up => "up",
+            Key::Down => "down",
+            Key::PageUp => "page_up",
+            Key::PageDown => "page_down",
+            Key::Home => "home",
+            Key::End => "end",
+            _ => return false,
+        };
+        let len = self.results.len();
+        if len == 0 {
+            return true;
+        }
+        if let Some((next, row)) = crate::emoji::move_grid_selection(
+            self.selected,
+            len,
+            self.emoji_pinned_count(),
+            crate::emoji::GRID_COLUMNS,
+            direction,
+        ) {
+            if next != self.selected {
+                self.selected = next;
+                self.refresh_panel_actions();
+            }
+            tx.scroll_into_view(format!("emoji-grid-row-{row}"));
+        }
+        true
+    }
+
     pub fn move_selection(&mut self, delta: isize, tx: &mut Tx) {
         if self.subview.is_some() || self.modal.is_open() {
             return;
@@ -1968,6 +2284,9 @@ impl AppState {
         self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        if scope == Scope::Emoji {
+            tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        }
         tx.focus("query", false);
     }
 
@@ -1995,22 +2314,9 @@ impl AppState {
         self.set_clip_filter(self.clip_filter.next(), tx);
     }
 
+    #[cfg(test)]
     pub fn available_scopes(&self) -> Vec<Scope> {
         Scope::ALL.to_vec()
-    }
-
-    pub fn cycle_scope(&mut self, backwards: bool, tx: &mut Tx) {
-        let scopes = self.available_scopes();
-        if scopes.is_empty() {
-            return;
-        }
-        let pos = scopes.iter().position(|&s| s == self.scope).unwrap_or(0);
-        let next = if backwards {
-            scopes[(pos + scopes.len() - 1) % scopes.len()]
-        } else {
-            scopes[(pos + 1) % scopes.len()]
-        };
-        self.set_scope(next, tx);
     }
 
     pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
@@ -2094,6 +2400,8 @@ impl AppState {
             EscLayer::Modal
         } else if self.panel_open {
             EscLayer::ActionPanel
+        } else if self.emoji_menu.is_some() {
+            EscLayer::EmojiMenu
         } else if self.subview.is_some() {
             EscLayer::SubView
         } else if self.scope == Scope::Clipboard && self.clip_filter != ClipFilter::All {
@@ -2115,9 +2423,10 @@ impl AppState {
         match layer {
             EscLayer::Modal => self.cancel_modal(tx),
             EscLayer::ActionPanel => self.close_panel(tx),
+            EscLayer::EmojiMenu => self.close_emoji_dropdown(tx),
             EscLayer::SubView => self.close_subview(tx),
             EscLayer::ClipFilter => self.set_clip_filter(ClipFilter::All, tx),
-            EscLayer::Scope => self.set_scope(Scope::All, tx),
+            EscLayer::Scope => self.back_to_all(tx),
             EscLayer::Query => self.clear_query(tx),
             EscLayer::Hide => self.hide(tx),
             EscLayer::None => {}
@@ -2147,9 +2456,15 @@ impl AppState {
     // ---- Action Panel ------------------------------------------------------------------------
 
     pub fn open_panel(&mut self, tx: &mut Tx) -> bool {
-        if self.modal.is_open() || self.subview.is_some() || self.selected_row().is_none() {
+        if self.scope == Scope::Emoji
+            || self.modal.is_open()
+            || self.subview.is_some()
+            || self.selected_row().is_none()
+        {
             return false;
         }
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
         self.panel_filter = TextEdit::new("");
         self.panel_filter.focused = true;
         self.reset_panel_scroll();
@@ -2169,6 +2484,7 @@ impl AppState {
         self.panel_open = false;
         self.panel_selected = 0;
         self.panel_filter = TextEdit::new("");
+        self.emoji_menu = None;
         self.reset_panel_scroll();
         self.refresh_panel_actions();
     }
@@ -2383,7 +2699,8 @@ impl AppState {
                 out.push(PanelAction::ToggleHidden);
             }
             Action::PasteEmoji { .. } => {
-                out.push(PanelAction::CopyOnly);
+                out.push(PanelAction::PasteEmoji);
+                out.push(PanelAction::TogglePin);
             }
             Action::PasteStackNext => {}
             Action::Timer(timer_action) => {
@@ -2558,7 +2875,11 @@ impl AppState {
                 }
             }
             Action::Builtin(_) => {
-                out.push(PanelAction::SetAlias);
+                // Dashboard and keyword-prompt view rows are fixed navigation, not aliasable
+                // managed items.
+                if !row.id.starts_with("view:") && !row.id.starts_with("view-prompt:") {
+                    out.push(PanelAction::SetAlias);
+                }
             }
             Action::SearchWeb { .. } | Action::RunCommand { .. } | Action::CompleteQuery { .. } => {
             }
@@ -2976,6 +3297,32 @@ impl AppState {
                 self.invalidate_snapshot();
                 self.recompute(true);
                 tx.focus("query", false);
+            }
+            PanelAction::PasteEmoji => {
+                self.panel_open = false;
+                if let Action::PasteEmoji { ch, name } = &row.action {
+                    let ch = ch.clone();
+                    let name = name.clone();
+                    self.record_usage(&row.id);
+                    match self.host.copy_text(&ch) {
+                        Ok(()) => {
+                            let restore_previous = self.visible;
+                            self.hide(tx);
+                            match self.host.paste_text(&ch, 0, restore_previous) {
+                                Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
+                                Err(err) => {
+                                    self.host.show_hud("Copied - couldn't paste here", &err)
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                                self.notice =
+                                    Some(Notice::error(format!("Could not copy emoji: {err}")));
+                            }
+                        }
+                    }
+                }
             }
             PanelAction::TimerReset => {
                 self.panel_open = false;
@@ -4332,12 +4679,8 @@ impl AppState {
                 self.record_usage(&row_id);
                 match self.host.copy_text(&ch) {
                     Ok(()) => {
-                        let restore_previous = self.visible;
                         self.hide(tx);
-                        match self.host.paste_text(&ch, 0, restore_previous) {
-                            Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
-                            Err(err) => self.host.show_hud("Copied - couldn't paste here", &err),
-                        }
+                        self.host.show_hud("Copied Emoji", &format!("{ch} {name}"));
                     }
                     Err(err) => {
                         if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
@@ -6079,14 +6422,43 @@ impl AppState {
     }
 
     pub fn open_alias_modal(&mut self, id: String, label: String, tx: &mut Tx) {
+        self.open_alias_modal_with_opener(id, label, None, tx);
+    }
+
+    pub fn open_alias_modal_with_opener(
+        &mut self,
+        id: String,
+        label: String,
+        opener_key: Option<String>,
+        tx: &mut Tx,
+    ) {
         let existing = self.local.alias_for(&id).unwrap_or("").to_owned();
         self.alias_draft = TextEdit::new(existing);
         self.alias_draft.focused = true;
+        self.alias_opener_key = opener_key;
         self.panel_open = false;
         self.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::SetAlias { id, label };
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("alias-input", false);
+    }
+
+    pub fn open_view_keyword_modal(
+        &mut self,
+        scope: Scope,
+        opener_key: Option<String>,
+        tx: &mut Tx,
+    ) {
+        let current = crate::model::view_keyword_for(scope, &self.local.view_keywords);
+        self.view_keyword_draft = TextEdit::new(current);
+        self.view_keyword_draft.focused = true;
+        self.view_keyword_error = None;
+        self.alias_opener_key = opener_key;
+        self.panel_open = false;
+        self.modal_in_settings = self.in_settings_window(tx);
+        self.modal = Modal::SetViewKeyword { scope };
+        self.set_notice_for_tx(None, tx);
+        tx.focus_when_shown("view-keyword-input", false);
     }
 
     pub(crate) fn settings_initial_focus_key(&self) -> String {
@@ -6101,10 +6473,13 @@ impl AppState {
             SettingsTab::Applications => "applications-search".to_owned(),
             SettingsTab::Files => "toggle-file-search".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
-            SettingsTab::Guide => "guide-alias-cb".to_owned(),
+            SettingsTab::Guide => format!(
+                "guide-alias-{}",
+                crate::model::view_keyword_for(Scope::Clipboard, &self.local.view_keywords)
+            ),
             SettingsTab::Aliases => {
                 if !self.managed_aliases().is_empty() {
-                    "alias-remove-0".to_owned()
+                    "alias-edit-0".to_owned()
                 } else if let Some((_, _, pinned, _)) = self.managed_items().first() {
                     if *pinned {
                         "manage-unpin-0".to_owned()
@@ -6386,6 +6761,7 @@ impl AppState {
             && matches!(
                 self.modal,
                 Modal::SetAlias { .. }
+                    | Modal::SetViewKeyword { .. }
                     | Modal::Backup { .. }
                     | Modal::ConfirmImportBackup { .. }
                     | Modal::PatchNotes
@@ -7107,7 +7483,7 @@ impl AppState {
         self.open_settings_tab(SettingsTab::Appearance, tx);
     }
 
-    /// Fill a section alias or converter example into the search box and jump to `All` scope.
+    /// Fill a root filter or converter example into the search box (routes view keywords).
     pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
         let from_settings = self.in_settings_window(tx);
         if from_settings {
@@ -7122,6 +7498,13 @@ impl AppState {
         self.subview = None;
         self.panel_open = false;
         self.modal = Modal::None;
+        if let Some((scope, rest)) =
+            crate::model::route_view_prefix(text, &self.local.view_keywords)
+        {
+            let rest = rest.to_owned();
+            self.enter_view(scope, &rest, tx);
+            return;
+        }
         self.scope = Scope::All;
         self.query = TextEdit::new(text);
         self.query.focused = true;
@@ -9439,6 +9822,9 @@ impl AppState {
                     .unwrap_or(path)
                     .to_owned();
                 push(id.clone(), label);
+            } else if let Some(item) = id.strip_prefix("emoji:").and_then(crate::emoji::item_by_id)
+            {
+                push(id.clone(), format!("{} {}", item.ch, item.name));
             }
         }
         drop(push);
@@ -9738,11 +10124,13 @@ impl AppState {
             self.complete_onboarding();
         }
         let was_note_zoom = matches!(self.modal, Modal::NoteZoom { .. });
+        let was_view_keyword = matches!(self.modal, Modal::SetViewKeyword { .. });
         let alias_id = match &self.modal {
             Modal::SetAlias { id, .. } => Some(id.clone()),
             _ => None,
         };
         self.modal = Modal::None;
+        self.view_keyword_error = None;
         self.rename_error = None;
         self.create_error = None;
         self.move_error = None;
@@ -9752,6 +10140,12 @@ impl AppState {
             if self.in_settings_window(tx) {
                 self.focus_after_alias_close(Some(&id), tx);
             } else if self.subview.is_none() {
+                tx.focus("query", false);
+            }
+        } else if was_view_keyword {
+            if let Some(key) = self.alias_opener_key.take() {
+                tx.focus_when_shown(key, true);
+            } else if self.subview.is_none() && !self.in_settings_window(tx) {
                 tx.focus("query", false);
             }
         } else if was_note_zoom && self.subview == Some(SubView::Notes) {
@@ -9914,7 +10308,26 @@ impl AppState {
         }
     }
 
-    fn focus_after_alias_close(&self, id: Option<&str>, tx: &mut Tx) {
+    fn focus_after_alias_close(&mut self, id: Option<&str>, tx: &mut Tx) {
+        if let Some(key) = self.alias_opener_key.take() {
+            let target = if let Some(index) = key
+                .strip_prefix("alias-edit-")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+            {
+                let len = self.managed_aliases().len();
+                if len == 0 {
+                    "settings-tab-aliases".to_owned()
+                } else {
+                    format!("alias-edit-{}", index.min(len - 1))
+                }
+            } else if self.managed_aliases().is_empty() && key.starts_with("hotkeys-alias-edit-") {
+                "hotkey-main-record".to_owned()
+            } else {
+                key
+            };
+            tx.focus_when_shown(target, true);
+            return;
+        }
         if self.in_settings_window(tx) {
             let still_visible = id.is_some_and(|id| {
                 self.applications_visible_indices()
@@ -9955,6 +10368,90 @@ impl AppState {
     pub fn clear_alias(&mut self, tx: &mut Tx) {
         self.alias_draft = TextEdit::new("");
         self.confirm_set_alias(tx);
+    }
+
+    pub fn handle_view_keyword_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::SetViewKeyword { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_set_view_keyword(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_set_view_keyword(&mut self, tx: &mut Tx) {
+        let Modal::SetViewKeyword { scope } = self.modal.clone() else {
+            return;
+        };
+        let label = scope.view_title().unwrap_or(scope.label());
+        let raw = self.view_keyword_draft.text.trim();
+        if raw.is_empty() {
+            self.local.view_keywords.remove(scope.key());
+            self.view_keyword_error = None;
+            self.persist_local();
+            self.modal = Modal::None;
+            self.invalidate_snapshot();
+            self.recompute(false);
+            self.set_notice_for_tx(
+                Some(Notice::info(format!(
+                    "{label} keyword reset to {}",
+                    scope.view_keyword()
+                ))),
+                tx,
+            );
+            self.focus_after_alias_close(None, tx);
+            return;
+        }
+        let keyword = match crate::model::clean_view_keyword(raw) {
+            Ok(keyword) => keyword,
+            Err(err) => {
+                self.view_keyword_error = Some(err.to_owned());
+                tx.focus("view-keyword-input", false);
+                return;
+            }
+        };
+        if let Some(other) =
+            crate::model::view_keyword_conflict(scope, &keyword, &self.local.view_keywords)
+        {
+            self.view_keyword_error = Some(format!(
+                "\"{keyword}\" is already used by {}",
+                other.view_title().unwrap_or(other.label())
+            ));
+            tx.focus("view-keyword-input", false);
+            return;
+        }
+        if keyword == scope.view_keyword() {
+            self.local.view_keywords.remove(scope.key());
+        } else {
+            self.local
+                .view_keywords
+                .insert(scope.key().to_owned(), keyword.clone());
+        }
+        self.view_keyword_error = None;
+        self.persist_local();
+        self.modal = Modal::None;
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.set_notice_for_tx(
+            Some(Notice::success(format!(
+                "{label} keyword set to \"{keyword}\""
+            ))),
+            tx,
+        );
+        self.focus_after_alias_close(None, tx);
+    }
+
+    pub fn clear_view_keyword(&mut self, tx: &mut Tx) {
+        self.view_keyword_draft = TextEdit::new("");
+        self.confirm_set_view_keyword(tx);
     }
 
     pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
@@ -10492,9 +10989,27 @@ impl AppState {
     }
 
     /// Start (or clear) the background file index for the effective roots. The native host
-    /// loads a matching disk cache on its worker before scanning so startup stays fast; headless
-    /// tests load synchronously for deterministic results.
+    /// loads a matching disk cache on its worker and is ready immediately on a cache hit; a
+    /// missing/mismatched cache triggers a scan. Explicit refreshes force a full scan.
     pub fn start_file_index(&mut self) {
+        self.start_file_index_with_scan(false);
+    }
+
+    /// Rescan the enabled roots even when a valid cache is present.
+    pub fn refresh_file_index(&mut self) {
+        if !self.settings.file_search {
+            self.settings_notice = Some(Notice::error(
+                "Turn on File search before refreshing the index",
+            ));
+            return;
+        }
+        if self.files_loading {
+            return;
+        }
+        self.start_file_index_with_scan(true);
+    }
+
+    fn start_file_index_with_scan(&mut self, force_scan: bool) {
         self.refresh_system_drives();
         self.file_index_generation = self.file_index_generation.wrapping_add(1);
         let generation = self.file_index_generation;
@@ -10538,8 +11053,9 @@ impl AppState {
             );
         }
         let async_cache = self.host.loads_file_index_cache_async();
-        let needs_cache_load =
-            self.paths.file_index.is_some() && (self.files.is_empty() || roots_changed);
+        let needs_cache_load = !force_scan
+            && self.paths.file_index.is_some()
+            && (self.files.is_empty() || roots_changed);
         if async_cache {
             if roots_changed && !self.files.is_empty() {
                 crate::file_index::retain_files_under_roots(Arc::make_mut(&mut self.files), &roots);
@@ -10547,9 +11063,7 @@ impl AppState {
         } else {
             let mut cache_loaded = false;
             let mut privileged_loaded = false;
-            if let Some(path) = self.paths.file_index.as_deref()
-                && needs_cache_load
-            {
+            if needs_cache_load && let Some(path) = self.paths.file_index.as_deref() {
                 if let Some(cached) = crate::file_index::load_cache(path, &roots) {
                     self.files = Arc::new(cached);
                     cache_loaded = true;
@@ -10703,9 +11217,8 @@ impl AppState {
         );
     }
 
-    /// Completion hook for a cached index decoded and merged on the file worker. The
-    /// background scan is still running, so `files_loading` stays true.
-    pub fn finish_file_index_cache_for(
+    /// Completion hook when a matching disk cache was loaded and no scan is needed.
+    pub fn finish_file_index_cache_ready_for(
         &mut self,
         generation: u64,
         files: Arc<Vec<FileEntry>>,
@@ -10719,6 +11232,10 @@ impl AppState {
         }
         self.files = files;
         self.privileged_files = privileged_files;
+        self.files_loading = false;
+        self.file_scan_dirs_scanned = 0;
+        self.file_scan_files_found = 0;
+        self.file_scan_progress.set(0.0);
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -10939,7 +11456,7 @@ impl AppState {
     /// Watcher error or buffer-overflow notification: schedule a fresh background full scan.
     pub fn on_file_watch_rescan(&mut self) {
         if self.settings.file_search {
-            self.start_file_index();
+            self.start_file_index_with_scan(true);
         }
     }
 
@@ -11030,6 +11547,12 @@ impl AppState {
         }
         if self.panel_open {
             return self.handle_panel_filter_key(ev, tx);
+        }
+        if self.scope == Scope::Emoji
+            && self.subview.is_none()
+            && self.handle_emoji_picker_key(ev, tx)
+        {
+            return true;
         }
         if self.subview == Some(SubView::ScreenOcr)
             && (ev.mods.ctrl || ev.mods.cmd)
@@ -11161,10 +11684,6 @@ impl AppState {
             self.toggle_settings(tx);
             return true;
         }
-        if let Some(scope) = scope_shortcut(ev, &self.available_scopes()) {
-            self.set_scope(scope, tx);
-            return true;
-        }
         if (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.shift {
             match ev.key {
                 Key::Enter => {
@@ -11176,7 +11695,7 @@ impl AppState {
             }
         }
         // `Ctrl+Tab` drills into the highlighted folder while browsing a path;
-        // `Ctrl+Shift+Tab` goes to the parent. Plain `Tab` stays reserved for top tabs.
+        // `Ctrl+Shift+Tab` goes to the parent.
         if ev.key == Key::Tab && (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
             if ev.mods.shift {
                 if self.is_path_browsing() && self.browse_parent_folder(tx) {
@@ -11215,10 +11734,9 @@ impl AppState {
                 self.move_selection(6, tx);
                 true
             }
-            Key::Tab => {
-                self.cycle_scope(ev.mods.shift, tx);
-                true
-            }
+            // Plain Tab is reserved for quicklink/script arguments above; with no invocation
+            // context it has no view-cycling role.
+            Key::Tab => true,
             _ => false,
         }
     }
@@ -11235,6 +11753,20 @@ impl AppState {
         if settings_shortcut(ev) {
             self.toggle_settings(tx);
             return true;
+        }
+        if self.scope == Scope::Emoji
+            && let Some(ch) = ctrl_char(ev)
+        {
+            let dropdown = match ch {
+                't' => Some(crate::emoji::EmojiDropdown::Category),
+                'y' => Some(crate::emoji::EmojiDropdown::Tone),
+                _ => None,
+            };
+            if let Some(dropdown) = dropdown {
+                self.close_panel(tx);
+                self.open_emoji_dropdown(dropdown, tx);
+                return true;
+            }
         }
         if ev.mods.alt
             && ev.key == Key::Up
@@ -11407,7 +11939,9 @@ fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<Panel
         'h' => PanelAction::ToggleHidden,
         'n' => PanelAction::NewFolder,
         'v' => {
-            if available(PanelAction::PasteFiles) {
+            if available(PanelAction::PasteEmoji) {
+                PanelAction::PasteEmoji
+            } else if available(PanelAction::PasteFiles) {
                 PanelAction::PasteFiles
             } else {
                 PanelAction::PastePlainText
@@ -11660,21 +12194,6 @@ fn ctrl_char(ev: &KeyEvent) -> Option<char> {
         Key::Command(c) => Some(c.to_ascii_lowercase()),
         Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
         _ => None,
-    }
-}
-
-/// `Alt+1..N` (and the older `Ctrl+1..N` alias) jump directly to the Nth visible scope tab.
-fn scope_shortcut(ev: &KeyEvent, scopes: &[Scope]) -> Option<Scope> {
-    let ch = match &ev.key {
-        Key::Command(c) => *c,
-        Key::Text(t) if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd => t.chars().next()?,
-        _ => return None,
-    };
-    let idx = ch.to_digit(10)? as usize;
-    if idx >= 1 {
-        scopes.get(idx - 1).copied()
-    } else {
-        None
     }
 }
 

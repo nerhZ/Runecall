@@ -38,8 +38,31 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     }
     prefs.patch_notes_seen_version =
         crate::patch_notes::normalize_version(&prefs.patch_notes_seen_version);
+    prefs.emoji_skin_tone = prefs.emoji_skin_tone.min(5);
+    prefs.emoji_category = prefs.emoji_category.min(8);
+    normalize_view_keywords(&mut prefs.view_keywords);
     normalize_paste_stack(&mut prefs.paste_stack);
     Ok(prefs)
+}
+
+fn normalize_view_keywords(keywords: &mut std::collections::BTreeMap<String, String>) {
+    let input = std::mem::take(keywords);
+    let mut clean = std::collections::BTreeMap::new();
+    for scope in crate::model::VIEW_SCOPES {
+        let Some(raw) = input.get(scope.key()) else {
+            continue;
+        };
+        let Ok(keyword) = crate::model::clean_view_keyword(raw) else {
+            continue;
+        };
+        if keyword == scope.view_keyword()
+            || crate::model::view_keyword_conflict(scope, &keyword, &clean).is_some()
+        {
+            continue;
+        }
+        clean.insert(scope.key().to_owned(), keyword);
+    }
+    *keywords = clean;
 }
 
 fn normalize_paste_stack(stack: &mut Vec<String>) {
@@ -63,6 +86,9 @@ fn normalize_paste_stack(stack: &mut Vec<String>) {
 pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     let mut clean = prefs.clone();
     clean.version = 1;
+    clean.emoji_skin_tone = clean.emoji_skin_tone.min(5);
+    clean.emoji_category = clean.emoji_category.min(8);
+    normalize_view_keywords(&mut clean.view_keywords);
     clean.pinned.retain(|id| !clean.hidden.contains(id));
     clean.app_hotkeys.retain(|id, chord| {
         let chord = chord.trim();
@@ -178,6 +204,9 @@ mod tests {
             paste_stack: Vec::new(),
             onboarding_complete: None,
             settings_window_placement: None,
+            emoji_skin_tone: 0,
+            emoji_category: 0,
+            view_keywords: Default::default(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();
@@ -186,6 +215,73 @@ mod tests {
         assert_eq!(loaded.pinned.len(), 1);
         fs::write(&path, "not json").unwrap();
         assert!(load_file(&path).unwrap_err().contains("Could not parse"));
+    }
+
+    #[test]
+    fn emoji_preferences_clamp_and_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let prefs = LocalPrefs {
+            emoji_skin_tone: 9,
+            emoji_category: 99,
+            ..LocalPrefs::default()
+        };
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(loaded.emoji_skin_tone, 5);
+        assert_eq!(loaded.emoji_category, 8);
+
+        let valid = LocalPrefs {
+            emoji_skin_tone: 3,
+            emoji_category: 4,
+            ..LocalPrefs::default()
+        };
+        save_file(&path, &valid).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(loaded.emoji_skin_tone, 3);
+        assert_eq!(loaded.emoji_category, 4);
+
+        crate::secure_store::write_encrypted(
+            &path,
+            br#"{"version":1,"pinned":[],"hidden":[],"aliases":{}}"#,
+        )
+        .unwrap();
+        let legacy = load_file(&path).unwrap();
+        assert_eq!(legacy.emoji_skin_tone, 0);
+        assert_eq!(legacy.emoji_category, 0);
+    }
+
+    #[test]
+    fn view_keywords_normalize_on_load_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut keywords = std::collections::BTreeMap::new();
+        keywords.insert("system".into(), " S ".into());
+        keywords.insert("commands".into(), "s".into());
+        keywords.insert("notes".into(), "snip".into());
+        keywords.insert("unknown".into(), "x".into());
+        let prefs = LocalPrefs {
+            view_keywords: keywords,
+            ..LocalPrefs::default()
+        };
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(
+            loaded.view_keywords.get("system").map(String::as_str),
+            Some("s")
+        );
+        assert!(
+            !loaded.view_keywords.contains_key("commands"),
+            "conflicting duplicate keywords are dropped"
+        );
+        assert!(
+            !loaded.view_keywords.contains_key("notes"),
+            "reserved keywords are dropped"
+        );
+        assert!(
+            !loaded.view_keywords.contains_key("unknown"),
+            "unknown scopes are dropped"
+        );
     }
 
     #[test]
