@@ -16856,7 +16856,7 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
 }
 
 #[test]
-fn plugin_grid_left_right_respects_non_empty_query() {
+fn plugin_grid_left_right_navigates_with_non_empty_query() {
     use runecall_plugin_proto::ui::{
         GridItem, GridSection, GridView, NavDirective, RenderFrame, View,
     };
@@ -16902,14 +16902,10 @@ fn plugin_grid_left_right_respects_non_empty_query() {
             .top()
             .unwrap()
             .selected_index,
-        0
+        1
     );
 
-    rt.update(|s, _tx| {
-        s.query = rune::TextEdit::new("");
-        s.query.focused = true;
-    });
-    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::Left));
     assert_eq!(
         rt.state
             .plugin_view
@@ -16918,7 +16914,28 @@ fn plugin_grid_left_right_respects_non_empty_query() {
             .top()
             .unwrap()
             .selected_index,
-        1
+        0
+    );
+
+    send(
+        &mut rt,
+        with_mods(
+            Key::Right,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .selected_index,
+        0
     );
 }
 

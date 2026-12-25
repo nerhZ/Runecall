@@ -4858,19 +4858,11 @@ impl AppState {
                     self.move_plugin_selection(4, 0, tx);
                     return true;
                 }
-                Key::Left
-                    if !ev.mods.shift
-                        && !query_can_move_caret
-                        && view.top().is_some_and(|entry| entry.is_grid()) =>
-                {
+                Key::Left if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
                     self.move_plugin_selection(0, -1, tx);
                     return true;
                 }
-                Key::Right
-                    if !ev.mods.shift
-                        && !query_can_move_caret
-                        && view.top().is_some_and(|entry| entry.is_grid()) =>
-                {
+                Key::Right if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
                     self.move_plugin_selection(0, 1, tx);
                     return true;
                 }
