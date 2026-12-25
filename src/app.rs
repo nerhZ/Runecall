@@ -45,6 +45,8 @@ pub fn local_date_time() -> (String, String) {
 /// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
 /// the last interactive row or its label. Shared with `src/view.rs` and `ScrollFades::from_metrics`.
 pub const SCROLL_END_PAD: f32 = 28.0;
+/// Number of leading results reachable directly with `Alt+1` through `Alt+9`.
+pub const RESULT_SHORTCUT_LIMIT: usize = 9;
 /// Minimum time a file search must remain pending before showing the status pill.
 const SEARCH_STATUS_DELAY: Duration = Duration::from_millis(120);
 /// Minimum time the searching status pill stays visible once shown.
@@ -12297,6 +12299,14 @@ impl AppState {
             }
             return false;
         }
+        // Alt+1..9 opens the corresponding numbered result directly. Action Drawer, modals,
+        // subviews, and the Emoji grid keep their own keyboard models.
+        if let Some(index) = alt_result_index(ev) {
+            if self.scope != Scope::Emoji && index < self.results.len() {
+                self.activate_index(index, tx);
+            }
+            return true;
+        }
         if ev.mods.alt
             && !ev.mods.ctrl
             && !ev.mods.cmd
@@ -12897,6 +12907,23 @@ fn settings_shortcut(ev: &KeyEvent) -> bool {
         _ => None,
     };
     ch.is_some_and(|c| c.eq_ignore_ascii_case(&'s'))
+}
+
+/// Detect plain `Alt+1` through `Alt+9` across Rune's `Command` and modified-text forms,
+/// returning the zero-based result index.
+fn alt_result_index(ev: &KeyEvent) -> Option<usize> {
+    if !ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || ev.mods.shift || ev.mods.logo {
+        return None;
+    }
+    let ch = match &ev.key {
+        Key::Command(c) => *c,
+        Key::Text(t) if t.chars().count() == 1 => t.chars().next()?,
+        _ => return None,
+    };
+    match ch {
+        '1'..='9' => Some((ch as u8 - b'1') as usize),
+        _ => None,
+    }
 }
 
 /// Detect plain `Ctrl+K`, `Ctrl+N`, `Ctrl+P`, `Ctrl+,` across Rune's `Command` and

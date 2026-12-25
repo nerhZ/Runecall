@@ -20,6 +20,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 ## Highlights
 
 - **Dashboard & view prefixes** - The empty overlay opens on a clean dashboard with **Recent**, **Tools & Views**, and **Commands** and no permanent tab bar. Type `app`, `cb`, `f`, `win`, `note`, `em`, `sys`, or `cmd` followed by Space to open that full view (or press Enter on the bare keyword); `sys ` lists every system command and `app ` opens Applications with the rest of the text as a filter. Esc returns to the empty dashboard, and `snip ` narrows root searches without leaving All.
+- **Direct result shortcuts** - The first nine result rows show subtle `Alt+1` through `Alt+9` badges, and pressing the matching shortcut opens that result directly, so you can jump to an item further down the list without arrowing. Numbered shortcuts work across search views, Clipboard, Files, and path browsing whenever the Action Drawer and modals are closed; the Emoji grid keeps its own arrow-key navigation.
 - **Clean app launcher** - Fuzzy-searches installed and packaged apps while hiding noisy Start Menu clutter (uninstallers, docs, VS command prompts, dead shortcuts) until you specifically search for them. Application Action Panels add **Uninstall…** with confirmation: classic apps launch their matched registered uninstaller, and packaged apps are removed directly.
 - **Unified instant evaluation** - One live engine with syntax highlighting right in the search bar, 90-day history, and Windows-locale defaults:
   - **Maths:** `52% of 900`, `20% off 80`, `square root of 625`, `3.14159 to nearest hundredth`, `255 to hex`, trig (`sin`, `cot`, `asin`, `sinh`…)
@@ -188,13 +189,14 @@ runecall quit       # Stop the running daemon
 | `↑` / `↓` | Move selection in results, between Settings sidebar sections, in sub-views, and in menus |
 | `←` / `→` | Move between horizontal controls; in Settings, Right enters the active section body |
 | `Enter` | Open a result, or activate the focused Settings, sub-view, or dialogue control |
+| `Alt+1` .. `Alt+9` | Open the 1st to 9th result directly using the badges shown on the result rows |
 | `Space` | Toggle or activate the focused Settings, sub-view, or dialogue control |
 | `Esc` | Go back one step: close a Settings form/dialog/window, close a modal or sub-view, return from a view to the empty dashboard, clear the query, or hide |
 | `app ` / `cb ` / `win ` / `note ` / `em ` or `emojis ` / `sys ` / `cmd ` | Open Applications, Clipboard History, Switch Windows, Notes, Emoji & Symbols, System & Controls, or Commands & Snippets. The keyword plus Space opens the view with any remaining text as its filter; Enter on a bare keyword opens it too |
 | `Alt+S` / `Ctrl+,` | Open or focus the standalone Settings window |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle Settings sidebar sections from anywhere in the Settings window; while browsing a path, open the highlighted folder / go to the parent folder |
 | `Ctrl+Enter` | Copy clipboard item, or paste an evaluation result into your active app |
-| `Tab` / `Shift+Tab` | Cycle controls in Settings, sub-views, and dialogues, or move between quicklink/script arguments when one is active. The launcher no longer binds Tab or Alt+1-7 to scope switching |
+| `Tab` / `Shift+Tab` | Cycle controls in Settings, sub-views, and dialogues, or move between quicklink/script arguments when one is active. The launcher no longer binds Tab to scope switching, and Alt+1-9 activates numbered results instead of switching views |
 | `Alt+Up` | Go to the parent folder while browsing a path |
 | `Alt+Up` / `Alt+Down` | Jump to the previous / next result section (for example Runecall Commands -> Search & Run -> Clipboard), wrapping at the ends; outside path browsing |
 | `Alt+Left` / `Alt+Right` | Go back / forward through path history |

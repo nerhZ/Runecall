@@ -2225,10 +2225,51 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                         .transition(enter_anim(0.0, 6.0)),
                 ),
         );
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        card_row = card_row.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         card_row = card_row.child(row_action_cue("→"));
     }
     card_row
+}
+
+fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
+    if index >= crate::app::RESULT_SHORTCUT_LIMIT || s.panel_open || s.modal.is_open() {
+        return None;
+    }
+    let number = index + 1;
+    Some(
+        row()
+            .key(format!("result-alt-{number}"))
+            .h(16.0)
+            .px(5.0)
+            .radius(4.0)
+            .center()
+            .shrink_by(0.0)
+            .fill(if selected {
+                theme::alpha(theme::accent(), 0.16)
+            } else {
+                theme::veil(0.055)
+            })
+            .border(
+                1.0,
+                if selected {
+                    theme::alpha(theme::accent(), 0.38)
+                } else {
+                    theme::border_faint()
+                },
+            )
+            .child(
+                text(format!("Alt+{number}"))
+                    .font(theme::style(8.5, 680.0))
+                    .color(if selected {
+                        theme::accent_soft()
+                    } else {
+                        theme::muted()
+                    }),
+            ),
+    )
 }
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
@@ -2414,6 +2455,9 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             .color(category_color);
         row_el = row_el.child(if selected { cat } else { text_glow(cat) });
     }
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        row_el = row_el.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
@@ -2509,6 +2553,9 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
                 })
                 .shrink_by(0.0),
         );
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        row_el = row_el.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
@@ -6968,6 +7015,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row(&hotkey, "Toggle Runecall"),
         guide_key_row("↑↓ / Ctrl+N/P", "Move selection"),
         guide_key_row("Enter", "Open, switch, or paste the selected item"),
+        guide_key_row("Alt+1..9", "Open the 1st to 9th result directly"),
         guide_key_row("Ctrl+Enter", "Copy only (no paste)"),
         guide_key_row("Ctrl+Space", "Select multiple files"),
         guide_key_row("Enter / Esc", "Confirm or cancel a dialogue"),

@@ -285,6 +285,68 @@ fn arrows_wrap_and_skip_headers() {
 }
 
 #[test]
+fn alt_number_keys_open_numbered_results_and_show_badges() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "app ");
+    assert_eq!(rt.state.scope, Scope::Applications);
+    assert!(rt.state.results.len() > 5);
+    for number in 1..=5 {
+        assert!(
+            rt.find(&format!("result-alt-{number}")).is_some(),
+            "missing Alt+{number} badge on result row"
+        );
+    }
+    assert!(rt.find("result-alt-10").is_none());
+
+    let target = match &rt.state.results[4].action {
+        crate::model::Action::Launch { target, .. } => target.clone(),
+        other => panic!("unexpected applications result action: {other:?}"),
+    };
+    // Support Rune's Command key-event form.
+    send(&mut rt, with_mods(Key::Command('5'), Mods::ALT));
+    assert_eq!(host.launches(), vec![target]);
+    assert_eq!(rt.state.scope, Scope::Applications);
+
+    // Ignore out-of-range digits without dismissing the overlay.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "app zzzzz");
+    assert!(rt.state.results.is_empty());
+    send(&mut rt, with_mods(Key::Text("9".into()), Mods::ALT));
+    assert!(host.launches().is_empty());
+    assert!(rt.state.visible);
+
+    // Support Rune's modified-text form too.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "app ");
+    let target = match &rt.state.results[2].action {
+        crate::model::Action::Launch { target, .. } => target.clone(),
+        other => panic!("unexpected applications result action: {other:?}"),
+    };
+    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
+    assert_eq!(host.launches(), vec![target]);
+}
+
+#[test]
+fn alt_result_badges_render_on_calc_cards_and_clipboard_rows() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "sqrt(144) + 2^3");
+    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert!(rt.find("result-alt-1").is_some());
+
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cb ");
+    paste(&mut rt, "fox");
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.kind == RowKind::Clipboard)
+    );
+    assert!(rt.find("result-alt-1").is_some());
+}
+
+#[test]
 fn window_switch_hides_first_then_focuses() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "win ");
@@ -298,13 +360,11 @@ fn window_switch_hides_first_then_focuses() {
 }
 
 #[test]
-fn view_prefixes_route_from_root_and_tab_alt_are_unbound() {
+fn view_prefixes_route_from_root_and_tab_does_not_switch_views() {
     let (mut rt, _host) = runtime();
 
-    // Plain Tab and Alt+digits no longer switch views.
+    // Plain Tab no longer switches views.
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::All);
-    send(&mut rt, with_mods(Key::Text("3".into()), Mods::ALT));
     assert_eq!(rt.state.scope, Scope::All);
     assert!(rt.find("scope-all").is_none());
     assert!(rt.find("scope-windows").is_none());
