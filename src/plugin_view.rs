@@ -2,13 +2,13 @@
 //! plugin action drawer, confirm dialog overlay, and toast banner.
 
 use rune::{
-    Color, El, FocusGroupAxis, Key, KeyEvent, ScrollPos, ScrollSpec, SurfaceFit, Tx, col, el, row,
-    text, text_input,
+    Color, El, FocusGroupAxis, Key, KeyEvent, ScrollPos, ScrollSpec, Spring, SurfaceFit, Tx, col,
+    el, row, text, text_input,
 };
 use runecall_plugin_proto::ui::{
     Accessory, Action, ActionKind, ConfirmDialog, DetailContent, EmptyState, FilterDropdown,
     FormField, FormFieldKind, GridAspect, GridItem, GridView, IconRef, IconSource, ImageFit,
-    ListItem, ListView, MetadataItem, Toast, ToastStyle, Tone, View,
+    ListItem, ListView, MetadataItem, StatusActivity, StatusBar, Toast, ToastStyle, Tone, View,
 };
 
 use crate::app::AppState;
@@ -20,6 +20,7 @@ const SCROLL_END_PAD: f32 = 18.0;
 const ACTION_DRAWER_WIDTH: f32 = 276.0;
 const SPLIT_DETAIL_WIDTH: f32 = 372.0;
 const METADATA_PANEL_WIDTH: f32 = 248.0;
+const STATUS_VIZ_SPRING: Spring = Spring::new(0.22, 0.12);
 
 fn selected_accent_text() -> Color {
     if theme::theme_is_light() {
@@ -57,6 +58,10 @@ fn named_icon_key(name: &str) -> Option<&'static str> {
         "clipboard" | "copy" | "paste" => Some("clipboard"),
         "windows" | "window" | "desktop" => Some("windows"),
         "notes" | "note" | "document" => Some("notes"),
+        "play" | "resume" => Some("play"),
+        "pause" => Some("pause"),
+        "skip-back" | "previous" | "prev" | "rewind" => Some("skip-back"),
+        "skip-forward" | "next" => Some("skip-forward"),
         _ => None,
     }
 }
@@ -354,6 +359,13 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
                     .color(theme::accent_soft()),
             )
     };
+    let has_status_bar = plugin.status_bar.is_some();
+    let mut title_col = col().min_w(0.0).gap(1.0);
+    if has_status_bar {
+        title_col = title_col.min_w(130.0).shrink_by(1.0);
+    } else {
+        title_col = title_col.grow(1.0);
+    }
     let mut header = row()
         .key("plugin-header")
         .w_full()
@@ -362,10 +374,7 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
         .center_y()
         .child(icon_tile)
         .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(1.0)
+            title_col
                 .child(
                     row()
                         .gap(6.0)
@@ -395,6 +404,9 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
                         .color(theme::faint()),
                 ),
         );
+    if let Some(bar) = &plugin.status_bar {
+        header = header.child(plugin_status_bar_widget(s, plugin, bar));
+    }
     if plugin.loading {
         header = header.child(loading_pill("Loading"));
     }
@@ -417,6 +429,191 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
             .color(theme::muted()),
         );
     header.child(stack_pill)
+}
+
+fn equalizer_bars(s: &AppState, active: bool) -> El {
+    const WAVE: [[f32; 5]; 8] = [
+        [4.0, 9.0, 6.0, 12.0, 5.0],
+        [7.0, 12.0, 9.0, 6.0, 10.0],
+        [11.0, 6.0, 13.0, 8.0, 5.0],
+        [6.0, 10.0, 5.0, 11.0, 9.0],
+        [10.0, 5.0, 11.0, 7.0, 12.0],
+        [5.0, 11.0, 8.0, 13.0, 6.0],
+        [12.0, 7.0, 10.0, 5.0, 11.0],
+        [6.0, 8.0, 12.0, 9.0, 4.0],
+    ];
+    let heights = if active {
+        if s.settings.reduced_motion {
+            [5.0, 10.0, 7.0, 12.0, 6.0]
+        } else {
+            WAVE[usize::from(s.plugin_viz_phase) % WAVE.len()]
+        }
+    } else {
+        [3.0, 4.0, 3.0, 4.0, 3.0]
+    };
+    let bar_color = if active {
+        theme::mint()
+    } else {
+        theme::faint()
+    };
+    let mut eq = row().gap(2.0).h(13.0).shrink_by(0.0);
+    for height in heights {
+        eq = eq.child(
+            col().w(2.5).h(13.0).child(el().grow(1.0)).child(
+                el().w(2.5)
+                    .h(height)
+                    .radius(1.5)
+                    .fill(bar_color)
+                    .motion(crate::view::spring_or_none(STATUS_VIZ_SPRING)),
+            ),
+        );
+    }
+    eq
+}
+
+fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &StatusBar) -> El {
+    let mut container = row()
+        .key("plugin-status-bar")
+        .h(42.0)
+        .px(9.0)
+        .gap(9.0)
+        .center_y()
+        .radius(10.0)
+        .fill(theme::surface_raised())
+        .border(1.0, theme::border_faint())
+        .grow(1.0)
+        .min_w(0.0)
+        .max_w(540.0);
+    if bar.icon.is_some() {
+        container = container.child(plugin_icon_el(
+            s,
+            &plugin.plugin_id,
+            bar.icon.as_ref(),
+            28.0,
+            6.0,
+            &bar.title,
+        ));
+    }
+    let mut top_row = row().gap(6.0).center_y().min_w(0.0);
+    match bar.activity {
+        Some(StatusActivity::Equalizer { active }) => {
+            top_row = top_row.child(equalizer_bars(s, active));
+        }
+        Some(StatusActivity::Dot { tone }) => {
+            top_row = top_row.child(
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(tone_color(tone))
+                    .shrink_by(0.0),
+            );
+        }
+        None => {}
+    }
+    top_row = top_row.child(
+        text(bar.title.clone())
+            .font(theme::style(11.0, 620.0))
+            .color(theme::ink())
+            .min_w(0.0)
+            .truncate(),
+    );
+    if let Some(badge) = &bar.badge {
+        top_row = top_row.child(accessory_el(badge));
+    }
+    let mut info = col().grow(1.0).min_w(0.0).gap(3.0).child(top_row);
+    let effective_progress = plugin.effective_status_progress();
+    if bar.subtitle.is_some() || effective_progress.is_some() {
+        let mut bottom_row = row().gap(7.0).center_y().min_w(0.0);
+        if let Some(subtitle) = &bar.subtitle
+            && !subtitle.trim().is_empty()
+        {
+            bottom_row = bottom_row.child(
+                text(subtitle.clone())
+                    .font(theme::style(9.5, 500.0))
+                    .color(theme::muted())
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        }
+        if let Some(progress) = effective_progress {
+            let playing = matches!(
+                bar.activity,
+                Some(StatusActivity::Equalizer { active: true })
+            );
+            let fill_color = if playing {
+                theme::mint()
+            } else {
+                theme::accent()
+            };
+            bottom_row = bottom_row.child(
+                row()
+                    .w(68.0)
+                    .h(3.0)
+                    .radius(1.5)
+                    .fill(theme::veil(0.09))
+                    .shrink_by(0.0)
+                    .child(
+                        el().w(68.0 * progress)
+                            .h(3.0)
+                            .radius(1.5)
+                            .fill(fill_color)
+                            .motion(crate::view::spring_or_none(STATUS_VIZ_SPRING)),
+                    ),
+            );
+        }
+        info = info.child(bottom_row);
+    }
+    container = container.child(info);
+    if !bar.actions.is_empty() {
+        let mut actions_row = row().gap(4.0).center_y().shrink_by(0.0);
+        for (index, action) in bar.actions.iter().take(3).enumerate() {
+            let action_clone = action.clone();
+            let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
+                IconSource::Named(name) => named_icon_key(name),
+                _ => None,
+            });
+            let mut button = row()
+                .key(format!("plugin-status-action-{index}"))
+                .h(26.0)
+                .px(6.0)
+                .gap(4.0)
+                .center_y()
+                .radius(7.0)
+                .fill(theme::veil(0.04))
+                .border(1.0, theme::border_faint())
+                .hover_fill(theme::veil(0.09))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    let item_id = s
+                        .plugin_view
+                        .as_ref()
+                        .map(PluginViewState::selected_item_id)
+                        .unwrap_or_default();
+                    s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                });
+            if let Some(key) = icon_key {
+                button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
+            } else {
+                button = button.child(
+                    text(action.title.clone())
+                        .font(theme::style(9.5, 600.0))
+                        .color(theme::ink())
+                        .truncate(),
+                );
+            }
+            if let Some(shortcut) = &action.shortcut
+                && !shortcut.trim().is_empty()
+            {
+                button = button.child(
+                    text(shortcut.clone())
+                        .font(theme::style(9.0, 600.0))
+                        .color(theme::faint()),
+                );
+            }
+            actions_row = actions_row.child(button);
+        }
+        container = container.child(actions_row);
+    }
+    container
 }
 
 fn loading_pill(label: &str) -> El {

@@ -481,6 +481,7 @@ fn noop_frame() -> RenderFrame {
         view: None,
         toast: None,
         search_text: None,
+        status_bar: None,
     }
 }
 

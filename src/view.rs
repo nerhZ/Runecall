@@ -53,7 +53,7 @@ fn reduced_motion() -> bool {
     REDUCED_MOTION.get()
 }
 
-fn spring_or_none(s: Spring) -> Spring {
+pub(crate) fn spring_or_none(s: Spring) -> Spring {
     if reduced_motion() { Spring::NONE } else { s }
 }
 

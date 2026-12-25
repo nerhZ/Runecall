@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
 use runecall_plugin_proto::ui::{
     Action, ActionKind, ActionPanel, ConfirmDialog, FilterDropdown, FormField, FormFieldKind,
-    GridItem, GridSection, ListItem, ListSection, NavDirective, RenderFrame, Tone, View,
+    GridItem, GridSection, ListItem, ListSection, NavDirective, RenderFrame, StatusActivity,
+    StatusBar, StatusBarUpdate, Tone, View,
 };
 use serde_json::Value;
 
@@ -81,6 +82,8 @@ pub struct PluginViewState {
     pub initial_query: Option<String>,
     pub session_id: u64,
     pub generation: u64,
+    pub status_bar: Option<StatusBar>,
+    pub status_bar_progress_offset: f32,
 }
 
 impl Default for PluginNavEntry {
@@ -310,7 +313,27 @@ impl PluginViewState {
             initial_query: None,
             session_id: 0,
             generation: 0,
+            status_bar: None,
+            status_bar_progress_offset: 0.0,
         }
+    }
+
+    pub fn status_bar_needs_ticker(&self, reduced_motion: bool) -> bool {
+        let Some(bar) = &self.status_bar else {
+            return false;
+        };
+        (!reduced_motion
+            && matches!(
+                bar.activity,
+                Some(StatusActivity::Equalizer { active: true })
+            ))
+            || (bar.progress_per_sec.is_some_and(|rate| rate > 0.0) && bar.progress.is_some())
+    }
+
+    pub fn effective_status_progress(&self) -> Option<f32> {
+        let bar = self.status_bar.as_ref()?;
+        bar.progress
+            .map(|progress| (progress + self.status_bar_progress_offset).clamp(0.0, 1.0))
     }
 
     pub fn top(&self) -> Option<&PluginNavEntry> {
@@ -345,6 +368,18 @@ impl PluginViewState {
         };
         self.toast = frame.toast;
         self.error = None;
+        if let Some(update) = frame.status_bar {
+            match update {
+                StatusBarUpdate::Set(bar) => {
+                    self.status_bar = Some(bar);
+                    self.status_bar_progress_offset = 0.0;
+                }
+                StatusBarUpdate::Clear => {
+                    self.status_bar = None;
+                    self.status_bar_progress_offset = 0.0;
+                }
+            }
+        }
         let search_text = frame.search_text.clone();
         match frame.nav {
             NavDirective::Noop => {
@@ -1075,6 +1110,7 @@ mod tests {
             view: Some(View::List(list_view("root", "Root", &[("a", "Alpha")]))),
             toast: None,
             search_text: Some("typed".into()),
+            status_bar: None,
         });
         assert_eq!(effect.search_text.as_deref(), Some("typed"));
         assert!(!effect.exit_plugin_view);
@@ -1091,6 +1127,7 @@ mod tests {
                 ..Toast::default()
             }),
             search_text: None,
+            status_bar: None,
         });
         assert_eq!(state.toast.as_ref().unwrap().title, "Hi");
         assert_eq!(state.stack.len(), 1);
@@ -1100,6 +1137,7 @@ mod tests {
             view: Some(View::List(list_view("child", "Child", &[("b", "Beta")]))),
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         assert_eq!(state.stack.len(), 2);
         assert_eq!(state.top().unwrap().view_id_for_test(), "child");
@@ -1110,6 +1148,7 @@ mod tests {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         assert_eq!(state.stack.len(), 1);
         assert!(!effect.exit_plugin_view);
@@ -1119,12 +1158,14 @@ mod tests {
             view: Some(View::List(list_view("child2", "Child 2", &[]))),
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         let effect = state.apply_frame(RenderFrame {
             nav: NavDirective::Pop,
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         assert_eq!(state.stack.len(), 1);
         assert!(!effect.exit_plugin_view);
@@ -1133,6 +1174,7 @@ mod tests {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         assert!(effect.exit_plugin_view);
         assert!(state.stack.is_empty());
@@ -1142,6 +1184,7 @@ mod tests {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         });
         assert!(effect.close_overlay);
     }
@@ -1334,6 +1377,7 @@ mod tests {
                 ..Toast::default()
             }),
             search_text: None,
+            status_bar: None,
         });
         assert!(state.loading);
 
@@ -1357,6 +1401,7 @@ mod tests {
                 ..Toast::default()
             }),
             search_text: None,
+            status_bar: None,
         });
         assert!(!state.loading);
 
@@ -1372,6 +1417,7 @@ mod tests {
                 ..Toast::default()
             }),
             search_text: None,
+            status_bar: None,
         });
         assert!(state.loading);
     }
@@ -1517,7 +1563,51 @@ mod tests {
             view: Some(view),
             toast: None,
             search_text: None,
+            status_bar: None,
         }
+    }
+
+    #[test]
+    fn status_bar_set_preserve_clear_and_progress_clamping() {
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        let bar = StatusBar {
+            title: "Song".into(),
+            progress: Some(0.8),
+            progress_per_sec: Some(0.05),
+            activity: Some(StatusActivity::Equalizer { active: true }),
+            ..StatusBar::default()
+        };
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: Some(StatusBarUpdate::Set(bar.clone())),
+            ..RenderFrame::default()
+        });
+        assert_eq!(state.status_bar, Some(bar));
+        assert!(state.status_bar_needs_ticker(false));
+        assert!(state.status_bar_needs_ticker(true));
+        assert_eq!(state.effective_status_progress(), Some(0.8));
+
+        state.status_bar_progress_offset = 0.5;
+        assert_eq!(state.effective_status_progress(), Some(1.0));
+
+        // Frame without status_bar leaves existing bar and offset intact.
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: None,
+            ..RenderFrame::default()
+        });
+        assert!(state.status_bar.is_some());
+        assert_eq!(state.status_bar_progress_offset, 0.5);
+
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: Some(StatusBarUpdate::Clear),
+            ..RenderFrame::default()
+        });
+        assert!(state.status_bar.is_none());
+        assert_eq!(state.status_bar_progress_offset, 0.0);
+        assert!(!state.status_bar_needs_ticker(false));
+        assert_eq!(state.effective_status_progress(), None);
     }
 
     #[test]

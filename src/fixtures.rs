@@ -1483,6 +1483,7 @@ pub fn scene_plugin_list(state: &mut AppState) {
             view: Some(View::List(view)),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
 }
@@ -1704,6 +1705,7 @@ pub fn scene_plugin_grid(state: &mut AppState) {
             view: Some(View::Grid(view)),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     if let Some(entry) = state
@@ -1826,6 +1828,7 @@ pub fn scene_plugin_detail(state: &mut AppState) {
             view: Some(View::Detail(view)),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
 }
@@ -1938,6 +1941,7 @@ pub fn scene_plugin_form(state: &mut AppState) {
                 style: ToastStyle::Error,
             }),
             search_text: None,
+            status_bar: None,
         },
     );
     if let Some(plugin) = state.plugin_view.as_mut() {

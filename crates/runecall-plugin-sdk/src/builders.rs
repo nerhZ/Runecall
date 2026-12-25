@@ -45,6 +45,8 @@ pub trait RenderFrameBuilder: Sized {
     fn noop() -> Self;
     fn with_toast(self, toast: Toast) -> Self;
     fn with_search_text(self, text: impl Into<String>) -> Self;
+    fn with_status_bar(self, bar: StatusBar) -> Self;
+    fn clear_status_bar(self) -> Self;
 }
 
 impl RenderFrameBuilder for RenderFrame {
@@ -54,6 +56,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: Some(view.into_view()),
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: Some(view.into_view()),
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -72,6 +76,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -81,6 +86,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -90,6 +96,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -99,6 +106,7 @@ impl RenderFrameBuilder for RenderFrame {
             view: None,
             toast: None,
             search_text: None,
+            status_bar: None,
         }
     }
 
@@ -109,6 +117,69 @@ impl RenderFrameBuilder for RenderFrame {
 
     fn with_search_text(mut self, text: impl Into<String>) -> Self {
         self.search_text = Some(text.into());
+        self
+    }
+
+    fn with_status_bar(mut self, bar: StatusBar) -> Self {
+        self.status_bar = Some(StatusBarUpdate::Set(bar));
+        self
+    }
+
+    fn clear_status_bar(mut self) -> Self {
+        self.status_bar = Some(StatusBarUpdate::Clear);
+        self
+    }
+}
+
+pub trait StatusBarBuilder: Sized {
+    fn icon(self, icon: IconRef) -> Self;
+    fn subtitle(self, subtitle: impl Into<String>) -> Self;
+    fn badge(self, badge: Accessory) -> Self;
+    fn progress(self, progress: f32) -> Self;
+    fn progress_per_sec(self, rate: f32) -> Self;
+    fn activity(self, activity: StatusActivity) -> Self;
+    fn action(self, action: Action) -> Self;
+    fn actions(self, actions: Vec<Action>) -> Self;
+}
+
+impl StatusBarBuilder for StatusBar {
+    fn icon(mut self, icon: IconRef) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    fn badge(mut self, badge: Accessory) -> Self {
+        self.badge = Some(badge);
+        self
+    }
+
+    fn progress(mut self, progress: f32) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    fn progress_per_sec(mut self, rate: f32) -> Self {
+        self.progress_per_sec = Some(rate);
+        self
+    }
+
+    fn activity(mut self, activity: StatusActivity) -> Self {
+        self.activity = Some(activity);
+        self
+    }
+
+    fn action(mut self, action: Action) -> Self {
+        self.actions.push(action);
+        self
+    }
+
+    fn actions(mut self, actions: Vec<Action>) -> Self {
+        self.actions = actions;
         self
     }
 }
@@ -1016,5 +1087,26 @@ mod tests {
             Action::submit_form("submit", "Submit").kind,
             ActionKind::SubmitForm
         );
+    }
+
+    #[test]
+    fn status_bar_and_render_frame_builders() {
+        let bar = StatusBar::new("Now Playing")
+            .icon(icon("music"))
+            .subtitle("Artist · 01:00 / 03:00")
+            .badge(Accessory {
+                text: Some("Playing".into()),
+                tone: Tone::Success,
+                ..Accessory::default()
+            })
+            .progress(0.33)
+            .progress_per_sec(1.0 / 180.0)
+            .activity(StatusActivity::Equalizer { active: true })
+            .action(Action::callback("toggle", "Pause", json!({})).shortcut("Alt+1"));
+        let frame = RenderFrame::noop().with_status_bar(bar.clone());
+        assert_eq!(frame.status_bar, Some(StatusBarUpdate::Set(bar)));
+
+        let cleared = RenderFrame::noop().clear_status_bar();
+        assert_eq!(cleared.status_bar, Some(StatusBarUpdate::Clear));
     }
 }

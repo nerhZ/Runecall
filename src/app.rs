@@ -514,6 +514,7 @@ pub struct AppState {
     pub plugin_indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
     pub plugin_view: Option<PluginViewState>,
     pub plugin_form_edits: BTreeMap<String, TextEdit>,
+    pub plugin_viz_phase: u8,
     pub plugin_artwork: HashMap<String, Pixels>,
     plugin_artwork_order: VecDeque<String>,
     plugin_artwork_pending: HashSet<String>,
@@ -857,6 +858,7 @@ impl AppState {
             plugin_indices: HashMap::new(),
             plugin_view: None,
             plugin_form_edits: BTreeMap::new(),
+            plugin_viz_phase: 0,
             plugin_artwork: HashMap::new(),
             plugin_artwork_order: VecDeque::new(),
             plugin_artwork_pending: HashSet::new(),
@@ -1564,6 +1566,7 @@ impl AppState {
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
         self.sync_timer_worker();
+        self.sync_plugin_status_ticker();
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
@@ -1773,6 +1776,7 @@ impl AppState {
         self.focused_once = false;
         self.visible_signal.store(false, Ordering::Release);
         self.sync_timer_worker();
+        self.sync_plugin_status_ticker();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.reset_search_status();
@@ -3002,6 +3006,11 @@ impl AppState {
                 requests.push((icon.source.clone(), width, height, priority));
             }
         };
+        if let Some(view) = self.plugin_view.as_ref()
+            && let Some(bar) = &view.status_bar
+        {
+            push_icon(&mut requests, &bar.icon, 64, 64, true);
+        }
         if let Some(entry) = view.top() {
             match &entry.view {
                 runecall_plugin_proto::ui::View::List(_) => {
@@ -3507,6 +3516,7 @@ impl AppState {
                     .as_mut()
                     .expect("checked above")
                     .apply_frame(*frame);
+                self.sync_plugin_status_ticker();
                 self.animate_if_enabled(tx);
                 if effect.exit_plugin_view {
                     self.exit_plugin_view(tx);
@@ -3612,7 +3622,7 @@ impl AppState {
         }
     }
 
-    fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
+    pub(crate) fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
         let query = self.query.text.clone();
         let mut client_filtered = false;
         let request = {
@@ -3628,7 +3638,22 @@ impl AppState {
             entry.scroll_measured = false;
             if entry.client_filtering() {
                 client_filtered = true;
-                None
+                if entry.has_more() && !query.trim().is_empty() {
+                    let view_id = entry.view_id().to_owned();
+                    let filter_id = entry.filter_id();
+                    view.generation = view.generation.wrapping_add(1);
+                    view.loading = true;
+                    Some((
+                        view.plugin_id.clone(),
+                        view.command_id.clone(),
+                        view_id,
+                        filter_id,
+                        view.session_id,
+                        view.generation,
+                    ))
+                } else {
+                    None
+                }
             } else {
                 let view_id = entry.view_id().to_owned();
                 let filter_id = entry.filter_id();
@@ -3647,7 +3672,6 @@ impl AppState {
         tx.scroll_to_instant("plugin-scroll", 0.0, 0.0);
         if client_filtered {
             self.queue_plugin_view_artwork();
-            return;
         }
         if let Some((plugin_id, command_id, view_id, filter_id, session_id, generation)) = request {
             self.animate_if_enabled(tx);
@@ -3906,7 +3930,7 @@ impl AppState {
         self.execute_plugin_action(action, &item_id, tx);
     }
 
-    fn execute_plugin_action(
+    pub(crate) fn execute_plugin_action(
         &mut self,
         action: runecall_plugin_proto::ui::Action,
         item_id: &str,
@@ -4217,12 +4241,51 @@ impl AppState {
         self.queue_plugin_view_artwork();
     }
 
+    fn sync_plugin_status_ticker(&self) {
+        let active = self.visible
+            && self.subview == Some(SubView::Plugin)
+            && self
+                .plugin_view
+                .as_ref()
+                .is_some_and(|view| view.status_bar_needs_ticker(self.settings.reduced_motion));
+        self.host.set_plugin_status_ticker(active);
+    }
+
+    pub fn tick_plugin_status_viz(&mut self, tx: &mut Tx) {
+        if !self.visible || self.subview != Some(SubView::Plugin) {
+            self.host.set_plugin_status_ticker(false);
+            return;
+        }
+        let reduced_motion = self.settings.reduced_motion;
+        let Some(view) = self.plugin_view.as_mut() else {
+            self.host.set_plugin_status_ticker(false);
+            return;
+        };
+        if !view.status_bar_needs_ticker(reduced_motion) {
+            self.host.set_plugin_status_ticker(false);
+            return;
+        }
+        if !reduced_motion {
+            self.plugin_viz_phase = self.plugin_viz_phase.wrapping_add(1);
+        }
+        if let Some(bar) = &view.status_bar
+            && let Some(rate) = bar.progress_per_sec
+            && rate > 0.0
+            && bar.progress.is_some()
+        {
+            view.status_bar_progress_offset =
+                (view.status_bar_progress_offset + rate * 0.22).min(1.0);
+        }
+        self.animate_if_enabled(tx);
+    }
+
     pub fn exit_plugin_view(&mut self, tx: &mut Tx) {
         if self.plugin_view.is_none() && self.subview != Some(SubView::Plugin) {
             return;
         }
         self.plugin_view = None;
         self.plugin_form_edits.clear();
+        self.sync_plugin_status_ticker();
         self.query = TextEdit::new("");
         self.query.focused = true;
         self.invalidate_snapshot();
@@ -4689,6 +4752,22 @@ impl AppState {
         let text_input_active = (self.query.focused && !self.query.text.is_empty())
             || self.plugin_form_edits.values().any(|edit| edit.focused);
         if !(is_text_edit_shortcut(ev) && text_input_active) {
+            let status_action = view
+                .status_bar
+                .as_ref()
+                .and_then(|bar| {
+                    bar.actions.iter().find(|action| {
+                        action
+                            .shortcut
+                            .as_deref()
+                            .is_some_and(|shortcut| plugin_shortcut_matches(shortcut, ev))
+                    })
+                })
+                .map(|action| (action.clone(), view.selected_item_id()));
+            if let Some((action, item_id)) = status_action {
+                self.execute_plugin_action(action, &item_id, tx);
+                return true;
+            }
             let matched_action = view
                 .flattened_actions()
                 .into_iter()
@@ -10915,6 +10994,7 @@ impl AppState {
     pub fn toggle_reduced_motion(&mut self, tx: &mut Tx) {
         self.settings.reduced_motion = !self.settings.reduced_motion;
         self.host.set_reduced_motion(self.settings.reduced_motion);
+        self.sync_plugin_status_ticker();
         self.activate_aero_backdrop(tx);
         if let Some(err) = self.persist_settings() {
             self.settings_notice = Some(Notice::error(err));

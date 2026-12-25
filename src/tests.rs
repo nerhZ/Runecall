@@ -14722,6 +14722,7 @@ fn plugin_list_frame(
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     }
 }
 
@@ -14812,6 +14813,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, grid);
     assert!(rt.find("plugin-grid").is_some());
@@ -14841,6 +14843,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, detail);
     assert!(rt.find("plugin-detail").is_some());
@@ -14878,6 +14881,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, form);
     assert!(rt.find("plugin-form").is_some());
@@ -15182,6 +15186,7 @@ fn plugin_toggle_detail_action_shows_and_hides_split_pane() {
             view: Some(View::List(view)),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     let showing_detail = |rt: &Runtime<AppState>| {
@@ -15271,6 +15276,7 @@ fn plugin_form_text_field_typing_updates_submitted_values() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, form);
     assert!(rt.find("plugin-form-input-name").is_some());
@@ -15554,6 +15560,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     finish_plugin_frame_for(
@@ -15570,6 +15577,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
@@ -15615,6 +15623,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
@@ -15633,6 +15642,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
@@ -15790,6 +15800,7 @@ fn plugin_tab_and_shift_tab_cycle_filter_tabs_without_stealing_query_focus() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, frame);
 
@@ -15890,6 +15901,7 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, frame);
     rt.frame(1.0 / 60.0);
@@ -15979,6 +15991,7 @@ fn plugin_footer_actions_button_toggles_action_drawer() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, frame);
     rt.frame(1.0 / 60.0);
@@ -16036,6 +16049,7 @@ fn plugin_grid_artwork_prefetches_beyond_first_24_items_on_navigation_and_scroll
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, frame);
 
@@ -16131,6 +16145,7 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, frame);
     rt.frame(1.0 / 60.0);
@@ -16268,6 +16283,7 @@ fn plugin_detail_hero_artwork_is_queued_with_high_priority() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, detail_frame);
 
@@ -16293,6 +16309,7 @@ fn plugin_detail_hero_artwork_is_queued_with_high_priority() {
         })),
         toast: None,
         search_text: None,
+        status_bar: None,
     };
     send_demo_frame(&mut rt, 0, grid_frame);
 
@@ -16351,6 +16368,7 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     let load_more_gen = rt.state.plugin_view.as_ref().unwrap().generation;
@@ -16390,6 +16408,7 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
@@ -16459,6 +16478,7 @@ fn plugin_concealed_copy_omits_secret_from_toast_message() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     send(&mut rt, key(Key::Enter));
@@ -16514,6 +16534,7 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.query.text, "portal");
@@ -16534,6 +16555,7 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert_eq!(rt.state.query.text, "");
@@ -16605,6 +16627,7 @@ fn plugin_form_keys_and_validation_focus() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     rt.frame(1.0 / 60.0);
@@ -16690,6 +16713,7 @@ fn plugin_custom_action_shortcut_dispatches_and_respects_confirm() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     let ev = with_mods(
@@ -16758,6 +16782,7 @@ fn plugin_confirm_modal_tab_switches_to_cancel() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     send(&mut rt, key(Key::Enter));
@@ -16840,6 +16865,7 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     rt.update(|s, tx| s.toggle_plugin_action_panel(tx));
@@ -16887,6 +16913,7 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     rt.update(|s, _tx| {
@@ -16958,6 +16985,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert!(rt.state.plugin_view.as_ref().unwrap().loading);
@@ -16972,6 +17000,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
                 ..Toast::default()
             }),
             search_text: None,
+            status_bar: None,
         },
     );
     assert!(rt.state.plugin_view.as_ref().unwrap().loading);
@@ -16988,6 +17017,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     assert!(!rt.state.plugin_view.as_ref().unwrap().loading);
@@ -17219,6 +17249,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     rt.update(|s, tx| {
@@ -17304,6 +17335,7 @@ fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones
             })),
             toast: None,
             search_text: None,
+            status_bar: None,
         },
     );
     rt.frame(1.0 / 60.0);
@@ -17322,4 +17354,279 @@ fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones
         .as_ref()
         .expect("toast after copy action");
     assert_eq!(toast.title, "Copied");
+}
+
+#[test]
+fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, IconRef, IconSource, ListItem, ListSection, ListView, NavDirective,
+        RenderFrame, StatusActivity, StatusBar, StatusBarUpdate, View,
+    };
+
+    let (mut rt, host) = runtime();
+    open_demo_plugin(&mut rt);
+    let bar = StatusBar {
+        icon: Some(IconRef {
+            source: IconSource::Named("music".into()),
+            tint: None,
+            rounded: true,
+        }),
+        title: "Now Track".into(),
+        subtitle: Some("Artist · 01:00 / 03:00".into()),
+        badge: None,
+        progress: Some(0.5),
+        progress_per_sec: Some(0.01),
+        activity: Some(StatusActivity::Equalizer { active: true }),
+        actions: vec![
+            Action {
+                id: "toggle".into(),
+                title: "Pause".into(),
+                icon: Some(IconRef {
+                    source: IconSource::Named("pause".into()),
+                    tint: None,
+                    rounded: false,
+                }),
+                shortcut: Some("Alt+1".into()),
+                kind: ActionKind::Callback {
+                    payload: serde_json::json!({"op": "toggle"}),
+                },
+                ..Action::default()
+            },
+            Action {
+                id: "prev".into(),
+                title: "Previous".into(),
+                icon: Some(IconRef {
+                    source: IconSource::Named("skip-back".into()),
+                    tint: None,
+                    rounded: false,
+                }),
+                shortcut: Some("Alt+2".into()),
+                kind: ActionKind::Callback {
+                    payload: serde_json::json!({"op": "prev"}),
+                },
+                ..Action::default()
+            },
+            Action {
+                id: "next".into(),
+                title: "Next".into(),
+                icon: Some(IconRef {
+                    source: IconSource::Named("skip-forward".into()),
+                    tint: None,
+                    rounded: false,
+                }),
+                shortcut: Some("Alt+3".into()),
+                kind: ActionKind::Callback {
+                    payload: serde_json::json!({"op": "next"}),
+                },
+                ..Action::default()
+            },
+        ],
+    };
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "item-1".into(),
+                        title: "Alpha".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            status_bar: Some(StatusBarUpdate::Set(bar)),
+            ..RenderFrame::default()
+        },
+    );
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("plugin-status-bar").is_some());
+    assert!(rt.find("plugin-status-action-0").is_some());
+    assert!(rt.find("plugin-status-action-1").is_some());
+    assert!(rt.find("plugin-status-action-2").is_some());
+
+    // Ticker advances equalizer phase and smooth progress offset.
+    let phase_before = rt.state.plugin_viz_phase;
+    let offset_before = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .status_bar_progress_offset;
+    rt.update(|s, tx| s.tick_plugin_status_viz(tx));
+    assert_eq!(rt.state.plugin_viz_phase, phase_before.wrapping_add(1));
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .status_bar_progress_offset
+            > offset_before
+    );
+
+    // Alt+1 / Alt+2 / Alt+3 dispatch status bar actions even with a non-empty query.
+    rt.update(|s, _tx| {
+        s.query = rune::TextEdit::new("Alpha");
+        s.query.focused = true;
+    });
+    let before = host.plugin_requests().len();
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("1".into()),
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("2".into()),
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("3".into()),
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    let dispatched: Vec<String> = host.plugin_requests()[before..]
+        .iter()
+        .filter_map(|req| match req {
+            crate::plugins::PluginHostRequest::EventActionInvoked { params, .. } => {
+                Some(params.action_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dispatched, vec!["toggle", "prev", "next"]);
+
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: Some(StatusBarUpdate::Clear),
+            ..RenderFrame::default()
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("plugin-status-bar").is_none());
+}
+
+#[test]
+fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    // client_filtering: true + has_more: true -> filters locally AND notifies plugin.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Playlist".into(),
+                client_filtering: true,
+                has_more: true,
+                next_cursor: Some("50".into()),
+                sections: vec![ListSection {
+                    items: vec![
+                        ListItem {
+                            id: "t1".into(),
+                            title: "Alpha Song".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "t2".into(),
+                            title: "Beta Song".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let before = host.plugin_requests().len();
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("Alpha");
+        s.on_plugin_query_changed(tx);
+    });
+    let view = rt.state.plugin_view.as_ref().unwrap();
+    let matched_items: usize = view
+        .filtered_list_items()
+        .iter()
+        .map(|section| section.items.len())
+        .sum();
+    assert_eq!(matched_items, 1);
+    assert_eq!(view.current_item_count(), 2);
+    let sent_with_more = host.plugin_requests()[before..].iter().any(|req| {
+        matches!(
+            req,
+            crate::plugins::PluginHostRequest::EventSearchChanged { params, debounce: true, .. }
+                if params.query == "Alpha" && params.view_id == "playlist"
+        )
+    });
+    assert!(sent_with_more);
+
+    // client_filtering: true + has_more: false -> filters locally with zero RPCs.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist-done".into(),
+                title: "Playlist Done".into(),
+                client_filtering: true,
+                has_more: false,
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "t1".into(),
+                        title: "Alpha Song".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let before_done = host.plugin_requests().len();
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("Alp");
+        s.on_plugin_query_changed(tx);
+    });
+    let sent_without_more = host.plugin_requests()[before_done..].iter().any(|req| {
+        matches!(
+            req,
+            crate::plugins::PluginHostRequest::EventSearchChanged { .. }
+        )
+    });
+    assert!(!sent_without_more);
 }

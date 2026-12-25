@@ -1299,6 +1299,8 @@ pub struct RealHost {
     plugin_sender: mpsc::Sender<PluginWorkerMessage>,
     artwork_dispatcher: PluginArtworkDispatcher,
     _plugin_worker: Option<std::thread::JoinHandle<()>>,
+    plugin_status_ticker: Arc<(Mutex<bool>, Condvar)>,
+    plugin_status_ticker_started: AtomicBool,
 }
 
 impl RealHost {
@@ -1600,6 +1602,8 @@ impl RealHost {
             plugin_sender,
             artwork_dispatcher,
             _plugin_worker: plugin_worker,
+            plugin_status_ticker: Arc::new((Mutex::new(false), Condvar::new())),
+            plugin_status_ticker_started: AtomicBool::new(false),
         }
     }
 
@@ -2021,6 +2025,49 @@ impl UiHost for RealHost {
         self.reduced_motion.store(reduced, Ordering::Release);
     }
 
+    fn set_plugin_status_ticker(&self, active: bool) {
+        let (lock, cvar) = &*self.plugin_status_ticker;
+        {
+            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            *guard = active;
+            cvar.notify_all();
+        }
+        if active
+            && !self
+                .plugin_status_ticker_started
+                .swap(true, Ordering::AcqRel)
+        {
+            let state = Arc::clone(&self.plugin_status_ticker);
+            let handle = self.handle.clone();
+            let spawned = std::thread::Builder::new()
+                .name("runecall-plugin-viz".to_owned())
+                .spawn(move || {
+                    let (lock, cvar) = &*state;
+                    loop {
+                        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+                        while !*guard {
+                            guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
+                        }
+                        let (next_guard, _) = cvar
+                            .wait_timeout(guard, Duration::from_millis(220))
+                            .unwrap_or_else(|err| err.into_inner());
+                        let still_active = *next_guard;
+                        drop(next_guard);
+                        if still_active {
+                            handle.update(|s: &mut AppState, tx: &mut Tx| {
+                                s.tick_plugin_status_viz(tx);
+                            });
+                        }
+                    }
+                });
+            if let Err(err) = spawned {
+                self.plugin_status_ticker_started
+                    .store(false, Ordering::Release);
+                eprintln!("runecall: could not start plugin status ticker: {err}");
+            }
+        }
+    }
+
     fn queue_entrance(&self) -> bool {
         let handle = self.handle.clone();
         handle.update(|s: &mut AppState, tx: &mut Tx| {
@@ -2033,6 +2080,7 @@ impl UiHost for RealHost {
     }
 
     fn quit(&self) {
+        self.set_plugin_status_ticker(false);
         self.plugin_shutdown_all();
         self.flush_file_index_cache_blocking(Duration::from_millis(750));
         self.handle.quit();

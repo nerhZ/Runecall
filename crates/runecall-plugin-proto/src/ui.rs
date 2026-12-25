@@ -8,6 +8,45 @@ pub struct RenderFrame {
     pub view: Option<View>,
     pub toast: Option<Toast>,
     pub search_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_bar: Option<StatusBarUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum StatusBarUpdate {
+    Set(StatusBar),
+    Clear,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBar {
+    pub icon: Option<IconRef>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub badge: Option<Accessory>,
+    pub progress: Option<f32>,
+    pub progress_per_sec: Option<f32>,
+    pub activity: Option<StatusActivity>,
+    pub actions: Vec<Action>,
+}
+
+impl StatusBar {
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StatusActivity {
+    Equalizer { active: bool },
+    Dot { tone: Tone },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -880,6 +919,7 @@ mod tests {
             })),
             toast: None,
             search_text: Some("search override".into()),
+            status_bar: None,
         };
         round_trip(&frame);
 
@@ -975,5 +1015,54 @@ mod tests {
             serde_json::to_string(&GridAspect::Landscape16x9).unwrap(),
             "\"landscape_16x9\""
         );
+    }
+
+    #[test]
+    fn status_bar_round_trips_and_omits_none() {
+        let empty = RenderFrame::default();
+        let serialized = serde_json::to_value(&empty).unwrap();
+        assert!(serialized.get("status_bar").is_none());
+
+        let with_bar = RenderFrame {
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                icon: Some(IconRef {
+                    source: IconSource::Url("https://example.invalid/cover.jpg".into()),
+                    tint: None,
+                    rounded: true,
+                }),
+                title: "Track Title".into(),
+                subtitle: Some("Artist · 01:23 / 03:45".into()),
+                badge: Some(Accessory {
+                    text: Some("Playing".into()),
+                    tone: Tone::Success,
+                    ..Accessory::default()
+                }),
+                progress: Some(0.37),
+                progress_per_sec: Some(1.0 / 225.0),
+                activity: Some(StatusActivity::Equalizer { active: true }),
+                actions: vec![Action {
+                    id: "toggle".into(),
+                    title: "Pause".into(),
+                    shortcut: Some("Alt+1".into()),
+                    kind: ActionKind::Callback { payload: json!({}) },
+                    ..Action::default()
+                }],
+            })),
+            ..RenderFrame::default()
+        };
+        round_trip(&with_bar);
+
+        let cleared = RenderFrame {
+            status_bar: Some(StatusBarUpdate::Clear),
+            ..RenderFrame::default()
+        };
+        round_trip(&cleared);
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap()["status_bar"],
+            json!({ "op": "clear" })
+        );
+
+        let dot = StatusActivity::Dot { tone: Tone::Accent };
+        round_trip(&dot);
     }
 }
