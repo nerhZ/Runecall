@@ -26,7 +26,7 @@ pub struct DefaultRoot {
 static DEFAULT_ROOTS: OnceLock<Vec<DefaultRoot>> = OnceLock::new();
 
 /// Built-in user folders indexed by default (Desktop, Documents, Downloads, Pictures, Videos,
-/// Music, and OneDrive), when they exist.
+/// Music, and OneDrive), when they exist. Falls back to the Home folder when none of those exist.
 pub fn default_root_entries() -> &'static [DefaultRoot] {
     DEFAULT_ROOTS
         .get_or_init(|| {
@@ -56,6 +56,12 @@ pub fn default_root_entries() -> &'static [DefaultRoot] {
                 }
                 seen.push(key);
                 roots.push(DefaultRoot { label, path });
+            }
+            if roots.is_empty() && dirs.home_dir().is_dir() {
+                roots.push(DefaultRoot {
+                    label: "Home",
+                    path: dirs.home_dir().to_path_buf(),
+                });
             }
             roots
         })
@@ -468,6 +474,7 @@ fn is_filesystem_root(path: &Path) -> bool {
     let bytes = raw.as_bytes();
     raw == "/"
         || raw == "\\"
+        || (bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
         || (bytes.len() == 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
