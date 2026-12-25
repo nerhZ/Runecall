@@ -208,10 +208,19 @@ pub enum LibAddMode {
     FileExclude,
 }
 
+/// Local Settings -> Plugins preference drafts for one plugin.
+#[derive(Clone, Debug, Default)]
+pub struct PluginPreferenceDraft {
+    pub text: BTreeMap<String, TextEdit>,
+    pub checked: BTreeMap<String, bool>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntryHotkeyOwner {
     Library,
     App,
+    Plugin,
+    Tool,
 }
 
 /// One layer of the Escape unwind chain.
@@ -412,6 +421,13 @@ pub struct AppState {
     pub media: crate::media::MediaState,
     media_query_active: bool,
     pub settings_tab: SettingsTab,
+    pub plugin_settings_subtab: crate::model::PluginSettingsSubTab,
+    pub plugin_settings_selected: Option<String>,
+    pub plugin_keyword_edits: BTreeMap<String, TextEdit>,
+    pub plugin_pref_edits: BTreeMap<String, PluginPreferenceDraft>,
+    pub plugin_pref_errors: BTreeMap<String, String>,
+    pub plugin_uninstall_confirm: Option<String>,
+    pub plugin_dev_path_draft: TextEdit,
     pub settings_window_open: bool,
     pub settings_window: Option<rune::WindowHandle>,
     pub settings_notice: Option<Notice>,
@@ -760,6 +776,13 @@ impl AppState {
             media: crate::media::MediaState::Unknown,
             media_query_active: false,
             settings_tab: SettingsTab::General,
+            plugin_settings_subtab: crate::model::PluginSettingsSubTab::Installed,
+            plugin_settings_selected: None,
+            plugin_keyword_edits: BTreeMap::new(),
+            plugin_pref_edits: BTreeMap::new(),
+            plugin_pref_errors: BTreeMap::new(),
+            plugin_uninstall_confirm: None,
+            plugin_dev_path_draft: TextEdit::new(""),
             settings_window_open: false,
             settings_window,
             settings_notice: None,
@@ -945,6 +968,22 @@ impl AppState {
         state
     }
 
+    /// Discovered plugins that are not disabled in local state.
+    pub fn enabled_plugins(&self) -> Vec<DiscoveredPlugin> {
+        self.plugins
+            .iter()
+            .filter(|plugin| {
+                crate::plugins::plugin_enabled(&plugin.manifest.id, &self.local.disabled_plugins)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// True when a discovered plugin is enabled in local state.
+    pub fn plugin_is_enabled(&self, plugin_id: &str) -> bool {
+        crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
+    }
+
     /// Rediscover installed/dev plugins and reload their cached root-search indices.
     pub fn reload_plugins(&mut self) {
         let old_sigs: Vec<_> = self
@@ -989,7 +1028,467 @@ impl AppState {
         let store = PluginStore::new(PluginPaths::from_state_paths(&self.paths));
         self.plugin_indices = store.load_all_indices(&ids).into_iter().collect();
         self.reload_plugin_icons();
+        if self.shortcuts_ready {
+            self.sync_entry_hotkeys();
+        }
         self.invalidate_snapshot();
+        if self.settings_tab == SettingsTab::Plugins {
+            self.refresh_plugin_settings_drafts();
+        }
+    }
+
+    fn preference_value_text(value: Option<&serde_json::Value>) -> String {
+        match value {
+            Some(serde_json::Value::String(text)) => text.clone(),
+            Some(serde_json::Value::Bool(flag)) => flag.to_string(),
+            Some(serde_json::Value::Number(number)) => number.to_string(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Rebuild Settings -> Plugins keyword and preference edit buffers from host state.
+    pub fn refresh_plugin_settings_drafts(&mut self) {
+        let plugins = self.plugins.clone();
+        if self
+            .plugin_settings_selected
+            .as_ref()
+            .is_none_or(|selected| !plugins.iter().any(|plugin| &plugin.manifest.id == selected))
+        {
+            self.plugin_settings_selected =
+                plugins.first().map(|plugin| plugin.manifest.id.clone());
+        }
+        let mut keyword_edits = BTreeMap::new();
+        let mut pref_edits = BTreeMap::new();
+        let mut pref_errors = BTreeMap::new();
+        for plugin in &plugins {
+            let plugin_id = plugin.manifest.id.as_str();
+            for command in &plugin.manifest.commands {
+                if command.mode != CommandMode::View {
+                    continue;
+                }
+                let key = format!("{plugin_id}:{}", command.id);
+                let value = crate::plugins::effective_plugin_keyword(
+                    plugin_id,
+                    command,
+                    &self.local.view_keywords,
+                    &self.local.plugin_keywords,
+                )
+                .unwrap_or_default();
+                keyword_edits.insert(key, TextEdit::new(value));
+            }
+            let stored = match self.host.read_plugin_preferences(plugin_id) {
+                Ok(stored) => stored,
+                Err(err) => {
+                    pref_errors.insert(plugin_id.to_owned(), err);
+                    BTreeMap::new()
+                }
+            };
+            let mut draft = PluginPreferenceDraft::default();
+            for preference in &plugin.manifest.preferences {
+                if preference.kind == runecall_plugin_proto::manifest::PreferenceKind::Checkbox {
+                    let checked = stored
+                        .get(&preference.key)
+                        .or(preference.default.as_ref())
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    draft.checked.insert(preference.key.clone(), checked);
+                } else {
+                    let text = Self::preference_value_text(
+                        stored.get(&preference.key).or(preference.default.as_ref()),
+                    );
+                    draft
+                        .text
+                        .insert(preference.key.clone(), TextEdit::new(text));
+                }
+            }
+            pref_edits.insert(plugin_id.to_owned(), draft);
+        }
+        self.plugin_keyword_edits = keyword_edits;
+        self.plugin_pref_edits = pref_edits;
+        self.plugin_pref_errors = pref_errors;
+    }
+
+    pub fn plugin_pref_text_mut(&mut self, plugin_id: &str, key: &str) -> &mut TextEdit {
+        self.plugin_pref_edits
+            .entry(plugin_id.to_owned())
+            .or_default()
+            .text
+            .entry(key.to_owned())
+            .or_insert_with(|| TextEdit::new(""))
+    }
+
+    pub fn plugin_pref_checked_mut(&mut self, plugin_id: &str, key: &str) -> &mut bool {
+        self.plugin_pref_edits
+            .entry(plugin_id.to_owned())
+            .or_default()
+            .checked
+            .entry(key.to_owned())
+            .or_insert(false)
+    }
+
+    pub fn reload_plugins_from_settings(&mut self) {
+        self.reload_plugins();
+        self.refresh_plugin_settings_drafts();
+        self.settings_notice = Some(Notice::info("Reloaded plugins"));
+    }
+
+    pub fn set_plugin_settings_subtab(
+        &mut self,
+        tab: crate::model::PluginSettingsSubTab,
+        tx: &mut Tx,
+    ) {
+        self.plugin_settings_subtab = tab;
+        self.plugin_uninstall_confirm = None;
+        self.settings_notice = None;
+        let _ = tx;
+    }
+
+    pub fn toggle_plugin_pref_checkbox(&mut self, plugin_id: &str, key: &str) {
+        let checked = self.plugin_pref_checked_mut(plugin_id, key);
+        *checked = !*checked;
+    }
+
+    pub fn set_plugin_pref_text(&mut self, plugin_id: &str, key: &str, value: &str) {
+        self.plugin_pref_text_mut(plugin_id, key).text = value.to_owned();
+    }
+
+    pub fn plugin_keyword_error(&self, plugin_id: &str, command_id: &str) -> Option<String> {
+        let key = format!("{plugin_id}:{command_id}");
+        let raw = self
+            .plugin_keyword_edits
+            .get(&key)
+            .map(|edit| edit.text.as_str())
+            .unwrap_or("");
+        match crate::plugins::validate_plugin_keyword_edit(
+            plugin_id,
+            command_id,
+            raw,
+            &self.plugins,
+            &self.local.view_keywords,
+            &self.local.plugin_keywords,
+        ) {
+            Err(err) => Some(err),
+            Ok(Some(keyword))
+                if self
+                    .local
+                    .aliases
+                    .values()
+                    .any(|alias| alias.eq_ignore_ascii_case(&keyword)) =>
+            {
+                Some(format!("`{keyword}` is already used as a custom alias"))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn save_plugin_keyword(&mut self, plugin_id: &str, command_id: &str, tx: &mut Tx) {
+        if let Some(error) = self.plugin_keyword_error(plugin_id, command_id) {
+            self.settings_notice = Some(Notice::error(error));
+            return;
+        }
+        let key = format!("{plugin_id}:{command_id}");
+        let raw = self
+            .plugin_keyword_edits
+            .get(&key)
+            .map(|edit| edit.text.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let default = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .and_then(|plugin| {
+                plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|command| command.id == command_id)
+            })
+            .and_then(|command| command.keyword.clone());
+        if !raw.is_empty() && default.as_deref() == Some(raw.as_str()) {
+            self.local.plugin_keywords.remove(&key);
+        } else {
+            self.local.plugin_keywords.insert(key.clone(), raw.clone());
+        }
+        if let Some(edit) = self.plugin_keyword_edits.get_mut(&key) {
+            edit.text = raw;
+        }
+        match self.persist_local_checked() {
+            Err(err) => self.settings_notice = Some(Notice::error(err)),
+            Ok(()) => {
+                self.invalidate_snapshot();
+                if self.visible {
+                    self.recompute(false);
+                }
+                self.settings_notice =
+                    Some(Notice::success(format!("Keyword updated for {command_id}")));
+            }
+        }
+        let _ = tx;
+    }
+
+    pub fn reset_plugin_keyword(&mut self, plugin_id: &str, command_id: &str, tx: &mut Tx) {
+        let key = format!("{plugin_id}:{command_id}");
+        self.local.plugin_keywords.remove(&key);
+        let default = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .and_then(|plugin| {
+                plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|command| command.id == command_id)
+            })
+            .and_then(|command| {
+                crate::plugins::effective_plugin_keyword(
+                    plugin_id,
+                    command,
+                    &self.local.view_keywords,
+                    &self.local.plugin_keywords,
+                )
+            })
+            .unwrap_or_default();
+        if let Some(edit) = self.plugin_keyword_edits.get_mut(&key) {
+            edit.text = default;
+        }
+        match self.persist_local_checked() {
+            Err(err) => self.settings_notice = Some(Notice::error(err)),
+            Ok(()) => {
+                self.invalidate_snapshot();
+                if self.visible {
+                    self.recompute(false);
+                }
+                self.settings_notice =
+                    Some(Notice::success(format!("Keyword reset for {command_id}")));
+            }
+        }
+        let _ = tx;
+    }
+
+    pub fn toggle_plugin_enabled(&mut self, plugin_id: &str, tx: &mut Tx) {
+        let was_enabled = self.plugin_is_enabled(plugin_id);
+        let previous = self.local.disabled_plugins.clone();
+        if was_enabled {
+            if !self.local.disabled_plugins.iter().any(|id| id == plugin_id) {
+                self.local.disabled_plugins.push(plugin_id.to_owned());
+            }
+            self.local.disabled_plugins.sort();
+            self.local.disabled_plugins.dedup();
+        } else {
+            self.local.disabled_plugins.retain(|id| id != plugin_id);
+        }
+        if let Err(err) = self.persist_local_checked() {
+            self.local.disabled_plugins = previous;
+            self.settings_notice = Some(Notice::error(err));
+            return;
+        }
+        if was_enabled {
+            self.host.plugin_request(PluginHostRequest::StopPlugin {
+                plugin_id: plugin_id.to_owned(),
+            });
+            if self.subview == Some(SubView::Plugin)
+                && self
+                    .plugin_view
+                    .as_ref()
+                    .is_some_and(|view| view.plugin_id == plugin_id)
+            {
+                self.close_subview(tx);
+            }
+        }
+        self.sync_entry_hotkeys();
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        self.settings_notice = Some(Notice::info(if was_enabled {
+            format!("{plugin_id} disabled")
+        } else {
+            format!("{plugin_id} enabled")
+        }));
+    }
+
+    pub fn restart_plugin(&mut self, plugin_id: &str) {
+        self.host.plugin_request(PluginHostRequest::RestartPlugin {
+            plugin_id: plugin_id.to_owned(),
+        });
+        self.settings_notice = Some(Notice::info(format!("Restarting {plugin_id}")));
+    }
+
+    pub fn request_uninstall_plugin(&mut self, plugin_id: &str, tx: &mut Tx) {
+        if self.plugin_uninstall_confirm.as_deref() != Some(plugin_id) {
+            self.plugin_uninstall_confirm = Some(plugin_id.to_owned());
+            self.settings_notice = Some(Notice::info(
+                "Click Uninstall again to confirm removing this plugin and its local data",
+            ));
+            return;
+        }
+        self.plugin_uninstall_confirm = None;
+        match self.host.uninstall_plugin(plugin_id) {
+            Err(err) => {
+                self.settings_notice =
+                    Some(Notice::error(format!("Could not uninstall plugin: {err}")));
+            }
+            Ok(()) => {
+                self.local.disabled_plugins.retain(|id| id != plugin_id);
+                let prefix = format!("{plugin_id}:");
+                self.local
+                    .plugin_keywords
+                    .retain(|key, _| !key.starts_with(&prefix));
+                self.local
+                    .plugin_hotkeys
+                    .retain(|key, _| !key.starts_with(&prefix));
+                self.plugin_keyword_edits
+                    .retain(|key, _| !key.starts_with(&prefix));
+                self.plugin_pref_edits.remove(plugin_id);
+                self.plugin_pref_errors.remove(plugin_id);
+                if self.subview == Some(SubView::Plugin)
+                    && self
+                        .plugin_view
+                        .as_ref()
+                        .is_some_and(|view| view.plugin_id == plugin_id)
+                {
+                    self.close_subview(tx);
+                }
+                if let Err(err) = self.persist_local_checked() {
+                    self.settings_notice = Some(Notice::error(err));
+                } else {
+                    self.settings_notice =
+                        Some(Notice::success(format!("Uninstalled {plugin_id}")));
+                }
+                self.reload_plugins();
+                self.sync_entry_hotkeys();
+                self.refresh_plugin_settings_drafts();
+                if self.visible {
+                    self.recompute(false);
+                }
+            }
+        }
+    }
+
+    pub fn save_plugin_preferences(&mut self, plugin_id: &str) {
+        if let Some(err) = self.plugin_pref_errors.get(plugin_id) {
+            self.settings_notice = Some(Notice::error(format!(
+                "Preferences could not be loaded: {err}"
+            )));
+            return;
+        }
+        let Some(plugin) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .cloned()
+        else {
+            return;
+        };
+        let draft = self
+            .plugin_pref_edits
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut values = BTreeMap::new();
+        let mut secret_keys = Vec::new();
+        for preference in &plugin.manifest.preferences {
+            if preference.kind == runecall_plugin_proto::manifest::PreferenceKind::Checkbox {
+                let value = draft
+                    .checked
+                    .get(&preference.key)
+                    .copied()
+                    .or_else(|| {
+                        preference
+                            .default
+                            .as_ref()
+                            .and_then(serde_json::Value::as_bool)
+                    })
+                    .unwrap_or(false);
+                values.insert(preference.key.clone(), serde_json::Value::Bool(value));
+            } else {
+                let value = draft
+                    .text
+                    .get(&preference.key)
+                    .map(|edit| edit.text.clone())
+                    .unwrap_or_else(|| Self::preference_value_text(preference.default.as_ref()));
+                if preference.is_effective_secret() {
+                    secret_keys.push(preference.key.clone());
+                }
+                values.insert(preference.key.clone(), serde_json::Value::String(value));
+            }
+        }
+        match self
+            .host
+            .write_plugin_preferences(plugin_id, &values, &secret_keys)
+        {
+            Err(err) => {
+                self.settings_notice =
+                    Some(Notice::error(format!("Could not save preferences: {err}")));
+            }
+            Ok(()) => {
+                self.settings_notice = Some(Notice::success(format!(
+                    "Saved preferences for {plugin_id}"
+                )));
+            }
+        }
+    }
+
+    pub fn add_plugin_dev_folder(&mut self, tx: &mut Tx) {
+        let raw = self.plugin_dev_path_draft.text.trim().to_owned();
+        if raw.is_empty() {
+            self.settings_notice = Some(Notice::info("Enter a plugin folder path first"));
+            return;
+        }
+        if self.settings.plugin_dev_paths.iter().any(|path| {
+            if cfg!(windows) {
+                path.eq_ignore_ascii_case(&raw)
+            } else {
+                path == &raw
+            }
+        }) {
+            self.settings_notice = Some(Notice::info("That dev folder is already listed"));
+            return;
+        }
+        self.settings.plugin_dev_paths.push(raw);
+        self.plugin_dev_path_draft = TextEdit::new("");
+        if let Some(err) = self.persist_settings() {
+            self.settings.plugin_dev_paths.pop();
+            self.settings_notice = Some(Notice::error(err));
+            return;
+        }
+        self.host
+            .set_plugin_dev_paths(&self.settings.plugin_dev_paths);
+        self.reload_plugins();
+        self.refresh_plugin_settings_drafts();
+        self.settings_notice = Some(Notice::success("Added plugin dev folder"));
+        if self.visible {
+            self.recompute(false);
+        }
+        let _ = tx;
+    }
+
+    pub fn remove_plugin_dev_folder(&mut self, path: &str, tx: &mut Tx) {
+        let Some(index) = self
+            .settings
+            .plugin_dev_paths
+            .iter()
+            .position(|existing| existing == path)
+        else {
+            return;
+        };
+        let removed = self.settings.plugin_dev_paths.remove(index);
+        if let Some(err) = self.persist_settings() {
+            self.settings.plugin_dev_paths.insert(index, removed);
+            self.settings_notice = Some(Notice::error(err));
+            return;
+        }
+        self.host
+            .set_plugin_dev_paths(&self.settings.plugin_dev_paths);
+        self.reload_plugins();
+        self.refresh_plugin_settings_drafts();
+        self.settings_notice = Some(Notice::success("Removed plugin dev folder"));
+        if self.visible {
+            self.recompute(false);
+        }
+        let _ = tx;
     }
 
     pub fn set_plugin_oauth_in_flight(&mut self, active: bool, tx: &mut Tx) {
@@ -1396,6 +1895,15 @@ impl AppState {
         {
             self.snapshot_builds += 1;
         }
+        let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
+        let plugin_indices: HashMap<_, _> = self
+            .plugin_indices
+            .iter()
+            .filter(|(plugin_id, _)| {
+                crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
+            })
+            .map(|(plugin_id, entries)| (plugin_id.clone(), entries.clone()))
+            .collect();
         let snapshot = Arc::new(SearchSnapshot {
             catalog: self.catalog.clone(),
             windows: self.windows.clone(),
@@ -1426,8 +1934,8 @@ impl AppState {
             emoji_skin_tone: self.local.emoji_skin_tone,
             view_keywords: self.local.view_keywords.clone(),
             plugin_keywords: self.local.plugin_keywords.clone(),
-            plugins: self.plugins.clone(),
-            plugin_indices: self.plugin_indices.clone(),
+            plugins: enabled_plugins,
+            plugin_indices,
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -3316,9 +3824,10 @@ impl AppState {
     }
 
     fn plugin_command_for_prefix(&self, text: &str) -> Option<(String, String, String, String)> {
+        let plugins = self.enabled_plugins();
         let (plugin, command, rest) = crate::plugins::route_plugin_prefix(
             text,
-            &self.plugins,
+            &plugins,
             &self.local.view_keywords,
             &self.local.plugin_keywords,
         )?;
@@ -8981,9 +9490,13 @@ impl AppState {
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         let entering_applications = tab == SettingsTab::Applications && self.settings_tab != tab;
         let entering_appearance = tab == SettingsTab::Appearance && self.settings_tab != tab;
+        let entering_plugins = tab == SettingsTab::Plugins && self.settings_tab != tab;
         self.settings_tab = tab;
         if entering_appearance {
             self.sync_appearance_drafts();
+        }
+        if entering_plugins {
+            self.refresh_plugin_settings_drafts();
         }
         if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
             self.refresh_system_drives();
@@ -9219,6 +9732,7 @@ impl AppState {
             SettingsTab::Applications => "applications-search".to_owned(),
             SettingsTab::Files => "toggle-file-search".to_owned(),
             SettingsTab::Commands => "lib-add-cmd".to_owned(),
+            SettingsTab::Plugins => "settings-plugin-subtab-installed".to_owned(),
             SettingsTab::Guide => format!(
                 "guide-alias-{}",
                 crate::model::view_keyword_for(Scope::Clipboard, &self.local.view_keywords)
@@ -9604,6 +10118,9 @@ impl AppState {
         if self.settings_tab == SettingsTab::Appearance && (!already_open || tab_changed) {
             self.sync_appearance_drafts();
         }
+        if self.settings_tab == SettingsTab::Plugins && (!already_open || tab_changed) {
+            self.refresh_plugin_settings_drafts();
+        }
         let key = self.settings_initial_focus_key();
         self.settings_pending_focus = if already_open && !tab_changed {
             None
@@ -9801,9 +10318,17 @@ impl AppState {
                 let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, "");
                 let result = match owner {
-                    Some(EntryHotkeyOwner::App) => self.persist_local_checked(),
+                    Some(
+                        EntryHotkeyOwner::App | EntryHotkeyOwner::Plugin | EntryHotkeyOwner::Tool,
+                    ) => self.persist_local_checked(),
                     _ => self.persist_library_catalog(),
                 };
+                if matches!(
+                    owner,
+                    Some(EntryHotkeyOwner::Plugin | EntryHotkeyOwner::Tool)
+                ) {
+                    self.sync_entry_hotkeys();
+                }
                 match result {
                     Err(err) => self.settings_notice = Some(Notice::error(err)),
                     Ok(()) => {
@@ -9819,6 +10344,16 @@ impl AppState {
     }
 
     fn entry_hotkey_owner(&self, id: &str) -> Option<EntryHotkeyOwner> {
+        if self.plugin_command_for_entry_id(id).is_some() {
+            return Some(EntryHotkeyOwner::Plugin);
+        }
+        if id
+            .strip_prefix("view:")
+            .and_then(crate::model::tool_hotkey_scope)
+            .is_some()
+        {
+            return Some(EntryHotkeyOwner::Tool);
+        }
         if self.catalog.commands.iter().any(|c| c.id == id)
             || self.catalog.snippets.iter().any(|s| s.id == id)
         {
@@ -9830,29 +10365,104 @@ impl AppState {
         None
     }
 
+    /// Resolve `plugin:<plugin_id>:<command_id>` against discovered manifests.
+    fn plugin_command_for_entry_id(
+        &self,
+        id: &str,
+    ) -> Option<(String, String, String, CommandMode)> {
+        let rest = id.strip_prefix("plugin:")?;
+        let (plugin_id, command_id) = rest.split_once(':')?;
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)?;
+        let command = plugin
+            .manifest
+            .commands
+            .iter()
+            .find(|command| command.id == command_id)?;
+        Some((
+            plugin.manifest.id.clone(),
+            command.id.clone(),
+            command.title.clone(),
+            command.mode,
+        ))
+    }
+
     fn current_hotkey_for(&self, target: &HotkeyTarget) -> String {
         match target {
             HotkeyTarget::Main => self.settings.hotkey.clone(),
             HotkeyTarget::Clipboard => self.settings.clipboard_hotkey.clone(),
-            HotkeyTarget::Entry(id) => self
-                .catalog
-                .commands
-                .iter()
-                .find(|c| &c.id == id)
-                .map(|c| c.hotkey.clone())
-                .or_else(|| {
-                    self.catalog
-                        .snippets
+            HotkeyTarget::Entry(id) => {
+                if let Some((plugin_id, command_id, _, _)) = self.plugin_command_for_entry_id(id)
+                    && let Some(plugin) = self
+                        .plugins
                         .iter()
-                        .find(|s| &s.id == id)
-                        .map(|s| s.hotkey.clone())
-                })
-                .or_else(|| self.local.app_hotkeys.get(id).cloned())
-                .unwrap_or_default(),
+                        .find(|plugin| plugin.manifest.id == plugin_id)
+                    && let Some(command) = plugin
+                        .manifest
+                        .commands
+                        .iter()
+                        .find(|command| command.id == command_id)
+                {
+                    return crate::plugins::effective_plugin_hotkey(
+                        &plugin_id,
+                        command,
+                        &self.local.plugin_hotkeys,
+                    )
+                    .unwrap_or_default();
+                }
+                if let Some(scope) = id
+                    .strip_prefix("view:")
+                    .and_then(crate::model::tool_hotkey_scope)
+                {
+                    return self
+                        .local
+                        .tool_hotkeys
+                        .get(scope.key())
+                        .cloned()
+                        .unwrap_or_default();
+                }
+                self.catalog
+                    .commands
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .map(|c| c.hotkey.clone())
+                    .or_else(|| {
+                        self.catalog
+                            .snippets
+                            .iter()
+                            .find(|s| &s.id == id)
+                            .map(|s| s.hotkey.clone())
+                    })
+                    .or_else(|| self.local.app_hotkeys.get(id).cloned())
+                    .unwrap_or_default()
+            }
         }
     }
 
     fn update_entry_hotkey_value(&mut self, id: &str, hotkey: &str) -> Option<String> {
+        if let Some((plugin_id, command_id, title, _)) = self.plugin_command_for_entry_id(id) {
+            let key = format!("{plugin_id}:{command_id}");
+            self.local
+                .plugin_hotkeys
+                .insert(key, hotkey.trim().to_owned());
+            return Some(title);
+        }
+        if let Some(scope) = id
+            .strip_prefix("view:")
+            .and_then(crate::model::tool_hotkey_scope)
+        {
+            let name = scope.view_title().unwrap_or(scope.label()).to_owned();
+            if hotkey.trim().is_empty() {
+                self.local.tool_hotkeys.remove(scope.key());
+            } else {
+                self.local
+                    .tool_hotkeys
+                    .insert(scope.key().to_owned(), hotkey.trim().to_owned());
+            }
+            return Some(name);
+        }
         if let Some(command) = self.catalog.commands.iter_mut().find(|c| c.id == id) {
             command.hotkey = hotkey.to_owned();
             return Some(command.name.clone());
@@ -9910,6 +10520,37 @@ impl AppState {
                 return Some(format!("Already bound to {name}"));
             }
         }
+        for plugin in self.plugins.iter().filter(|plugin| {
+            crate::plugins::plugin_enabled(&plugin.manifest.id, &self.local.disabled_plugins)
+        }) {
+            for command in &plugin.manifest.commands {
+                let Some(existing) = crate::plugins::effective_plugin_hotkey(
+                    &plugin.manifest.id,
+                    command,
+                    &self.local.plugin_hotkeys,
+                ) else {
+                    continue;
+                };
+                let entry_id = crate::plugins::plugin_entry_id(&plugin.manifest.id, &command.id);
+                let same_target =
+                    matches!(target, HotkeyTarget::Entry(target_id) if target_id == &entry_id);
+                if !same_target && matches(&existing) {
+                    return Some(format!("Already bound to {}", command.title));
+                }
+            }
+        }
+        for (key, chord) in &self.local.tool_hotkeys {
+            let Some(scope) = crate::model::tool_hotkey_scope(key) else {
+                continue;
+            };
+            let entry_id = crate::plugins::view_entry_id(scope);
+            let same_target =
+                matches!(target, HotkeyTarget::Entry(target_id) if target_id == &entry_id);
+            if !same_target && matches(chord) {
+                let name = scope.view_title().unwrap_or(scope.label());
+                return Some(format!("Already bound to {name}"));
+            }
+        }
         None
     }
 
@@ -9962,9 +10603,17 @@ impl AppState {
                 let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, chord);
                 let result = match owner {
-                    Some(EntryHotkeyOwner::App) => self.persist_local_checked(),
+                    Some(
+                        EntryHotkeyOwner::App | EntryHotkeyOwner::Plugin | EntryHotkeyOwner::Tool,
+                    ) => self.persist_local_checked(),
                     _ => self.persist_library_catalog(),
                 };
+                if matches!(
+                    owner,
+                    Some(EntryHotkeyOwner::Plugin | EntryHotkeyOwner::Tool)
+                ) {
+                    self.sync_entry_hotkeys();
+                }
                 match result {
                     Err(err) => self.settings_notice = Some(Notice::error(err)),
                     Ok(()) => {
@@ -10028,6 +10677,37 @@ impl AppState {
             if let Some(app) = self.catalog.apps.iter().find(|app| &app.id == id) {
                 desired.push((app.id.clone(), chord.trim().to_owned(), app.name.clone()));
             }
+        }
+        for plugin in self.plugins.iter().filter(|plugin| {
+            crate::plugins::plugin_enabled(&plugin.manifest.id, &self.local.disabled_plugins)
+        }) {
+            for command in &plugin.manifest.commands {
+                if let Some(chord) = crate::plugins::effective_plugin_hotkey(
+                    &plugin.manifest.id,
+                    command,
+                    &self.local.plugin_hotkeys,
+                ) {
+                    desired.push((
+                        crate::plugins::plugin_entry_id(&plugin.manifest.id, &command.id),
+                        chord,
+                        command.title.clone(),
+                    ));
+                }
+            }
+        }
+        for (key, chord) in &self.local.tool_hotkeys {
+            let Some(scope) = crate::model::tool_hotkey_scope(key) else {
+                continue;
+            };
+            let chord = chord.trim();
+            if chord.is_empty() {
+                continue;
+            }
+            desired.push((
+                crate::plugins::view_entry_id(scope),
+                chord.to_owned(),
+                scope.view_title().unwrap_or(scope.label()).to_owned(),
+            ));
         }
         let norm = |chord: &str| chord.trim().to_ascii_lowercase();
         let mut owners: HashMap<String, String> = HashMap::new();
@@ -10093,6 +10773,61 @@ impl AppState {
         self.entry_hotkey_issues = issues;
     }
 
+    fn trigger_plugin_entry_hotkey(&mut self, plugin_id: &str, command_id: &str, tx: &mut Tx) {
+        if !self.plugin_is_enabled(plugin_id) {
+            return;
+        }
+        let Some(command) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .and_then(|plugin| {
+                plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|command| command.id == command_id)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let same_view = self.subview == Some(SubView::Plugin)
+            && self
+                .plugin_view
+                .as_ref()
+                .is_some_and(|view| view.plugin_id == plugin_id && view.command_id == command_id);
+        if self.visible && same_view {
+            self.hide(tx);
+            return;
+        }
+        if !self.visible {
+            self.show(tx);
+        }
+        match command.mode {
+            CommandMode::View => {
+                self.open_plugin_command(
+                    plugin_id.to_owned(),
+                    command_id.to_owned(),
+                    command.title,
+                    tx,
+                );
+            }
+            CommandMode::NoView => {
+                self.run_plugin_no_view(plugin_id.to_owned(), command_id.to_owned());
+            }
+            CommandMode::Index => {
+                self.host
+                    .plugin_request(PluginHostRequest::CommandIndexSync {
+                        plugin_id: plugin_id.to_owned(),
+                        params: CommandIndexSyncParams {
+                            command_id: command_id.to_owned(),
+                        },
+                    });
+            }
+        }
+    }
+
     fn latest_clipboard_text(&self) -> String {
         self.clipboard
             .read()
@@ -10106,6 +10841,26 @@ impl AppState {
     /// Run a command, quicklink, snippet, or installed app bound to a global hotkey.
     pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
         self.refresh_clock();
+        if let Some(rest) = entry_id.strip_prefix("plugin:")
+            && let Some((plugin_id, command_id)) = rest.split_once(':')
+        {
+            self.trigger_plugin_entry_hotkey(plugin_id, command_id, tx);
+            return;
+        }
+        if let Some(scope) = entry_id
+            .strip_prefix("view:")
+            .and_then(crate::model::tool_hotkey_scope)
+        {
+            if self.visible && self.scope == scope && self.subview.is_none() {
+                self.hide(tx);
+                return;
+            }
+            if !self.visible {
+                self.show(tx);
+            }
+            self.enter_view(scope, "", tx);
+            return;
+        }
         if let Some(command) = self
             .catalog
             .commands

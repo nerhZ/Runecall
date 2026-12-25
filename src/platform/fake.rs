@@ -1,6 +1,7 @@
 //! In-memory host for deterministic state and Rune runtime tests.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -13,6 +14,8 @@ use crate::platform::{
     AppUninstallRequest, ClipImageRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest,
     LauncherMonitor, OcrRequest, PrivilegedScanRequest, ScriptRunRequest, UiHost, UninstallOutcome,
 };
+
+type PluginPreferenceWrite = (String, BTreeMap<String, serde_json::Value>, Vec<String>);
 
 #[derive(Clone, Debug)]
 struct FakeAudioState {
@@ -186,6 +189,10 @@ struct FakeHostInner {
     )>,
     plugin_requests: RefCell<Vec<crate::plugins::PluginHostRequest>>,
     plugin_shutdown_calls: Cell<u32>,
+    plugin_preferences: RefCell<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+    plugin_preference_writes: RefCell<Vec<PluginPreferenceWrite>>,
+    uninstalled_plugins: RefCell<Vec<String>>,
+    plugin_dev_paths: RefCell<Vec<String>>,
     clipboard_text: RefCell<Option<String>>,
     plugin_artwork_requests: RefCell<Vec<crate::plugins::artwork::PluginArtworkRequest>>,
 }
@@ -387,6 +394,29 @@ impl FakeHost {
 
     pub fn plugin_shutdown_calls(&self) -> u32 {
         self.inner.plugin_shutdown_calls.get()
+    }
+
+    pub fn set_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: BTreeMap<String, serde_json::Value>,
+    ) {
+        self.inner
+            .plugin_preferences
+            .borrow_mut()
+            .insert(plugin_id.to_owned(), values);
+    }
+
+    pub fn plugin_preference_writes(&self) -> Vec<PluginPreferenceWrite> {
+        self.inner.plugin_preference_writes.borrow().clone()
+    }
+
+    pub fn uninstalled_plugins(&self) -> Vec<String> {
+        self.inner.uninstalled_plugins.borrow().clone()
+    }
+
+    pub fn plugin_dev_paths(&self) -> Vec<String> {
+        self.inner.plugin_dev_paths.borrow().clone()
     }
 
     pub fn plugin_artwork_requests(&self) -> Vec<crate::plugins::artwork::PluginArtworkRequest> {
@@ -695,6 +725,71 @@ impl UiHost for FakeHost {
         self.inner
             .plugin_shutdown_calls
             .set(self.inner.plugin_shutdown_calls.get() + 1);
+    }
+
+    fn set_plugin_dev_paths(&self, paths: &[String]) {
+        *self.inner.plugin_dev_paths.borrow_mut() = paths.to_vec();
+    }
+
+    fn read_plugin_preferences(
+        &self,
+        plugin_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        Ok(self
+            .inner
+            .plugin_preferences
+            .borrow()
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn write_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: &BTreeMap<String, serde_json::Value>,
+        secret_keys: &[String],
+    ) -> Result<(), String> {
+        self.inner.plugin_preference_writes.borrow_mut().push((
+            plugin_id.to_owned(),
+            values.clone(),
+            secret_keys.to_vec(),
+        ));
+        let mut stored = self.inner.plugin_preferences.borrow_mut();
+        let entry = stored.entry(plugin_id.to_owned()).or_default();
+        for (key, value) in values {
+            let is_secret = secret_keys.iter().any(|secret| secret == key);
+            if is_secret
+                && value
+                    .as_str()
+                    .is_some_and(|text| text == crate::plugins::SECRET_PREF_MASK)
+            {
+                continue;
+            }
+            if is_secret && value.as_str().is_some_and(str::is_empty) {
+                entry.remove(key);
+            } else {
+                entry.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        self.inner
+            .uninstalled_plugins
+            .borrow_mut()
+            .push(plugin_id.to_owned());
+        self.inner.plugin_preferences.borrow_mut().remove(plugin_id);
+        self.inner
+            .plugin_discovery
+            .borrow_mut()
+            .0
+            .retain(|plugin| plugin.manifest.id != plugin_id);
+        Ok(())
     }
 
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

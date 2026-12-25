@@ -18,6 +18,9 @@ use runecall_plugin_proto::rpc::{
 };
 use runecall_plugin_proto::ui::RenderFrame;
 
+/// Placeholder returned for stored secret preferences instead of plaintext.
+pub const SECRET_PREF_MASK: &str = "********";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiscoveredPlugin {
     pub manifest: PluginManifest,
@@ -69,6 +72,98 @@ pub fn effective_plugin_keyword(
         return None;
     }
     Some(keyword.to_owned())
+}
+
+/// Effective global summon shortcut for a plugin command.
+pub fn effective_plugin_hotkey(
+    plugin_id: &str,
+    command: &CommandSpec,
+    overrides: &BTreeMap<String, String>,
+) -> Option<String> {
+    let key = format!("{plugin_id}:{}", command.id);
+    if let Some(raw) = overrides.get(&key) {
+        let trimmed = raw.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    command
+        .default_hotkey
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// True when an installed plugin identifier is a safe lowercase slug.
+pub fn valid_plugin_id(plugin_id: &str) -> bool {
+    let bytes = plugin_id.as_bytes();
+    if !(2..=64).contains(&bytes.len()) {
+        return false;
+    }
+    if bytes.first() == Some(&b'-') || bytes.last() == Some(&b'-') {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// Stable entry-hotkey ID for a plugin command.
+pub fn plugin_entry_id(plugin_id: &str, command_id: &str) -> String {
+    format!("plugin:{plugin_id}:{command_id}")
+}
+
+/// Stable entry-hotkey ID for a built-in Tool/View scope.
+pub fn view_entry_id(scope: crate::model::Scope) -> String {
+    format!("view:{}", scope.key())
+}
+
+/// True when a plugin ID is not present in the persisted disabled list.
+pub fn plugin_enabled(plugin_id: &str, disabled_plugins: &[String]) -> bool {
+    !disabled_plugins.iter().any(|id| id == plugin_id)
+}
+
+/// Validate and normalize a Settings keyword edit for a plugin view command.
+/// Returns `Ok(None)` for an explicit clear, or the normalized keyword.
+pub fn validate_plugin_keyword_edit(
+    plugin_id: &str,
+    command_id: &str,
+    raw: &str,
+    plugins: &[DiscoveredPlugin],
+    view_keywords: &BTreeMap<String, String>,
+    plugin_keywords: &BTreeMap<String, String>,
+) -> Result<Option<String>, String> {
+    let keyword = raw.trim().to_ascii_lowercase();
+    if keyword.is_empty() {
+        return Ok(None);
+    }
+    if valid_plugin_keyword(&keyword).is_none() {
+        return Err(
+            "Use 1 to 16 lowercase letters, digits, or hyphens, without leading or trailing hyphens"
+                .to_owned(),
+        );
+    }
+    if crate::model::view_keyword_reserved_for_plugin(&keyword, view_keywords) {
+        return Err(format!("`{keyword}` is reserved by a built-in view"));
+    }
+    for plugin in plugins {
+        for command in &plugin.manifest.commands {
+            if plugin.manifest.id == plugin_id && command.id == command_id {
+                continue;
+            }
+            let Some(existing) = effective_plugin_keyword(
+                &plugin.manifest.id,
+                command,
+                view_keywords,
+                plugin_keywords,
+            ) else {
+                continue;
+            };
+            if existing.eq_ignore_ascii_case(&keyword) {
+                return Err(format!("`{keyword}` is already used by {}", command.title));
+            }
+        }
+    }
+    Ok(Some(keyword))
 }
 
 /// Match `<plugin keyword><whitespace><rest>` for the first view-mode command in plugin order.
@@ -250,6 +345,9 @@ pub enum PluginHostRequest {
     RestartPlugin {
         plugin_id: String,
     },
+    StopPlugin {
+        plugin_id: String,
+    },
     CommandOpen {
         plugin_id: String,
         session_id: u64,
@@ -348,6 +446,7 @@ mod keyword_tests {
             keywords: Vec::new(),
             placeholder: None,
             icon: None,
+            default_hotkey: None,
         }
     }
 
@@ -562,5 +661,35 @@ mod keyword_tests {
 
         let custom_view = BTreeMap::from([("system".to_owned(), "ste".to_owned())]);
         assert!(exact_plugin_keyword("ste", &plugins, &custom_view, &none).is_none());
+    }
+
+    #[test]
+    fn effective_plugin_hotkey_honors_default_override_and_clear() {
+        let mut cmd = command("search", Some("sp"), CommandMode::View);
+        cmd.default_hotkey = Some("Alt+S".into());
+        let none = BTreeMap::new();
+        assert_eq!(
+            effective_plugin_hotkey("spotify", &cmd, &none).as_deref(),
+            Some("Alt+S")
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("spotify:search".to_owned(), " Ctrl+Shift+S ".to_owned());
+        assert_eq!(
+            effective_plugin_hotkey("spotify", &cmd, &overrides).as_deref(),
+            Some("Ctrl+Shift+S")
+        );
+
+        overrides.insert("spotify:search".to_owned(), String::new());
+        assert_eq!(
+            effective_plugin_hotkey("spotify", &cmd, &overrides),
+            None,
+            "an explicit empty override clears a manifest default"
+        );
+        overrides.insert("spotify:search".to_owned(), "   ".into());
+        assert_eq!(effective_plugin_hotkey("spotify", &cmd, &overrides), None);
+
+        cmd.default_hotkey = Some("   ".into());
+        assert_eq!(effective_plugin_hotkey("spotify", &cmd, &none), None);
     }
 }

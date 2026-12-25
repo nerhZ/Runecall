@@ -2250,8 +2250,33 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
         rows.push(view_row(scope, input.view_keywords));
     }
     for plugin in input.plugins {
-        for command in &plugin.manifest.commands {
-            if command.mode != CommandMode::View {
+        let view_commands: Vec<_> = plugin
+            .manifest
+            .commands
+            .iter()
+            .filter(|command| command.mode == CommandMode::View)
+            .map(|command| {
+                let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
+                let keyword = crate::plugins::effective_plugin_keyword(
+                    &plugin.manifest.id,
+                    command,
+                    input.view_keywords,
+                    input.plugin_keywords,
+                );
+                let user_alias = alias_for(input, &id);
+                let has_label = keyword.is_some() || user_alias.is_some();
+                (command, keyword, user_alias, has_label)
+            })
+            .collect();
+        let has_labeled = view_commands.iter().any(|(_, _, _, has_label)| *has_label);
+        for (index, (command, keyword, user_alias, has_label)) in
+            view_commands.into_iter().enumerate()
+        {
+            if has_labeled {
+                if !has_label {
+                    continue;
+                }
+            } else if index > 0 {
                 continue;
             }
             let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
@@ -2260,13 +2285,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
             {
                 continue;
             }
-            let alias = crate::plugins::effective_plugin_keyword(
-                &plugin.manifest.id,
-                command,
-                input.view_keywords,
-                input.plugin_keywords,
-            )
-            .or_else(|| alias_for(input, &id));
+            let alias = keyword.or(user_alias);
             rows.push(plugin_command_row(
                 plugin,
                 command,
@@ -8008,6 +8027,7 @@ mod tests {
                         keywords: vec!["steam".into(), "games".into(), "play".into()],
                         placeholder: Some("Search Steam games...".into()),
                         icon: None,
+                        default_hotkey: None,
                     },
                     CommandSpec {
                         id: "sync-library".into(),
@@ -8018,6 +8038,7 @@ mod tests {
                         keywords: Vec::new(),
                         placeholder: None,
                         icon: None,
+                        default_hotkey: None,
                     },
                     CommandSpec {
                         id: "open-steam".into(),
@@ -8028,6 +8049,7 @@ mod tests {
                         keywords: vec!["steam".into(), "store".into()],
                         placeholder: None,
                         icon: None,
+                        default_hotkey: None,
                     },
                 ],
                 preferences: Vec::new(),

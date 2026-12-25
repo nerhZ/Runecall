@@ -12,6 +12,8 @@ use super::PluginPaths;
 pub const MAX_CACHE_ENTRIES: usize = 512;
 pub const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
+pub type StoredPluginPreferences = (BTreeMap<String, Value>, BTreeMap<String, String>);
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredOAuthToken {
@@ -73,6 +75,7 @@ fn cache_entry_bytes(key: &str, entry: &CacheEntry) -> usize {
 }
 
 static ENCRYPTED_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static PREFS_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn cache_total_bytes(entries: &BTreeMap<String, CacheEntry>) -> usize {
     entries
@@ -172,7 +175,6 @@ impl PluginStore {
         Ok(data.secret_prefs.get(key).cloned())
     }
 
-    #[allow(dead_code)]
     pub fn secret_pref_set(&self, plugin_id: &str, key: &str, value: &str) -> Result<(), String> {
         let _guard = ENCRYPTED_STORE_LOCK
             .lock()
@@ -180,6 +182,17 @@ impl PluginStore {
         let mut data = self.load_encrypted(plugin_id)?;
         data.secret_prefs.insert(key.to_owned(), value.to_owned());
         self.save_encrypted(plugin_id, &data)
+    }
+
+    pub fn secret_pref_delete(&self, plugin_id: &str, key: &str) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut data = self.load_encrypted(plugin_id)?;
+        if data.secret_prefs.remove(key).is_some() {
+            self.save_encrypted(plugin_id, &data)?;
+        }
+        Ok(())
     }
 
     pub fn oauth_get_token(
@@ -347,6 +360,49 @@ impl PluginStore {
         crate::config::write_atomic_bytes(&path, &raw)
     }
 
+    /// Stored non-secret preference values plus encrypted secret preferences for Settings.
+    pub fn prefs_snapshot(&self, plugin_id: &str) -> Result<StoredPluginPreferences, String> {
+        let prefs = self.load_preferences(plugin_id)?;
+        let encrypted = self.load_encrypted(plugin_id)?;
+        Ok((prefs, encrypted.secret_prefs))
+    }
+
+    /// Persist one non-secret preference without dropping unrelated stored keys.
+    pub fn prefs_set(&self, plugin_id: &str, key: &str, value: Value) -> Result<(), String> {
+        let _guard = PREFS_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut prefs = self.load_preferences(plugin_id)?;
+        prefs.insert(key.to_owned(), value);
+        self.save_preferences(plugin_id, &prefs)
+    }
+
+    /// Remove cache, index, preference, and secret data for a plugin.
+    pub fn clear_plugin_data(&self, plugin_id: &str) -> Result<(), String> {
+        validate_plugin_id(plugin_id)?;
+        let cache_root = self.paths.cache_dir.join(plugin_id);
+        let files = [
+            self.index_path(plugin_id)?,
+            self.prefs_path(plugin_id)?,
+            self.secrets_path(plugin_id)?,
+        ];
+        for path in files {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("could not remove {}: {err}", path.display())),
+            }
+        }
+        match fs::remove_dir_all(&cache_root) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!("could not remove {}: {err}", cache_root.display()));
+            }
+        }
+        Ok(())
+    }
+
     fn load_preferences(&self, plugin_id: &str) -> Result<BTreeMap<String, Value>, String> {
         let path = self.prefs_path(plugin_id)?;
         let raw = match fs::read_to_string(&path) {
@@ -436,6 +492,7 @@ mod tests {
                 keywords: Vec::new(),
                 placeholder: None,
                 icon: None,
+                default_hotkey: None,
             }],
             preferences: vec![
                 PreferenceSpec {
@@ -545,6 +602,15 @@ mod tests {
         assert_eq!(effective.get("theme"), Some(&json!("light")));
         assert_eq!(effective.get("market"), Some(&json!("US")));
         assert_eq!(effective.get("token"), Some(&json!("secret-preference")));
+
+        let (stored, secrets) = store.prefs_snapshot(plugin).unwrap();
+        assert_eq!(stored.get("theme"), Some(&json!("light")));
+        assert_eq!(
+            secrets.get("token").map(String::as_str),
+            Some("secret-preference")
+        );
+        store.secret_pref_delete(plugin, "token").unwrap();
+        assert_eq!(store.secret_pref_get(plugin, "token").unwrap(), None);
     }
 
     #[test]

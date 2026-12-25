@@ -14,6 +14,7 @@ pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -742,6 +743,29 @@ pub trait UiHost {
     fn plugin_request(&self, _request: crate::plugins::PluginHostRequest) {}
     /// Shut down all active plugin sessions.
     fn plugin_shutdown_all(&self) {}
+    /// Replace the developer plugin folders used by future discovery. Callers re-run discovery
+    /// and request a plugin reload afterward.
+    fn set_plugin_dev_paths(&self, _paths: &[String]) {}
+    /// Read stored non-secret and masked secret preferences for Settings.
+    fn read_plugin_preferences(
+        &self,
+        _plugin_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        Ok(BTreeMap::new())
+    }
+    /// Persist Settings preference edits and restart a running plugin session.
+    fn write_plugin_preferences(
+        &self,
+        _plugin_id: &str,
+        _values: &BTreeMap<String, serde_json::Value>,
+        _secret_keys: &[String],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Stop and remove an installed plugin plus its cache, index, preferences, and secrets.
+    fn uninstall_plugin(&self, _plugin_id: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// Read current clipboard text through the host boundary.
     #[allow(dead_code)]
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

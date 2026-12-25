@@ -714,6 +714,10 @@ impl Drop for FileScanGuard {
 enum PluginWorkerMessage {
     #[allow(dead_code)]
     Request(PluginHostRequest),
+    UninstallPlugin {
+        plugin_id: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -1124,6 +1128,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::Reload
         | PluginHostRequest::RestartPlugin { .. }
+        | PluginHostRequest::StopPlugin { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => {}
     }
@@ -1292,8 +1297,7 @@ pub struct RealHost {
     launcher_monitor: Mutex<Option<LauncherMonitor>>,
     #[allow(dead_code)]
     plugin_paths: PluginPaths,
-    #[allow(dead_code)]
-    plugin_dev_paths: Vec<String>,
+    plugin_dev_paths: Arc<std::sync::RwLock<Vec<String>>>,
     #[allow(dead_code)]
     plugin_platform: String,
     plugin_sender: mpsc::Sender<PluginWorkerMessage>,
@@ -1340,8 +1344,9 @@ impl RealHost {
             context: Mutex::new(None),
         };
         let artwork_dispatcher = PluginArtworkDispatcher::spawn(handle.clone());
+        let shared_dev_paths = Arc::new(std::sync::RwLock::new(plugin_dev_paths.clone()));
         let worker_paths = plugin_paths.clone();
-        let worker_dev_paths = plugin_dev_paths.clone();
+        let worker_dev_paths = Arc::clone(&shared_dev_paths);
         let worker_platform = plugin_platform.clone();
         let plugin_worker = std::thread::Builder::new()
             .name("runecall-plugins".to_owned())
@@ -1382,8 +1387,12 @@ impl RealHost {
                             break;
                         }
                         PluginWorkerMessage::Request(PluginHostRequest::Reload) => {
-                            let dev: Vec<PathBuf> =
-                                worker_dev_paths.iter().map(PathBuf::from).collect();
+                            let dev: Vec<PathBuf> = worker_dev_paths
+                                .read()
+                                .unwrap_or_else(|err| err.into_inner())
+                                .iter()
+                                .map(PathBuf::from)
+                                .collect();
                             let (plugins, issues) = crate::plugins::discovery::discover_plugins(
                                 &worker_paths.plugins_dir,
                                 &dev,
@@ -1399,9 +1408,55 @@ impl RealHost {
                                 );
                             }
                         }
-                        PluginWorkerMessage::Request(PluginHostRequest::RestartPlugin {
-                            plugin_id,
-                        }) => {
+                        PluginWorkerMessage::UninstallPlugin { plugin_id, reply } => {
+                            let result = if !crate::plugins::valid_plugin_id(&plugin_id) {
+                                Err("invalid plugin id".to_owned())
+                            } else {
+                                manager.remove_session(&plugin_id);
+                                let plugin_dir = worker_paths.plugins_dir.join(&plugin_id);
+                                let remove_result = match std::fs::remove_dir_all(&plugin_dir) {
+                                    Ok(()) => Ok(()),
+                                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                        Ok(())
+                                    }
+                                    Err(err) => Err(format!(
+                                        "could not remove {}: {err}",
+                                        plugin_dir.display()
+                                    )),
+                                };
+                                remove_result.and_then(|()| {
+                                    PluginStore::new(worker_paths.clone())
+                                        .clear_plugin_data(&plugin_id)
+                                })
+                            };
+                            if result.is_ok() {
+                                manager.shutdown_all_gracefully(&worker_services);
+                                let dev: Vec<PathBuf> = worker_dev_paths
+                                    .read()
+                                    .unwrap_or_else(|err| err.into_inner())
+                                    .iter()
+                                    .map(PathBuf::from)
+                                    .collect();
+                                let (plugins, issues) = crate::plugins::discovery::discover_plugins(
+                                    &worker_paths.plugins_dir,
+                                    &dev,
+                                    &worker_platform,
+                                );
+                                manager = PluginManager::new(plugins, issues, worker_paths.clone());
+                                for issue in manager.issues() {
+                                    eprintln!(
+                                        "runecall: plugin issue at {}: {}",
+                                        issue.path.display(),
+                                        issue.message
+                                    );
+                                }
+                            }
+                            let _ = reply.send(result);
+                        }
+                        PluginWorkerMessage::Request(
+                            PluginHostRequest::RestartPlugin { plugin_id }
+                            | PluginHostRequest::StopPlugin { plugin_id },
+                        ) => {
                             manager.remove_session(&plugin_id);
                         }
                         PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
@@ -1597,7 +1652,7 @@ impl RealHost {
             reduced_motion: Arc::new(AtomicBool::new(false)),
             launcher_monitor: Mutex::new(None),
             plugin_paths,
-            plugin_dev_paths,
+            plugin_dev_paths: shared_dev_paths,
             plugin_platform,
             plugin_sender,
             artwork_dispatcher,
@@ -2087,7 +2142,13 @@ impl UiHost for RealHost {
     }
 
     fn discover_plugins(&self) -> (Vec<DiscoveredPlugin>, Vec<PluginIssue>) {
-        let dev_paths: Vec<PathBuf> = self.plugin_dev_paths.iter().map(PathBuf::from).collect();
+        let dev_paths: Vec<PathBuf> = self
+            .plugin_dev_paths
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .map(PathBuf::from)
+            .collect();
         crate::plugins::discovery::discover_plugins(
             &self.plugin_paths.plugins_dir,
             &dev_paths,
@@ -2103,6 +2164,80 @@ impl UiHost for RealHost {
 
     fn plugin_shutdown_all(&self) {
         let _ = self.plugin_sender.send(PluginWorkerMessage::Shutdown);
+    }
+
+    fn set_plugin_dev_paths(&self, paths: &[String]) {
+        *self
+            .plugin_dev_paths
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = paths.to_vec();
+    }
+
+    fn read_plugin_preferences(
+        &self,
+        plugin_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let store = PluginStore::new(self.plugin_paths.clone());
+        let (mut values, secrets) = store.prefs_snapshot(plugin_id)?;
+        for key in secrets.keys() {
+            values.insert(
+                key.clone(),
+                serde_json::Value::String(crate::plugins::SECRET_PREF_MASK.to_owned()),
+            );
+        }
+        Ok(values)
+    }
+
+    fn write_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: &std::collections::BTreeMap<String, serde_json::Value>,
+        secret_keys: &[String],
+    ) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let store = PluginStore::new(self.plugin_paths.clone());
+        for (key, value) in values {
+            if secret_keys.iter().any(|secret| secret == key) {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("Secret preference `{key}` must be text"))?;
+                if value == crate::plugins::SECRET_PREF_MASK {
+                    continue;
+                }
+                if value.is_empty() {
+                    store.secret_pref_delete(plugin_id, key)?;
+                } else {
+                    store.secret_pref_set(plugin_id, key, value)?;
+                }
+            } else {
+                store.prefs_set(plugin_id, key, value.clone())?;
+            }
+        }
+        self.plugin_request(PluginHostRequest::RestartPlugin {
+            plugin_id: plugin_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let (reply, response) = mpsc::channel();
+        self.plugin_sender
+            .send(PluginWorkerMessage::UninstallPlugin {
+                plugin_id: plugin_id.to_owned(),
+                reply,
+            })
+            .map_err(|_| "Plugin host is not available".to_owned())?;
+        response
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "Timed out while removing the plugin".to_owned())?
     }
 
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

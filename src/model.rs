@@ -151,6 +151,23 @@ impl Scope {
     }
 }
 
+/// First-class views that can be summoned with a global shortcut from Settings -> Hotkeys.
+pub const TOOL_HOTKEY_SCOPES: [Scope; 6] = [
+    Scope::Files,
+    Scope::Windows,
+    Scope::Notes,
+    Scope::Emoji,
+    Scope::System,
+    Scope::Commands,
+];
+
+/// Resolve a persisted tool-hotkey scope key to its view scope.
+pub fn tool_hotkey_scope(key: &str) -> Option<Scope> {
+    TOOL_HOTKEY_SCOPES
+        .into_iter()
+        .find(|scope| scope.key() == key)
+}
+
 /// First-class views whose root keywords can be customized (Guide order).
 pub const VIEW_SCOPES: [Scope; 8] = [
     Scope::Clipboard,
@@ -2301,13 +2318,14 @@ pub enum SettingsTab {
     Applications,
     Files,
     Commands,
+    Plugins,
     Guide,
     Aliases,
     Diagnostics,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 10] = [
+    pub const ALL: [SettingsTab; 11] = [
         SettingsTab::General,
         SettingsTab::Appearance,
         SettingsTab::Hotkeys,
@@ -2315,6 +2333,7 @@ impl SettingsTab {
         SettingsTab::Applications,
         SettingsTab::Files,
         SettingsTab::Commands,
+        SettingsTab::Plugins,
         SettingsTab::Guide,
         SettingsTab::Aliases,
         SettingsTab::Diagnostics,
@@ -2329,6 +2348,7 @@ impl SettingsTab {
             SettingsTab::Applications => "Applications",
             SettingsTab::Files => "Files",
             SettingsTab::Commands => "Commands & Snippets",
+            SettingsTab::Plugins => "Plugins",
             SettingsTab::Guide => "Guide",
             SettingsTab::Aliases => "Aliases",
             SettingsTab::Diagnostics => "Diagnostics",
@@ -2352,9 +2372,34 @@ impl SettingsTab {
             SettingsTab::Applications => "applications",
             SettingsTab::Files => "files",
             SettingsTab::Commands => "commands",
+            SettingsTab::Plugins => "plugins",
             SettingsTab::Guide => "guide",
             SettingsTab::Aliases => "aliases",
             SettingsTab::Diagnostics => "diagnostics",
+        }
+    }
+}
+
+/// Tabs inside Settings -> Plugins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PluginSettingsSubTab {
+    #[default]
+    Installed,
+    Marketplace,
+}
+
+impl PluginSettingsSubTab {
+    pub const fn label(self) -> &'static str {
+        match self {
+            PluginSettingsSubTab::Installed => "Installed",
+            PluginSettingsSubTab::Marketplace => "Marketplace",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            PluginSettingsSubTab::Installed => "installed",
+            PluginSettingsSubTab::Marketplace => "marketplace",
         }
     }
 }
@@ -2716,6 +2761,16 @@ pub struct LocalPrefs {
     /// User overrides for plugin view-command keywords, keyed by `<plugin_id>:<command_id>`.
     #[serde(default)]
     pub plugin_keywords: BTreeMap<String, String>,
+    /// Plugin IDs hidden from search, Tools & Views, indexing, and hotkeys.
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
+    /// Global shortcut overrides for plugin commands, keyed by `<plugin_id>:<command_id>`.
+    /// A present empty value explicitly clears a manifest `default_hotkey`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_hotkeys: BTreeMap<String, String>,
+    /// Global shortcut overrides for built-in Tools & Views, keyed by scope key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_hotkeys: BTreeMap<String, String>,
 }
 
 impl LocalPrefs {

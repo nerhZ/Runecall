@@ -1130,6 +1130,7 @@ mod tests {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 }],
                 preferences: Vec::new(),
                 permissions: PermissionsSpec {

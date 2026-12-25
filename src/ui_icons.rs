@@ -43,6 +43,9 @@ fn svg_source(key: &'static str) -> Option<String> {
             r##"<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="8" cy="8" r="1.3"/>"##
         }
         "activity" => r##"<path d="M3 12h4l2.5-7 5 14 2.5-7h4"/>"##,
+        "plug" => {
+            r##"<path d="M9 3v5M15 3v5"/><path d="M6 8h12v3a6 6 0 0 1-12 0V8Z"/><path d="M12 17v4"/>"##
+        }
         "smile" => {
             r##"<circle cx="12" cy="12" r="9"/><path d="M8.4 14.2c.9 1.5 2.2 2.2 3.6 2.2s2.7-.7 3.6-2.2"/><path d="M9 9.6h.01M15 9.6h.01"/>"##
         }

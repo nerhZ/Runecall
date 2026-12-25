@@ -65,6 +65,8 @@ pub struct CommandSpec {
     pub placeholder: Option<String>,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub default_hotkey: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -277,6 +279,19 @@ impl PluginManifest {
                         format!("{prefix}.icon"),
                         "command icon must be a non-empty relative path without '..' traversal",
                     ));
+                }
+                if let Some(hotkey) = &command.default_hotkey {
+                    let trimmed = hotkey.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 40
+                        || !trimmed.is_ascii()
+                        || trimmed != hotkey
+                    {
+                        errors.push(ManifestError::new(
+                            format!("{prefix}.default_hotkey"),
+                            "default_hotkey must be non-empty trimmed ASCII text of at most 40 chars",
+                        ));
+                    }
                 }
             }
         }
@@ -570,6 +585,7 @@ mod tests {
                     keywords: vec!["music".into(), "audio".into()],
                     placeholder: Some("Search Spotify...".into()),
                     icon: Some("assets/icon.png".into()),
+                    default_hotkey: Some("Alt+S".into()),
                 },
                 CommandSpec {
                     id: "play-pause".into(),
@@ -580,6 +596,7 @@ mod tests {
                     keywords: vec!["music".into(), "pause".into()],
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
                 CommandSpec {
                     id: "sync-library".into(),
@@ -590,6 +607,7 @@ mod tests {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
             ],
             preferences: vec![
@@ -663,6 +681,32 @@ mod tests {
         );
         let mode: CommandMode = serde_json::from_str("\"no-view\"").unwrap();
         assert_eq!(mode, CommandMode::NoView);
+    }
+
+    #[test]
+    fn command_default_hotkey_serde_round_trip_and_default() {
+        let command = sample_manifest().commands[0].clone();
+        let json = serde_json::to_string(&command).unwrap();
+        assert!(json.contains("\"default_hotkey\":\"Alt+S\""));
+        let decoded: CommandSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, command);
+
+        let without_hotkey: CommandSpec =
+            serde_json::from_str(r#"{"id":"open","title":"Open","mode":"view"}"#).unwrap();
+        assert_eq!(without_hotkey.default_hotkey, None);
+    }
+
+    #[test]
+    fn rejects_invalid_default_hotkey() {
+        for bad_hotkey in ["", "   ", " Alt+S ", "Alt+\u{00e9}", &"A".repeat(41)] {
+            let mut manifest = sample_manifest();
+            manifest.commands[0].default_hotkey = Some(bad_hotkey.into());
+            let errors = validation_errors(&manifest);
+            assert!(
+                has_error(&errors, "commands[0].default_hotkey"),
+                "expected default_hotkey error for {bad_hotkey:?}, got {errors:?}"
+            );
+        }
     }
 
     #[test]

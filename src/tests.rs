@@ -5368,6 +5368,9 @@ fn settings_applications_alias_hotkey_and_launch_work() {
         s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
     });
     rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkeys-tools-card").is_some());
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 9999.0));
+    rt.frame(1.0 / 60.0);
     assert!(rt.find("hotkeys-apps-card").is_some());
     assert!(rt.find("hotkey-entry-app-visual-studio-code").is_some());
 
@@ -12245,6 +12248,7 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
         crate::model::SettingsTab::Applications,
         crate::model::SettingsTab::Files,
         crate::model::SettingsTab::Commands,
+        crate::model::SettingsTab::Plugins,
         crate::model::SettingsTab::Guide,
         crate::model::SettingsTab::Aliases,
         crate::model::SettingsTab::Diagnostics,
@@ -14664,6 +14668,7 @@ fn demo_plugin_discovered(
                     keywords: vec!["dashboard".into()],
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
                 CommandSpec {
                     id: "refresh".into(),
@@ -14674,6 +14679,7 @@ fn demo_plugin_discovered(
                     keywords: vec!["sync".into()],
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
             ],
             preferences: Vec::new(),
@@ -15359,6 +15365,7 @@ fn keyword_plugin_discovered(
                 keywords: vec!["music".into()],
                 placeholder: None,
                 icon: None,
+                default_hotkey: None,
             }],
             preferences: Vec::new(),
             permissions: PermissionsSpec::default(),
@@ -15539,6 +15546,550 @@ fn plugin_keyword_override_and_empty_disable() {
     assert!(last_command_open_query(&host, "kw").is_none());
 }
 
+fn settings_plugin_discovered() -> crate::plugins::DiscoveredPlugin {
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest, PreferenceKind,
+        PreferenceOption, PreferenceSpec,
+    };
+    crate::plugins::DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: "demo-ui".into(),
+            name: "Demo UI".into(),
+            version: "1.2.3".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Settings fixture plugin".into(),
+            author: "Runecall".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single("demo-ui.exe".into()),
+            commands: vec![
+                CommandSpec {
+                    id: "search".into(),
+                    title: "Spotify Search".into(),
+                    subtitle: Some("Search the library".into()),
+                    mode: CommandMode::View,
+                    keyword: Some("sp".into()),
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                    default_hotkey: Some("Alt+S".into()),
+                },
+                CommandSpec {
+                    id: "connect".into(),
+                    title: "Spotify Connect".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: Some("con".into()),
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                    default_hotkey: None,
+                },
+                CommandSpec {
+                    id: "now-playing".into(),
+                    title: "Spotify Now Playing".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: None,
+                    keywords: vec!["track".into()],
+                    placeholder: None,
+                    icon: None,
+                    default_hotkey: None,
+                },
+                CommandSpec {
+                    id: "devices".into(),
+                    title: "Spotify Devices".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: None,
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                    default_hotkey: None,
+                },
+                CommandSpec {
+                    id: "toggle".into(),
+                    title: "Play Pause".into(),
+                    subtitle: None,
+                    mode: CommandMode::NoView,
+                    keyword: None,
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                    default_hotkey: Some("Alt+P".into()),
+                },
+            ],
+            preferences: vec![
+                PreferenceSpec {
+                    key: "api_base".into(),
+                    title: "API Base".into(),
+                    description: None,
+                    kind: PreferenceKind::Text,
+                    required: false,
+                    secret: false,
+                    default: Some(serde_json::Value::String("https://api.example".into())),
+                    options: Vec::new(),
+                },
+                PreferenceSpec {
+                    key: "client_secret".into(),
+                    title: "Client Secret".into(),
+                    description: None,
+                    kind: PreferenceKind::Password,
+                    required: false,
+                    secret: true,
+                    default: None,
+                    options: Vec::new(),
+                },
+                PreferenceSpec {
+                    key: "auto_sync".into(),
+                    title: "Auto Sync".into(),
+                    description: None,
+                    kind: PreferenceKind::Checkbox,
+                    required: false,
+                    secret: false,
+                    default: Some(serde_json::Value::Bool(true)),
+                    options: Vec::new(),
+                },
+                PreferenceSpec {
+                    key: "region".into(),
+                    title: "Region".into(),
+                    description: None,
+                    kind: PreferenceKind::Dropdown,
+                    required: false,
+                    secret: false,
+                    default: Some(serde_json::Value::String("US".into())),
+                    options: vec![
+                        PreferenceOption {
+                            value: "US".into(),
+                            label: "United States".into(),
+                        },
+                        PreferenceOption {
+                            value: "GB".into(),
+                            label: "United Kingdom".into(),
+                        },
+                    ],
+                },
+            ],
+            permissions: PermissionsSpec {
+                network: vec!["api.example.com".into()],
+                oauth: vec!["demo".into()],
+                fs_read: Vec::new(),
+                open_uri: vec!["https".into()],
+                clipboard: true,
+                registry_read: Vec::new(),
+            },
+        },
+        plugin_dir: std::path::PathBuf::from("C:/plugins/demo-ui"),
+        executable_path: std::path::PathBuf::from("C:/plugins/demo-ui/demo-ui.exe"),
+        is_dev: false,
+    }
+}
+
+fn plain_view_plugin_discovered() -> crate::plugins::DiscoveredPlugin {
+    let mut plugin = keyword_plugin_discovered("plain", None);
+    let mut second = plugin.manifest.commands[0].clone();
+    second.id = "second".into();
+    second.title = "Second".into();
+    plugin.manifest.commands.push(second);
+    plugin
+}
+
+fn runtime_with_discovered(
+    plugins: Vec<crate::plugins::DiscoveredPlugin>,
+) -> (Runtime<AppState>, FakeHost) {
+    let (mut rt, host) = runtime();
+    host.set_discovered_plugins(plugins, Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    rt.frame(1.0 / 60.0);
+    (rt, host)
+}
+
+#[test]
+fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_views() {
+    let (mut rt, _host) = runtime_with_discovered(vec![
+        settings_plugin_discovered(),
+        plain_view_plugin_discovered(),
+    ]);
+    rt.update(|s, _tx| {
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    let demo_rows: Vec<_> = rt
+        .state
+        .results
+        .iter()
+        .filter(|row| row.id.starts_with("plugin:demo-ui:"))
+        .collect();
+    assert!(
+        demo_rows
+            .iter()
+            .any(|row| { row.id == "plugin:demo-ui:search" && row.alias.as_deref() == Some("sp") })
+    );
+    assert!(
+        demo_rows.iter().any(|row| {
+            row.id == "plugin:demo-ui:connect" && row.alias.as_deref() == Some("con")
+        })
+    );
+    assert!(
+        !demo_rows
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:now-playing")
+    );
+    assert!(
+        !demo_rows
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:devices")
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:plain:search")
+    );
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:plain:second")
+    );
+
+    rt.update(|s, _tx| {
+        s.local
+            .aliases
+            .insert("plugin:demo-ui:devices".into(), "dev".into());
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.results.iter().any(|row| {
+            row.id == "plugin:demo-ui:devices" && row.alias.as_deref() == Some("dev")
+        })
+    );
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:now-playing")
+    );
+
+    rt.update(|s, _tx| {
+        s.set_query_text("spotify");
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:now-playing")
+    );
+    rt.update(|s, _tx| {
+        s.set_query_text("devices");
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:devices")
+    );
+}
+
+#[test]
+fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
+    let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
+    rt.update(|s, _tx| {
+        s.plugin_indices.insert(
+            "demo-ui".into(),
+            vec![runecall_plugin_proto::rpc::IndexEntry {
+                id: "hidden-index".into(),
+                title: "Hidden Indexed".into(),
+                ..Default::default()
+            }],
+        );
+        s.local.disabled_plugins = vec!["demo-ui".into()];
+        s.shortcuts_ready = true;
+        s.invalidate_snapshot();
+        s.recompute(false);
+        s.sync_entry_hotkeys();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id.starts_with("plugin:demo-ui:"))
+    );
+    rt.update(|s, _tx| {
+        s.set_query_text("now playing");
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:demo-ui:now-playing")
+    );
+    rt.update(|s, _tx| {
+        s.set_query_text("hidden indexed");
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin-index:demo-ui:hidden-index")
+    );
+    rt.update(|s, _tx| s.set_query_text(""));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "sp daft punk");
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.plugin_view.is_none());
+    assert_eq!(rt.state.query.text, "sp daft punk");
+    assert!(!host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
+            && chord == "Alt+S"
+    }));
+
+    rt.update(|s, _tx| {
+        s.local.disabled_plugins.clear();
+        s.sync_entry_hotkeys();
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
+            && chord == "Alt+S"
+    }));
+}
+
+#[test]
+fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
+    let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
+    rt.update(|s, _tx| {
+        s.shortcuts_ready = true;
+        s.sync_entry_hotkeys();
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
+            && chord == "Alt+S"
+    }));
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:toggle".into())
+            && chord == "Alt+P"
+    }));
+    rt.update(|s, _tx| {
+        s.local.tool_hotkeys.insert("files".into(), "Alt+F".into());
+        s.sync_entry_hotkeys();
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("view:files".into()) && chord == "Alt+F"
+    }));
+
+    rt.update(|s, _tx| {
+        s.local
+            .tool_hotkeys
+            .insert("windows".into(), "Alt+S".into());
+        s.sync_entry_hotkeys();
+    });
+    assert!(
+        rt.state
+            .entry_hotkey_issues
+            .iter()
+            .any(|issue| issue.contains("already bound"))
+    );
+    assert!(!host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("view:windows".into()) && chord == "Alt+S"
+    }));
+
+    rt.update(|s, _tx| {
+        s.local.tool_hotkeys.clear();
+        s.sync_entry_hotkeys();
+        s.local
+            .plugin_hotkeys
+            .insert("demo-ui:search".into(), String::new());
+        s.sync_entry_hotkeys();
+    });
+    assert!(host.hotkey_updates().iter().any(|(target, chord)| {
+        *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
+            && chord.is_empty()
+    }));
+    rt.update(|s, tx| s.run_entry_hotkey("plugin:demo-ui:search", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    let view = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .expect("plugin view should open");
+    assert_eq!(view.plugin_id, "demo-ui");
+    assert_eq!(view.command_id, "search");
+    assert!(host.plugin_requests().iter().any(|request| matches!(
+        request,
+        crate::plugins::PluginHostRequest::CommandOpen { plugin_id, params, .. }
+            if plugin_id == "demo-ui" && params.command_id == "search"
+    )));
+    rt.update(|s, tx| s.run_entry_hotkey("plugin:demo-ui:search", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+    assert!(!host.is_visible());
+
+    rt.update(|s, tx| s.run_entry_hotkey("view:files", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.scope, Scope::Files);
+    rt.update(|s, tx| s.run_entry_hotkey("view:files", tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.visible);
+    assert!(!host.is_visible());
+
+    rt.update(|s, tx| s.show(tx));
+    rt.update(|s, tx| s.run_entry_hotkey("plugin:demo-ui:toggle", tx));
+    assert!(host.plugin_requests().iter().any(|request| matches!(
+        request,
+        crate::plugins::PluginHostRequest::CommandNoView { plugin_id, params }
+            if plugin_id == "demo-ui" && params.command_id == "toggle"
+    )));
+}
+
+#[test]
+fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let settings_path = dir.path().join("config.toml");
+    let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
+    rt.update(|s, _tx| {
+        s.paths.state = Some(state_path);
+        s.paths.settings = Some(settings_path);
+        s.local_writable = true;
+    });
+    let mut stored = std::collections::BTreeMap::new();
+    stored.insert(
+        "client_secret".into(),
+        serde_json::Value::String(crate::plugins::SECRET_PREF_MASK.into()),
+    );
+    host.set_plugin_preferences("demo-ui", stored);
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("settings-plugin-subtab-installed").is_some());
+    assert!(rt.find("settings-plugin-subtab-marketplace").is_some());
+    assert!(rt.find("plugin-card-demo-ui").is_some());
+    assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
+    assert!(rt.find("plugin-pref-input-demo-ui-api_base").is_some());
+    assert!(rt.find("plugin-pref-input-demo-ui-client_secret").is_some());
+    assert!(rt.find("plugin-pref-check-demo-ui-auto_sync").is_some());
+    assert!(rt.find("plugin-pref-option-demo-ui-region-GB").is_some());
+
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    assert!(rt.find("plugins-marketplace-card").is_some());
+    assert!(rt.find("settings-plugins-installed").is_none());
+    tap_key(&mut rt, "settings-plugin-subtab-installed");
+    assert!(rt.find("settings-plugins-installed").is_some());
+
+    rt.update(|s, tx| s.toggle_plugin_enabled("demo-ui", tx));
+    assert!(!rt.state.plugin_is_enabled("demo-ui"));
+    assert!(host.plugin_requests().iter().any(|request| matches!(
+        request,
+        crate::plugins::PluginHostRequest::StopPlugin { plugin_id } if plugin_id == "demo-ui"
+    )));
+    rt.update(|s, tx| {
+        s.plugin_keyword_edits
+            .get_mut("demo-ui:search")
+            .unwrap()
+            .text = "st".into();
+        s.save_plugin_keyword("demo-ui", "search", tx);
+    });
+    assert_eq!(
+        rt.state
+            .local
+            .plugin_keywords
+            .get("demo-ui:search")
+            .map(String::as_str),
+        Some("st")
+    );
+    rt.update(|s, tx| {
+        s.reset_plugin_keyword("demo-ui", "search", tx);
+    });
+    assert!(
+        !rt.state
+            .local
+            .plugin_keywords
+            .contains_key("demo-ui:search")
+    );
+
+    rt.update(|s, _tx| {
+        s.plugin_pref_text_mut("demo-ui", "api_base").text = "https://changed.example".into();
+        s.plugin_pref_text_mut("demo-ui", "client_secret").text = "new-secret".into();
+        s.set_plugin_pref_text("demo-ui", "region", "GB");
+        s.toggle_plugin_pref_checkbox("demo-ui", "auto_sync");
+        s.save_plugin_preferences("demo-ui");
+    });
+    let writes = host.plugin_preference_writes();
+    let (written_id, values, secret_keys) = writes.last().expect("preference write");
+    assert_eq!(written_id, "demo-ui");
+    assert_eq!(
+        values.get("api_base"),
+        Some(&serde_json::Value::String("https://changed.example".into()))
+    );
+    assert_eq!(
+        values.get("client_secret"),
+        Some(&serde_json::Value::String("new-secret".into()))
+    );
+    assert_eq!(
+        values.get("region"),
+        Some(&serde_json::Value::String("GB".into()))
+    );
+    assert_eq!(
+        values.get("auto_sync"),
+        Some(&serde_json::Value::Bool(false))
+    );
+    assert_eq!(secret_keys, &vec!["client_secret".to_owned()]);
+
+    rt.update(|s, tx| {
+        s.plugin_dev_path_draft.text = "C:/dev/demo-plugin".into();
+        s.add_plugin_dev_folder(tx);
+    });
+    assert_eq!(
+        rt.state.settings.plugin_dev_paths,
+        vec!["C:/dev/demo-plugin".to_owned()]
+    );
+    assert_eq!(
+        host.plugin_dev_paths(),
+        vec!["C:/dev/demo-plugin".to_owned()]
+    );
+    rt.update(|s, tx| s.remove_plugin_dev_folder("C:/dev/demo-plugin", tx));
+    assert!(rt.state.settings.plugin_dev_paths.is_empty());
+    assert!(host.plugin_dev_paths().is_empty());
+}
+
+#[test]
+fn settings_hotkeys_tab_renders_tools_and_views_rows() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkeys-tools-card").is_some());
+    for scope in crate::model::TOOL_HOTKEY_SCOPES {
+        let entry_id = crate::plugins::view_entry_id(scope);
+        let key = crate::model::entry_hotkey_key(&entry_id);
+        assert!(
+            rt.find(&key).is_some(),
+            "missing Tools & Views hotkey row {key}"
+        );
+    }
+}
+
 #[test]
 fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
     use runecall_plugin_proto::ui::{ListView, NavDirective, RenderFrame, View};
@@ -15709,6 +16260,7 @@ fn reload_plugins_loads_manifest_svg_and_command_png_icons() {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: Some("assets/cmd.png".into()),
+                    default_hotkey: None,
                 },
                 CommandSpec {
                     id: "inherit-cmd".into(),
@@ -15719,6 +16271,7 @@ fn reload_plugins_loads_manifest_svg_and_command_png_icons() {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
             ],
             preferences: Vec::new(),
@@ -17085,6 +17638,7 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
                 CommandSpec {
                     id: "toggle-play".into(),
@@ -17095,6 +17649,7 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
                     keywords: Vec::new(),
                     placeholder: None,
                     icon: None,
+                    default_hotkey: None,
                 },
             ],
             preferences: Vec::new(),
@@ -17167,6 +17722,7 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
                 keywords: Vec::new(),
                 placeholder: None,
                 icon: None,
+                default_hotkey: None,
             }],
             preferences: Vec::new(),
             permissions: PermissionsSpec::default(),
