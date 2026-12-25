@@ -2080,6 +2080,21 @@ impl UiHost for RealHost {
         self.reduced_motion.store(reduced, Ordering::Release);
     }
 
+    fn schedule_plugin_toast_clear(&self, seq: u64, delay: Duration) {
+        let handle = self.handle.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-plugin-toast".to_owned())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.clear_plugin_toast_if_seq(seq, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            eprintln!("runecall: could not schedule plugin toast clear: {err}");
+        }
+    }
+
     fn set_plugin_status_ticker(&self, active: bool) {
         let (lock, cvar) = &*self.plugin_status_ticker;
         {

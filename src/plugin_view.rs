@@ -62,6 +62,10 @@ fn named_icon_key(name: &str) -> Option<&'static str> {
         "pause" => Some("pause"),
         "skip-back" | "previous" | "prev" | "rewind" => Some("skip-back"),
         "skip-forward" | "next" => Some("skip-forward"),
+        "rewind-15" | "seek-back" => Some("rewind-15"),
+        "forward-15" | "seek-forward" => Some("forward-15"),
+        "volume-down" | "vol-down" => Some("volume-down"),
+        "volume-up" | "vol-up" => Some("volume-up"),
         _ => None,
     }
 }
@@ -483,7 +487,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         .border(1.0, theme::border_faint())
         .grow(1.0)
         .min_w(0.0)
-        .max_w(540.0);
+        .max_w(640.0);
     if bar.icon.is_some() {
         container = container.child(plugin_icon_el(
             s,
@@ -573,8 +577,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     }
     container = container.child(info);
     if !bar.actions.is_empty() {
-        let mut actions_row = row().gap(4.0).center_y().shrink_by(0.0);
-        for (index, action) in bar.actions.iter().take(3).enumerate() {
+        let mut actions_row = row().gap(3.0).center_y().shrink_by(0.0);
+        for (index, action) in bar.actions.iter().take(7).enumerate() {
             let action_clone = action.clone();
             let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
                 IconSource::Named(name) => named_icon_key(name),
@@ -583,8 +587,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             let mut button = row()
                 .key(format!("plugin-status-action-{index}"))
                 .h(26.0)
-                .px(6.0)
-                .gap(4.0)
+                .px(5.0)
+                .gap(3.0)
                 .center_y()
                 .radius(7.0)
                 .fill(theme::veil(0.04))
@@ -612,8 +616,11 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             if let Some(shortcut) = &action.shortcut
                 && !shortcut.trim().is_empty()
             {
+                let label = shortcut
+                    .replace("Alt+Left", "Alt+←")
+                    .replace("Alt+Right", "Alt+→");
                 button = button.child(
-                    text(shortcut.clone())
+                    text(label)
                         .font(theme::style(9.0, 600.0))
                         .color(theme::faint()),
                 );

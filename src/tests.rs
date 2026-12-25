@@ -18292,3 +18292,56 @@ fn plugin_ctrl_up_down_jumps_between_sections() {
     send(&mut rt, with_mods(Key::Up, ctrl()));
     assert_eq!(selected(&rt), 0);
 }
+
+#[test]
+fn plugin_toast_auto_dismiss_clears_matching_seq_only() {
+    use runecall_plugin_proto::ui::{NavDirective, RenderFrame, Toast, ToastStyle};
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            toast: Some(Toast {
+                title: "First".into(),
+                message: None,
+                style: ToastStyle::Success,
+            }),
+            ..RenderFrame::default()
+        },
+    );
+    assert!(rt.state.plugin_view.as_ref().unwrap().toast.is_some());
+
+    // Simulate a second toast replacing the first; stale sequence clears nothing.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            toast: Some(Toast {
+                title: "Second".into(),
+                message: None,
+                style: ToastStyle::Error,
+            }),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.clear_plugin_toast_if_seq(1, tx));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .toast
+            .as_ref()
+            .map(|t| t.title.as_str()),
+        Some("Second")
+    );
+
+    // Clearing with seq 2 removes the second toast.
+    rt.update(|s, tx| s.clear_plugin_toast_if_seq(2, tx));
+    assert!(rt.state.plugin_view.as_ref().unwrap().toast.is_none());
+}

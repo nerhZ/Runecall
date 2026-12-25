@@ -546,6 +546,8 @@ pub trait UiHost {
     fn set_reduced_motion(&self, _reduced: bool) {}
     /// Enable or pause the background status-bar ticker while a plugin view animates or advances progress.
     fn set_plugin_status_ticker(&self, _active: bool) {}
+    /// Schedule clearing a plugin toast banner after `delay` if `seq` is still current.
+    fn schedule_plugin_toast_clear(&self, _seq: u64, _delay: std::time::Duration) {}
     /// Schedule the spring entrance once the first shown frame has committed.
     ///
     /// Returns `true` when the host will set `entered` asynchronously; `false` lets the state

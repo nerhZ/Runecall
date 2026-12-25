@@ -531,6 +531,7 @@ pub struct AppState {
     pub plugin_view: Option<PluginViewState>,
     pub plugin_form_edits: BTreeMap<String, TextEdit>,
     pub plugin_viz_phase: u8,
+    plugin_toast_seq: u64,
     pub plugin_artwork: HashMap<String, Pixels>,
     plugin_artwork_order: VecDeque<String>,
     plugin_artwork_pending: HashSet<String>,
@@ -882,6 +883,7 @@ impl AppState {
             plugin_view: None,
             plugin_form_edits: BTreeMap::new(),
             plugin_viz_phase: 0,
+            plugin_toast_seq: 0,
             plugin_artwork: HashMap::new(),
             plugin_artwork_order: VecDeque::new(),
             plugin_artwork_pending: HashSet::new(),
@@ -3693,6 +3695,40 @@ impl AppState {
         self.query = edit;
     }
 
+    fn schedule_active_plugin_toast_dismiss(&mut self) {
+        self.plugin_toast_seq = self.plugin_toast_seq.wrapping_add(1);
+        let seq = self.plugin_toast_seq;
+        let delay = self
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.toast.as_ref())
+            .and_then(|toast| match toast.style {
+                runecall_plugin_proto::ui::ToastStyle::Success
+                | runecall_plugin_proto::ui::ToastStyle::Info => {
+                    Some(std::time::Duration::from_secs(3))
+                }
+                runecall_plugin_proto::ui::ToastStyle::Error => {
+                    Some(std::time::Duration::from_secs(5))
+                }
+                runecall_plugin_proto::ui::ToastStyle::Loading => None,
+            });
+        if let Some(delay) = delay {
+            self.host.schedule_plugin_toast_clear(seq, delay);
+        }
+    }
+
+    pub fn clear_plugin_toast_if_seq(&mut self, seq: u64, tx: &mut Tx) {
+        if self.plugin_toast_seq != seq {
+            return;
+        }
+        if let Some(view) = self.plugin_view.as_mut()
+            && view.toast.is_some()
+        {
+            view.toast = None;
+            self.animate_if_enabled(tx);
+        }
+    }
+
     fn plugin_toast_error(&mut self, message: impl Into<String>, tx: &mut Tx) {
         let toast = Toast {
             title: message.into(),
@@ -3701,6 +3737,7 @@ impl AppState {
         };
         if let Some(view) = self.plugin_view.as_mut() {
             view.toast = Some(toast);
+            self.schedule_active_plugin_toast_dismiss();
         } else {
             self.notice = Some(Notice::error(toast.title));
         }
@@ -3720,6 +3757,7 @@ impl AppState {
         };
         if let Some(view) = self.plugin_view.as_mut() {
             view.toast = Some(toast);
+            self.schedule_active_plugin_toast_dismiss();
         } else {
             self.notice = Some(Notice::success(toast.title));
         }
@@ -4025,6 +4063,7 @@ impl AppState {
                     .as_mut()
                     .expect("checked above")
                     .apply_frame(*frame);
+                self.schedule_active_plugin_toast_dismiss();
                 self.sync_plugin_status_ticker();
                 self.animate_if_enabled(tx);
                 if effect.exit_plugin_view {
@@ -4080,6 +4119,9 @@ impl AppState {
                 {
                     view.toast = Some(toast.clone());
                     shown_in_view = true;
+                }
+                if shown_in_view {
+                    self.schedule_active_plugin_toast_dismiss();
                 }
                 if let Some(toast) = &outcome.toast
                     && !shown_in_view
