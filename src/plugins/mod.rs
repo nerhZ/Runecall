@@ -7,9 +7,10 @@ pub mod permissions;
 pub mod store;
 pub mod ui_state;
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
-use runecall_plugin_proto::manifest::PluginManifest;
+use runecall_plugin_proto::manifest::{CommandMode, CommandSpec, PluginManifest};
 use runecall_plugin_proto::rpc::{
     ActionInvokedParams, CommandIndexSyncParams, CommandNoViewParams, CommandOpenParams,
     CommandOutcome, FormSubmittedParams, IndexEntry, LoadMoreParams, NavPoppedParams,
@@ -30,6 +31,130 @@ pub struct PluginIssue {
     pub path: PathBuf,
     pub plugin_id: Option<String>,
     pub message: String,
+}
+
+fn valid_plugin_keyword(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.len() > 16 || raw.starts_with('-') || raw.ends_with('-') {
+        return None;
+    }
+    if !raw
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return None;
+    }
+    Some(raw)
+}
+
+/// Effective root keyword for a view-mode plugin command.
+pub fn effective_plugin_keyword(
+    plugin_id: &str,
+    command: &CommandSpec,
+    view_keywords: &BTreeMap<String, String>,
+    plugin_keywords: &BTreeMap<String, String>,
+) -> Option<String> {
+    if command.mode != CommandMode::View {
+        return None;
+    }
+    let key = format!("{plugin_id}:{}", command.id);
+    let raw = match plugin_keywords.get(&key) {
+        Some(value) => value.as_str(),
+        None => command.keyword.as_deref()?,
+    };
+    if raw.is_empty() {
+        return None;
+    }
+    let keyword = valid_plugin_keyword(raw)?;
+    if crate::model::view_keyword_reserved_for_plugin(keyword, view_keywords) {
+        return None;
+    }
+    Some(keyword.to_owned())
+}
+
+/// Match `<plugin keyword><whitespace><rest>` for the first view-mode command in plugin order.
+pub fn route_plugin_prefix<'a>(
+    text: &'a str,
+    plugins: &'a [DiscoveredPlugin],
+    view_keywords: &BTreeMap<String, String>,
+    plugin_keywords: &BTreeMap<String, String>,
+) -> Option<(&'a DiscoveredPlugin, &'a CommandSpec, &'a str)> {
+    let trimmed = text.trim_start();
+    for plugin in plugins {
+        for command in &plugin.manifest.commands {
+            let Some(keyword) = effective_plugin_keyword(
+                &plugin.manifest.id,
+                command,
+                view_keywords,
+                plugin_keywords,
+            ) else {
+                continue;
+            };
+            if trimmed.len() < keyword.len() || !trimmed.is_char_boundary(keyword.len()) {
+                continue;
+            }
+            if !trimmed[..keyword.len()].eq_ignore_ascii_case(&keyword) {
+                continue;
+            }
+            let rest = &trimmed[keyword.len()..];
+            if rest.chars().next().is_some_and(char::is_whitespace) {
+                return Some((plugin, command, rest.trim_start()));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve standard plugin filesystem permission variables (`$HOME`, `$STEAM_DIR`, etc.).
+pub fn default_fs_vars(plugin_dir: Option<&Path>) -> HashMap<String, PathBuf> {
+    let mut vars = HashMap::new();
+    if let Some(dir) = plugin_dir {
+        vars.insert("PLUGIN_DIR".to_owned(), dir.to_path_buf());
+    }
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "STEAM_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            vars.insert(key.to_owned(), PathBuf::from(value));
+        }
+    }
+    if !vars.contains_key("HOME")
+        && let Some(profile) = vars.get("USERPROFILE").cloned()
+    {
+        vars.insert("HOME".to_owned(), profile);
+    }
+    if !vars.contains_key("STEAM_DIR") {
+        #[cfg(windows)]
+        {
+            if let Ok(Some(path)) =
+                crate::platform::read_registry_value(r"HKCU\Software\Valve\Steam", "SteamPath")
+                && !path.trim().is_empty()
+            {
+                vars.insert("STEAM_DIR".to_owned(), PathBuf::from(path));
+            } else {
+                let fallback = PathBuf::from(r"C:\Program Files (x86)\Steam");
+                if fallback.exists() {
+                    vars.insert("STEAM_DIR".to_owned(), fallback);
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(home) = vars.get("HOME") {
+                let local_share = home.join(".local/share/Steam");
+                let dot_steam = home.join(".steam/steam");
+                if local_share.exists() {
+                    vars.insert("STEAM_DIR".to_owned(), local_share);
+                } else if dot_steam.exists() {
+                    vars.insert("STEAM_DIR".to_owned(), dot_steam);
+                }
+            }
+        }
+    }
+    vars
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -137,4 +262,195 @@ pub enum PluginHostEvent {
         generation: u64,
         message: String,
     },
+}
+
+#[cfg(test)]
+mod keyword_tests {
+    use super::*;
+    use runecall_plugin_proto::manifest::{ExecutableSpec, PermissionsSpec, PluginManifest};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn command(id: &str, keyword: Option<&str>, mode: CommandMode) -> CommandSpec {
+        CommandSpec {
+            id: id.into(),
+            title: format!("Command {id}"),
+            subtitle: None,
+            mode,
+            keyword: keyword.map(str::to_owned),
+            keywords: Vec::new(),
+            placeholder: None,
+            icon: None,
+        }
+    }
+
+    fn plugin(id: &str, commands: Vec<CommandSpec>) -> DiscoveredPlugin {
+        DiscoveredPlugin {
+            manifest: PluginManifest {
+                id: id.into(),
+                name: format!("Plugin {id}"),
+                version: "0.1.0".into(),
+                protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+                description: "test".into(),
+                author: "test".into(),
+                homepage: None,
+                icon: None,
+                executable: ExecutableSpec::Single("plugin.exe".into()),
+                commands,
+                preferences: Vec::new(),
+                permissions: PermissionsSpec::default(),
+            },
+            plugin_dir: PathBuf::from(format!("C:/plugins/{id}")),
+            executable_path: PathBuf::from(format!("C:/plugins/{id}/plugin.exe")),
+            is_dev: false,
+        }
+    }
+
+    #[test]
+    fn effective_keyword_honors_defaults_overrides_and_disable() {
+        let none = BTreeMap::new();
+        let search = command("search", Some("sp"), CommandMode::View);
+        assert_eq!(
+            effective_plugin_keyword("music", &search, &none, &none).as_deref(),
+            Some("sp")
+        );
+        assert_eq!(
+            effective_plugin_keyword(
+                "music",
+                &command("sync", Some("sync"), CommandMode::NoView),
+                &none,
+                &none
+            ),
+            None
+        );
+        assert_eq!(
+            effective_plugin_keyword(
+                "music",
+                &command("index", None, CommandMode::Index),
+                &none,
+                &none
+            ),
+            None
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("music:search".to_owned(), "ste".to_owned());
+        assert_eq!(
+            effective_plugin_keyword("music", &search, &none, &overrides).as_deref(),
+            Some("ste")
+        );
+        overrides.insert("music:search".to_owned(), String::new());
+        assert_eq!(
+            effective_plugin_keyword("music", &search, &none, &overrides),
+            None,
+            "empty override disables the default keyword"
+        );
+        for invalid in ["SP", "sp-", "-sp", "this-keyword-is-too-long", "s p"] {
+            overrides.insert("music:search".to_owned(), invalid.to_owned());
+            assert_eq!(
+                effective_plugin_keyword("music", &search, &none, &overrides),
+                None,
+                "invalid override {invalid:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn effective_keyword_rejects_builtin_custom_and_reserved_collisions() {
+        let none = BTreeMap::new();
+        for keyword in ["cb", "f", "sys", "settings", "snip", "web", "g"] {
+            let command = command("search", Some(keyword), CommandMode::View);
+            assert_eq!(
+                effective_plugin_keyword("music", &command, &none, &none),
+                None,
+                "keyword {keyword:?} collides with a view or reserved keyword"
+            );
+        }
+        let custom = BTreeMap::from([("system".to_owned(), "s".to_owned())]);
+        let custom_command = command("search", Some("s"), CommandMode::View);
+        assert_eq!(
+            effective_plugin_keyword("music", &custom_command, &custom, &none),
+            None,
+            "custom view keyword must win"
+        );
+        let mut overrides = BTreeMap::new();
+        overrides.insert("music:search".to_owned(), "snip".to_owned());
+        assert_eq!(
+            effective_plugin_keyword(
+                "music",
+                &command("search", Some("sp"), CommandMode::View),
+                &none,
+                &overrides
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn route_plugin_prefix_matches_view_commands_in_plugin_order() {
+        let none = BTreeMap::new();
+        let first = plugin(
+            "first",
+            vec![
+                command("search", Some("sp"), CommandMode::View),
+                command("refresh", Some("pv"), CommandMode::NoView),
+            ],
+        );
+        let second = plugin(
+            "second",
+            vec![command("search", Some("sp"), CommandMode::View)],
+        );
+        let plugins = vec![first, second];
+
+        let (found_plugin, found_command, rest) =
+            route_plugin_prefix("sp daft punk", &plugins, &none, &none).unwrap();
+        assert_eq!(found_plugin.manifest.id, "first");
+        assert_eq!(found_command.id, "search");
+        assert_eq!(rest, "daft punk");
+
+        let (found_plugin, _, rest) =
+            route_plugin_prefix("  SP   daftpunk ", &plugins, &none, &none).unwrap();
+        assert_eq!(found_plugin.manifest.id, "first");
+        assert_eq!(rest, "daftpunk ");
+
+        let (_, _, rest) = route_plugin_prefix("sp ", &plugins, &none, &none).unwrap();
+        assert_eq!(rest, "");
+        assert!(route_plugin_prefix("sp", &plugins, &none, &none).is_none());
+        assert!(route_plugin_prefix("spring", &plugins, &none, &none).is_none());
+        assert!(
+            route_plugin_prefix("pv daft", &plugins, &none, &none).is_none(),
+            "no-view commands must not auto-enter the plugin view"
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("first:search".to_owned(), "st".to_owned());
+        let (fallback_plugin, _, rest) =
+            route_plugin_prefix("sp daft", &plugins, &none, &overrides).unwrap();
+        assert_eq!(
+            fallback_plugin.manifest.id, "second",
+            "renaming the first plugin keyword lets the next matching plugin win"
+        );
+        assert_eq!(rest, "daft");
+        let (first_plugin, _, rest) =
+            route_plugin_prefix("st daft", &plugins, &none, &overrides).unwrap();
+        assert_eq!(first_plugin.manifest.id, "first");
+        assert_eq!(rest, "daft");
+        overrides.insert("first:search".to_owned(), String::new());
+        assert!(route_plugin_prefix("st daft", &plugins, &none, &overrides).is_none());
+        assert_eq!(
+            route_plugin_prefix("sp daft", &plugins, &none, &overrides)
+                .unwrap()
+                .0
+                .manifest
+                .id,
+            "second"
+        );
+
+        let colliding_plugin = plugin(
+            "bad",
+            vec![command("search", Some("cb"), CommandMode::View)],
+        );
+        let colliding = vec![colliding_plugin];
+        assert!(route_plugin_prefix("cb music", &colliding, &none, &none).is_none());
+    }
 }

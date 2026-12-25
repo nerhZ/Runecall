@@ -234,6 +234,22 @@ pub fn view_keyword_for(scope: Scope, overrides: &BTreeMap<String, String>) -> S
         .unwrap_or_else(|| scope.view_keyword().to_owned())
 }
 
+/// True when `keyword` is already owned by a built-in, custom, or reserved root view keyword.
+pub(crate) fn view_keyword_reserved_for_plugin(
+    keyword: &str,
+    overrides: &BTreeMap<String, String>,
+) -> bool {
+    VIEW_KEYWORDS
+        .iter()
+        .any(|&(builtin, _)| builtin.eq_ignore_ascii_case(keyword))
+        || RESERVED_ROOT_KEYWORDS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(keyword))
+        || overrides.values().any(|raw| {
+            clean_view_keyword(raw).is_ok_and(|custom| custom.eq_ignore_ascii_case(keyword))
+        })
+}
+
 /// Return the other scope already using `keyword`, if any. Built-in long aliases stay reserved
 /// for their own view.
 pub fn view_keyword_conflict(
@@ -2697,6 +2713,9 @@ pub struct LocalPrefs {
     /// Custom root keywords for first-class views, keyed by `Scope::key()`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub view_keywords: BTreeMap<String, String>,
+    /// User overrides for plugin view-command keywords, keyed by `<plugin_id>:<command_id>`.
+    #[serde(default)]
+    pub plugin_keywords: BTreeMap<String, String>,
 }
 
 impl LocalPrefs {

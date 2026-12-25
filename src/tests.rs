@@ -15309,3 +15309,256 @@ fn plugin_form_text_field_typing_updates_submitted_values() {
         Some(&serde_json::Value::String("Initial bio".into()))
     );
 }
+
+// ---- Plugin keyword auto-entry -----------------------------------------------------------------
+
+fn keyword_plugin_discovered(
+    plugin_id: &str,
+    keyword: Option<&str>,
+) -> crate::plugins::DiscoveredPlugin {
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+    };
+
+    crate::plugins::DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: plugin_id.into(),
+            name: format!("Plugin {plugin_id}"),
+            version: "0.1.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Keyword plugin".into(),
+            author: "Runecall".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single(format!("{plugin_id}.exe")),
+            commands: vec![CommandSpec {
+                id: "search".into(),
+                title: "Search".into(),
+                subtitle: Some("Search the plugin view".into()),
+                mode: CommandMode::View,
+                keyword: keyword.map(str::to_owned),
+                keywords: vec!["music".into()],
+                placeholder: None,
+                icon: None,
+            }],
+            preferences: Vec::new(),
+            permissions: PermissionsSpec::default(),
+        },
+        plugin_dir: std::path::PathBuf::from(format!("C:/plugins/{plugin_id}")),
+        executable_path: std::path::PathBuf::from(format!(
+            "C:/plugins/{plugin_id}/{plugin_id}.exe"
+        )),
+        is_dev: false,
+    }
+}
+
+fn runtime_with_keyword_plugin(
+    plugin_id: &str,
+    keyword: Option<&str>,
+) -> (
+    Runtime<AppState>,
+    FakeHost,
+    crate::plugins::DiscoveredPlugin,
+) {
+    let (mut rt, host) = runtime();
+    let plugin = keyword_plugin_discovered(plugin_id, keyword);
+    host.set_discovered_plugins(vec![plugin.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    (rt, host, plugin)
+}
+
+fn finish_plugin_frame_for(
+    rt: &mut Runtime<AppState>,
+    plugin_id: &str,
+    command_id: &str,
+    generation: u64,
+    frame: runecall_plugin_proto::ui::RenderFrame,
+) {
+    rt.update(|s, tx| {
+        s.finish_plugin_event(
+            crate::plugins::PluginHostEvent::Frame {
+                plugin_id: plugin_id.into(),
+                command_id: command_id.into(),
+                generation,
+                frame: Box::new(frame),
+            },
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+fn last_command_open_query(host: &FakeHost, plugin_id: &str) -> Option<String> {
+    host.plugin_requests()
+        .into_iter()
+        .rev()
+        .find_map(|request| match request {
+            crate::plugins::PluginHostRequest::CommandOpen {
+                plugin_id: id,
+                params,
+                ..
+            } if id == plugin_id => Some(params.query),
+            _ => None,
+        })
+}
+
+#[test]
+fn plugin_keyword_space_enters_plugin_view_immediately() {
+    let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    let view = rt.state.plugin_view.as_ref().expect("plugin view state");
+    assert_eq!(view.plugin_id, "kw");
+    assert_eq!(view.command_id, "search");
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.find("query-slot").is_some());
+    assert!(rt.find("plugin-view").is_some());
+    assert_eq!(last_command_open_query(&host, "kw").as_deref(), Some(""));
+}
+
+#[test]
+fn plugin_keyword_query_prefills_search_and_command_open_query() {
+    let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp daft punk");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.query.text, "daft punk");
+    assert_eq!(
+        last_command_open_query(&host, "kw").as_deref(),
+        Some("daft punk")
+    );
+    assert!(rt.find("query-slot").is_some());
+
+    // The programmatic query path shares the same prefix routing.
+    let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    rt.update(|s, _tx| s.set_query_text("sp eur"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.query.text, "eur");
+    assert_eq!(last_command_open_query(&host, "kw").as_deref(), Some("eur"));
+}
+
+#[test]
+fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
+    for (keyword, expected_scope) in [
+        ("cb", Scope::Clipboard),
+        ("f", Scope::Files),
+        ("sys", Scope::System),
+    ] {
+        let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some(keyword));
+        paste(&mut rt, &format!("{keyword} "));
+        assert_eq!(
+            rt.state.subview, None,
+            "built-in keyword {keyword} must not enter the plugin"
+        );
+        assert!(rt.state.plugin_view.is_none());
+        assert_eq!(rt.state.scope, expected_scope);
+    }
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("s"));
+    rt.update(|s, _tx| {
+        s.local
+            .view_keywords
+            .insert(Scope::System.key().to_owned(), "s".to_owned());
+    });
+    paste(&mut rt, "s brightness");
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.plugin_view.is_none());
+    assert_eq!(rt.state.scope, Scope::System);
+    assert_eq!(rt.state.query.text, "brightness");
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("settings"));
+    paste(&mut rt, "settings ");
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.plugin_view.is_none());
+    assert_eq!(rt.state.query.text, "settings ");
+}
+
+#[test]
+fn plugin_keyword_override_and_empty_disable() {
+    let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    rt.update(|s, _tx| {
+        s.local
+            .plugin_keywords
+            .insert("kw:search".into(), "ste".into());
+    });
+    paste(&mut rt, "sp ");
+    assert_eq!(
+        rt.state.subview, None,
+        "override replaces the default keyword"
+    );
+    rt.update(|s, _tx| s.set_query_text(""));
+    paste(&mut rt, "ste daft");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.query.text, "daft");
+    assert_eq!(
+        last_command_open_query(&host, "kw").as_deref(),
+        Some("daft")
+    );
+
+    let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    rt.update(|s, _tx| {
+        s.local
+            .plugin_keywords
+            .insert("kw:search".into(), String::new());
+    });
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, None, "empty override disables auto-entry");
+    assert!(rt.state.plugin_view.is_none());
+    assert!(last_command_open_query(&host, "kw").is_none());
+}
+
+#[test]
+fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
+    use runecall_plugin_proto::ui::{ListView, NavDirective, RenderFrame, View};
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    finish_plugin_frame_for(
+        &mut rt,
+        "kw",
+        "search",
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "root".into(),
+                title: "Root".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    finish_plugin_frame_for(
+        &mut rt,
+        "kw",
+        "search",
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "child".into(),
+                title: "Child".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    send(&mut rt, key(Key::Backspace));
+    assert_eq!(
+        rt.state.subview,
+        Some(SubView::Plugin),
+        "deeper plugin stacks do not exit on Backspace"
+    );
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.query.text, "");
+    send(&mut rt, key(Key::Backspace));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.plugin_view.is_none());
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.find("query-slot").is_some());
+}

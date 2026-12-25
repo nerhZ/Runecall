@@ -210,6 +210,7 @@ mod tests {
             emoji_skin_tone: 0,
             emoji_category: 0,
             view_keywords: Default::default(),
+            plugin_keywords: Default::default(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();

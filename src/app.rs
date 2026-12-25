@@ -2119,6 +2119,15 @@ impl AppState {
             self.enter_view(scope, &rest, tx);
             return;
         }
+        if self.scope == Scope::All
+            && self.subview.is_none()
+            && !self.modal.is_open()
+            && let Some((plugin_id, command_id, title, query)) =
+                self.plugin_command_for_prefix(&self.query.text)
+        {
+            self.open_plugin_command_with_query(plugin_id, command_id, title, query, tx);
+            return;
+        }
         self.notice = None;
         self.panel_open = false;
         self.panel_selected = 0;
@@ -3037,28 +3046,93 @@ impl AppState {
         _title: String,
         tx: &mut Tx,
     ) {
+        self.open_plugin_command_with_query(plugin_id, command_id, _title, String::new(), tx);
+    }
+
+    pub fn open_plugin_command_with_query(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        _title: String,
+        query: String,
+        tx: &mut Tx,
+    ) {
+        self.prepare_plugin_command_state(plugin_id.clone(), command_id.clone(), query.clone());
+        tx.focus("query", false);
+        self.send_plugin_command_open(plugin_id, command_id, query);
+    }
+
+    fn open_plugin_command_without_tx(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        query: String,
+    ) {
+        self.prepare_plugin_command_state(plugin_id.clone(), command_id.clone(), query.clone());
+        self.send_plugin_command_open(plugin_id, command_id, query);
+    }
+
+    fn prepare_plugin_command_state(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        query: String,
+    ) {
         let plugin_name = self
             .plugins
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
             .map(|plugin| plugin.manifest.name.clone())
             .unwrap_or_else(|| plugin_id.clone());
-        let mut view = PluginViewState::new(plugin_id.clone(), plugin_name, command_id.clone());
+        let mut view = PluginViewState::new(plugin_id, plugin_name, command_id);
         view.loading = true;
         self.plugin_view = Some(view);
         self.plugin_form_edits.clear();
-        self.query = TextEdit::new("");
+        self.query = TextEdit::new(&query);
         self.query.focused = true;
-        self.open_subview(SubView::Plugin, tx);
+        let previous = self.subview;
+        if previous == Some(SubView::ScriptOutput) {
+            self.abort_script_view();
+        }
+        self.reset_panel_state();
+        self.subview = Some(SubView::Plugin);
+        self.notice = None;
+        self.reset_settings_scroll();
+        self.reset_eval_hist_scroll();
+        self.reset_palette_scroll();
+        self.palette_selected = 0;
+        if previous == Some(SubView::ScreenOcr) {
+            self.reset_screen_ocr_scroll();
+        }
+        self.rebuild_entries();
+        self.refresh_panel_actions();
+    }
+
+    fn send_plugin_command_open(&mut self, plugin_id: String, command_id: String, query: String) {
         self.host.plugin_request(PluginHostRequest::CommandOpen {
             plugin_id,
             generation: 0,
             params: CommandOpenParams {
                 command_id,
-                query: String::new(),
+                query,
                 arguments: serde_json::Value::Null,
             },
         });
+    }
+
+    fn plugin_command_for_prefix(&self, text: &str) -> Option<(String, String, String, String)> {
+        let (plugin, command, rest) = crate::plugins::route_plugin_prefix(
+            text,
+            &self.plugins,
+            &self.local.view_keywords,
+            &self.local.plugin_keywords,
+        )?;
+        Some((
+            plugin.manifest.id.clone(),
+            command.id.clone(),
+            command.title.clone(),
+            rest.to_owned(),
+        ))
     }
 
     pub fn run_plugin_no_view(&mut self, plugin_id: String, command_id: String) {
@@ -3990,6 +4064,17 @@ impl AppState {
                     }
                 }
             }
+        }
+        if ev.key == Key::Backspace
+            && !ctrl
+            && !ev.mods.alt
+            && !view.action_panel_open
+            && !self.plugin_form_edits.values().any(|edit| edit.focused)
+            && self.query.text.is_empty()
+            && view.stack.len() <= 1
+        {
+            self.exit_plugin_view(tx);
+            return true;
         }
         if ev.key == Key::Escape {
             self.handle_escape(tx);
@@ -9275,6 +9360,10 @@ impl AppState {
             self.enter_view(scope, &rest, tx);
             return;
         }
+        if let Some((plugin_id, command_id, title, query)) = self.plugin_command_for_prefix(text) {
+            self.open_plugin_command_with_query(plugin_id, command_id, title, query, tx);
+            return;
+        }
         self.scope = Scope::All;
         self.query = TextEdit::new(text);
         self.query.focused = true;
@@ -13631,6 +13720,10 @@ impl AppState {
 
     /// Replace the query from tests, fixtures, or shortcut commands.
     pub fn set_query_text(&mut self, text: &str) {
+        if let Some((plugin_id, command_id, _title, query)) = self.plugin_command_for_prefix(text) {
+            self.open_plugin_command_without_tx(plugin_id, command_id, query);
+            return;
+        }
         let focused = self.query.focused;
         self.query = TextEdit::new(text);
         self.query.focused = focused;
@@ -13986,25 +14079,7 @@ impl AppState {
 }
 
 fn plugin_fs_vars(plugin_dir: &Path) -> HashMap<String, PathBuf> {
-    let mut vars = HashMap::new();
-    vars.insert("PLUGIN_DIR".to_owned(), plugin_dir.to_path_buf());
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "STEAM_DIR",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            vars.insert(key.to_owned(), PathBuf::from(value));
-        }
-    }
-    if !vars.contains_key("HOME")
-        && let Some(profile) = vars.get("USERPROFILE").cloned()
-    {
-        vars.insert("HOME".to_owned(), profile);
-    }
-    vars
+    crate::plugins::default_fs_vars(Some(plugin_dir))
 }
 
 fn plugin_notice_from_toast(toast: &Toast) -> Notice {

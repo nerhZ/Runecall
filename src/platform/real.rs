@@ -852,25 +852,7 @@ impl PluginHostServices for RealPluginServices {
     }
 
     fn fs_vars(&self) -> HashMap<String, PathBuf> {
-        let keys = [
-            "HOME",
-            "USERPROFILE",
-            "LOCALAPPDATA",
-            "APPDATA",
-            "STEAM_DIR",
-        ];
-        let mut vars = HashMap::new();
-        for key in keys {
-            if let Some(value) = std::env::var_os(key) {
-                vars.insert(key.to_owned(), PathBuf::from(value));
-            }
-        }
-        if !vars.contains_key("HOME")
-            && let Some(profile) = vars.get("USERPROFILE").cloned()
-        {
-            vars.insert("HOME".to_owned(), profile);
-        }
-        vars
+        crate::plugins::default_fs_vars(None)
     }
 
     fn now_unix(&self) -> u64 {
