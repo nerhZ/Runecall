@@ -22,6 +22,8 @@ pub struct PkceAuthorizeInput<'a> {
     pub client_id: &'a str,
     pub scopes: &'a [String],
     pub extra_params: &'a BTreeMap<String, String>,
+    pub redirect_ports: &'a [u16],
+    pub callback_path: Option<&'a str>,
     pub now_unix: i64,
 }
 
@@ -167,9 +169,54 @@ fn write_callback_response(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
+fn normalize_callback_path(raw: Option<&str>) -> Result<String, String> {
+    let Some(raw) = raw else {
+        return Ok("/callback".to_owned());
+    };
+    let path = raw.trim();
+    if path.is_empty()
+        || !path.starts_with('/')
+        || path.chars().any(char::is_whitespace)
+        || path.contains(['?', '#'])
+    {
+        return Err(format!("invalid OAuth callback path: {raw:?}"));
+    }
+    Ok(path.to_owned())
+}
+
+fn bind_loopback_listener(ports: &[u16]) -> Result<(TcpListener, u16), String> {
+    let candidates: Vec<u16> = ports.iter().copied().filter(|&port| port != 0).collect();
+    if candidates.is_empty() {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|err| format!("could not bind OAuth loopback listener: {err}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|err| format!("could not read OAuth loopback address: {err}"))?
+            .port();
+        return Ok((listener, port));
+    }
+    let mut last_err = None;
+    for port in &candidates {
+        match TcpListener::bind(("127.0.0.1", *port)) {
+            Ok(listener) => return Ok((listener, *port)),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let list = candidates
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let detail = last_err.map(|err| format!(": {err}")).unwrap_or_default();
+    Err(format!(
+        "could not bind any OAuth loopback port ({list}){detail}"
+    ))
+}
+
 fn wait_for_callback(
     listener: &TcpListener,
     expected_state: &str,
+    callback_path: &str,
     timeout: Duration,
 ) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
@@ -188,7 +235,7 @@ fn wait_for_callback(
                     write_callback_response(&mut stream, "400 Bad Request", "Bad request");
                     continue;
                 };
-                if url.path() != "/callback" {
+                if url.path() != callback_path {
                     write_callback_response(&mut stream, "404 Not Found", "Not found");
                     continue;
                 }
@@ -205,9 +252,9 @@ fn wait_for_callback(
                     write_callback_response(
                         &mut stream,
                         "400 Bad Request",
-                        "OAuth state mismatch. You can close this tab.",
+                        "Ignored unexpected OAuth callback state.",
                     );
-                    return Err("OAuth callback state mismatch".to_owned());
+                    continue;
                 }
                 let Some(code) = params.get("code").filter(|code| !code.is_empty()) else {
                     write_callback_response(
@@ -244,16 +291,12 @@ pub fn authorize_pkce(
 ) -> Result<OAuthTokenResult, String> {
     let verifier = random_token(32)?;
     let state = random_token(16)?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|err| format!("could not bind OAuth loopback listener: {err}"))?;
+    let callback_path = normalize_callback_path(input.callback_path)?;
+    let (listener, port) = bind_loopback_listener(input.redirect_ports)?;
     listener
         .set_nonblocking(true)
         .map_err(|err| format!("could not configure OAuth loopback listener: {err}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|err| format!("could not read OAuth loopback address: {err}"))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let redirect_uri = format!("http://127.0.0.1:{port}{callback_path}");
     let challenge = pkce_challenge_s256(&verifier);
     let scope = input.scopes.join(" ");
 
@@ -273,7 +316,7 @@ pub fn authorize_pkce(
         }
     }
     open_browser(auth_url.as_str())?;
-    let code = wait_for_callback(&listener, &state, timeout)?;
+    let code = wait_for_callback(&listener, &state, &callback_path, timeout)?;
 
     let form = form_encode(&[
         ("grant_type", "authorization_code"),
@@ -442,6 +485,8 @@ mod tests {
             client_id: "client-1",
             scopes: &scopes,
             extra_params: &extra,
+            redirect_ports: &[],
+            callback_path: None,
             now_unix: 1000,
         };
         let result = authorize_pkce(
@@ -497,6 +542,8 @@ mod tests {
             client_id: "client",
             scopes: &scopes,
             extra_params: &extra,
+            redirect_ports: &[],
+            callback_path: None,
             now_unix: 1000,
         };
         let mismatch = authorize_pkce(
@@ -506,25 +553,82 @@ mod tests {
                 send_callback(auth_url, "code", Some("wrong-state"));
                 Ok(())
             },
-            Duration::from_secs(2),
+            Duration::from_millis(80),
         )
         .unwrap_err();
-        assert!(mismatch.contains("state"), "{mismatch}");
-
-        let timeout = authorize_pkce(
-            &input,
-            fetcher.as_ref(),
-            &|_| Ok(()),
-            Duration::from_millis(60),
-        )
-        .unwrap_err();
-        assert!(timeout.contains("timed out"), "{timeout}");
+        assert!(mismatch.contains("timed out"), "{mismatch}");
         assert!(
             store
                 .oauth_get_token("oauth-plugin", "provider")
                 .unwrap()
                 .is_none()
         );
+
+        let ok_fetcher = MockFetcher::new(r#"{"access_token":"after-stray","expires_in":3600}"#);
+        let recovered = authorize_pkce(
+            &input,
+            ok_fetcher.as_ref(),
+            &|auth_url| {
+                send_callback(auth_url, "bad", Some("wrong-state"));
+                send_callback(auth_url, "good-code", None);
+                Ok(())
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(recovered.access_token, "after-stray");
+
+        // Verify fixed loopback port selection and custom callback path.
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let occupied_port = occupied.local_addr().unwrap().port();
+        let free_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let free_port = free_listener.local_addr().unwrap().port();
+        drop(free_listener);
+        let ports = [occupied_port, free_port];
+        let fixed_input = PkceAuthorizeInput {
+            redirect_ports: &ports,
+            callback_path: Some("/spotify/cb"),
+            ..input
+        };
+        let fixed_fetcher = MockFetcher::new(r#"{"access_token":"fixed-ok","expires_in":3600}"#);
+        let seen_redirect = std::sync::Mutex::new(String::new());
+        let fixed = authorize_pkce(
+            &fixed_input,
+            fixed_fetcher.as_ref(),
+            &|auth_url| {
+                let parsed = Url::parse(auth_url).unwrap();
+                let redirect = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "redirect_uri")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                *seen_redirect.lock().unwrap() = redirect.clone();
+                let redirect_url = Url::parse(&redirect).unwrap();
+                let state = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                let mut stream =
+                    TcpStream::connect(("127.0.0.1", redirect_url.port().unwrap())).unwrap();
+                let req = format!(
+                    "GET {}?code=fixed-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                    redirect_url.path()
+                );
+                stream.write_all(req.as_bytes()).unwrap();
+                Ok(())
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(fixed.access_token, "fixed-ok");
+        assert_eq!(
+            *seen_redirect.lock().unwrap(),
+            format!("http://127.0.0.1:{free_port}/spotify/cb")
+        );
+        drop(occupied);
     }
 
     #[test]

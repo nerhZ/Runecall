@@ -72,6 +72,8 @@ fn cache_entry_bytes(key: &str, entry: &CacheEntry) -> usize {
     key.len().saturating_add(entry.value.len())
 }
 
+static ENCRYPTED_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn cache_total_bytes(entries: &BTreeMap<String, CacheEntry>) -> usize {
     entries
         .iter()
@@ -145,12 +147,18 @@ impl PluginStore {
     }
 
     pub fn secrets_set(&self, plugin_id: &str, key: &str, value: &str) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut data = self.load_encrypted(plugin_id)?;
         data.secrets.insert(key.to_owned(), value.to_owned());
         self.save_encrypted(plugin_id, &data)
     }
 
     pub fn secrets_delete(&self, plugin_id: &str, key: &str) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut data = self.load_encrypted(plugin_id)?;
         if data.secrets.remove(key).is_some() {
             self.save_encrypted(plugin_id, &data)?;
@@ -166,6 +174,9 @@ impl PluginStore {
 
     #[allow(dead_code)]
     pub fn secret_pref_set(&self, plugin_id: &str, key: &str, value: &str) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut data = self.load_encrypted(plugin_id)?;
         data.secret_prefs.insert(key.to_owned(), value.to_owned());
         self.save_encrypted(plugin_id, &data)
@@ -186,9 +197,23 @@ impl PluginStore {
         provider: &str,
         token: &StoredOAuthToken,
     ) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
         let mut data = self.load_encrypted(plugin_id)?;
         data.oauth.insert(provider.to_owned(), token.clone());
         self.save_encrypted(plugin_id, &data)
+    }
+
+    pub fn oauth_delete_token(&self, plugin_id: &str, provider: &str) -> Result<(), String> {
+        let _guard = ENCRYPTED_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut data = self.load_encrypted(plugin_id)?;
+        if data.oauth.remove(provider).is_some() {
+            self.save_encrypted(plugin_id, &data)?;
+        }
+        Ok(())
     }
 
     fn load_cache(&self, plugin_id: &str) -> Result<CacheFile, String> {
@@ -635,5 +660,38 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn oauth_delete_token_removes_only_oauth_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PluginStore::new(test_paths(&dir));
+        store.secrets_set("spotify", "api_key", "keep-me").unwrap();
+        store
+            .oauth_store_token(
+                "spotify",
+                "spotify",
+                &StoredOAuthToken {
+                    access_token: "tok".into(),
+                    refresh_token: Some("ref".into()),
+                    expires_at_unix: 9999,
+                    scope: "user-read".into(),
+                    token_type: "Bearer".into(),
+                    token_url: "https://accounts.spotify.com/api/token".into(),
+                    client_id: "cid".into(),
+                },
+            )
+            .unwrap();
+        store.oauth_delete_token("spotify", "spotify").unwrap();
+        assert!(
+            store
+                .oauth_get_token("spotify", "spotify")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store.secrets_get("spotify", "api_key").unwrap().as_deref(),
+            Some("keep-me")
+        );
     }
 }

@@ -30,6 +30,24 @@ pub struct PluginNavEntry {
     pub scroll_max: f32,
     pub scroll_measured: bool,
     pub scroll_fades: ScrollFades,
+    pub split_detail_scroll_offset: f32,
+    pub split_detail_scroll_max: f32,
+    pub split_detail_scroll_measured: bool,
+    pub split_detail_scroll_fades: ScrollFades,
+    pub detail_meta_focused: bool,
+    pub detail_meta_scroll_offset: f32,
+    pub detail_meta_scroll_max: f32,
+    pub detail_meta_scroll_measured: bool,
+    pub detail_meta_scroll_fades: ScrollFades,
+}
+
+pub const MIN_GRID_COLUMNS: u8 = 2;
+pub const MAX_GRID_COLUMNS: u8 = 8;
+pub const MAX_PLUGIN_NAV_DEPTH: usize = 16;
+
+/// Clamp a plugin grid's requested column count to the range supported by the host UI and nav.
+pub fn effective_grid_columns(columns: u8) -> usize {
+    columns.clamp(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS) as usize
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +56,7 @@ pub struct PendingPluginConfirm {
     pub item_id: String,
     pub action: Action,
     pub dialog: ConfirmDialog,
+    pub focus_cancel: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,9 +74,12 @@ pub struct PluginViewState {
     pub toast: Option<runecall_plugin_proto::ui::Toast>,
     pub action_panel_open: bool,
     pub action_panel_index: usize,
+    pub action_panel_scroll_fades: ScrollFades,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
     pub error: Option<String>,
+    pub initial_query: Option<String>,
+    pub session_id: u64,
     pub generation: u64,
 }
 
@@ -130,6 +152,15 @@ fn view_showing_detail(view: &View) -> bool {
     }
 }
 
+fn view_is_loading(view: &View) -> bool {
+    match view {
+        View::List(view) => view.is_loading,
+        View::Grid(view) => view.is_loading,
+        View::Detail(view) => view.is_loading,
+        View::Form(view) => view.is_loading,
+    }
+}
+
 fn init_form_values(view: &View) -> BTreeMap<String, Value> {
     let View::Form(form) = view else {
         return BTreeMap::new();
@@ -169,6 +200,15 @@ fn new_entry(view: View) -> PluginNavEntry {
         scroll_max: 0.0,
         scroll_measured: false,
         scroll_fades: ScrollFades::default(),
+        split_detail_scroll_offset: 0.0,
+        split_detail_scroll_max: 0.0,
+        split_detail_scroll_measured: false,
+        split_detail_scroll_fades: ScrollFades::default(),
+        detail_meta_focused: false,
+        detail_meta_scroll_offset: 0.0,
+        detail_meta_scroll_max: 0.0,
+        detail_meta_scroll_measured: false,
+        detail_meta_scroll_fades: ScrollFades::default(),
     }
 }
 
@@ -263,9 +303,12 @@ impl PluginViewState {
             toast: None,
             action_panel_open: false,
             action_panel_index: 0,
+            action_panel_scroll_fades: ScrollFades::default(),
             pending_confirm: None,
             loading: true,
             error: None,
+            initial_query: None,
+            session_id: 0,
             generation: 0,
         }
     }
@@ -301,15 +344,16 @@ impl PluginViewState {
             ..PluginFrameEffect::default()
         };
         self.toast = frame.toast;
-        self.loading = false;
         self.error = None;
         let search_text = frame.search_text.clone();
         match frame.nav {
             NavDirective::Noop => {}
             NavDirective::Replace => {
                 let Some(view) = frame.view else {
+                    self.loading = false;
                     return effect;
                 };
+                self.loading = view_is_loading(&view);
                 let same_id = self
                     .stack
                     .last()
@@ -322,6 +366,15 @@ impl PluginViewState {
                     let scroll_max = entry.scroll_max;
                     let scroll_measured = entry.scroll_measured;
                     let scroll_fades = entry.scroll_fades;
+                    let split_detail_scroll_offset = entry.split_detail_scroll_offset;
+                    let split_detail_scroll_max = entry.split_detail_scroll_max;
+                    let split_detail_scroll_measured = entry.split_detail_scroll_measured;
+                    let split_detail_scroll_fades = entry.split_detail_scroll_fades;
+                    let detail_meta_focused = entry.detail_meta_focused;
+                    let detail_meta_scroll_offset = entry.detail_meta_scroll_offset;
+                    let detail_meta_scroll_max = entry.detail_meta_scroll_max;
+                    let detail_meta_scroll_measured = entry.detail_meta_scroll_measured;
+                    let detail_meta_scroll_fades = entry.detail_meta_scroll_fades;
                     let old_form_values = entry.form_values.clone();
                     let is_same_form =
                         matches!((&entry.view, &view), (View::Form(_), View::Form(_)));
@@ -335,8 +388,27 @@ impl PluginViewState {
                         entry.scroll_max = scroll_max;
                         entry.scroll_measured = scroll_measured;
                         entry.scroll_fades = scroll_fades;
+                        entry.split_detail_scroll_offset = split_detail_scroll_offset;
+                        entry.split_detail_scroll_max = split_detail_scroll_max;
+                        entry.split_detail_scroll_measured = split_detail_scroll_measured;
+                        entry.split_detail_scroll_fades = split_detail_scroll_fades;
+                        entry.detail_meta_focused = detail_meta_focused;
+                        entry.detail_meta_scroll_offset = detail_meta_scroll_offset;
+                        entry.detail_meta_scroll_max = detail_meta_scroll_max;
+                        entry.detail_meta_scroll_measured = detail_meta_scroll_measured;
+                        entry.detail_meta_scroll_fades = detail_meta_scroll_fades;
                         if is_same_form {
+                            let initial_values = init_form_values(&entry.view);
                             entry.form_values = old_form_values;
+                            if let View::Form(form) = &mut entry.view {
+                                for field in &mut form.fields {
+                                    if let Some(value) = entry.form_values.get(&field.id) {
+                                        apply_value_to_field(field, value);
+                                    } else if let Some(initial) = initial_values.get(&field.id) {
+                                        entry.form_values.insert(field.id.clone(), initial.clone());
+                                    }
+                                }
+                            }
                         } else {
                             entry.form_values = init_form_values(&entry.view);
                         }
@@ -352,14 +424,27 @@ impl PluginViewState {
                         entry.scroll_max = 0.0;
                         entry.scroll_measured = false;
                         entry.scroll_fades = ScrollFades::default();
+                        entry.split_detail_scroll_offset = 0.0;
+                        entry.split_detail_scroll_max = 0.0;
+                        entry.split_detail_scroll_measured = false;
+                        entry.split_detail_scroll_fades = ScrollFades::default();
+                        entry.detail_meta_focused = false;
+                        entry.detail_meta_scroll_offset = 0.0;
+                        entry.detail_meta_scroll_max = 0.0;
+                        entry.detail_meta_scroll_measured = false;
+                        entry.detail_meta_scroll_fades = ScrollFades::default();
                     }
                     if search_text.is_some() {
                         entry.query = new_query;
                     }
+                    self.initial_query = None;
                 } else {
                     let mut entry = new_entry(view);
                     if let Some(text) = &search_text {
                         entry.query = text.clone();
+                        self.initial_query = None;
+                    } else if let Some(init) = self.initial_query.take() {
+                        entry.query = init;
                     }
                     self.stack.push(entry);
                 }
@@ -368,16 +453,47 @@ impl PluginViewState {
             }
             NavDirective::Push => {
                 if let Some(view) = frame.view {
-                    let mut entry = new_entry(view);
-                    if let Some(text) = &search_text {
-                        entry.query = text.clone();
+                    self.loading = view_is_loading(&view);
+                    let was_empty = self.stack.is_empty();
+                    let duplicate_top = self
+                        .stack
+                        .last()
+                        .is_some_and(|entry| view_id(&entry.view) == view_id(&view));
+                    if duplicate_top || self.stack.len() >= MAX_PLUGIN_NAV_DEPTH {
+                        if let Some(entry) = self.stack.last_mut() {
+                            entry.view = view;
+                            if let Some(text) = &search_text {
+                                entry.query = text.clone();
+                            }
+                            entry.form_values = init_form_values(&entry.view);
+                        }
+                        self.initial_query = None;
+                        self.reset_transient_overlays();
+                        self.clamp_selection();
+                    } else {
+                        let mut entry = new_entry(view);
+                        if let Some(text) = &search_text {
+                            entry.query = text.clone();
+                            self.initial_query = None;
+                        } else if was_empty {
+                            if let Some(init) = self.initial_query.take() {
+                                entry.query = init;
+                            }
+                        } else {
+                            self.initial_query = None;
+                        }
+                        self.stack.push(entry);
+                        self.reset_transient_overlays();
                     }
-                    self.stack.push(entry);
-                    self.reset_transient_overlays();
                 }
             }
             NavDirective::Pop => {
                 self.stack.pop();
+                self.initial_query = None;
+                self.loading = self
+                    .stack
+                    .last()
+                    .is_some_and(|entry| view_is_loading(&entry.view));
                 self.reset_transient_overlays();
                 if self.stack.is_empty() {
                     effect.exit_plugin_view = true;
@@ -387,10 +503,17 @@ impl PluginViewState {
             }
             NavDirective::PopToRoot => {
                 self.stack.truncate(1);
+                self.initial_query = None;
+                self.loading = self
+                    .stack
+                    .last()
+                    .is_some_and(|entry| view_is_loading(&entry.view));
                 self.reset_transient_overlays();
                 self.clamp_selection();
             }
             NavDirective::CloseOverlay => {
+                self.initial_query = None;
+                self.loading = false;
                 self.reset_transient_overlays();
                 effect.close_overlay = true;
             }
@@ -407,6 +530,7 @@ impl PluginViewState {
     fn reset_transient_overlays(&mut self) {
         self.action_panel_open = false;
         self.action_panel_index = 0;
+        self.action_panel_scroll_fades = ScrollFades::default();
         self.pending_confirm = None;
     }
 
@@ -544,26 +668,58 @@ impl PluginViewState {
         let View::Grid(view) = &entry.view else {
             return;
         };
-        let columns = view.columns.clamp(2, 6) as isize;
-        let item_count: usize = self
-            .filtered_grid_items()
-            .iter()
-            .map(|section| section.items.len())
-            .sum();
-        let slot_count = item_count + usize::from(view.has_more);
-        if slot_count == 0 {
+        let columns = effective_grid_columns(view.columns);
+        let sections = self.filtered_grid_items();
+        let mut visual_rows: Vec<(usize, usize)> = Vec::new();
+        let mut offset = 0usize;
+        for section in &sections {
+            let mut rem = section.items.len();
+            while rem > 0 {
+                let take = rem.min(columns);
+                visual_rows.push((offset, take));
+                offset += take;
+                rem -= take;
+            }
+        }
+        if view.has_more {
+            visual_rows.push((offset, 1));
+            offset += 1;
+        }
+        if visual_rows.is_empty() || offset == 0 {
             return;
         }
-        let current = entry.selected_index.min(slot_count - 1) as isize;
-        let row = current / columns;
-        let col = current % columns;
-        let max_row = (slot_count as isize - 1) / columns;
-        let new_row = (row + delta_row).clamp(0, max_row);
-        let new_col = (col + delta_col).clamp(0, columns - 1);
-        let mut next = (new_row * columns + new_col).clamp(0, slot_count as isize - 1) as usize;
-        if next >= slot_count {
-            next = slot_count - 1;
+        let current = entry.selected_index.min(offset - 1);
+        let (mut r, mut c) = visual_rows
+            .iter()
+            .enumerate()
+            .find_map(|(row_idx, &(start, len))| {
+                (current >= start && current < start + len).then_some((row_idx, current - start))
+            })
+            .unwrap_or((0, 0));
+        if delta_row != 0 {
+            r = (r as isize + delta_row).clamp(0, visual_rows.len() as isize - 1) as usize;
+            c = c.min(visual_rows[r].1 - 1);
         }
+        if delta_col > 0 {
+            for _ in 0..delta_col.unsigned_abs() {
+                if c + 1 < visual_rows[r].1 {
+                    c += 1;
+                } else if r + 1 < visual_rows.len() {
+                    r += 1;
+                    c = 0;
+                }
+            }
+        } else if delta_col < 0 {
+            for _ in 0..delta_col.unsigned_abs() {
+                if c > 0 {
+                    c -= 1;
+                } else if r > 0 {
+                    r -= 1;
+                    c = visual_rows[r].1 - 1;
+                }
+            }
+        }
+        let next = visual_rows[r].0 + c;
         if let Some(entry) = self.stack.last_mut() {
             entry.selected_index = next;
         }
@@ -702,6 +858,7 @@ impl PluginViewState {
             item_id: item_id.to_owned(),
             action: action.clone(),
             dialog,
+            focus_cancel: false,
         });
         true
     }
@@ -1093,11 +1250,120 @@ mod tests {
         state.move_grid_selection(1, 0);
         assert_eq!(state.top().unwrap().selected_index, 3);
         state.move_grid_selection(1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 4);
+        state.move_grid_selection(1, 0);
         assert_eq!(state.top().unwrap().selected_index, 5);
         assert!(state.selected_is_load_more());
         state.move_grid_selection(0, 1);
         state.move_grid_selection(1, 0);
         assert_eq!(state.top().unwrap().selected_index, 5);
+    }
+
+    #[test]
+    fn multi_section_grid_navigation_crosses_ragged_sections() {
+        let grid = GridView {
+            id: "ragged".into(),
+            title: "Ragged".into(),
+            columns: 3,
+            has_more: true,
+            sections: vec![
+                GridSection {
+                    title: Some("First".into()),
+                    subtitle: None,
+                    items: (0..2)
+                        .map(|index| GridItem {
+                            id: format!("a-{index}"),
+                            title: format!("A {index}"),
+                            ..GridItem::default()
+                        })
+                        .collect(),
+                },
+                GridSection {
+                    title: Some("Second".into()),
+                    subtitle: None,
+                    items: (0..4)
+                        .map(|index| GridItem {
+                            id: format!("b-{index}"),
+                            title: format!("B {index}"),
+                            ..GridItem::default()
+                        })
+                        .collect(),
+                },
+            ],
+            ..GridView::default()
+        };
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        state.apply_frame(frame_with_view(View::Grid(grid)));
+        // Visual rows: [0,1] (len 2), [2,3,4] (len 3), [5] (len 1), [6=load_more] (len 1)
+        state.move_grid_selection(0, 1);
+        assert_eq!(state.top().unwrap().selected_index, 1);
+        state.move_grid_selection(0, 1);
+        assert_eq!(state.top().unwrap().selected_index, 2);
+        state.move_grid_selection(0, -1);
+        assert_eq!(state.top().unwrap().selected_index, 1);
+        state.move_grid_selection(1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 3);
+        state.move_grid_selection(1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 5);
+        state.move_grid_selection(1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 6);
+        assert!(state.selected_is_load_more());
+    }
+
+    #[test]
+    fn apply_frame_respects_view_is_loading_and_initial_query() {
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        state.initial_query = Some("portal".into());
+        let mut list = list_view("root", "Root", &[("a", "Alpha")]);
+        list.is_loading = true;
+        state.apply_frame(frame_with_view(View::List(list)));
+        assert!(state.loading);
+        assert_eq!(state.top().unwrap().query, "portal");
+        assert!(state.initial_query.is_none());
+
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            view: None,
+            toast: Some(Toast {
+                title: "Still loading".into(),
+                ..Toast::default()
+            }),
+            search_text: None,
+        });
+        assert!(state.loading);
+
+        let done = list_view("root", "Root", &[("a", "Alpha")]);
+        state.apply_frame(frame_with_view(View::List(done)));
+        assert!(!state.loading);
+    }
+
+    #[test]
+    fn same_id_form_replace_preserves_checkbox_and_dropdown_values_in_view() {
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        state.apply_frame(frame_with_view(View::Form(form_view())));
+        state.toggle_form_checkbox("agree");
+        state.cycle_form_dropdown("market", 1);
+        state.set_form_value("name", json!("Alice"));
+
+        state.apply_frame(frame_with_view(View::Form(form_view())));
+        let View::Form(form) = &state.top().unwrap().view else {
+            panic!("expected form");
+        };
+        let name = match &form.fields[0].kind {
+            FormFieldKind::Text { value, .. } => value.as_str(),
+            _ => panic!("expected text"),
+        };
+        let market = match &form.fields[1].kind {
+            FormFieldKind::Dropdown { value, .. } => value.as_deref(),
+            _ => panic!("expected dropdown"),
+        };
+        let agree = match &form.fields[2].kind {
+            FormFieldKind::Checkbox { value, .. } => *value,
+            _ => panic!("expected checkbox"),
+        };
+        assert_eq!(name, "Alice");
+        assert_eq!(market, Some("GB"));
+        assert!(agree);
     }
 
     #[test]
@@ -1213,5 +1479,42 @@ mod tests {
             toast: None,
             search_text: None,
         }
+    }
+
+    #[test]
+    fn grid_columns_clamp_to_supported_range_and_navigate_eight_columns() {
+        assert_eq!(effective_grid_columns(0), 2);
+        assert_eq!(effective_grid_columns(1), 2);
+        assert_eq!(effective_grid_columns(7), 7);
+        assert_eq!(effective_grid_columns(8), 8);
+        assert_eq!(effective_grid_columns(12), 8);
+
+        let items = (0..16)
+            .map(|index| GridItem {
+                id: format!("g-{index}"),
+                title: format!("Game {index}"),
+                ..GridItem::default()
+            })
+            .collect();
+        let grid = GridView {
+            id: "dense".into(),
+            title: "Dense".into(),
+            columns: 8,
+            sections: vec![GridSection {
+                title: None,
+                subtitle: None,
+                items,
+            }],
+            ..GridView::default()
+        };
+        let mut state = PluginViewState::new("steam", "Steam", "library");
+        state.apply_frame(frame_with_view(View::Grid(grid)));
+        assert_eq!(state.top().unwrap().selected_index, 0);
+        state.move_grid_selection(1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 8);
+        state.move_grid_selection(0, 1);
+        assert_eq!(state.top().unwrap().selected_index, 9);
+        state.move_grid_selection(-1, 0);
+        assert_eq!(state.top().unwrap().selected_index, 1);
     }
 }

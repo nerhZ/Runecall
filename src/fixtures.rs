@@ -352,6 +352,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.plugin_view = None;
     state.plugin_form_edits.clear();
     state.plugin_artwork.clear();
+    state.plugin_icons.clear();
     state.plugin_artwork_generation = state.plugin_artwork_generation.wrapping_add(1);
     state.plugins.clear();
     state.plugin_issues.clear();
@@ -1163,9 +1164,10 @@ fn register_plugin_art(
 ) -> IconRef {
     let source = IconSource::Url(url.to_owned());
     let pixels = plugin_gradient(seed, size.0, size.1, palette.0, palette.1);
-    state
-        .plugin_artwork
-        .insert(artwork_cache_key(plugin_id, &source), pixels);
+    state.plugin_artwork.insert(
+        artwork_cache_key(plugin_id, &source, size.0, size.1),
+        pixels,
+    );
     IconRef {
         source,
         tint: None,

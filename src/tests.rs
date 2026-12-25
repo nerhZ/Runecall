@@ -14738,11 +14738,24 @@ fn send_demo_frame(
     frame: runecall_plugin_proto::ui::RenderFrame,
 ) {
     rt.update(|s, tx| {
+        let (session_id, effective_gen) = s
+            .plugin_view
+            .as_ref()
+            .map(|view| {
+                let effective = if generation == 0 {
+                    view.generation
+                } else {
+                    generation
+                };
+                (Some(view.session_id), effective)
+            })
+            .unwrap_or((None, generation));
         s.finish_plugin_event(
             crate::plugins::PluginHostEvent::Frame {
                 plugin_id: "demo".into(),
                 command_id: "open".into(),
-                generation,
+                session_id,
+                generation: effective_gen,
                 frame: Box::new(frame),
             },
             tx,
@@ -15375,11 +15388,24 @@ fn finish_plugin_frame_for(
     frame: runecall_plugin_proto::ui::RenderFrame,
 ) {
     rt.update(|s, tx| {
+        let (session_id, effective_gen) = s
+            .plugin_view
+            .as_ref()
+            .map(|view| {
+                let effective = if generation == 0 {
+                    view.generation
+                } else {
+                    generation
+                };
+                (Some(view.session_id), effective)
+            })
+            .unwrap_or((None, generation));
         s.finish_plugin_event(
             crate::plugins::PluginHostEvent::Frame {
                 plugin_id: plugin_id.into(),
                 command_id: command_id.into(),
-                generation,
+                session_id,
+                generation: effective_gen,
                 frame: Box::new(frame),
             },
             tx,
@@ -15561,4 +15587,1508 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
     assert!(rt.state.plugin_view.is_none());
     assert_eq!(rt.state.query.text, "");
     assert!(rt.find("query-slot").is_some());
+}
+
+#[test]
+fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
+    use runecall_plugin_proto::ui::{ListView, NavDirective, RenderFrame, View};
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("plugin-breadcrumb").is_some());
+    assert!(rt.find("brand-mark").is_none());
+    assert!(rt.find("query-slot").is_some());
+
+    finish_plugin_frame_for(
+        &mut rt,
+        "kw",
+        "search",
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "root".into(),
+                title: "Root".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+
+    finish_plugin_frame_for(
+        &mut rt,
+        "kw",
+        "search",
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "child".into(),
+                title: "Child".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+
+    tap_key(&mut rt, "plugin-breadcrumb");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.subview,
+        Some(SubView::Plugin),
+        "breadcrumb click pops one level when stack depth > 1"
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+
+    tap_key(&mut rt, "plugin-breadcrumb");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.subview, None,
+        "breadcrumb click exits to All at stack depth 1"
+    );
+    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.find("plugin-breadcrumb").is_none());
+    assert!(rt.find("query-slot").is_some());
+}
+
+#[test]
+fn reload_plugins_loads_manifest_svg_and_command_png_icons() {
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("plugin");
+    std::fs::create_dir_all(plugin_dir.join("assets")).unwrap();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff"/></svg>"##;
+    std::fs::write(plugin_dir.join("assets").join("logo.svg"), svg).unwrap();
+    let png = crate::platform::png_util::encode_png(
+        2,
+        2,
+        &[
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+    )
+    .unwrap();
+    std::fs::write(plugin_dir.join("assets").join("cmd.png"), &png).unwrap();
+
+    let discovered = crate::plugins::DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: "icon-demo".into(),
+            name: "Icon Demo".into(),
+            version: "0.1.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Icon test".into(),
+            author: "Runecall".into(),
+            homepage: None,
+            icon: Some("assets/logo.svg".into()),
+            executable: ExecutableSpec::Single("icon-demo.exe".into()),
+            commands: vec![
+                CommandSpec {
+                    id: "override-cmd".into(),
+                    title: "Override".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: Some("ov".into()),
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: Some("assets/cmd.png".into()),
+                },
+                CommandSpec {
+                    id: "inherit-cmd".into(),
+                    title: "Inherit".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: None,
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                },
+            ],
+            preferences: Vec::new(),
+            permissions: PermissionsSpec::default(),
+        },
+        executable_path: plugin_dir.join("icon-demo.exe"),
+        plugin_dir,
+        is_dev: true,
+    };
+
+    let (mut rt, host) = runtime();
+    host.set_discovered_plugins(vec![discovered], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+
+    let manifest_icon = rt
+        .state
+        .plugin_icon("icon-demo", None)
+        .expect("manifest SVG icon loaded");
+    let inherited_icon = rt
+        .state
+        .plugin_icon("icon-demo", Some("inherit-cmd"))
+        .expect("inherited manifest icon");
+    let override_icon = rt
+        .state
+        .plugin_icon("icon-demo", Some("override-cmd"))
+        .expect("command PNG icon override loaded");
+
+    assert!(std::ptr::eq(manifest_icon, inherited_icon));
+    assert!(!std::ptr::eq(manifest_icon, override_icon));
+}
+
+#[test]
+fn plugin_tab_and_shift_tab_cycle_filter_tabs_without_stealing_query_focus() {
+    use runecall_plugin_proto::ui::{
+        FilterDropdown, FilterOption, GridItem, GridSection, GridView, NavDirective, RenderFrame,
+        View,
+    };
+
+    let (mut rt, host) = runtime();
+    open_demo_plugin(&mut rt);
+    let frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Grid(GridView {
+            id: "steam-grid".into(),
+            title: "Steam Library".into(),
+            columns: 4,
+            filter_dropdown: Some(FilterDropdown {
+                id: "steam-filter".into(),
+                value: Some("all".into()),
+                placeholder: Some("Filter".into()),
+                options: vec![
+                    FilterOption {
+                        id: "all".into(),
+                        label: "All Games".into(),
+                    },
+                    FilterOption {
+                        id: "recent".into(),
+                        label: "Recently Played".into(),
+                    },
+                    FilterOption {
+                        id: "largest".into(),
+                        label: "Largest First".into(),
+                    },
+                    FilterOption {
+                        id: "tools".into(),
+                        label: "Tools & Extras".into(),
+                    },
+                ],
+            }),
+            sections: vec![GridSection {
+                items: vec![GridItem {
+                    id: "game-1".into(),
+                    title: "Half-Life 2".into(),
+                    ..GridItem::default()
+                }],
+                ..GridSection::default()
+            }],
+            ..GridView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, frame);
+
+    let last_filter = |host: &FakeHost| -> Option<String> {
+        host.plugin_requests()
+            .into_iter()
+            .rev()
+            .find_map(|request| match request {
+                crate::plugins::PluginHostRequest::EventSearchChanged { params, .. } => {
+                    params.filter_id
+                }
+                _ => None,
+            })
+    };
+
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .filter_id
+            .as_deref(),
+        Some("recent")
+    );
+    assert_eq!(last_filter(&host).as_deref(), Some("recent"));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    send(&mut rt, key(Key::Tab));
+    send(&mut rt, key(Key::Tab));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .filter_id
+            .as_deref(),
+        Some("all")
+    );
+    assert_eq!(last_filter(&host).as_deref(), Some("all"));
+
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .filter_id
+            .as_deref(),
+        Some("tools")
+    );
+    assert_eq!(last_filter(&host).as_deref(), Some("tools"));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
+    use runecall_plugin_proto::ui::{
+        GridItem, GridSection, GridView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let items: Vec<GridItem> = (0..24)
+        .map(|index| GridItem {
+            id: format!("game-{index}"),
+            title: format!("Game {index}"),
+            ..GridItem::default()
+        })
+        .collect();
+    let frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Grid(GridView {
+            id: "scroll-grid".into(),
+            title: "Scrollable Library".into(),
+            columns: 4,
+            sections: vec![GridSection {
+                items,
+                ..GridSection::default()
+            }],
+            ..GridView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, frame);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .scroll_offset,
+        0.0
+    );
+
+    for _ in 0..5 {
+        send(&mut rt, key(Key::Down));
+        rt.frame(1.0 / 60.0);
+    }
+    let entry_after_down = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+    assert_eq!(entry_after_down.selected_index, 20);
+    let bottom_offset = entry_after_down.scroll_offset;
+    assert!(
+        bottom_offset > 0.0,
+        "Down arrow should scroll plugin grid viewport, got {bottom_offset}"
+    );
+
+    for _ in 0..5 {
+        send(&mut rt, key(Key::Up));
+        rt.frame(1.0 / 60.0);
+    }
+    let entry_after_up = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+    assert_eq!(entry_after_up.selected_index, 0);
+    assert!(
+        entry_after_up.scroll_offset < bottom_offset,
+        "Up arrow should scroll viewport back up ({} vs {})",
+        entry_after_up.scroll_offset,
+        bottom_offset
+    );
+}
+
+#[test]
+fn plugin_footer_actions_button_toggles_action_drawer() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: "actions-list".into(),
+            title: "Actions List".into(),
+            sections: vec![ListSection {
+                items: vec![ListItem {
+                    id: "item-1".into(),
+                    title: "Half-Life 2".into(),
+                    actions: Some(ActionPanel {
+                        sections: vec![ActionSection {
+                            title: None,
+                            actions: vec![
+                                Action {
+                                    id: "launch".into(),
+                                    title: "Launch".into(),
+                                    kind: ActionKind::OpenUri {
+                                        uri: "steam://rungameid/220".into(),
+                                    },
+                                    ..Action::default()
+                                },
+                                Action {
+                                    id: "details".into(),
+                                    title: "Details".into(),
+                                    kind: ActionKind::Callback {
+                                        payload: serde_json::json!({}),
+                                    },
+                                    ..Action::default()
+                                },
+                            ],
+                        }],
+                    }),
+                    ..ListItem::default()
+                }],
+                ..ListSection::default()
+            }],
+            ..ListView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, frame);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("footer-actions-button").is_some());
+    assert!(rt.find("footer-plugin-enter-Launch").is_some());
+    assert!(rt.find("footer-plugin-secondary-Details").is_some());
+
+    tap_key(&mut rt, "footer-actions-button");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.find("plugin-action-drawer").is_some());
+
+    tap_key(&mut rt, "footer-actions-button");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_grid_artwork_prefetches_beyond_first_24_items_on_navigation_and_scroll() {
+    use runecall_plugin_proto::ui::{
+        GridItem, GridSection, GridView, IconRef, IconSource, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    host.set_discovered_plugins(
+        vec![keyword_plugin_discovered("demo", Some("dm"))],
+        Vec::new(),
+    );
+    rt.update(|s, _tx| s.reload_plugins());
+    open_demo_plugin(&mut rt);
+    let items: Vec<GridItem> = (0..120)
+        .map(|index| GridItem {
+            id: format!("game-{index}"),
+            title: format!("Game {index}"),
+            image: IconRef {
+                source: IconSource::File(format!("cover-{index}.jpg")),
+                tint: None,
+                rounded: true,
+            },
+            ..GridItem::default()
+        })
+        .collect();
+    let frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Grid(GridView {
+            id: "large-grid".into(),
+            title: "Large Library".into(),
+            columns: 8,
+            sections: vec![GridSection {
+                items,
+                ..GridSection::default()
+            }],
+            ..GridView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, frame);
+
+    let requested_files = |host: &FakeHost| -> std::collections::HashSet<String> {
+        host.plugin_artwork_requests()
+            .into_iter()
+            .filter_map(|request| match request.source {
+                IconSource::File(path) => Some(path),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let initial = requested_files(&host);
+    assert!(initial.contains("cover-0.jpg"));
+    assert!(
+        initial.contains("cover-31.jpg"),
+        "initial window should prefetch past the old 24-item cap"
+    );
+    assert!(
+        initial.contains("cover-63.jpg"),
+        "initial window should cover 64 items"
+    );
+    assert!(
+        !initial.contains("cover-119.jpg"),
+        "should not eagerly queue the entire 120-item library"
+    );
+
+    // Navigating past the initial window queues artwork around the new selection.
+    for _ in 0..9 {
+        send(&mut rt, key(Key::Down));
+    }
+    let after_nav = requested_files(&host);
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .selected_index,
+        72
+    );
+    assert!(
+        after_nav.contains("cover-72.jpg"),
+        "navigating to row 9 should prefetch cover-72.jpg"
+    );
+
+    // Scrolling deep into the grid queues artwork around the scroll viewport.
+    rt.update(|s, _tx| {
+        s.update_plugin_scroll(1920.0, 2200.0);
+    });
+    let after_scroll = requested_files(&host);
+    assert!(
+        after_scroll.contains("cover-112.jpg"),
+        "scrolling to bottom should prefetch cover-112.jpg"
+    );
+}
+
+#[test]
+fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, DetailView, MetadataItem, NavDirective, RenderFrame, Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    let mut markdown = String::from("# Long Game\n\n");
+    for line in 0..40 {
+        markdown.push_str(&format!(
+            "Paragraph line {line} describing gameplay, highlights, and installation details.\n\n"
+        ));
+    }
+    let metadata: Vec<MetadataItem> = (0..18)
+        .map(|index| MetadataItem::Label {
+            title: format!("Field {index}"),
+            value: format!("Metadata value {index} with extra wrapped text"),
+            tone: Tone::Neutral,
+        })
+        .collect();
+    let frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Detail(DetailView {
+            id: "detail-scroll".into(),
+            title: "Long Game".into(),
+            content: DetailContent {
+                markdown: Some(markdown),
+                metadata,
+                ..DetailContent::default()
+            },
+            ..DetailView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, frame);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    {
+        let entry = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+        assert!(!entry.detail_meta_focused);
+        assert!(entry.scroll_max > 0.0, "left detail pane should overflow");
+        assert!(
+            entry.detail_meta_scroll_max > 0.0,
+            "right DETAILS pane should overflow"
+        );
+    }
+
+    send(&mut rt, key(Key::Down));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Down));
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let left_offset = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .scroll_offset;
+    assert!(
+        left_offset > 0.0,
+        "Down arrow should scroll left detail pane, got {left_offset}"
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .detail_meta_scroll_offset,
+        0.0
+    );
+
+    send(&mut rt, key(Key::Right));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .detail_meta_focused
+    );
+
+    send(&mut rt, key(Key::Down));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Down));
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    let meta_offset = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .detail_meta_scroll_offset;
+    assert!(
+        meta_offset > 0.0,
+        "Down arrow should scroll right DETAILS pane, got {meta_offset}"
+    );
+
+    send(&mut rt, key(Key::Left));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .detail_meta_focused
+    );
+
+    send(&mut rt, key(Key::Home));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let home_offset = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .scroll_offset;
+    assert!(
+        home_offset < left_offset,
+        "Home should scroll left detail pane back toward top ({home_offset} vs {left_offset})"
+    );
+}
+
+#[test]
+fn plugin_detail_hero_artwork_is_queued_with_high_priority() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, DetailView, GridItem, GridSection, GridView, IconRef, IconSource,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    host.set_discovered_plugins(
+        vec![keyword_plugin_discovered("demo", Some("dm"))],
+        Vec::new(),
+    );
+    rt.update(|s, _tx| s.reload_plugins());
+    open_demo_plugin(&mut rt);
+
+    let detail_frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Detail(DetailView {
+            id: "detail-hero".into(),
+            title: "Hero Game".into(),
+            content: DetailContent {
+                image: Some(IconRef {
+                    source: IconSource::File("hero.jpg".into()),
+                    tint: None,
+                    rounded: true,
+                }),
+                ..DetailContent::default()
+            },
+            ..DetailView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, detail_frame);
+
+    let grid_frame = RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Grid(GridView {
+            id: "priority-grid".into(),
+            title: "Grid".into(),
+            sections: vec![GridSection {
+                items: vec![GridItem {
+                    id: "tile-0".into(),
+                    title: "Tile 0".into(),
+                    image: IconRef {
+                        source: IconSource::File("tile-0.jpg".into()),
+                        tint: None,
+                        rounded: true,
+                    },
+                    ..GridItem::default()
+                }],
+                ..GridSection::default()
+            }],
+            ..GridView::default()
+        })),
+        toast: None,
+        search_text: None,
+    };
+    send_demo_frame(&mut rt, 0, grid_frame);
+
+    let requests = host.plugin_artwork_requests();
+    let hero = requests
+        .iter()
+        .find(|req| req.source == IconSource::File("hero.jpg".into()))
+        .expect("detail hero artwork requested");
+    assert!(hero.priority, "detail hero artwork must be high priority");
+
+    let tile = requests
+        .iter()
+        .find(|req| req.source == IconSource::File("tile-0.jpg".into()))
+        .expect("grid tile artwork requested");
+    assert!(!tile.priority, "grid tile artwork must be normal priority");
+}
+
+#[test]
+fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolated() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let initial_session = rt.state.plugin_view.as_ref().unwrap().session_id;
+    let initial_gen = rt.state.plugin_view.as_ref().unwrap().generation;
+    assert!(initial_session >= 1 && initial_gen >= 1);
+
+    // Seed a list, trigger LoadMore, then press Down before the response arrives.
+    send_demo_frame(
+        &mut rt,
+        initial_gen,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "list".into(),
+                title: "List".into(),
+                has_more: true,
+                sections: vec![ListSection {
+                    items: vec![
+                        ListItem {
+                            id: "a".into(),
+                            title: "Alpha".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "b".into(),
+                            title: "Beta".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    let load_more_gen = rt.state.plugin_view.as_ref().unwrap().generation;
+    send(&mut rt, key(Key::Down));
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().generation,
+        load_more_gen,
+        "arrow movement must not bump the navigation/action generation"
+    );
+
+    // A NoView/IndexSync error (session_id: None) must not clobber the open plugin view.
+    rt.update(|s, tx| {
+        s.plugin_view.as_mut().unwrap().loading = true;
+        s.finish_plugin_event(
+            crate::plugins::PluginHostEvent::Error {
+                plugin_id: "demo".into(),
+                session_id: None,
+                generation: 0,
+                message: "background sync failed".into(),
+            },
+            tx,
+        );
+    });
+    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    assert!(rt.state.plugin_view.as_ref().unwrap().error.is_none());
+
+    // Duplicate NavDirective::Push with the same view_id must not create 2 deep.
+    send_demo_frame(
+        &mut rt,
+        load_more_gen,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "list".into(),
+                title: "List".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+}
+
+#[test]
+fn plugin_oauth_in_flight_prevents_focus_loss_teardown() {
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    rt.state.settings.close_on_focus_loss = true;
+    rt.state.focused_once = true;
+    rt.state.visible = true;
+
+    rt.update(|s, tx| {
+        s.set_plugin_oauth_in_flight(true, tx);
+        s.on_window_focus(false, tx);
+    });
+    assert!(rt.state.visible);
+    assert!(rt.state.plugin_view.is_some());
+
+    rt.update(|s, tx| {
+        s.set_plugin_oauth_in_flight(false, tx);
+    });
+    assert!(rt.state.visible);
+}
+
+#[test]
+fn plugin_concealed_copy_omits_secret_from_toast_message() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "secret-list".into(),
+                title: "Secrets".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "s1".into(),
+                        title: "API Key".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy-secret".into(),
+                                    title: "Copy Secret".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "super-secret-value-123".into(),
+                                        conceal: true,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    send(&mut rt, key(Key::Enter));
+    let toast = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .toast
+        .as_ref()
+        .expect("toast after concealed copy");
+    assert_eq!(toast.title, "Copied privately");
+    assert!(
+        toast.message.is_none(),
+        "concealed copy toast must not leak the secret value"
+    );
+}
+
+#[test]
+fn plugin_query_syncs_across_push_pop_and_prefix_open() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_plugin_command_with_query(
+            "demo".into(),
+            "open".into(),
+            "Open Demo".into(),
+            "portal".into(),
+            tx,
+        );
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "root".into(),
+                title: "Root".into(),
+                client_filtering: true,
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "p1".into(),
+                        title: "Portal 2".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.query.text, "portal");
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        "portal"
+    );
+
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "child".into(),
+                title: "Child".into(),
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.esc_layer(), EscLayer::PluginPop);
+
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.query.text, "portal");
+}
+
+#[test]
+fn plugin_form_keys_and_validation_focus() {
+    use runecall_plugin_proto::ui::{
+        FilterOption, FormField, FormFieldKind, FormView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "settings-form".into(),
+                title: "Settings".into(),
+                fields: vec![
+                    FormField {
+                        id: "token".into(),
+                        label: "Token".into(),
+                        required: true,
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "region".into(),
+                        label: "Region".into(),
+                        required: false,
+                        kind: FormFieldKind::Dropdown {
+                            value: Some("us".into()),
+                            options: vec![
+                                FilterOption {
+                                    id: "us".into(),
+                                    label: "US".into(),
+                                },
+                                FilterOption {
+                                    id: "eu".into(),
+                                    label: "EU".into(),
+                                },
+                            ],
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "enabled".into(),
+                        label: "Enabled".into(),
+                        required: true,
+                        kind: FormFieldKind::Checkbox {
+                            value: false,
+                            checkbox_label: Some("Enable".into()),
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.query.focused);
+
+    // Invalid submit keeps user in form and focuses first invalid field.
+    rt.update(|s, tx| s.submit_plugin_form_ui(tx));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_focus_index,
+        0
+    );
+
+    // Plain Enter / letters must not be hijacked into plugin query.
+    send(&mut rt, key(Key::Text("a".into())));
+    assert_eq!(rt.state.query.text, "");
+
+    // Keyboard toggle/cycle helpers mutate form values.
+    rt.update(|s, tx| {
+        s.toggle_plugin_form_checkbox("enabled", tx);
+        s.cycle_plugin_form_dropdown("region", 1, tx);
+    });
+    let values = &rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .form_values;
+    assert_eq!(values["enabled"], serde_json::json!(true));
+    assert_eq!(values["region"], serde_json::json!("eu"));
+}
+
+#[test]
+fn plugin_custom_action_shortcut_dispatches_and_respects_confirm() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ConfirmDialog, ListItem, ListSection,
+        ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "shortcuts".into(),
+                title: "Shortcuts".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "item-1".into(),
+                        title: "Track".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "uninstall".into(),
+                                    title: "Uninstall".into(),
+                                    shortcut: Some("Ctrl+Shift+U".into()),
+                                    confirm: Some(ConfirmDialog {
+                                        title: "Uninstall?".into(),
+                                        destructive: true,
+                                        ..ConfirmDialog::default()
+                                    }),
+                                    kind: ActionKind::Pop,
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    let ev = with_mods(
+        Key::Command('u'),
+        Mods {
+            ctrl: true,
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    send(&mut rt, ev);
+    let pending = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .pending_confirm
+        .as_ref()
+        .expect("shortcut should trigger confirm dialog");
+    assert_eq!(pending.action.id, "uninstall");
+    assert!(!pending.focus_cancel);
+}
+
+#[test]
+fn plugin_confirm_modal_tab_switches_to_cancel() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ConfirmDialog, ListItem, ListSection,
+        ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "confirm-list".into(),
+                title: "Confirm".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "c1".into(),
+                        title: "Danger".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "delete".into(),
+                                    title: "Delete".into(),
+                                    confirm: Some(ConfirmDialog {
+                                        title: "Delete item?".into(),
+                                        destructive: true,
+                                        ..ConfirmDialog::default()
+                                    }),
+                                    kind: ActionKind::Pop,
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .pending_confirm
+            .is_some()
+    );
+
+    send(&mut rt, key(Key::Tab));
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .pending_confirm
+            .as_ref()
+            .unwrap()
+            .focus_cancel
+    );
+
+    send(&mut rt, key(Key::Enter));
+    assert!(
+        rt.state.plugin_view.is_some(),
+        "cancel must not execute pop"
+    );
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .pending_confirm
+            .is_none()
+    );
+}
+
+#[test]
+fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "drawer-list".into(),
+                title: "Drawer".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    rt.update(|s, tx| s.toggle_plugin_action_panel(tx));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Unhandled typing must stay locked while the action drawer is open.
+    send(&mut rt, key(Key::Text("x".into())));
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Local CopyText activation closes the drawer.
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_grid_left_right_respects_non_empty_query() {
+    use runecall_plugin_proto::ui::{
+        GridItem, GridSection, GridView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Grid(GridView {
+                id: "grid".into(),
+                title: "Grid".into(),
+                columns: 4,
+                client_filtering: true,
+                sections: vec![GridSection {
+                    items: (0..4)
+                        .map(|index| GridItem {
+                            id: format!("g{index}"),
+                            title: format!("Item {index}"),
+                            ..GridItem::default()
+                        })
+                        .collect(),
+                    ..GridSection::default()
+                }],
+                ..GridView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    rt.update(|s, _tx| {
+        s.query = rune::TextEdit::new("Item");
+        s.query.focused = true;
+    });
+    send(&mut rt, key(Key::Right));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .selected_index,
+        0
+    );
+
+    rt.update(|s, _tx| {
+        s.query = rune::TextEdit::new("");
+        s.query.focused = true;
+    });
+    send(&mut rt, key(Key::Right));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .selected_index,
+        1
+    );
+}
+
+#[test]
+fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
+    use runecall_plugin_proto::ui::{ListView, NavDirective, RenderFrame, Toast, View};
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "loading-list".into(),
+                title: "Loading".into(),
+                is_loading: true,
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            view: None,
+            toast: Some(Toast {
+                title: "Working".into(),
+                ..Toast::default()
+            }),
+            search_text: None,
+        },
+    );
+    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "loading-list".into(),
+                title: "Done".into(),
+                is_loading: false,
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    assert!(!rt.state.plugin_view.as_ref().unwrap().loading);
+}
+
+#[test]
+fn plugin_artwork_negative_cache_and_lru_eviction() {
+    use crate::plugins::artwork::PluginArtworkResult;
+
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.finish_plugin_artwork(
+            PluginArtworkResult {
+                generation: s.plugin_artwork_generation,
+                key: "missing-art".into(),
+                pixels: None,
+            },
+            tx,
+        );
+    });
+    rt.update(|s, tx| {
+        for i in 0..260 {
+            s.finish_plugin_artwork(
+                PluginArtworkResult {
+                    generation: s.plugin_artwork_generation,
+                    key: format!("art-{i}"),
+                    pixels: Some((1, 1, vec![255, 0, 0, 255])),
+                },
+                tx,
+            );
+        }
+    });
+    assert_eq!(rt.state.plugin_artwork.len(), 256);
+    assert!(!rt.state.plugin_artwork.contains_key("art-0"));
+    assert!(!rt.state.plugin_artwork.contains_key("art-3"));
+    assert!(rt.state.plugin_artwork.contains_key("art-4"));
+    assert!(rt.state.plugin_artwork.contains_key("art-259"));
+}
+
+#[test]
+fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
+    use crate::plugins::DiscoveredPlugin;
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+    };
+
+    let plugin = DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: "spotify".into(),
+            name: "Spotify".into(),
+            version: "0.1.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Music control".into(),
+            author: "Tester".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single("spotify.exe".into()),
+            commands: vec![
+                CommandSpec {
+                    id: "library".into(),
+                    title: "Spotify Library".into(),
+                    subtitle: None,
+                    mode: CommandMode::View,
+                    keyword: Some("sp".into()),
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                },
+                CommandSpec {
+                    id: "toggle-play".into(),
+                    title: "Play Pause Spotify".into(),
+                    subtitle: None,
+                    mode: CommandMode::NoView,
+                    keyword: None,
+                    keywords: Vec::new(),
+                    placeholder: None,
+                    icon: None,
+                },
+            ],
+            preferences: Vec::new(),
+            permissions: PermissionsSpec::default(),
+        },
+        plugin_dir: std::path::PathBuf::from("."),
+        executable_path: std::path::PathBuf::from("spotify.exe"),
+        is_dev: false,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.state.usage = Usage::default();
+    rt.state.plugins = vec![plugin];
+    rt.state.local.pinned.push("plugin:spotify:library".into());
+    rt.state
+        .usage
+        .record("plugin:spotify:toggle-play", rt.state.now);
+    rt.state.invalidate_snapshot();
+
+    // Idle suggestions include pinned plugin command and recent NoView plugin command.
+    rt.update(|s, _tx| s.recompute(true));
+    assert!(rt.state.results.iter().any(|row| {
+        row.id == "plugin:spotify:library" && row.section == crate::model::Section::Pinned
+    }));
+    assert!(rt.state.results.iter().any(|row| {
+        row.id == "plugin:spotify:toggle-play" && row.section == crate::model::Section::Recent
+    }));
+
+    // Commands scope surfaces NoView plugin commands.
+    rt.update(|s, tx| s.set_scope(Scope::Commands, tx));
+    rt.update(|s, _tx| s.recompute(true));
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:spotify:toggle-play")
+    );
+    assert!(
+        !rt.state
+            .results
+            .iter()
+            .any(|row| row.id == "plugin:spotify:library")
+    );
 }

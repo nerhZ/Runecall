@@ -92,6 +92,14 @@ fn build_curl_args(params: &HttpFetchParams) -> Result<Vec<String>, String> {
     if params.body.is_some() {
         args.push("--data-binary".to_owned());
         args.push("@-".to_owned());
+    } else if matches!(params.method.as_str(), "POST" | "PUT" | "PATCH")
+        && !params
+            .headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("content-length"))
+    {
+        args.push("--header".to_owned());
+        args.push("Content-Length: 0".to_owned());
     }
     args.push(params.url.clone());
     Ok(args)
@@ -156,10 +164,10 @@ fn parse_curl_response(raw: &[u8]) -> Result<HttpFetchResult, String> {
             }
             headers.insert(name, value.trim().to_owned());
         }
-        if status == 100 {
+        if (100..200).contains(&status) {
             rest = &rest[body_start..];
             if rest.is_empty() {
-                return Err("interim 100 Continue response had no final response".to_owned());
+                return Err(format!("interim {status} response had no final response"));
             }
             continue;
         }
@@ -390,5 +398,33 @@ mod tests {
         assert!(validate_fetch_url("http://api.spotify.com/v1/me").is_err());
         assert!(validate_fetch_url("https://user:pass@api.spotify.com/").is_err());
         assert!(validate_fetch_url("not a url").is_err());
+    }
+
+    #[test]
+    fn bodyless_write_methods_add_content_length_zero_and_skip_1xx_hints() {
+        let put_params = HttpFetchParams {
+            method: "PUT".into(),
+            url: "https://api.spotify.com/v1/me/player/pause".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_ms: None,
+        };
+        let put_args = build_curl_args(&put_params).unwrap();
+        assert!(put_args.contains(&"Content-Length: 0".to_string()));
+
+        let explicit = HttpFetchParams {
+            headers: BTreeMap::from([("content-length".into(), "0".into())]),
+            ..put_params
+        };
+        let explicit_args = build_curl_args(&explicit).unwrap();
+        assert!(
+            !explicit_args.contains(&"Content-Length: 0".to_string()),
+            "do not duplicate explicit Content-Length header"
+        );
+
+        let raw = b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}";
+        let parsed = parse_curl_response(raw).unwrap();
+        assert_eq!(parsed.status, 200);
+        assert_eq!(parsed.body, "{\"ok\":true}");
     }
 }

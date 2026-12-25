@@ -263,7 +263,7 @@ pub(crate) fn scroll_fade_wrap(
     wrap
 }
 
-fn enter_anim(dx: f32, dy: f32) -> Transition {
+pub(crate) fn enter_anim(dx: f32, dy: f32) -> Transition {
     if reduced_motion() {
         return Transition::none();
     }
@@ -274,7 +274,7 @@ fn enter_anim(dx: f32, dy: f32) -> Transition {
     .springs(theme::ENTER_SPRINGS)
 }
 
-fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
+pub(crate) fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
     if reduced_motion() {
         return Transition::none();
     }
@@ -387,6 +387,7 @@ fn header(s: &AppState) -> El {
         None
     };
     let use_highlight_overlay = s.settings.evaluation.syntax_highlighting
+        && s.subview.is_none()
         && !s.query.text.is_empty()
         && s.query.text.is_ascii()
         && s.query.text.len() <= 48
@@ -517,6 +518,8 @@ fn header(s: &AppState) -> El {
 
     let leading = if s.scope != Scope::All && s.subview.is_none() {
         view_breadcrumb(s)
+    } else if s.subview == Some(SubView::Plugin) && s.plugin_view.is_some() {
+        plugin_breadcrumb(s)
     } else {
         brand_mark(s)
     };
@@ -564,6 +567,86 @@ fn view_breadcrumb(s: &AppState) -> El {
                 .truncate(),
         )
         .child(alias_badge(&keyword))
+}
+
+/// Header back pill shown inside a plugin view; pops one stack level or returns to All.
+fn plugin_breadcrumb(s: &AppState) -> El {
+    let Some(plugin) = s.plugin_view.as_ref() else {
+        return brand_mark(s);
+    };
+    let command = s
+        .plugins
+        .iter()
+        .find(|discovered| discovered.manifest.id == plugin.plugin_id)
+        .and_then(|discovered| {
+            discovered
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == plugin.command_id)
+        });
+    let title = command
+        .map(|command| command.title.as_str())
+        .unwrap_or(plugin.plugin_name.as_str());
+    let label = if plugin.stack.len() > 1 {
+        format!("Back in {title}")
+    } else {
+        format!("Back to All from {title}")
+    };
+    let icon = if let Some(pixels) = s.plugin_icon(&plugin.plugin_id, Some(&plugin.command_id)) {
+        el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
+            .pixels_fit(pixels, SurfaceFit::Fit)
+    } else {
+        el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
+            .radius(4.0)
+            .fill(theme::alpha(theme::accent(), 0.16))
+            .border(1.0, theme::alpha(theme::accent(), 0.36))
+            .center()
+            .child(
+                text(theme::monogram(&plugin.plugin_name))
+                    .font(theme::style(9.5, 720.0))
+                    .color(theme::accent_soft()),
+            )
+    };
+    let keyword = command.and_then(|command| {
+        crate::plugins::effective_plugin_keyword(
+            &plugin.plugin_id,
+            command,
+            &s.local.view_keywords,
+            &s.local.plugin_keywords,
+        )
+    });
+    let mut pill = row()
+        .key("plugin-breadcrumb")
+        .role("button")
+        .label(label)
+        .h(32.0)
+        .px(9.0)
+        .gap(6.0)
+        .radius(9.0)
+        .center_y()
+        .fill(theme::surface_raised())
+        .border(1.0, theme::selection_border())
+        .hover_fill(theme::tab_active_fill())
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.pop_plugin_level(tx))
+        .child(
+            text("←")
+                .font(theme::style(13.0, 650.0))
+                .color(theme::accent_soft()),
+        )
+        .child(icon)
+        .child(
+            text(title.to_owned())
+                .font(theme::style(12.0, 620.0))
+                .color(theme::ink())
+                .max_w(140.0)
+                .truncate(),
+        );
+    if let Some(keyword) = keyword {
+        pill = pill.child(alias_badge(&keyword));
+    }
+    pill
 }
 
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
@@ -2506,6 +2589,23 @@ fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
 }
 
 fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pixels> {
+    match &row_data.action {
+        Action::PluginCommand {
+            plugin_id,
+            command_id,
+            ..
+        } => {
+            if let Some(pixels) = s.plugin_icon(plugin_id, Some(command_id)) {
+                return Some(pixels);
+            }
+        }
+        Action::PluginIndexEntry { plugin_id, .. } => {
+            if let Some(pixels) = s.plugin_icon(plugin_id, None) {
+                return Some(pixels);
+            }
+        }
+        _ => {}
+    }
     if let Some(key) = &row_data.icon_key
         && let Some(pixels) = s.icons.get(key)
     {
@@ -3289,6 +3389,35 @@ fn row_action_cue(trigger: &'static str) -> El {
 }
 
 fn footer_actions_button(s: &AppState, trigger: &'static str, glow: ActionGlowEnv) -> El {
+    footer_actions_button_with_handler(
+        trigger,
+        s.panel_actions.len(),
+        glow,
+        |s: &mut AppState, tx: &mut Tx| {
+            if s.panel_open {
+                s.close_panel(tx);
+            } else {
+                let _ = s.open_panel(tx);
+            }
+        },
+    )
+}
+
+fn plugin_footer_actions_button(action_count: usize, glow: ActionGlowEnv) -> El {
+    footer_actions_button_with_handler(
+        "Ctrl+K",
+        action_count,
+        glow,
+        |s: &mut AppState, tx: &mut Tx| s.toggle_plugin_action_panel(tx),
+    )
+}
+
+fn footer_actions_button_with_handler(
+    trigger: &'static str,
+    action_count: usize,
+    glow: ActionGlowEnv,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
     let light = theme::theme_is_light();
     let label_fg = if light {
         theme::ink()
@@ -3335,22 +3464,16 @@ fn footer_actions_button(s: &AppState, trigger: &'static str, glow: ActionGlowEn
             theme::alpha(theme::accent(), if light { 0.14 } else { 0.22 }),
         )
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            if s.panel_open {
-                s.close_panel(tx);
-            } else {
-                let _ = s.open_panel(tx);
-            }
-        })
+        .on_press(on_press)
         .children(glow_layer)
         .child(
             text("Actions")
                 .font(theme::style(10.5, 680.0))
                 .color(label_fg),
         );
-    if !s.panel_actions.is_empty() {
+    if action_count > 0 {
         btn = btn.child(
-            text(format!("· {}", s.panel_actions.len()))
+            text(format!("· {action_count}"))
                 .font(theme::style(10.0, 600.0))
                 .color(accent_fg),
         );
@@ -9192,20 +9315,93 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint("↑↓←→", "Select"))
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
         } else if s.subview == Some(SubView::Plugin) {
-            let grid = s
-                .plugin_view
-                .as_ref()
-                .and_then(|view| view.top())
-                .is_some_and(|entry| entry.is_grid());
-            hints = hints
-                .child(footer_hint("Esc", "Back"))
-                .child(footer_hint(
-                    if grid { "Arrows" } else { "Up/Down" },
-                    "Select",
-                ))
-                .child(footer_hint("Enter", "Open"))
-                .child(footer_hint("Ctrl+Enter", "Action"))
-                .child(footer_hint("Ctrl+K", "Actions"));
+            let plugin = s.plugin_view.as_ref();
+            let top = plugin.and_then(|view| view.top());
+            let is_grid = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Grid(_))
+            });
+            let is_list = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::List(_))
+            });
+            let is_form = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Form(_))
+            });
+            let is_detail = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Detail(_))
+            });
+            let detail_has_meta = top.is_some_and(|entry| {
+                matches!(
+                    &entry.view,
+                    runecall_plugin_proto::ui::View::Detail(detail)
+                        if !detail.content.metadata.is_empty()
+                )
+            });
+            let has_filter_tabs = top.is_some_and(|entry| match &entry.view {
+                runecall_plugin_proto::ui::View::List(list) => list
+                    .filter_dropdown
+                    .as_ref()
+                    .is_some_and(|filter| filter.options.len() > 1),
+                runecall_plugin_proto::ui::View::Grid(grid) => grid
+                    .filter_dropdown
+                    .as_ref()
+                    .is_some_and(|filter| filter.options.len() > 1),
+                runecall_plugin_proto::ui::View::Detail(_)
+                | runecall_plugin_proto::ui::View::Form(_) => false,
+            });
+            // Left: default framework navigation hints.
+            hints = hints.child(footer_hint("Esc", "Back"));
+            if is_grid {
+                hints = hints.child(footer_hint("Arrows", "Select"));
+            } else if is_list {
+                hints = hints.child(footer_hint("Up/Down", "Select"));
+            } else if is_form {
+                hints = hints.child(footer_hint("Tab", "Next field"));
+            } else if is_detail {
+                hints = hints.child(footer_hint("↑↓", "Scroll"));
+                if detail_has_meta {
+                    hints = hints.child(footer_hint("←→", "Pane"));
+                }
+            }
+            if has_filter_tabs {
+                hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Tabs"));
+            }
+            // Right: plugin-defined actions and the animated Actions button.
+            if !is_form {
+                let primary_label = plugin
+                    .and_then(|view| view.primary_action())
+                    .map(|action| action.title)
+                    .map(|title| title.trim().to_owned())
+                    .filter(|title| !title.is_empty() && title.chars().count() <= 22)
+                    .unwrap_or_else(|| "Open".to_owned());
+                right = right.child(
+                    el().key(format!("footer-plugin-enter-{primary_label}"))
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint("Enter", &primary_label)),
+                );
+            }
+            if let Some(secondary_label) = plugin
+                .and_then(|view| view.secondary_action())
+                .map(|action| action.title)
+                .map(|title| title.trim().to_owned())
+                .filter(|title| !title.is_empty())
+                .map(|title| {
+                    if title.chars().count() <= 22 {
+                        title
+                    } else {
+                        "Action".to_owned()
+                    }
+                })
+            {
+                right = right.child(
+                    el().key(format!("footer-plugin-secondary-{secondary_label}"))
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint("Ctrl+Enter", &secondary_label)),
+                );
+            }
+            let action_count = plugin.map_or(0, |view| view.flattened_actions().len());
+            if action_count > 0 {
+                right = right.child(plugin_footer_actions_button(action_count, glow));
+            }
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))

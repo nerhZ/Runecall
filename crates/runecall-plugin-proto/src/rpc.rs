@@ -38,6 +38,7 @@ pub mod methods {
     pub const HOST_HTTP_FETCH: &str = "host.http_fetch";
     pub const HOST_OAUTH_AUTHORIZE: &str = "host.oauth_authorize";
     pub const HOST_OAUTH_TOKEN: &str = "host.oauth_token";
+    pub const HOST_OAUTH_DELETE: &str = "host.oauth_delete";
     pub const HOST_SECRETS_GET: &str = "host.secrets_get";
     pub const HOST_SECRETS_SET: &str = "host.secrets_set";
     pub const HOST_SECRETS_DELETE: &str = "host.secrets_delete";
@@ -269,6 +270,8 @@ pub struct OAuthAuthorizeParams {
     pub client_id: String,
     pub scopes: Vec<String>,
     pub extra_params: BTreeMap<String, String>,
+    pub redirect_ports: Vec<u16>,
+    pub callback_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +279,12 @@ pub struct OAuthAuthorizeParams {
 pub struct OAuthTokenParams {
     pub provider: String,
     pub force_refresh: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuthDeleteParams {
+    pub provider: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -967,5 +976,32 @@ mod tests {
         let error =
             decode_line(r#"{"jsonrpc":"2.1","method":"ui.render","params":{}}"#).unwrap_err();
         assert_eq!(error, FramingError::InvalidJsonRpc);
+    }
+
+    #[test]
+    fn oauth_authorize_and_delete_params_are_backwards_compatible() {
+        let legacy: OAuthAuthorizeParams = serde_json::from_str(
+            r#"{"provider":"spotify","auth_url":"https://accounts.spotify.com/authorize","token_url":"https://accounts.spotify.com/api/token","client_id":"cid"}"#,
+        )
+        .unwrap();
+        assert!(legacy.redirect_ports.is_empty());
+        assert_eq!(legacy.callback_path, None);
+
+        let full = OAuthAuthorizeParams {
+            provider: "spotify".into(),
+            redirect_ports: vec![43821, 43822],
+            callback_path: Some("/spotify/callback".into()),
+            ..legacy
+        };
+        let encoded = serde_json::to_string(&full).unwrap();
+        let decoded: OAuthAuthorizeParams = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, full);
+
+        let del = OAuthDeleteParams {
+            provider: "spotify".into(),
+        };
+        let del_decoded: OAuthDeleteParams =
+            serde_json::from_str(&serde_json::to_string(&del).unwrap()).unwrap();
+        assert_eq!(del_decoded, del);
     }
 }

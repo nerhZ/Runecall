@@ -13,6 +13,7 @@ use super::permissions::{check_fs_read_path, check_network_url};
 
 pub const MAX_ARTWORK_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTWORK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_PLUGIN_ICON_SVG_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginArtworkRequest {
@@ -26,6 +27,7 @@ pub struct PluginArtworkRequest {
     pub cache_dir: PathBuf,
     pub plugin_dir: PathBuf,
     pub fs_vars: HashMap<String, PathBuf>,
+    pub priority: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,13 +46,39 @@ fn source_token(source: &IconSource) -> String {
     }
 }
 
-pub fn artwork_cache_key(plugin_id: &str, source: &IconSource) -> String {
+pub fn artwork_size_bucket(max_width: u32, max_height: u32) -> &'static str {
+    let max_dim = max_width.max(max_height);
+    if max_dim <= 96 {
+        "sm"
+    } else if max_dim <= 360 {
+        "md"
+    } else {
+        "lg"
+    }
+}
+
+pub fn artwork_cache_key_for_bucket(plugin_id: &str, source: &IconSource, bucket: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(plugin_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(bucket.as_bytes());
     hasher.update([0]);
     hasher.update(source_token(source).as_bytes());
     let digest = hasher.finalize();
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn artwork_cache_key(
+    plugin_id: &str,
+    source: &IconSource,
+    max_width: u32,
+    max_height: u32,
+) -> String {
+    artwork_cache_key_for_bucket(
+        plugin_id,
+        source,
+        artwork_size_bucket(max_width, max_height),
+    )
 }
 
 pub fn url_cache_digest(url: &str) -> String {
@@ -75,6 +103,7 @@ fn fetch_artwork_bytes(url: &str) -> Option<Vec<u8>> {
         .args([
             "--silent",
             "--show-error",
+            "--fail",
             "--max-time",
             "10",
             "--max-filesize",
@@ -153,17 +182,70 @@ pub fn prune_artwork_cache(dir: &Path, max_bytes: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+fn decode_svg_file(path: &Path, max_size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let is_svg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+    if !is_svg {
+        return None;
+    }
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_PLUGIN_ICON_SVG_BYTES as u64 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let options = rune::SvgRasterOptions::new(max_size.clamp(16, 256));
+    rune::svg_rgba_with_options(&bytes, &options).ok()
+}
+
+/// Load a plugin manifest or command icon from inside `plugin_dir`, supporting SVG and raster
+/// formats without permitting paths outside the plugin directory.
+pub fn load_plugin_icon(
+    plugin_dir: &Path,
+    relative_icon: &str,
+    max_size: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let raw = Path::new(relative_icon);
+    if raw.is_absolute()
+        || relative_icon
+            .split(['/', '\\'])
+            .any(|segment| segment == "..")
+    {
+        return None;
+    }
+    let candidate = crate::plugins::join_relative_normalized(plugin_dir, relative_icon);
+    let canonical = fs::canonicalize(&candidate).ok()?;
+    let canonical_plugin_dir = fs::canonicalize(plugin_dir).ok()?;
+    if !canonical.is_file() || !canonical.starts_with(&canonical_plugin_dir) {
+        return None;
+    }
+    let size = max_size.max(1);
+    if let Some(decoded) = decode_svg_file(&canonical, size) {
+        return Some(decoded);
+    }
+    crate::platform::load_image_thumbnail(&canonical, size, size)
+}
+
 pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>)> {
     let max_width = request.max_width.max(1);
     let max_height = request.max_height.max(1);
     match &request.source {
         IconSource::Named(_) | IconSource::Emoji(_) => None,
         IconSource::File(path) => {
-            let raw_path = Path::new(path);
-            let candidate = if raw_path.is_absolute() {
-                crate::plugins::clean_display_path(raw_path)
+            let expanded_path = if path.contains('$') {
+                crate::plugins::permissions::expand_vars(path, &request.fs_vars)
+                    .unwrap_or_else(|| PathBuf::from(path))
             } else {
-                crate::plugins::join_relative_normalized(&request.plugin_dir, path)
+                PathBuf::from(path)
+            };
+            let candidate = if expanded_path.is_absolute() {
+                crate::plugins::clean_display_path(&expanded_path)
+            } else {
+                crate::plugins::join_relative_normalized(
+                    &request.plugin_dir,
+                    &expanded_path.to_string_lossy(),
+                )
             };
             let Ok(canonical) = fs::canonicalize(&candidate) else {
                 return None;
@@ -176,9 +258,12 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
                 .as_deref()
                 .is_some_and(|plugin_dir| canonical.starts_with(plugin_dir));
             let allowed_by_fs_read =
-                check_fs_read_path(&request.permissions, raw_path, &request.fs_vars).is_ok();
+                check_fs_read_path(&request.permissions, &expanded_path, &request.fs_vars).is_ok();
             if !inside_plugin_dir && !allowed_by_fs_read {
                 return None;
+            }
+            if let Some(decoded) = decode_svg_file(&canonical, max_width.max(max_height)) {
+                return Some(decoded);
             }
             crate::platform::load_image_thumbnail(&canonical, max_width, max_height)
         }
@@ -186,13 +271,23 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
             check_network_url(&request.permissions, url).ok()?;
             let artwork_dir = request.cache_dir.join("artwork");
             let cache_path = artwork_dir.join(format!("{}.bin", url_cache_digest(url)));
-            if !cache_path.is_file() {
-                let bytes = fetch_artwork_bytes(url)?;
-                fs::create_dir_all(&artwork_dir).ok()?;
-                crate::config::write_atomic_bytes(&cache_path, &bytes).ok()?;
-                let _ = prune_artwork_cache(&artwork_dir, MAX_ARTWORK_CACHE_BYTES);
+            if cache_path.is_file() {
+                if let Some(decoded) =
+                    crate::platform::load_image_thumbnail(&cache_path, max_width, max_height)
+                {
+                    return Some(decoded);
+                }
+                let _ = fs::remove_file(&cache_path);
             }
-            crate::platform::load_image_thumbnail(&cache_path, max_width, max_height)
+            let bytes = fetch_artwork_bytes(url)?;
+            fs::create_dir_all(&artwork_dir).ok()?;
+            crate::config::write_atomic_bytes(&cache_path, &bytes).ok()?;
+            let _ = prune_artwork_cache(&artwork_dir, MAX_ARTWORK_CACHE_BYTES);
+            let decoded = crate::platform::load_image_thumbnail(&cache_path, max_width, max_height);
+            if decoded.is_none() {
+                let _ = fs::remove_file(&cache_path);
+            }
+            decoded
         }
     }
 }
@@ -222,6 +317,7 @@ mod tests {
             cache_dir: dir.path().to_path_buf(),
             plugin_dir: dir.path().join("plugin"),
             fs_vars: HashMap::new(),
+            priority: false,
         };
         assert!(load_artwork(&request).is_none());
         assert!(!dir.path().join("artwork").exists());
@@ -253,6 +349,7 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             plugin_dir: plugin_dir.clone(),
             fs_vars: HashMap::from([("PLUGIN_DIR".to_owned(), plugin_dir.clone())]),
+            priority: false,
         };
 
         assert!(
@@ -295,8 +392,8 @@ mod tests {
     #[test]
     fn cache_keys_are_deterministic_sha256_hex() {
         let source = IconSource::Url("https://api.example.com/art.png".into());
-        let first = artwork_cache_key("art-plugin", &source);
-        let second = artwork_cache_key("art-plugin", &source);
+        let first = artwork_cache_key("art-plugin", &source, 64, 64);
+        let second = artwork_cache_key("art-plugin", &source, 64, 64);
         assert_eq!(first, second);
         assert_eq!(first.len(), 64);
         assert!(first.chars().all(|ch| ch.is_ascii_hexdigit()));
@@ -304,7 +401,9 @@ mod tests {
             first,
             artwork_cache_key(
                 "art-plugin",
-                &IconSource::Url("https://api.example.com/other.png".into())
+                &IconSource::Url("https://api.example.com/other.png".into()),
+                64,
+                64,
             )
         );
         assert_eq!(
@@ -314,6 +413,78 @@ mod tests {
         assert_ne!(
             url_cache_digest("https://example.com/a"),
             url_cache_digest("https://example.com/b")
+        );
+    }
+
+    #[test]
+    fn cache_keys_separate_size_buckets() {
+        let source = IconSource::Url("https://api.example.com/art.png".into());
+        assert_eq!(artwork_size_bucket(64, 64), "sm");
+        assert_eq!(artwork_size_bucket(240, 360), "md");
+        assert_eq!(artwork_size_bucket(480, 360), "lg");
+        let sm = artwork_cache_key("art-plugin", &source, 64, 64);
+        let md = artwork_cache_key("art-plugin", &source, 240, 360);
+        let lg = artwork_cache_key("art-plugin", &source, 480, 360);
+        assert_ne!(sm, md);
+        assert_ne!(md, lg);
+        assert_ne!(sm, lg);
+    }
+
+    #[test]
+    fn file_artwork_expands_fs_vars_before_canonicalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let plugin_dir = dir.path().join("plugin");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let png =
+            crate::platform::png_util::encode_png(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+        fs::write(data_dir.join("cover.png"), &png).unwrap();
+        let request = PluginArtworkRequest {
+            generation: 1,
+            plugin_id: "art-plugin".into(),
+            key: "var".into(),
+            source: IconSource::File("$DATA_DIR/cover.png".into()),
+            max_width: 64,
+            max_height: 64,
+            permissions: PermissionsSpec {
+                fs_read: vec!["$DATA_DIR".into()],
+                ..PermissionsSpec::default()
+            },
+            cache_dir: dir.path().join("cache"),
+            plugin_dir,
+            fs_vars: HashMap::from([("DATA_DIR".to_owned(), data_dir)]),
+            priority: false,
+        };
+        assert!(load_artwork(&request).is_some());
+    }
+
+    #[test]
+    fn corrupt_cached_url_file_is_removed_when_undecodable() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://api.example.com/missing.png";
+        let artwork_dir = dir.path().join("artwork");
+        fs::create_dir_all(&artwork_dir).unwrap();
+        let cache_path = artwork_dir.join(format!("{}.bin", url_cache_digest(url)));
+        fs::write(&cache_path, b"<html>404 Not Found</html>").unwrap();
+        let request = PluginArtworkRequest {
+            generation: 1,
+            plugin_id: "art-plugin".into(),
+            key: "corrupt".into(),
+            source: IconSource::Url(url.into()),
+            max_width: 64,
+            max_height: 64,
+            permissions: permissions(),
+            cache_dir: dir.path().to_path_buf(),
+            plugin_dir: dir.path().join("plugin"),
+            fs_vars: HashMap::new(),
+            priority: false,
+        };
+        let _ = load_artwork(&request);
+        assert!(
+            !cache_path.exists()
+                || crate::platform::load_image_thumbnail(&cache_path, 64, 64).is_some(),
+            "corrupt cached artwork file should be removed"
         );
     }
 
@@ -337,5 +508,37 @@ mod tests {
         assert!(total <= 900, "total {total}");
         assert!(total >= 400, "kept at least one cached file");
         assert!(prune_artwork_cache(&dir.path().join("missing"), 100).is_ok());
+    }
+
+    #[test]
+    fn load_plugin_icon_decodes_svg_and_png_and_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugin");
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(plugin_dir.join("assets")).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#fff"/></svg>"##;
+        fs::write(plugin_dir.join("assets").join("logo.svg"), svg).unwrap();
+        let png = crate::platform::png_util::encode_png(
+            2,
+            2,
+            &[
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+            ],
+        )
+        .unwrap();
+        fs::write(plugin_dir.join("assets").join("cmd.png"), &png).unwrap();
+        let outside_svg = outside_dir.join("escape.svg");
+        fs::write(&outside_svg, svg).unwrap();
+
+        let decoded_svg = load_plugin_icon(&plugin_dir, "assets/logo.svg", 64).expect("svg icon");
+        assert!(decoded_svg.0 > 0 && decoded_svg.1 > 0);
+        let decoded_png = load_plugin_icon(&plugin_dir, "assets/cmd.png", 64).expect("png icon");
+        assert!(decoded_png.0 > 0 && decoded_png.1 > 0);
+
+        assert!(load_plugin_icon(&plugin_dir, "../outside/escape.svg", 64).is_none());
+        assert!(load_plugin_icon(&plugin_dir, &outside_svg.display().to_string(), 64).is_none());
+        assert!(load_plugin_icon(&plugin_dir, "assets/missing.svg", 64).is_none());
     }
 }

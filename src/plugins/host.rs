@@ -10,11 +10,12 @@ use runecall_plugin_proto::rpc::{
     CommandOutcome, ERR_HOST_SERVICE, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND,
     ERR_PERMISSION_DENIED, FormSubmittedParams, FsDirEntry, FsListDirParams, FsListDirResult,
     FsReadTextParams, FsReadTextResult, HttpFetchParams, HttpFetchResult, HudShowParams,
-    IndexReplaceParams, IndexReplaceResult, IndexSyncResult, InitializeParams, InitializeResult,
-    LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthTokenParams, OAuthTokenResult,
-    OkResult, OpenUriParams, OptionalValueResult, RegistryReadParams, RpcError, RpcId, RpcMessage,
-    RpcRequest, RpcResponse, SearchChangedParams, SecretsDeleteParams, SecretsGetParams,
-    SecretsSetParams, SelectionChangedParams, methods, read_framed_line,
+    IndexEntry, IndexReplaceParams, IndexReplaceResult, IndexSyncResult, InitializeParams,
+    InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthDeleteParams,
+    OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
+    RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse, SearchChangedParams,
+    SecretsDeleteParams, SecretsGetParams, SecretsSetParams, SelectionChangedParams, methods,
+    read_framed_line,
 };
 use runecall_plugin_proto::ui::RenderFrame;
 use serde::Serialize;
@@ -45,6 +46,10 @@ pub trait PluginHostServices: Send + Sync {
         plugin_id: &str,
         params: &OAuthTokenParams,
     ) -> Result<Option<OAuthTokenResult>, String>;
+    fn oauth_delete(&self, plugin_id: &str, provider: &str) -> Result<(), String> {
+        let _ = (plugin_id, provider);
+        Ok(())
+    }
     fn open_uri(&self, uri: &str) -> Result<(), String>;
     fn clipboard_copy(&self, text: &str, conceal: bool) -> Result<(), String>;
     fn clipboard_paste(&self, text: &str) -> Result<(), String>;
@@ -52,7 +57,7 @@ pub trait PluginHostServices: Send + Sync {
     fn hud_show(&self, title: &str, body: &str) -> Result<(), String>;
     fn registry_read(&self, key: &str, value_name: &str) -> Result<Option<String>, String>;
     fn on_ui_render(&self, plugin_id: &str, frame: RenderFrame);
-    fn on_index_replaced(&self, plugin_id: &str, count: usize);
+    fn on_index_replaced(&self, plugin_id: &str, entries: Vec<IndexEntry>);
     fn fs_vars(&self) -> HashMap<String, PathBuf>;
     fn now_unix(&self) -> u64;
 }
@@ -302,6 +307,7 @@ impl PluginSession {
                     if notification.method == methods::UI_RENDER {
                         let frame: RenderFrame = serde_json::from_value(notification.params)
                             .map_err(|err| {
+                                self.broken = true;
                                 transport_error(format!("invalid ui.render notification: {err}"))
                             })?;
                         services.on_ui_render(&self.plugin.manifest.id, frame);
@@ -367,6 +373,14 @@ impl PluginSession {
                     .oauth_token(plugin_id, &params)
                     .map_err(host_service_error)?;
                 to_value(result)
+            }
+            methods::HOST_OAUTH_DELETE => {
+                let params: OAuthDeleteParams = parse_params(params)?;
+                check_oauth_provider(perms, &params.provider).map_err(permission_error)?;
+                services
+                    .oauth_delete(plugin_id, &params.provider)
+                    .map_err(host_service_error)?;
+                ok_result()
             }
             methods::HOST_SECRETS_GET => {
                 let params: SecretsGetParams = parse_params(params)?;
@@ -452,10 +466,11 @@ impl PluginSession {
             }
             methods::HOST_INDEX_REPLACE => {
                 let params: IndexReplaceParams = parse_params(params)?;
+                let entries = params.entries;
                 let count = store
-                    .replace_index(plugin_id, params.entries)
+                    .replace_index(plugin_id, entries.clone())
                     .map_err(host_service_error)?;
-                services.on_index_replaced(plugin_id, count);
+                services.on_index_replaced(plugin_id, entries);
                 to_value(IndexReplaceResult { count })
             }
             methods::HOST_FS_READ_TEXT => {
@@ -966,11 +981,11 @@ mod tests {
                 .push((plugin_id.to_owned(), frame));
         }
 
-        fn on_index_replaced(&self, plugin_id: &str, count: usize) {
+        fn on_index_replaced(&self, plugin_id: &str, entries: Vec<IndexEntry>) {
             self.index_counts
                 .lock()
                 .unwrap()
-                .push((plugin_id.to_owned(), count));
+                .push((plugin_id.to_owned(), entries.len()));
         }
 
         fn fs_vars(&self) -> HashMap<String, PathBuf> {
@@ -1159,6 +1174,8 @@ mod tests {
             client_id: "client".into(),
             scopes: Vec::new(),
             extra_params: std::collections::BTreeMap::new(),
+            redirect_ports: Vec::new(),
+            callback_path: None,
         };
         RpcRequest::new(
             id,
@@ -1235,6 +1252,153 @@ mod tests {
             ERR_PERMISSION_DENIED
         );
         assert_eq!(*services.oauth_token_calls.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn oauth_delete_checks_permission_and_removes_stored_token() {
+        struct DeletingServices {
+            inner: TestServices,
+            store: PluginStore,
+        }
+
+        impl PluginHostServices for DeletingServices {
+            fn http_fetch(&self, params: &HttpFetchParams) -> Result<HttpFetchResult, String> {
+                self.inner.http_fetch(params)
+            }
+            fn oauth_authorize(
+                &self,
+                plugin_id: &str,
+                params: &OAuthAuthorizeParams,
+            ) -> Result<OAuthTokenResult, String> {
+                self.inner.oauth_authorize(plugin_id, params)
+            }
+            fn oauth_token(
+                &self,
+                plugin_id: &str,
+                params: &OAuthTokenParams,
+            ) -> Result<Option<OAuthTokenResult>, String> {
+                self.inner.oauth_token(plugin_id, params)
+            }
+            fn oauth_delete(&self, plugin_id: &str, provider: &str) -> Result<(), String> {
+                self.store.oauth_delete_token(plugin_id, provider)
+            }
+            fn open_uri(&self, uri: &str) -> Result<(), String> {
+                self.inner.open_uri(uri)
+            }
+            fn clipboard_copy(&self, text: &str, conceal: bool) -> Result<(), String> {
+                self.inner.clipboard_copy(text, conceal)
+            }
+            fn clipboard_paste(&self, text: &str) -> Result<(), String> {
+                self.inner.clipboard_paste(text)
+            }
+            fn clipboard_read(&self) -> Result<Option<String>, String> {
+                self.inner.clipboard_read()
+            }
+            fn hud_show(&self, title: &str, body: &str) -> Result<(), String> {
+                self.inner.hud_show(title, body)
+            }
+            fn registry_read(&self, key: &str, value_name: &str) -> Result<Option<String>, String> {
+                self.inner.registry_read(key, value_name)
+            }
+            fn on_ui_render(&self, plugin_id: &str, frame: RenderFrame) {
+                self.inner.on_ui_render(plugin_id, frame)
+            }
+            fn on_index_replaced(&self, plugin_id: &str, entries: Vec<IndexEntry>) {
+                self.inner.on_index_replaced(plugin_id, entries)
+            }
+            fn fs_vars(&self) -> HashMap<String, PathBuf> {
+                self.inner.fs_vars()
+            }
+            fn now_unix(&self) -> u64 {
+                self.inner.now_unix()
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let store = PluginStore::new(paths.clone());
+        store
+            .oauth_store_token(
+                "integration-plugin",
+                "provider",
+                &crate::plugins::store::StoredOAuthToken {
+                    access_token: "tok".into(),
+                    refresh_token: Some("ref".into()),
+                    expires_at_unix: 9999,
+                    scope: String::new(),
+                    token_type: "Bearer".into(),
+                    token_url: "https://api.example.com/token".into(),
+                    client_id: "client".into(),
+                },
+            )
+            .unwrap();
+        let services = DeletingServices {
+            inner: TestServices::new(100),
+            store: store.clone(),
+        };
+        let session = empty_session(dir.path(), paths);
+
+        let denied = session.handle_host_request(
+            RpcRequest::new(
+                1,
+                methods::HOST_OAUTH_DELETE,
+                serde_json::to_value(OAuthDeleteParams {
+                    provider: "github".into(),
+                })
+                .unwrap(),
+            ),
+            &services,
+        );
+        assert_eq!(
+            denied
+                .error
+                .expect("undeclared provider should be denied")
+                .code,
+            ERR_PERMISSION_DENIED
+        );
+        assert!(
+            store
+                .oauth_get_token("integration-plugin", "provider")
+                .unwrap()
+                .is_some()
+        );
+
+        let allowed = session.handle_host_request(
+            RpcRequest::new(
+                2,
+                methods::HOST_OAUTH_DELETE,
+                serde_json::to_value(OAuthDeleteParams {
+                    provider: "provider".into(),
+                })
+                .unwrap(),
+            ),
+            &services,
+        );
+        assert!(allowed.error.is_none());
+        assert!(
+            store
+                .oauth_get_token("integration-plugin", "provider")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn malformed_ui_render_notification_marks_session_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let services = TestServices::new(100);
+        let input = b"{\"jsonrpc\":\"2.0\",\"method\":\"ui.render\",\"params\":{\"nav\":\"not-a-valid-directive\"}}\n";
+        let mut session = PluginSession::from_transport(
+            discovered_plugin(dir.path()),
+            paths,
+            Box::new(std::io::Cursor::new(input.to_vec())),
+            Box::new(Vec::<u8>::new()),
+            None,
+        );
+        let result = session.open_command(CommandOpenParams::default(), &services);
+        assert!(result.is_err());
+        assert!(session.is_broken());
     }
 
     #[test]

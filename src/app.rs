@@ -515,8 +515,15 @@ pub struct AppState {
     pub plugin_view: Option<PluginViewState>,
     pub plugin_form_edits: BTreeMap<String, TextEdit>,
     pub plugin_artwork: HashMap<String, Pixels>,
+    plugin_artwork_order: VecDeque<String>,
     plugin_artwork_pending: HashSet<String>,
+    plugin_artwork_failed: HashSet<String>,
     pub plugin_artwork_generation: u64,
+    pub plugin_icons: HashMap<String, Pixels>,
+    plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
+    next_plugin_session_id: u64,
+    plugin_oauth_in_flight: bool,
+    plugins_initialized: bool,
     pub hotkey: String,
     pub settings: Settings,
     pub local: LocalPrefs,
@@ -851,8 +858,15 @@ impl AppState {
             plugin_view: None,
             plugin_form_edits: BTreeMap::new(),
             plugin_artwork: HashMap::new(),
+            plugin_artwork_order: VecDeque::new(),
             plugin_artwork_pending: HashSet::new(),
+            plugin_artwork_failed: HashSet::new(),
             plugin_artwork_generation: 0,
+            plugin_icons: HashMap::new(),
+            plugin_icon_mtimes: HashMap::new(),
+            next_plugin_session_id: 1,
+            plugin_oauth_in_flight: false,
+            plugins_initialized: false,
             hotkey,
             settings,
             local,
@@ -931,9 +945,40 @@ impl AppState {
 
     /// Rediscover installed/dev plugins and reload their cached root-search indices.
     pub fn reload_plugins(&mut self) {
+        let old_sigs: Vec<_> = self
+            .plugins
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin.manifest.id.clone(),
+                    plugin.manifest.version.clone(),
+                    plugin.plugin_dir.clone(),
+                    plugin.executable_path.clone(),
+                    plugin.manifest.permissions.clone(),
+                    plugin.manifest.commands.len(),
+                )
+            })
+            .collect();
         let (plugins, issues) = self.host.discover_plugins();
+        let new_sigs: Vec<_> = plugins
+            .iter()
+            .map(|plugin| {
+                (
+                    plugin.manifest.id.clone(),
+                    plugin.manifest.version.clone(),
+                    plugin.plugin_dir.clone(),
+                    plugin.executable_path.clone(),
+                    plugin.manifest.permissions.clone(),
+                    plugin.manifest.commands.len(),
+                )
+            })
+            .collect();
         self.plugins = plugins;
         self.plugin_issues = issues;
+        if self.plugins_initialized && old_sigs != new_sigs {
+            self.host.plugin_request(PluginHostRequest::Reload);
+        }
+        self.plugins_initialized = true;
         let ids: Vec<String> = self
             .plugins
             .iter()
@@ -941,7 +986,73 @@ impl AppState {
             .collect();
         let store = PluginStore::new(PluginPaths::from_state_paths(&self.paths));
         self.plugin_indices = store.load_all_indices(&ids).into_iter().collect();
+        self.reload_plugin_icons();
         self.invalidate_snapshot();
+    }
+
+    pub fn set_plugin_oauth_in_flight(&mut self, active: bool, tx: &mut Tx) {
+        let was_active = self.plugin_oauth_in_flight;
+        self.plugin_oauth_in_flight = active;
+        if was_active && !active && self.subview == Some(SubView::Plugin) && !self.visible {
+            self.show(tx);
+        }
+    }
+
+    /// Look up a decoded plugin icon, preferring a per-command override over the manifest icon.
+    pub fn plugin_icon(&self, plugin_id: &str, command_id: Option<&str>) -> Option<&Pixels> {
+        if let Some(command_id) = command_id
+            && let Some(pixels) = self
+                .plugin_icons
+                .get(&format!("plugin:{plugin_id}:{command_id}"))
+        {
+            return Some(pixels);
+        }
+        self.plugin_icons.get(&format!("plugin:{plugin_id}"))
+    }
+
+    fn reload_plugin_icons(&mut self) {
+        let mut desired: Vec<(String, PathBuf, String)> = Vec::new();
+        let mut active_keys: HashSet<String> = HashSet::new();
+        for plugin in &self.plugins {
+            let plugin_id = &plugin.manifest.id;
+            if let Some(rel) = &plugin.manifest.icon {
+                let key = format!("plugin:{plugin_id}");
+                active_keys.insert(key.clone());
+                desired.push((key, plugin.plugin_dir.clone(), rel.clone()));
+            }
+            for command in &plugin.manifest.commands {
+                if let Some(rel) = &command.icon {
+                    let key = format!("plugin:{plugin_id}:{}", command.id);
+                    active_keys.insert(key.clone());
+                    desired.push((key, plugin.plugin_dir.clone(), rel.clone()));
+                }
+            }
+        }
+        self.plugin_icons.retain(|key, _| active_keys.contains(key));
+        self.plugin_icon_mtimes
+            .retain(|key, _| active_keys.contains(key));
+
+        for (key, plugin_dir, rel) in desired {
+            let path = crate::plugins::join_relative_normalized(&plugin_dir, &rel);
+            let mtime = std::fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            if self.plugin_icon_mtimes.get(&key) == Some(&(path.clone(), mtime))
+                && self.plugin_icons.contains_key(&key)
+            {
+                continue;
+            }
+            if let Some((width, height, rgba)) =
+                crate::plugins::artwork::load_plugin_icon(&plugin_dir, &rel, 64)
+            {
+                self.plugin_icons
+                    .insert(key.clone(), Pixels::from_rgba(width, height, rgba));
+                self.plugin_icon_mtimes.insert(key, (path, mtime));
+            } else {
+                self.plugin_icons.remove(&key);
+                self.plugin_icon_mtimes.remove(&key);
+            }
+        }
     }
 
     fn plugin_permissions(
@@ -1312,6 +1423,7 @@ impl AppState {
             emoji_category: self.emoji_category,
             emoji_skin_tone: self.local.emoji_skin_tone,
             view_keywords: self.local.view_keywords.clone(),
+            plugin_keywords: self.local.plugin_keywords.clone(),
             plugins: self.plugins.clone(),
             plugin_indices: self.plugin_indices.clone(),
         });
@@ -1667,8 +1779,12 @@ impl AppState {
         self.plugin_form_edits.clear();
         self.subview = None;
         self.plugin_artwork.clear();
+        self.plugin_artwork_order.clear();
         self.plugin_artwork_pending.clear();
+        self.plugin_artwork_failed.clear();
         self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.host
+            .cancel_plugin_artwork(self.plugin_artwork_generation);
         self.host.plugin_request(PluginHostRequest::ReapIdle);
         self.tab_switch_anim = false;
         self.multi_selected.clear();
@@ -1721,7 +1837,11 @@ impl AppState {
             if self.visible {
                 self.focused_once = true;
             }
-        } else if self.visible && self.focused_once && self.settings.close_on_focus_loss {
+        } else if self.visible
+            && self.focused_once
+            && self.settings.close_on_focus_loss
+            && !self.plugin_oauth_in_flight
+        {
             self.hide(tx);
         }
     }
@@ -1759,8 +1879,12 @@ impl AppState {
         self.plugin_form_edits.clear();
         self.subview = None;
         self.plugin_artwork.clear();
+        self.plugin_artwork_order.clear();
         self.plugin_artwork_pending.clear();
+        self.plugin_artwork_failed.clear();
         self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.host
+            .cancel_plugin_artwork(self.plugin_artwork_generation);
         self.tab_switch_anim = false;
         self.multi_selected.clear();
         self.path_back.clear();
@@ -2827,14 +2951,115 @@ impl AppState {
 
     // ---- Plugin views ------------------------------------------------------------------------
 
-    fn queue_plugin_artwork(
-        &mut self,
-        plugin_id: &str,
-        source: &IconSource,
-        max_width: u32,
-        max_height: u32,
-    ) {
-        if matches!(source, IconSource::Named(_) | IconSource::Emoji(_)) {
+    /// Request bounded artwork for the icons visible in the active plugin view.
+    pub(crate) fn queue_plugin_view_artwork(&mut self) {
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        let plugin_id = view.plugin_id.clone();
+        let mut requests: Vec<(IconSource, u32, u32, bool)> = Vec::new();
+        let push_icon = |requests: &mut Vec<(IconSource, u32, u32, bool)>,
+                         icon: &Option<runecall_plugin_proto::ui::IconRef>,
+                         width: u32,
+                         height: u32,
+                         priority: bool| {
+            if let Some(icon) = icon
+                && matches!(icon.source, IconSource::File(_) | IconSource::Url(_))
+            {
+                requests.push((icon.source.clone(), width, height, priority));
+            }
+        };
+        if let Some(entry) = view.top() {
+            match &entry.view {
+                runecall_plugin_proto::ui::View::List(_) => {
+                    if let Some(item) = view.selected_list_item()
+                        && let Some(detail) = item.detail
+                    {
+                        if let Some(image) = &detail.image {
+                            push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
+                        }
+                        for meta in detail.metadata {
+                            if let runecall_plugin_proto::ui::MetadataItem::TagList {
+                                tags, ..
+                            } = meta
+                            {
+                                for tag in tags {
+                                    push_icon(&mut requests, &tag.icon, 64, 64, false);
+                                }
+                            }
+                        }
+                    }
+                    let sections = view.filtered_list_items();
+                    let items: Vec<_> = sections
+                        .iter()
+                        .flat_map(|section| section.items.iter())
+                        .collect();
+                    let window = 48usize;
+                    let scroll_start =
+                        ((entry.scroll_offset / 64.0).floor() as usize).saturating_sub(8);
+                    let sel_start = entry.selected_index.saturating_sub(12);
+                    for start in [scroll_start, sel_start] {
+                        let end = start.saturating_add(window).min(items.len());
+                        let start = start.min(end);
+                        for item in &items[start..end] {
+                            push_icon(&mut requests, &item.icon, 64, 64, false);
+                        }
+                    }
+                }
+                runecall_plugin_proto::ui::View::Grid(grid) => {
+                    if let Some(item) = view.selected_grid_item()
+                        && let Some(detail) = item.detail
+                        && let Some(image) = &detail.image
+                    {
+                        push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
+                    }
+                    let (width, height) = match grid.aspect {
+                        runecall_plugin_proto::ui::GridAspect::Square => (240, 240),
+                        runecall_plugin_proto::ui::GridAspect::Portrait2x3 => (240, 360),
+                        runecall_plugin_proto::ui::GridAspect::Landscape16x9 => (360, 203),
+                    };
+                    let sections = view.filtered_grid_items();
+                    let items: Vec<_> = sections
+                        .iter()
+                        .flat_map(|section| section.items.iter())
+                        .collect();
+                    let columns = crate::plugins::ui_state::effective_grid_columns(grid.columns);
+                    let window = 64usize;
+                    let scroll_row = (entry.scroll_offset / 160.0).floor() as usize;
+                    let scroll_start = scroll_row.saturating_sub(1) * columns;
+                    let sel_start = (entry.selected_index / columns).saturating_sub(1) * columns;
+                    for start in [scroll_start, sel_start] {
+                        let end = start.saturating_add(window).min(items.len());
+                        let start = start.min(end);
+                        for item in &items[start..end] {
+                            push_icon(
+                                &mut requests,
+                                &Some(item.image.clone()),
+                                width,
+                                height,
+                                false,
+                            );
+                            if let Some(badge) = &item.badge {
+                                push_icon(&mut requests, &badge.icon, 64, 64, false);
+                            }
+                        }
+                    }
+                }
+                runecall_plugin_proto::ui::View::Detail(detail) => {
+                    push_icon(&mut requests, &detail.content.image, 480, 360, true);
+                    for meta in &detail.content.metadata {
+                        if let runecall_plugin_proto::ui::MetadataItem::TagList { tags, .. } = meta
+                        {
+                            for tag in tags {
+                                push_icon(&mut requests, &tag.icon, 64, 64, false);
+                            }
+                        }
+                    }
+                }
+                runecall_plugin_proto::ui::View::Form(_) => {}
+            }
+        }
+        if requests.is_empty() {
             return;
         }
         let Some((permissions, plugin_dir)) = self
@@ -2850,133 +3075,36 @@ impl AppState {
         else {
             return;
         };
-        let key = artwork_cache_key(plugin_id, source);
-        if self.plugin_artwork.contains_key(&key) || self.plugin_artwork_pending.contains(&key) {
-            return;
-        }
         let cache_dir = self
             .paths
             .plugin_cache_dir
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("runecall-plugin-cache"))
-            .join(plugin_id);
+            .join(&plugin_id);
         let fs_vars = plugin_fs_vars(&plugin_dir);
-        self.plugin_artwork_pending.insert(key.clone());
-        self.host.load_plugin_artwork(PluginArtworkRequest {
-            generation: self.plugin_artwork_generation,
-            plugin_id: plugin_id.to_owned(),
-            key,
-            source: source.clone(),
-            max_width,
-            max_height,
-            permissions,
-            cache_dir,
-            plugin_dir,
-            fs_vars,
-        });
-    }
-
-    /// Request bounded artwork for the icons visible in the active plugin view.
-    pub(crate) fn queue_plugin_view_artwork(&mut self) {
-        let Some(view) = self.plugin_view.as_ref() else {
-            return;
-        };
-        let plugin_id = view.plugin_id.clone();
-        let mut requests: Vec<(IconSource, u32, u32)> = Vec::new();
-        let push_icon = |requests: &mut Vec<(IconSource, u32, u32)>,
-                         icon: &Option<runecall_plugin_proto::ui::IconRef>,
-                         width: u32,
-                         height: u32| {
-            if let Some(icon) = icon
-                && matches!(icon.source, IconSource::File(_) | IconSource::Url(_))
+        let generation = self.plugin_artwork_generation;
+        for (source, max_width, max_height, priority) in requests {
+            let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
+            if self.plugin_artwork.contains_key(&key)
+                || self.plugin_artwork_pending.contains(&key)
+                || self.plugin_artwork_failed.contains(&key)
             {
-                requests.push((icon.source.clone(), width, height));
+                continue;
             }
-        };
-        if let Some(entry) = view.top() {
-            match &entry.view {
-                runecall_plugin_proto::ui::View::List(_) => {
-                    let sections = view.filtered_list_items();
-                    let mut visible = 0usize;
-                    for section in &sections {
-                        for item in &section.items {
-                            if visible >= 32 {
-                                break;
-                            }
-                            push_icon(
-                                &mut requests,
-                                &item.icon.as_ref().map(|icon| {
-                                    runecall_plugin_proto::ui::IconRef {
-                                        source: icon.source.clone(),
-                                        ..icon.clone()
-                                    }
-                                }),
-                                64,
-                                64,
-                            );
-                            visible += 1;
-                        }
-                    }
-                    if let Some(item) = view.selected_list_item()
-                        && let Some(detail) = item.detail
-                    {
-                        if let Some(image) = &detail.image {
-                            push_icon(&mut requests, &Some(image.clone()), 480, 360);
-                        }
-                        for meta in detail.metadata {
-                            if let runecall_plugin_proto::ui::MetadataItem::TagList {
-                                tags, ..
-                            } = meta
-                            {
-                                for tag in tags {
-                                    push_icon(&mut requests, &tag.icon, 64, 64);
-                                }
-                            }
-                        }
-                    }
-                }
-                runecall_plugin_proto::ui::View::Grid(grid) => {
-                    let (width, height) = match grid.aspect {
-                        runecall_plugin_proto::ui::GridAspect::Square => (240, 240),
-                        runecall_plugin_proto::ui::GridAspect::Portrait2x3 => (240, 360),
-                        runecall_plugin_proto::ui::GridAspect::Landscape16x9 => (360, 203),
-                    };
-                    let mut visible = 0usize;
-                    for section in view.filtered_grid_items() {
-                        for item in section.items {
-                            if visible >= 24 {
-                                break;
-                            }
-                            push_icon(&mut requests, &Some(item.image.clone()), width, height);
-                            if let Some(badge) = &item.badge {
-                                push_icon(&mut requests, &badge.icon, 64, 64);
-                            }
-                            visible += 1;
-                        }
-                    }
-                    if let Some(item) = view.selected_grid_item()
-                        && let Some(detail) = item.detail
-                        && let Some(image) = &detail.image
-                    {
-                        push_icon(&mut requests, &Some(image.clone()), 480, 360);
-                    }
-                }
-                runecall_plugin_proto::ui::View::Detail(detail) => {
-                    push_icon(&mut requests, &detail.content.image, 480, 360);
-                    for meta in &detail.content.metadata {
-                        if let runecall_plugin_proto::ui::MetadataItem::TagList { tags, .. } = meta
-                        {
-                            for tag in tags {
-                                push_icon(&mut requests, &tag.icon, 64, 64);
-                            }
-                        }
-                    }
-                }
-                runecall_plugin_proto::ui::View::Form(_) => {}
-            }
-        }
-        for (source, width, height) in requests {
-            self.queue_plugin_artwork(&plugin_id, &source, width, height);
+            self.plugin_artwork_pending.insert(key.clone());
+            self.host.load_plugin_artwork(PluginArtworkRequest {
+                generation,
+                plugin_id: plugin_id.clone(),
+                key,
+                source,
+                max_width,
+                max_height,
+                permissions: permissions.clone(),
+                cache_dir: cache_dir.clone(),
+                plugin_dir: plugin_dir.clone(),
+                fs_vars: fs_vars.clone(),
+                priority,
+            });
         }
     }
 
@@ -2986,14 +3114,23 @@ impl AppState {
         }
         self.plugin_artwork_pending.remove(&result.key);
         let Some((width, height, rgba)) = result.pixels else {
+            const MAX_FAILED_ARTWORK: usize = 512;
+            if self.plugin_artwork_failed.len() >= MAX_FAILED_ARTWORK {
+                self.plugin_artwork_failed.clear();
+            }
+            self.plugin_artwork_failed.insert(result.key);
             return;
         };
-        const MAX_CACHED_ARTWORK: usize = 192;
-        if self.plugin_artwork.len() >= MAX_CACHED_ARTWORK
-            && let Some(oldest) = self.plugin_artwork.keys().next().cloned()
-        {
+        const MAX_CACHED_ARTWORK: usize = 256;
+        self.plugin_artwork_order
+            .retain(|existing| existing != &result.key);
+        while self.plugin_artwork.len() >= MAX_CACHED_ARTWORK {
+            let Some(oldest) = self.plugin_artwork_order.pop_front() else {
+                break;
+            };
             self.plugin_artwork.remove(&oldest);
         }
+        self.plugin_artwork_order.push_back(result.key.clone());
         self.plugin_artwork
             .insert(result.key, Pixels::from_rgba(width, height, rgba));
         self.animate_if_enabled(tx);
@@ -3072,6 +3209,12 @@ impl AppState {
         self.send_plugin_command_open(plugin_id, command_id, query);
     }
 
+    fn alloc_plugin_session_id(&mut self) -> u64 {
+        let session_id = self.next_plugin_session_id;
+        self.next_plugin_session_id = self.next_plugin_session_id.wrapping_add(1).max(1);
+        session_id
+    }
+
     fn prepare_plugin_command_state(
         &mut self,
         plugin_id: String,
@@ -3085,7 +3228,10 @@ impl AppState {
             .map(|plugin| plugin.manifest.name.clone())
             .unwrap_or_else(|| plugin_id.clone());
         let mut view = PluginViewState::new(plugin_id, plugin_name, command_id);
+        view.session_id = self.alloc_plugin_session_id();
+        view.generation = 1;
         view.loading = true;
+        view.initial_query = (!query.is_empty()).then_some(query.clone());
         self.plugin_view = Some(view);
         self.plugin_form_edits.clear();
         self.query = TextEdit::new(&query);
@@ -3109,9 +3255,15 @@ impl AppState {
     }
 
     fn send_plugin_command_open(&mut self, plugin_id: String, command_id: String, query: String) {
+        let (session_id, generation) = self
+            .plugin_view
+            .as_ref()
+            .map(|view| (view.session_id, view.generation))
+            .unwrap_or((0, 1));
         self.host.plugin_request(PluginHostRequest::CommandOpen {
             plugin_id,
-            generation: 0,
+            session_id,
+            generation,
             params: CommandOpenParams {
                 command_id,
                 query,
@@ -3164,7 +3316,7 @@ impl AppState {
         }
     }
 
-    fn paste_external_text(&mut self, text: &str, tx: &mut Tx) {
+    pub(crate) fn paste_external_text(&mut self, text: &str, tx: &mut Tx) {
         match self.host.copy_text(text) {
             Ok(()) => {
                 let restore_previous = self.visible;
@@ -3239,7 +3391,12 @@ impl AppState {
                             plugin.manifest.name.clone(),
                             command_id.clone(),
                         );
+                        view.session_id = self.alloc_plugin_session_id();
+                        view.generation = 1;
                         view.loading = true;
+                        view.initial_query = (!query.is_empty()).then_some(query.clone());
+                        let session_id = view.session_id;
+                        let generation = view.generation;
                         self.plugin_view = Some(view);
                         self.plugin_form_edits.clear();
                         self.query = TextEdit::new(query.clone());
@@ -3247,7 +3404,8 @@ impl AppState {
                         self.open_subview(SubView::Plugin, tx);
                         self.host.plugin_request(PluginHostRequest::CommandOpen {
                             plugin_id,
-                            generation: 0,
+                            session_id,
+                            generation,
                             params: CommandOpenParams {
                                 command_id,
                                 query,
@@ -3286,26 +3444,36 @@ impl AppState {
             PluginHostEvent::Frame {
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 frame,
             } => {
                 let matches = self.plugin_view.as_ref().is_some_and(|view| {
                     view.plugin_id == plugin_id
                         && view.command_id == command_id
+                        && session_id == Some(view.session_id)
                         && view.generation == generation
                 });
                 if !matches {
                     return;
                 }
+                let (prev_top_is_form, prev_top_id) = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.top())
+                    .map(|entry| {
+                        (
+                            matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)),
+                            entry.view_id().to_owned(),
+                        )
+                    })
+                    .unwrap_or((false, String::new()));
                 let effect = self
                     .plugin_view
                     .as_mut()
                     .expect("checked above")
                     .apply_frame(*frame);
                 self.animate_if_enabled(tx);
-                if let Some(text) = effect.search_text {
-                    self.set_plugin_query_text(&text);
-                }
                 if effect.exit_plugin_view {
                     self.exit_plugin_view(tx);
                     return;
@@ -3314,7 +3482,33 @@ impl AppState {
                     self.hide(tx);
                     return;
                 }
+                let desired_query = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.top())
+                    .map(|entry| entry.query.clone())
+                    .unwrap_or_default();
+                if effect.search_text.is_some() || self.query.text != desired_query {
+                    self.set_plugin_query_text(&desired_query);
+                }
                 self.sync_plugin_form_edits();
+                let (new_top_is_form, new_top_id) = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.top())
+                    .map(|entry| {
+                        (
+                            matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)),
+                            entry.view_id().to_owned(),
+                        )
+                    })
+                    .unwrap_or((false, String::new()));
+                if new_top_is_form && (!prev_top_is_form || prev_top_id != new_top_id) {
+                    self.focus_plugin_form_field(0, tx);
+                } else if prev_top_is_form && !new_top_is_form {
+                    self.query.focused = true;
+                    tx.focus("query", false);
+                }
                 self.queue_plugin_view_artwork();
             }
             PluginHostEvent::NoViewOutcome {
@@ -3357,11 +3551,16 @@ impl AppState {
             }
             PluginHostEvent::Error {
                 plugin_id,
+                session_id,
                 generation,
                 message,
             } => {
-                if let Some(view) = self.plugin_view.as_mut() {
-                    if view.plugin_id == plugin_id && view.generation == generation {
+                if let Some(sid) = session_id {
+                    if let Some(view) = self.plugin_view.as_mut()
+                        && view.plugin_id == plugin_id
+                        && view.session_id == sid
+                        && view.generation == generation
+                    {
                         view.loading = false;
                         view.error = Some(message);
                         self.animate_if_enabled(tx);
@@ -3369,13 +3568,14 @@ impl AppState {
                 } else if self.visible {
                     self.notice = Some(Notice::error(message));
                     self.animate_if_enabled(tx);
+                } else {
+                    self.host.show_hud("Plugin error", &message);
                 }
             }
         }
     }
 
     fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
-        let _ = tx;
         let query = self.query.text.clone();
         let mut client_filtered = false;
         let request = {
@@ -3396,24 +3596,30 @@ impl AppState {
                 let view_id = entry.view_id().to_owned();
                 let filter_id = entry.filter_id();
                 view.generation = view.generation.wrapping_add(1);
+                view.loading = true;
                 Some((
                     view.plugin_id.clone(),
                     view.command_id.clone(),
                     view_id,
                     filter_id,
+                    view.session_id,
                     view.generation,
                 ))
             }
         };
+        tx.scroll_to_instant("plugin-scroll", 0.0, 0.0);
         if client_filtered {
             self.queue_plugin_view_artwork();
             return;
         }
-        if let Some((plugin_id, command_id, view_id, filter_id, generation)) = request {
+        if let Some((plugin_id, command_id, view_id, filter_id, session_id, generation)) = request {
+            self.animate_if_enabled(tx);
             self.host
                 .plugin_request(PluginHostRequest::EventSearchChanged {
                     plugin_id,
+                    session_id,
                     generation,
+                    debounce: true,
                     params: SearchChangedParams {
                         command_id,
                         view_id,
@@ -3424,7 +3630,7 @@ impl AppState {
         }
     }
 
-    fn bump_plugin_generation(&mut self) -> Option<(String, String, String, u64)> {
+    fn bump_plugin_generation(&mut self) -> Option<(String, String, String, u64, u64)> {
         let view = self.plugin_view.as_mut()?;
         let view_id = view.active_view_id().unwrap_or_default().to_owned();
         view.generation = view.generation.wrapping_add(1);
@@ -3432,12 +3638,13 @@ impl AppState {
             view.plugin_id.clone(),
             view.command_id.clone(),
             view_id,
+            view.session_id,
             view.generation,
         ))
     }
 
     fn send_plugin_selection_changed(&mut self) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugin_view.as_ref() else {
             return;
         };
         let item_id = view.selected_item_id();
@@ -3447,13 +3654,14 @@ impl AppState {
         if item_id.is_empty() {
             return;
         }
-        view.generation = view.generation.wrapping_add(1);
+        let session_id = view.session_id;
         let generation = view.generation;
         let plugin_id = view.plugin_id.clone();
         let command_id = view.command_id.clone();
         self.host
             .plugin_request(PluginHostRequest::EventSelectionChanged {
                 plugin_id,
+                session_id,
                 generation,
                 params: SelectionChangedParams {
                     command_id,
@@ -3461,6 +3669,24 @@ impl AppState {
                     item_id,
                 },
             });
+    }
+
+    fn plugin_selected_anchor_key(&self) -> Option<String> {
+        let view = self.plugin_view.as_ref()?;
+        let entry = view.top()?;
+        if view.selected_is_load_more() {
+            return Some("plugin-load-more".to_owned());
+        }
+        match &entry.view {
+            runecall_plugin_proto::ui::View::List(_) => {
+                Some(format!("plugin-list-item-{}", entry.selected_index))
+            }
+            runecall_plugin_proto::ui::View::Grid(_) => {
+                Some(format!("plugin-grid-item-{}", entry.selected_index))
+            }
+            runecall_plugin_proto::ui::View::Detail(_)
+            | runecall_plugin_proto::ui::View::Form(_) => None,
+        }
     }
 
     fn move_plugin_selection(&mut self, delta_row: isize, delta_col: isize, tx: &mut Tx) {
@@ -3476,6 +3702,15 @@ impl AppState {
         }
         let after = view.top().map(|entry| entry.selected_index);
         if before != after {
+            if let Some(entry) = view.top_mut() {
+                entry.split_detail_scroll_offset = 0.0;
+                entry.split_detail_scroll_measured = false;
+                entry.split_detail_scroll_fades = ScrollFades::default();
+            }
+            tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, 0.0);
+            if let Some(key) = self.plugin_selected_anchor_key() {
+                tx.scroll_into_view(key);
+            }
             self.send_plugin_selection_changed();
             self.queue_plugin_view_artwork();
             self.animate_if_enabled(tx);
@@ -3496,12 +3731,14 @@ impl AppState {
         let view_id = entry.view_id().to_owned();
         view.generation = view.generation.wrapping_add(1);
         view.loading = true;
+        let session_id = view.session_id;
         let generation = view.generation;
         let plugin_id = view.plugin_id.clone();
         let command_id = view.command_id.clone();
         self.animate_if_enabled(tx);
         self.host.plugin_request(PluginHostRequest::EventLoadMore {
             plugin_id,
+            session_id,
             generation,
             params: LoadMoreParams {
                 command_id,
@@ -3526,6 +3763,41 @@ impl AppState {
         self.execute_plugin_action(action, &item_id, tx);
     }
 
+    fn plugin_view_is_form(&self) -> bool {
+        self.plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .is_some_and(|entry| matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)))
+    }
+
+    fn focus_plugin_form_field(&mut self, index: usize, tx: &mut Tx) {
+        let target = self
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .and_then(|entry| match &entry.view {
+                runecall_plugin_proto::ui::View::Form(form) => form
+                    .fields
+                    .get(index)
+                    .map(|field| {
+                        (
+                            crate::plugin_view::plugin_form_control_key(field),
+                            Some(format!("plugin-form-field-{}", field.id)),
+                        )
+                    })
+                    .or_else(|| Some(("plugin-form-submit".to_owned(), None))),
+                _ => None,
+            });
+        let Some((control_key, block_key)) = target else {
+            return;
+        };
+        self.query.focused = false;
+        if let Some(block_key) = block_key {
+            tx.scroll_into_view(block_key);
+        }
+        tx.focus(control_key, false);
+    }
+
     fn submit_plugin_form(&mut self, tx: &mut Tx) {
         let values = {
             let Some(view) = self.plugin_view.as_mut() else {
@@ -3533,7 +3805,8 @@ impl AppState {
             };
             match view.validate_form() {
                 Ok(values) => values,
-                Err(_) => {
+                Err(index) => {
+                    self.focus_plugin_form_field(index, tx);
                     self.animate_if_enabled(tx);
                     return;
                 }
@@ -3545,6 +3818,7 @@ impl AppState {
         let view_id = view.active_view_id().unwrap_or_default().to_owned();
         view.generation = view.generation.wrapping_add(1);
         view.loading = true;
+        let session_id = view.session_id;
         let generation = view.generation;
         let plugin_id = view.plugin_id.clone();
         let command_id = view.command_id.clone();
@@ -3552,6 +3826,7 @@ impl AppState {
         self.host
             .plugin_request(PluginHostRequest::EventFormSubmitted {
                 plugin_id,
+                session_id,
                 generation,
                 params: FormSubmittedParams {
                     command_id,
@@ -3604,14 +3879,19 @@ impl AppState {
     ) {
         match action.kind {
             PluginActionKind::Callback { payload } => {
-                let Some((plugin_id, command_id, view_id, generation)) =
+                let Some((plugin_id, command_id, view_id, session_id, generation)) =
                     self.bump_plugin_generation()
                 else {
                     return;
                 };
+                if let Some(view) = self.plugin_view.as_mut() {
+                    view.loading = true;
+                }
+                self.animate_if_enabled(tx);
                 self.host
                     .plugin_request(PluginHostRequest::EventActionInvoked {
                         plugin_id,
+                        session_id,
                         generation,
                         params: ActionInvokedParams {
                             command_id,
@@ -3630,19 +3910,25 @@ impl AppState {
                     .unwrap_or_default();
                 self.open_plugin_uri_for(&plugin_id, &uri, tx);
             }
-            PluginActionKind::CopyText { text, conceal } => match self.host.copy_text(&text) {
-                Ok(()) => {
-                    let title = if conceal {
-                        "Copied privately"
-                    } else {
-                        "Copied"
-                    };
-                    self.plugin_toast_success(title, Some(preview_line(&text, 48)), tx);
+            PluginActionKind::CopyText { text, conceal } => {
+                let result = if conceal {
+                    self.host.copy_text_concealed(&text)
+                } else {
+                    self.host.copy_text(&text)
+                };
+                match result {
+                    Ok(()) => {
+                        if conceal {
+                            self.plugin_toast_success("Copied privately", None, tx);
+                        } else {
+                            self.plugin_toast_success("Copied", Some(preview_line(&text, 48)), tx);
+                        }
+                    }
+                    Err(error) => {
+                        self.plugin_toast_error(format!("Could not copy: {error}"), tx);
+                    }
                 }
-                Err(error) => {
-                    self.plugin_toast_error(format!("Could not copy: {error}"), tx);
-                }
-            },
+            }
             PluginActionKind::PasteText { text } => {
                 self.paste_external_text(&text, tx);
             }
@@ -3661,7 +3947,7 @@ impl AppState {
         }
     }
 
-    fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
+    pub fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
         let Some(view) = self.plugin_view.as_mut() else {
             return;
         };
@@ -3683,7 +3969,7 @@ impl AppState {
         self.animate_if_enabled(tx);
     }
 
-    fn move_plugin_action_panel(&mut self, delta: isize) {
+    fn move_plugin_action_panel(&mut self, delta: isize, tx: &mut Tx) {
         let Some(view) = self.plugin_view.as_mut() else {
             return;
         };
@@ -3694,18 +3980,27 @@ impl AppState {
         }
         let next = (view.action_panel_index as isize + delta).clamp(0, count as isize - 1);
         view.action_panel_index = next as usize;
+        tx.scroll_into_view(format!("plugin-action-{}", view.action_panel_index));
     }
 
     fn activate_plugin_drawer(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_ref() else {
-            return;
+        let (action, item_id) = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let rows = view.flattened_actions();
+            let Some(row) = rows.get(view.action_panel_index.min(rows.len().saturating_sub(1)))
+            else {
+                return;
+            };
+            let action = row.action.clone();
+            let item_id = view.selected_item_id();
+            view.action_panel_open = false;
+            view.action_panel_index = 0;
+            view.action_panel_scroll_fades = ScrollFades::default();
+            (action, item_id)
         };
-        let rows = view.flattened_actions();
-        let Some(row) = rows.get(view.action_panel_index.min(rows.len().saturating_sub(1))) else {
-            return;
-        };
-        let action = row.action.clone();
-        let item_id = view.selected_item_id();
+        self.animate_if_enabled(tx);
         self.execute_plugin_action(action, &item_id, tx);
     }
 
@@ -3746,11 +4041,13 @@ impl AppState {
                 let view_id = entry.view_id().to_owned();
                 let filter_id = entry.filter_id();
                 view.generation = view.generation.wrapping_add(1);
+                view.loading = true;
                 Some((
                     view.plugin_id.clone(),
                     view.command_id.clone(),
                     view_id,
                     filter_id,
+                    view.session_id,
                     view.generation,
                 ))
             }
@@ -3759,11 +4056,13 @@ impl AppState {
         let mut edit = TextEdit::new("");
         edit.focused = focused;
         self.query = edit;
-        if let Some((plugin_id, command_id, view_id, filter_id, generation)) = request {
+        if let Some((plugin_id, command_id, view_id, filter_id, session_id, generation)) = request {
             self.host
                 .plugin_request(PluginHostRequest::EventSearchChanged {
                     plugin_id,
+                    session_id,
                     generation,
+                    debounce: false,
                     params: SearchChangedParams {
                         command_id,
                         view_id,
@@ -3777,7 +4076,7 @@ impl AppState {
         self.animate_if_enabled(tx);
     }
 
-    fn pop_plugin_level(&mut self, tx: &mut Tx) {
+    pub fn pop_plugin_level(&mut self, tx: &mut Tx) {
         let Some(view) = self.plugin_view.as_mut() else {
             return;
         };
@@ -3796,13 +4095,21 @@ impl AppState {
         view.action_panel_index = 0;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
+        let session_id = view.session_id;
         let generation = view.generation;
         let plugin_id = view.plugin_id.clone();
         let command_id = view.command_id.clone();
         self.set_plugin_query_text(&query);
         self.sync_plugin_form_edits();
+        if self.plugin_view_is_form() {
+            self.focus_plugin_form_field(0, tx);
+        } else {
+            self.query.focused = true;
+            tx.focus("query", false);
+        }
         self.host.plugin_request(PluginHostRequest::EventNavPopped {
             plugin_id,
+            session_id,
             generation,
             params: runecall_plugin_proto::rpc::NavPoppedParams {
                 command_id,
@@ -3833,13 +4140,21 @@ impl AppState {
         view.action_panel_index = 0;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
+        let session_id = view.session_id;
         let generation = view.generation;
         let plugin_id = view.plugin_id.clone();
         let command_id = view.command_id.clone();
         self.set_plugin_query_text(&query);
         self.sync_plugin_form_edits();
+        if self.plugin_view_is_form() {
+            self.focus_plugin_form_field(0, tx);
+        } else {
+            self.query.focused = true;
+            tx.focus("query", false);
+        }
         self.host.plugin_request(PluginHostRequest::EventNavPopped {
             plugin_id,
+            session_id,
             generation,
             params: runecall_plugin_proto::rpc::NavPoppedParams {
                 command_id,
@@ -3887,18 +4202,24 @@ impl AppState {
             entry.scroll_measured = false;
             let view_id = entry.view_id().to_owned();
             view.generation = view.generation.wrapping_add(1);
+            view.loading = true;
             Some((
                 view.plugin_id.clone(),
                 view.command_id.clone(),
                 view_id,
+                view.session_id,
                 view.generation,
             ))
         };
-        if let Some((plugin_id, command_id, view_id, generation)) = request {
+        if let Some((plugin_id, command_id, view_id, session_id, generation)) = request {
+            tx.scroll_to_instant("plugin-scroll", 0.0, 0.0);
+            tx.focus("query", false);
             self.host
                 .plugin_request(PluginHostRequest::EventSearchChanged {
                     plugin_id,
+                    session_id,
                     generation,
+                    debounce: false,
                     params: SearchChangedParams {
                         command_id,
                         view_id,
@@ -3908,6 +4229,38 @@ impl AppState {
                 });
             self.animate_if_enabled(tx);
         }
+    }
+
+    fn cycle_plugin_filter(&mut self, delta: isize, tx: &mut Tx) -> bool {
+        let next_id = {
+            let Some(view) = self.plugin_view.as_ref() else {
+                return false;
+            };
+            let Some(entry) = view.top() else {
+                return false;
+            };
+            let filter = match &entry.view {
+                runecall_plugin_proto::ui::View::List(list) => list.filter_dropdown.as_ref(),
+                runecall_plugin_proto::ui::View::Grid(grid) => grid.filter_dropdown.as_ref(),
+                runecall_plugin_proto::ui::View::Detail(_)
+                | runecall_plugin_proto::ui::View::Form(_) => None,
+            };
+            let Some(filter) = filter else {
+                return false;
+            };
+            if filter.options.len() <= 1 {
+                return false;
+            }
+            let active = entry.filter_id.as_deref().or(filter.value.as_deref());
+            let current = active
+                .and_then(|id| filter.options.iter().position(|option| option.id == id))
+                .unwrap_or(0);
+            let next =
+                (current as isize + delta).rem_euclid(filter.options.len() as isize) as usize;
+            filter.options[next].id.clone()
+        };
+        self.set_plugin_filter(next_id, tx);
+        true
     }
 
     pub fn activate_plugin_list_index(&mut self, index: usize, tx: &mut Tx) {
@@ -4002,14 +4355,201 @@ impl AppState {
             top: offset > 4.0,
             bottom: max - offset > 4.0,
         };
-        !old_measured
+        let should_prefetch = !old_measured || (old_offset - offset).abs() >= 40.0;
+        let changed = !old_measured
             || (old_max - max).abs() > 0.25
             || (old_offset - offset).abs() > 0.25
             || old_top != entry.scroll_fades.top
-            || old_bottom != entry.scroll_fades.bottom
+            || old_bottom != entry.scroll_fades.bottom;
+        if should_prefetch {
+            self.queue_plugin_view_artwork();
+        }
+        changed
     }
 
-    fn handle_plugin_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    /// Record the plugin action drawer viewport's scroll fades.
+    pub fn update_plugin_action_scroll(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let Some(view) = self.plugin_view.as_mut() else {
+            return false;
+        };
+        let next = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        if view.action_panel_scroll_fades == next {
+            return false;
+        }
+        view.action_panel_scroll_fades = next;
+        true
+    }
+
+    /// Record the split detail pane viewport's scroll range on the active nav entry.
+    pub fn update_plugin_split_detail_scroll(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let Some(view) = self.plugin_view.as_mut() else {
+            return false;
+        };
+        let Some(entry) = view.top_mut() else {
+            return false;
+        };
+        let old_measured = entry.split_detail_scroll_measured;
+        let old_max = entry.split_detail_scroll_max;
+        let old_offset = entry.split_detail_scroll_offset;
+        let old_fades = entry.split_detail_scroll_fades;
+        entry.split_detail_scroll_offset = offset;
+        entry.split_detail_scroll_max = max;
+        entry.split_detail_scroll_measured = true;
+        entry.split_detail_scroll_fades = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        !old_measured
+            || (old_max - max).abs() > 0.25
+            || (old_offset - offset).abs() > 0.25
+            || old_fades != entry.split_detail_scroll_fades
+    }
+
+    fn scroll_plugin_split_detail(&mut self, delta: f32, tx: &mut Tx) {
+        let next = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            let max = entry.split_detail_scroll_max.max(0.0);
+            let next = (entry.split_detail_scroll_offset + delta).clamp(0.0, max);
+            entry.split_detail_scroll_offset = next;
+            next
+        };
+        if self.settings.reduced_motion {
+            tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
+        } else {
+            tx.scroll_to("plugin-split-detail-scroll", 0.0, next);
+        }
+        tx.live_only();
+    }
+
+    /// Record the plugin detail metadata viewport's scroll range on the active nav entry.
+    pub fn update_plugin_detail_meta_scroll(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let Some(view) = self.plugin_view.as_mut() else {
+            return false;
+        };
+        let Some(entry) = view.top_mut() else {
+            return false;
+        };
+        let old_measured = entry.detail_meta_scroll_measured;
+        let old_max = entry.detail_meta_scroll_max;
+        let old_offset = entry.detail_meta_scroll_offset;
+        let old_top = entry.detail_meta_scroll_fades.top;
+        let old_bottom = entry.detail_meta_scroll_fades.bottom;
+        entry.detail_meta_scroll_offset = offset;
+        entry.detail_meta_scroll_max = max;
+        entry.detail_meta_scroll_measured = true;
+        entry.detail_meta_scroll_fades = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        !old_measured
+            || (old_max - max).abs() > 0.25
+            || (old_offset - offset).abs() > 0.25
+            || old_top != entry.detail_meta_scroll_fades.top
+            || old_bottom != entry.detail_meta_scroll_fades.bottom
+    }
+
+    /// Switch keyboard scrolling focus between the DetailView main pane and metadata rail.
+    pub fn set_plugin_detail_pane(&mut self, meta_focused: bool, tx: &mut Tx) {
+        let changed = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            let has_meta = matches!(
+                &entry.view,
+                runecall_plugin_proto::ui::View::Detail(detail) if !detail.content.metadata.is_empty()
+            );
+            if !has_meta || entry.detail_meta_focused == meta_focused {
+                false
+            } else {
+                entry.detail_meta_focused = meta_focused;
+                true
+            }
+        };
+        if changed {
+            self.animate_if_enabled(tx);
+        }
+    }
+
+    fn scroll_plugin_detail(&mut self, delta: f32, tx: &mut Tx) {
+        let target = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            if entry.detail_meta_focused {
+                let max = entry.detail_meta_scroll_max.max(0.0);
+                let next = (entry.detail_meta_scroll_offset + delta).clamp(0.0, max);
+                entry.detail_meta_scroll_offset = next;
+                ("plugin-detail-meta-scroll", next)
+            } else {
+                let max = entry.scroll_max.max(0.0);
+                let next = (entry.scroll_offset + delta).clamp(0.0, max);
+                entry.scroll_offset = next;
+                ("plugin-scroll", next)
+            }
+        };
+        if self.settings.reduced_motion {
+            tx.scroll_to_instant(target.0, 0.0, target.1);
+        } else {
+            tx.scroll_to(target.0, 0.0, target.1);
+        }
+        tx.live_only();
+    }
+
+    fn scroll_plugin_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
+        let target = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            if entry.detail_meta_focused {
+                let next = if to_end {
+                    entry.detail_meta_scroll_max.max(0.0)
+                } else {
+                    0.0
+                };
+                entry.detail_meta_scroll_offset = next;
+                ("plugin-detail-meta-scroll", next)
+            } else {
+                let next = if to_end {
+                    entry.scroll_max.max(0.0)
+                } else {
+                    0.0
+                };
+                entry.scroll_offset = next;
+                ("plugin-scroll", next)
+            }
+        };
+        if self.settings.reduced_motion {
+            tx.scroll_to_instant(target.0, 0.0, target.1);
+        } else {
+            tx.scroll_to(target.0, 0.0, target.1);
+        }
+        tx.live_only();
+    }
+
+    pub(crate) fn handle_plugin_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.subview != Some(SubView::Plugin) {
             return false;
         }
@@ -4017,10 +4557,43 @@ impl AppState {
             return false;
         };
         if view.pending_confirm.is_some() {
-            if ev.key == Key::Escape {
-                self.cancel_plugin_confirm(tx);
-            } else if ev.key == Key::Enter && !ev.mods.shift {
-                self.confirm_plugin_confirm(tx);
+            match ev.key {
+                Key::Escape => self.cancel_plugin_confirm(tx),
+                Key::Tab | Key::Left | Key::Right => {
+                    let focus_cancel = {
+                        let Some(pending) = self
+                            .plugin_view
+                            .as_mut()
+                            .and_then(|view| view.pending_confirm.as_mut())
+                        else {
+                            return true;
+                        };
+                        pending.focus_cancel = !pending.focus_cancel;
+                        pending.focus_cancel
+                    };
+                    tx.focus(
+                        if focus_cancel {
+                            "plugin-confirm-cancel"
+                        } else {
+                            "plugin-confirm-ok"
+                        },
+                        false,
+                    );
+                    self.animate_if_enabled(tx);
+                }
+                Key::Enter if !ev.mods.shift => {
+                    let focus_cancel = self
+                        .plugin_view
+                        .as_ref()
+                        .and_then(|view| view.pending_confirm.as_ref())
+                        .is_some_and(|pending| pending.focus_cancel);
+                    if focus_cancel {
+                        self.cancel_plugin_confirm(tx);
+                    } else {
+                        self.confirm_plugin_confirm(tx);
+                    }
+                }
+                _ => {}
             }
             return true;
         }
@@ -4036,44 +4609,19 @@ impl AppState {
             }
             if !ev.mods.alt {
                 match ev.key {
-                    Key::Up => {
-                        self.move_plugin_action_panel(-1);
-                        return true;
-                    }
-                    Key::Down => {
-                        self.move_plugin_action_panel(1);
-                        return true;
-                    }
-                    Key::Enter if !ev.mods.shift => {
-                        self.activate_plugin_drawer(tx);
-                        return true;
-                    }
+                    Key::Up => self.move_plugin_action_panel(-1, tx),
+                    Key::Down => self.move_plugin_action_panel(1, tx),
+                    Key::PageUp => self.move_plugin_action_panel(-4, tx),
+                    Key::PageDown => self.move_plugin_action_panel(4, tx),
+                    Key::Enter if !ev.mods.shift => self.activate_plugin_drawer(tx),
+                    _ if ctrl && !ev.mods.shift => match ctrl_char(ev) {
+                        Some('n') => self.move_plugin_action_panel(1, tx),
+                        Some('p') => self.move_plugin_action_panel(-1, tx),
+                        _ => {}
+                    },
                     _ => {}
                 }
-                if ctrl && !ev.mods.shift {
-                    match ctrl_char(ev) {
-                        Some('n') => {
-                            self.move_plugin_action_panel(1);
-                            return true;
-                        }
-                        Some('p') => {
-                            self.move_plugin_action_panel(-1);
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
             }
-        }
-        if ev.key == Key::Backspace
-            && !ctrl
-            && !ev.mods.alt
-            && !view.action_panel_open
-            && !self.plugin_form_edits.values().any(|edit| edit.focused)
-            && self.query.text.is_empty()
-            && view.stack.len() <= 1
-        {
-            self.exit_plugin_view(tx);
             return true;
         }
         if ev.key == Key::Escape {
@@ -4087,6 +4635,160 @@ impl AppState {
         if ctrl && ev.key == Key::Enter {
             return true;
         }
+        let text_input_active = (self.query.focused && !self.query.text.is_empty())
+            || self.plugin_form_edits.values().any(|edit| edit.focused);
+        if !(is_text_edit_shortcut(ev) && text_input_active) {
+            let matched_action = view
+                .flattened_actions()
+                .into_iter()
+                .find(|row| {
+                    row.action
+                        .shortcut
+                        .as_deref()
+                        .is_some_and(|shortcut| plugin_shortcut_matches(shortcut, ev))
+                })
+                .map(|row| (row.action, view.selected_item_id()));
+            if let Some((action, item_id)) = matched_action {
+                self.execute_plugin_action(action, &item_id, tx);
+                return true;
+            }
+        }
+        if self.plugin_view_is_form() {
+            return false;
+        }
+        if ev.key == Key::Backspace
+            && !ctrl
+            && !ev.mods.alt
+            && self.query.text.is_empty()
+            && view.stack.len() <= 1
+        {
+            self.exit_plugin_view(tx);
+            return true;
+        }
+        let query_can_move_caret = self.query.focused && !self.query.text.is_empty();
+        let detail_info = view.top().and_then(|entry| match &entry.view {
+            runecall_plugin_proto::ui::View::Detail(detail) => Some((
+                !detail.content.metadata.is_empty(),
+                entry.detail_meta_focused,
+            )),
+            _ => None,
+        });
+        if ev.key == Key::Tab && !ctrl && !ev.mods.alt {
+            if let Some((has_meta, meta_focused)) = detail_info {
+                if has_meta {
+                    self.set_plugin_detail_pane(!meta_focused, tx);
+                }
+                return true;
+            }
+            let delta = if ev.mods.shift { -1 } else { 1 };
+            let _ = self.cycle_plugin_filter(delta, tx);
+            return true;
+        }
+        if let Some((has_meta, _meta_focused)) = detail_info {
+            if ctrl && !ev.mods.shift && !ev.mods.alt {
+                match ctrl_char(ev) {
+                    Some('n') => {
+                        self.scroll_plugin_detail(64.0, tx);
+                        return true;
+                    }
+                    Some('p') => {
+                        self.scroll_plugin_detail(-64.0, tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            if !ctrl && !ev.mods.alt {
+                match ev.key {
+                    Key::Up => {
+                        self.scroll_plugin_detail(-64.0, tx);
+                        return true;
+                    }
+                    Key::Down => {
+                        self.scroll_plugin_detail(64.0, tx);
+                        return true;
+                    }
+                    Key::PageUp => {
+                        self.scroll_plugin_detail(-220.0, tx);
+                        return true;
+                    }
+                    Key::PageDown => {
+                        self.scroll_plugin_detail(220.0, tx);
+                        return true;
+                    }
+                    Key::Home if !ev.mods.shift && !query_can_move_caret => {
+                        self.scroll_plugin_detail_edge(false, tx);
+                        return true;
+                    }
+                    Key::End if !ev.mods.shift && !query_can_move_caret => {
+                        self.scroll_plugin_detail_edge(true, tx);
+                        return true;
+                    }
+                    Key::Right if !ev.mods.shift && has_meta && !query_can_move_caret => {
+                        self.set_plugin_detail_pane(true, tx);
+                        return true;
+                    }
+                    Key::Left if !ev.mods.shift && has_meta && !query_can_move_caret => {
+                        self.set_plugin_detail_pane(false, tx);
+                        return true;
+                    }
+                    Key::Enter if !ev.mods.shift => {
+                        self.activate_plugin_primary(tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            return false;
+        }
+        if ev.mods.alt
+            && !ctrl
+            && !ev.mods.shift
+            && view.top().is_some_and(|entry| entry.showing_detail)
+        {
+            match ev.key {
+                Key::Up => {
+                    self.scroll_plugin_split_detail(-64.0, tx);
+                    return true;
+                }
+                Key::Down => {
+                    self.scroll_plugin_split_detail(64.0, tx);
+                    return true;
+                }
+                Key::PageUp => {
+                    self.scroll_plugin_split_detail(-200.0, tx);
+                    return true;
+                }
+                Key::PageDown => {
+                    self.scroll_plugin_split_detail(200.0, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if ctrl
+            && !ev.mods.shift
+            && !ev.mods.alt
+            && view.top().is_some_and(|entry| {
+                matches!(
+                    entry.view,
+                    runecall_plugin_proto::ui::View::List(_)
+                        | runecall_plugin_proto::ui::View::Grid(_)
+                )
+            })
+        {
+            match ctrl_char(ev) {
+                Some('n') => {
+                    self.move_plugin_selection(1, 0, tx);
+                    return true;
+                }
+                Some('p') => {
+                    self.move_plugin_selection(-1, 0, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
             match ev.key {
                 Key::Up => {
@@ -4097,11 +4799,27 @@ impl AppState {
                     self.move_plugin_selection(1, 0, tx);
                     return true;
                 }
-                Key::Left if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
+                Key::PageUp => {
+                    self.move_plugin_selection(-4, 0, tx);
+                    return true;
+                }
+                Key::PageDown => {
+                    self.move_plugin_selection(4, 0, tx);
+                    return true;
+                }
+                Key::Left
+                    if !ev.mods.shift
+                        && !query_can_move_caret
+                        && view.top().is_some_and(|entry| entry.is_grid()) =>
+                {
                     self.move_plugin_selection(0, -1, tx);
                     return true;
                 }
-                Key::Right if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
+                Key::Right
+                    if !ev.mods.shift
+                        && !query_can_move_caret
+                        && view.top().is_some_and(|entry| entry.is_grid()) =>
+                {
                     self.move_plugin_selection(0, 1, tx);
                     return true;
                 }
@@ -6434,22 +7152,26 @@ impl AppState {
                 command_id,
                 mode,
                 title,
-            } => match mode {
-                CommandMode::View => {
-                    self.open_plugin_command(plugin_id, command_id, title, tx);
+            } => {
+                self.record_usage(&row_id);
+                match mode {
+                    CommandMode::View => {
+                        self.open_plugin_command(plugin_id, command_id, title, tx);
+                    }
+                    CommandMode::NoView => {
+                        self.run_plugin_no_view(plugin_id, command_id);
+                    }
+                    CommandMode::Index => {
+                        self.host
+                            .plugin_request(PluginHostRequest::CommandIndexSync {
+                                plugin_id,
+                                params: CommandIndexSyncParams { command_id },
+                            });
+                    }
                 }
-                CommandMode::NoView => {
-                    self.run_plugin_no_view(plugin_id, command_id);
-                }
-                CommandMode::Index => {
-                    self.host
-                        .plugin_request(PluginHostRequest::CommandIndexSync {
-                            plugin_id,
-                            params: CommandIndexSyncParams { command_id },
-                        });
-                }
-            },
+            }
             Action::PluginIndexEntry { plugin_id, entry } => {
+                self.record_usage(&row_id);
                 self.execute_plugin_index_entry(plugin_id, entry, tx);
             }
             Action::OpenFile { path } => {
@@ -14575,7 +15297,11 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.copy_screen_ocr_text(tx);
         return true;
     }
-    if s.modal == Modal::None && !s.panel_open && s.subview == Some(SubView::Plugin) {
+    if s.modal == Modal::None
+        && !s.panel_open
+        && s.subview == Some(SubView::Plugin)
+        && !s.plugin_view_is_form()
+    {
         if let Some(text) = plain_text_key(ev) {
             s.query.focused = true;
             s.query.insert(&text);
@@ -14604,6 +15330,92 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     false
+}
+
+fn is_text_edit_shortcut(ev: &KeyEvent) -> bool {
+    let ctrl = ev.mods.ctrl || ev.mods.cmd;
+    ctrl && !ev.mods.shift
+        && !ev.mods.alt
+        && matches!(ctrl_char(ev), Some('a' | 'c' | 'v' | 'x' | 'z' | 'y'))
+}
+
+fn plugin_shortcut_matches(shortcut: &str, ev: &KeyEvent) -> bool {
+    let mut want_ctrl = false;
+    let mut want_shift = false;
+    let mut want_alt = false;
+    let mut key_token: Option<String> = None;
+    for raw in shortcut.split('+') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            continue;
+        }
+        match token.as_str() {
+            "ctrl" | "control" | "cmd" | "command" | "meta" => want_ctrl = true,
+            "shift" => want_shift = true,
+            "alt" | "option" => want_alt = true,
+            _ => {
+                if key_token.is_some() {
+                    return false;
+                }
+                key_token = Some(token);
+            }
+        }
+    }
+    let Some(token) = key_token else {
+        return false;
+    };
+    let is_fn_key = token.starts_with('f')
+        && token.len() >= 2
+        && token.len() <= 3
+        && token[1..]
+            .parse::<u8>()
+            .is_ok_and(|n| (1..=12).contains(&n));
+    if !want_ctrl && !want_shift && !want_alt && !is_fn_key {
+        return false;
+    }
+    let has_ctrl = ev.mods.ctrl || ev.mods.cmd;
+    if has_ctrl != want_ctrl || ev.mods.shift != want_shift || ev.mods.alt != want_alt {
+        return false;
+    }
+    match token.as_str() {
+        "enter" | "return" => ev.key == Key::Enter,
+        "tab" => ev.key == Key::Tab,
+        "space" => matches!(&ev.key, Key::Text(t) if t == " ") || ev.key == Key::Command(' '),
+        "backspace" => ev.key == Key::Backspace,
+        "delete" | "del" => ev.key == Key::Delete,
+        "escape" | "esc" => ev.key == Key::Escape,
+        "up" => ev.key == Key::Up,
+        "down" => ev.key == Key::Down,
+        "left" => ev.key == Key::Left,
+        "right" => ev.key == Key::Right,
+        "home" => ev.key == Key::Home,
+        "end" => ev.key == Key::End,
+        "pageup" => ev.key == Key::PageUp,
+        "pagedown" => ev.key == Key::PageDown,
+        "f1" => ev.key == Key::Function(1),
+        "f2" => ev.key == Key::Function(2),
+        "f3" => ev.key == Key::Function(3),
+        "f4" => ev.key == Key::Function(4),
+        "f5" => ev.key == Key::Function(5),
+        "f6" => ev.key == Key::Function(6),
+        "f7" => ev.key == Key::Function(7),
+        "f8" => ev.key == Key::Function(8),
+        "f9" => ev.key == Key::Function(9),
+        "f10" => ev.key == Key::Function(10),
+        "f11" => ev.key == Key::Function(11),
+        "f12" => ev.key == Key::Function(12),
+        s if s.len() == 1 => {
+            let expected = s.as_bytes()[0].to_ascii_lowercase();
+            match &ev.key {
+                Key::Command(ch) => ch.is_ascii() && (*ch as u8).to_ascii_lowercase() == expected,
+                Key::Text(text) if text.len() == 1 => {
+                    text.as_bytes()[0].to_ascii_lowercase() == expected
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// `Ctrl+Tab` / `Ctrl+Shift+Tab` for cycling Settings tabs.

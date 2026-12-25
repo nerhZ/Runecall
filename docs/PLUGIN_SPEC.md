@@ -205,7 +205,7 @@ registry_read = []
 **Permissions (`PermissionsSpec`)**
 - `network`: `Vec<String>` allowed hostnames (lowercase ASCII hostnames or `*.domain.com` wildcards; no schemes, paths, whitespace, or ports).
 - `oauth`: `Vec<String>` declared OAuth provider identifiers (non-empty strings).
-- `fs_read`: `Vec<String>` declared read-only path/variable roots (e.g. `"$STEAM_DIR"`, `"$HOME"`).
+- `fs_read`: `Vec<String>` declared read-only path/variable roots (e.g. `"$STEAM_DIR"`, `"$HOME"`). In addition to single-path variables, hosts may resolve the multi-root `"$STEAM_LIBRARIES"` variable to every Steam library folder listed in `<STEAM_DIR>/steamapps/libraryfolders.vdf` (modern `"path"` entries and legacy numeric entries); unreadable or missing VDF files yield no extra roots.
 - `open_uri`: `Vec<String>` allowed URI schemes (lowercase ASCII scheme chars `[a-z0-9+.-]`, starting with `[a-z]`, no trailing `:` or `://`).
 - `clipboard`: `bool` (default `false`).
 - `registry_read`: `Vec<String>` Windows registry key prefixes (e.g. `"HKCU\\Software\\Valve\\Steam"`).

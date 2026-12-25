@@ -14,11 +14,11 @@ use crate::proto::rpc::{
     FormSubmittedParams, FramingError, FsDirEntry, FsListDirParams, FsListDirResult,
     FsReadTextParams, FsReadTextResult, HttpFetchParams, HttpFetchResult, HudShowParams,
     IndexEntry, IndexReplaceParams, IndexReplaceResult, IndexSyncResult, InitializeParams,
-    InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthTokenParams,
-    OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult, ReadFrameError,
-    RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse, SearchChangedParams,
-    SecretsDeleteParams, SecretsGetParams, SecretsSetParams, SelectionChangedParams, encode_line,
-    methods, read_framed_line,
+    InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthDeleteParams,
+    OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
+    ReadFrameError, RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse,
+    SearchChangedParams, SecretsDeleteParams, SecretsGetParams, SecretsSetParams,
+    SelectionChangedParams, encode_line, methods, read_framed_line,
 };
 use crate::proto::ui::{NavDirective, RenderFrame};
 
@@ -218,6 +218,15 @@ impl<'a> HostClient<'a> {
             force_refresh,
         };
         self.call(methods::HOST_OAUTH_TOKEN, serde_json::to_value(params)?)
+    }
+
+    pub fn oauth_delete(&mut self, provider: impl Into<String>) -> Result<bool, SdkError> {
+        let params = OAuthDeleteParams {
+            provider: provider.into(),
+        };
+        let result: OkResult =
+            self.call(methods::HOST_OAUTH_DELETE, serde_json::to_value(params)?)?;
+        Ok(result.ok)
     }
 
     pub fn secrets_get(&mut self, key: impl Into<String>) -> Result<Option<String>, SdkError> {

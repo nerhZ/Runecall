@@ -12,7 +12,7 @@ use runecall_plugin_proto::ui::{
 };
 
 use crate::app::AppState;
-use crate::plugins::artwork::artwork_cache_key;
+use crate::plugins::artwork::{artwork_cache_key, artwork_cache_key_for_bucket};
 use crate::plugins::ui_state::{PluginNavEntry, PluginViewState};
 use crate::theme;
 
@@ -20,6 +20,14 @@ const SCROLL_END_PAD: f32 = 18.0;
 const ACTION_DRAWER_WIDTH: f32 = 276.0;
 const SPLIT_DETAIL_WIDTH: f32 = 372.0;
 const METADATA_PANEL_WIDTH: f32 = 248.0;
+
+fn selected_accent_text() -> Color {
+    if theme::theme_is_light() {
+        theme::accent()
+    } else {
+        theme::accent_soft()
+    }
+}
 
 fn tone_color(tone: Tone) -> Color {
     match tone {
@@ -103,12 +111,33 @@ fn artwork_pixels<'a>(
     s: &'a AppState,
     plugin_id: &str,
     source: &IconSource,
+    max_width: u32,
+    max_height: u32,
 ) -> Option<&'a rune::Pixels> {
     if !matches!(source, IconSource::Url(_) | IconSource::File(_)) {
         return None;
     }
-    let key = artwork_cache_key(plugin_id, source);
-    s.plugin_artwork.get(&key)
+    let key = artwork_cache_key(plugin_id, source, max_width, max_height);
+    if let Some(pixels) = s.plugin_artwork.get(&key) {
+        return Some(pixels);
+    }
+    for bucket in ["lg", "md", "sm"] {
+        let fallback_key = artwork_cache_key_for_bucket(plugin_id, source, bucket);
+        if let Some(pixels) = s.plugin_artwork.get(&fallback_key) {
+            return Some(pixels);
+        }
+    }
+    None
+}
+
+pub(crate) fn plugin_form_control_key(field: &FormField) -> String {
+    match &field.kind {
+        FormFieldKind::Text { .. }
+        | FormFieldKind::Password { .. }
+        | FormFieldKind::TextArea { .. } => format!("plugin-form-input-{}", field.id),
+        FormFieldKind::Checkbox { .. } => format!("plugin-form-check-{}", field.id),
+        FormFieldKind::Dropdown { .. } => format!("plugin-form-drop-{}", field.id),
+    }
 }
 
 fn plugin_icon_el(
@@ -131,7 +160,7 @@ fn plugin_icon_el(
     };
     match &icon.source {
         IconSource::Url(_) | IconSource::File(_) => {
-            if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source) {
+            if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source, 64, 64) {
                 return el()
                     .size(size, size)
                     .radius(radius)
@@ -265,7 +294,20 @@ pub fn plugin_view(s: &AppState) -> El {
     if let Some(error) = &plugin.error {
         view = view.child(error_banner(error));
     }
-    view.child(plugin_body(s, plugin, entry))
+    let body_key = format!(
+        "plugin-body-{}-{}",
+        plugin.stack.len(),
+        entry.map(|entry| entry.view_id()).unwrap_or("loading")
+    );
+    view.child(
+        col()
+            .key(body_key)
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .transition(crate::view::tab_enter_anim(0.0, 6.0))
+            .child(plugin_body(s, plugin, entry)),
+    )
 }
 
 fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNavEntry>) -> El {
@@ -290,25 +332,35 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
         format!("{kind_label} view")
     };
     let monogram = theme::monogram(&plugin.plugin_name);
+    let icon_tile = if let Some(pixels) = s.plugin_icon(&plugin.plugin_id, Some(&plugin.command_id))
+    {
+        row()
+            .size(36.0, 36.0)
+            .radius(10.0)
+            .fill(theme::surface_raised())
+            .border(1.0, theme::selection_border())
+            .center()
+            .child(el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit))
+    } else {
+        row()
+            .size(36.0, 36.0)
+            .radius(10.0)
+            .fill(theme::alpha(theme::accent(), 0.13))
+            .border(1.0, theme::alpha(theme::accent(), 0.34))
+            .center()
+            .child(
+                text(monogram)
+                    .font(theme::style(14.5, 720.0))
+                    .color(theme::accent_soft()),
+            )
+    };
     let mut header = row()
         .key("plugin-header")
         .w_full()
         .min_h(42.0)
         .gap(11.0)
         .center_y()
-        .child(
-            row()
-                .size(36.0, 36.0)
-                .radius(10.0)
-                .fill(theme::alpha(theme::accent(), 0.13))
-                .border(1.0, theme::alpha(theme::accent(), 0.34))
-                .center()
-                .child(
-                    text(monogram)
-                        .font(theme::style(14.5, 720.0))
-                        .color(theme::accent_soft()),
-                ),
-        )
+        .child(icon_tile)
         .child(
             col()
                 .grow(1.0)
@@ -364,7 +416,6 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
             .font(theme::style(10.0, 580.0))
             .color(theme::muted()),
         );
-    let _ = s;
     header.child(stack_pill)
 }
 
@@ -487,6 +538,7 @@ fn filter_strip(
         .min_h(28.0)
         .gap(6.0)
         .center_y()
+        .flex_wrap()
         .role("tablist")
         .label(
             filter
@@ -529,6 +581,7 @@ fn filter_strip(
                 } else {
                     theme::veil(0.06)
                 })
+                .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.set_plugin_filter(option_id.clone(), tx);
                 })
@@ -655,23 +708,6 @@ fn main_scroll(entry: &PluginNavEntry, content: El) -> El {
     crate::view::scroll_fade_wrap("plugin-scroll-wrap", scroll, entry.scroll_fades, 0.05, 0.07)
 }
 
-fn detail_scroll(
-    key: &'static str,
-    fade_key: &'static str,
-    content: El,
-    fades: crate::app::ScrollFades,
-) -> El {
-    let scroll = col()
-        .key(key)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .scroll_margin(SCROLL_END_PAD)
-        .child(content);
-    crate::view::scroll_fade_wrap(fade_key, scroll, fades, 0.05, 0.06)
-}
-
 fn list_view_body(
     s: &AppState,
     plugin: &PluginViewState,
@@ -729,25 +765,19 @@ fn list_view_body(
             .min_h(0.0)
             .child(pane);
     }
-    let selected_detail = plugin
-        .selected_list_item()
-        .and_then(|item| item.detail)
-        .or_else(|| {
-            plugin
-                .selected_list_item()
-                .map(|_| DetailContent::default())
-        });
-    let detail = split_detail_pane(
-        s,
-        plugin,
-        entry,
-        selected_detail.as_ref().or_else(|| {
-            view.sections
-                .iter()
-                .flat_map(|section| &section.items)
-                .find_map(|item| item.detail.as_ref())
-        }),
-    );
+    let selected_detail = if plugin.selected_is_load_more() {
+        None
+    } else {
+        plugin
+            .selected_list_item()
+            .and_then(|item| item.detail)
+            .or_else(|| {
+                plugin
+                    .selected_list_item()
+                    .map(|_| DetailContent::default())
+            })
+    };
+    let detail = split_detail_pane(s, plugin, entry, selected_detail.as_ref());
     row()
         .w_full()
         .grow(1.0)
@@ -792,10 +822,42 @@ fn section_header(key: String, title: &str, subtitle: Option<&str>) -> El {
 }
 
 fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, selected: bool) -> El {
+    let subtitle = item
+        .subtitle
+        .as_deref()
+        .filter(|text| !text.trim().is_empty());
+    let label = match subtitle {
+        Some(subtitle) => format!("{}, {subtitle}", item.title),
+        None => item.title.clone(),
+    };
+    let mut text_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
+        text(item.title.clone())
+            .font(theme::style(12.5, if selected { 680.0 } else { 610.0 }))
+            .color(if selected {
+                selected_accent_text()
+            } else {
+                theme::ink()
+            })
+            .min_w(0.0)
+            .truncate(),
+    );
+    if let Some(subtitle) = subtitle {
+        text_col = text_col.child(
+            text(subtitle.to_owned())
+                .font(theme::style(10.5, 460.0))
+                .color(if selected {
+                    theme::mix(theme::ink(), theme::muted(), 0.35)
+                } else {
+                    theme::muted()
+                })
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
     let mut content = row()
         .key(format!("plugin-list-item-{index}"))
         .role("option")
-        .label(item.title.clone())
+        .label(label)
         .a11y_selected(selected)
         .w_full()
         .min_h(58.0)
@@ -805,20 +867,20 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
         .center_y()
         .radius(10.0)
         .fill(if selected {
-            theme::selection_tint()
+            theme::alpha(theme::accent(), 0.11)
         } else {
             Color::TRANSPARENT
         })
         .border(
             1.0,
             if selected {
-                theme::selection_border()
+                theme::alpha(theme::accent(), 0.42)
             } else {
                 Color::TRANSPARENT
             },
         )
         .hover_fill(if selected {
-            theme::alpha(theme::accent(), 0.13)
+            theme::alpha(theme::accent(), 0.16)
         } else {
             theme::veil(0.05)
         })
@@ -826,6 +888,11 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             s.activate_plugin_list_index(index, tx);
         })
+        .child(el().w(3.0).h(24.0).radius(1.5).fill(if selected {
+            theme::accent()
+        } else {
+            Color::TRANSPARENT
+        }))
         .child(plugin_icon_el(
             s,
             plugin_id,
@@ -834,90 +901,18 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
             9.0,
             &item.title,
         ))
-        .child(
-            col().grow(1.0).min_w(0.0).gap(2.0).child(
-                text(item.title.clone())
-                    .font(theme::style(12.5, 610.0))
-                    .color(theme::ink())
-                    .min_w(0.0)
-                    .truncate(),
-            ),
-        );
-    if let Some(subtitle) = &item.subtitle
-        && !subtitle.trim().is_empty()
-    {
-        // Replace the title-only column with title + subtitle while preserving one keyed column.
-        let _ = content;
-        content = row()
-            .key(format!("plugin-list-item-{index}"))
-            .role("option")
-            .label(format!("{}, {subtitle}", item.title))
-            .a11y_selected(selected)
-            .w_full()
-            .min_h(58.0)
-            .px(10.0)
-            .py(7.0)
-            .gap(11.0)
-            .center_y()
-            .radius(10.0)
-            .fill(if selected {
-                theme::selection_tint()
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if selected {
-                    theme::selection_border()
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .hover_fill(if selected {
-                theme::alpha(theme::accent(), 0.13)
-            } else {
-                theme::veil(0.05)
-            })
-            .preserve_focus_on_press(true)
-            .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                s.activate_plugin_list_index(index, tx);
-            })
-            .child(plugin_icon_el(
-                s,
-                plugin_id,
-                item.icon.as_ref(),
-                38.0,
-                9.0,
-                &item.title,
-            ))
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(
-                        text(item.title.clone())
-                            .font(theme::style(12.5, 610.0))
-                            .color(theme::ink())
-                            .min_w(0.0)
-                            .truncate(),
-                    )
-                    .child(
-                        text(subtitle.clone())
-                            .font(theme::style(10.5, 460.0))
-                            .color(theme::muted())
-                            .min_w(0.0)
-                            .truncate(),
-                    ),
-            );
-    }
+        .child(text_col);
     if !item.accessories.is_empty() {
         content = content.child(accessory_list(&item.accessories));
     }
     content.child(
         text("›")
-            .font(theme::style(13.0, 500.0))
-            .color(theme::faint()),
+            .font(theme::style(13.0, if selected { 680.0 } else { 500.0 }))
+            .color(if selected {
+                selected_accent_text()
+            } else {
+                theme::faint()
+            }),
     )
 }
 
@@ -987,20 +982,29 @@ fn grid_view_body(
             "No results",
         )
     } else {
-        let columns = view.columns.clamp(2, 6) as usize;
-        let tile_width = ((960.0 - 34.0 - 10.0 * (columns.saturating_sub(1) as f32))
-            / columns as f32)
-            .max(112.0);
-        let image_height = match view.aspect {
-            GridAspect::Square => tile_width,
-            GridAspect::Portrait2x3 => tile_width * 1.5,
-            GridAspect::Landscape16x9 => tile_width * 9.0 / 16.0,
+        let columns = crate::plugins::ui_state::effective_grid_columns(view.columns);
+        let gap = if columns >= 6 { 8.0 } else { 10.0 };
+        let mut pane_width = if entry.showing_detail {
+            960.0 - 28.0 - 11.0 - 1.0 - SPLIT_DETAIL_WIDTH * 0.82
+        } else {
+            960.0 - 28.0
+        };
+        if plugin.action_panel_open {
+            pane_width = (pane_width - (ACTION_DRAWER_WIDTH + 10.0)).max(200.0);
         }
-        .clamp(100.0, 278.0);
+        let tile_width =
+            ((pane_width - gap * (columns.saturating_sub(1) as f32)) / columns as f32).max(84.0);
+        let image_width = (tile_width - 10.0).max(68.0);
+        let image_height = match view.aspect {
+            GridAspect::Square => image_width,
+            GridAspect::Portrait2x3 => image_width * 1.5,
+            GridAspect::Landscape16x9 => image_width * 9.0 / 16.0,
+        }
+        .clamp(76.0, 240.0);
         let mut grid = col()
             .key("plugin-grid")
             .w_full()
-            .gap(10.0)
+            .gap(gap)
             .pb(SCROLL_END_PAD);
         let mut global_index = 0usize;
         for (section_index, section) in sections.iter().enumerate() {
@@ -1014,7 +1018,7 @@ fn grid_view_body(
                 ));
             }
             for chunk in section.items.chunks(columns) {
-                let mut grid_row = row().w_full().gap(10.0);
+                let mut grid_row = row().w_full().gap(gap);
                 for item in chunk {
                     let selected = global_index == entry.selected_index;
                     grid_row = grid_row.child(grid_tile(
@@ -1035,7 +1039,7 @@ fn grid_view_body(
             }
         }
         if view.has_more {
-            let mut grid_row = row().w_full().gap(10.0);
+            let mut grid_row = row().w_full().gap(gap);
             grid_row = grid_row.child(grid_load_more_tile(
                 selected_load_more(plugin),
                 image_height,
@@ -1056,25 +1060,19 @@ fn grid_view_body(
             .min_h(0.0)
             .child(pane);
     }
-    let selected_detail = plugin
-        .selected_grid_item()
-        .and_then(|item| item.detail)
-        .or_else(|| {
-            plugin
-                .selected_grid_item()
-                .map(|_| DetailContent::default())
-        });
-    let detail = split_detail_pane(
-        s,
-        plugin,
-        entry,
-        selected_detail.as_ref().or_else(|| {
-            view.sections
-                .iter()
-                .flat_map(|section| &section.items)
-                .find_map(|item| item.detail.as_ref())
-        }),
-    );
+    let selected_detail = if plugin.selected_is_load_more() {
+        None
+    } else {
+        plugin
+            .selected_grid_item()
+            .and_then(|item| item.detail)
+            .or_else(|| {
+                plugin
+                    .selected_grid_item()
+                    .map(|_| DetailContent::default())
+            })
+    };
+    let detail = split_detail_pane(s, plugin, entry, selected_detail.as_ref());
     row()
         .w_full()
         .grow(1.0)
@@ -1123,15 +1121,21 @@ fn grid_tile(
         .border(
             1.0,
             if selected {
-                theme::alpha(theme::accent(), 0.62)
+                theme::alpha(theme::accent(), 0.45)
             } else {
                 theme::border_faint()
             },
         );
-    if let Some(pixels) = artwork_pixels(s, plugin_id, &item.image.source) {
+    if let Some(pixels) = artwork_pixels(s, plugin_id, &item.image.source, 240, 360) {
+        let art_key = format!(
+            "plugin-art-{plugin_id}-{}",
+            artwork_cache_key(plugin_id, &item.image.source, 240, 360)
+        );
         image = image.child(
-            el().w_full()
+            el().key(art_key)
+                .w_full()
                 .h_full()
+                .transition(crate::view::enter_anim(0.0, 0.0))
                 .pixels_fit(pixels, grid_surface_fit(fit)),
         );
     } else if let IconSource::Emoji(emoji) = &item.image.source {
@@ -1195,8 +1199,12 @@ fn grid_tile(
     // Build the caption column with an optional subtitle line.
     let caption = col().w_full().gap(1.0).px(2.0).pb(2.0).child(
         text(item.title.clone())
-            .font(theme::style(11.5, 610.0))
-            .color(theme::ink())
+            .font(theme::style(11.5, if selected { 690.0 } else { 610.0 }))
+            .color(if selected {
+                selected_accent_text()
+            } else {
+                theme::ink()
+            })
             .truncate(),
     );
     let caption = if let Some(subtitle) = &item.subtitle
@@ -1205,7 +1213,11 @@ fn grid_tile(
         caption.child(
             text(subtitle.clone())
                 .font(theme::style(10.0, 460.0))
-                .color(theme::muted())
+                .color(if selected {
+                    theme::mix(theme::ink(), theme::muted(), 0.35)
+                } else {
+                    theme::muted()
+                })
                 .truncate(),
         )
     } else {
@@ -1226,20 +1238,20 @@ fn grid_tile(
         .padding(5.0)
         .radius(12.0)
         .fill(if selected {
-            theme::selection_tint()
+            theme::alpha(theme::accent(), 0.15)
         } else {
             Color::TRANSPARENT
         })
         .border(
-            1.0,
+            2.0,
             if selected {
-                theme::selection_border()
+                theme::accent()
             } else {
                 Color::TRANSPARENT
             },
         )
         .hover_fill(if selected {
-            theme::alpha(theme::accent(), 0.1)
+            theme::alpha(theme::accent(), 0.20)
         } else {
             theme::veil(0.05)
         })
@@ -1262,19 +1274,23 @@ fn grid_load_more_tile(selected: bool, image_height: f32) -> El {
         .padding(5.0)
         .radius(12.0)
         .fill(if selected {
-            theme::selection_tint()
+            theme::alpha(theme::accent(), 0.15)
         } else {
             Color::TRANSPARENT
         })
         .border(
-            1.0,
+            2.0,
             if selected {
-                theme::selection_border()
+                theme::accent()
             } else {
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(theme::veil(0.05))
+        .hover_fill(if selected {
+            theme::alpha(theme::accent(), 0.20)
+        } else {
+            theme::veil(0.05)
+        })
         .on_press(|s: &mut AppState, tx: &mut Tx| s.activate_plugin_load_more_ui(tx))
         .child(
             col()
@@ -1405,12 +1421,28 @@ fn split_detail_pane(
         .fill(theme::veil(0.018))
         .border(1.0, theme::border_faint())
         .padding(6.0)
-        .child(detail_scroll(
-            "plugin-split-detail-scroll",
-            "plugin-split-detail-fade",
-            content,
-            entry.scroll_fades,
-        ))
+        .child({
+            let scroll = col()
+                .key("plugin-split-detail-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .scroll_margin(SCROLL_END_PAD)
+                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                    if !s.update_plugin_split_detail_scroll(pos.offset[1], pos.max[1]) {
+                        tx.live_only();
+                    }
+                })
+                .child(content);
+            crate::view::scroll_fade_wrap(
+                "plugin-split-detail-fade",
+                scroll,
+                entry.split_detail_scroll_fades,
+                0.05,
+                0.06,
+            )
+        })
 }
 
 fn detail_hero(s: &AppState, plugin_id: &str, icon: &IconRef, height: f32, label: &str) -> El {
@@ -1426,8 +1458,18 @@ fn detail_hero(s: &AppState, plugin_id: &str, icon: &IconRef, height: f32, label
             0.55,
         ))
         .border(1.0, theme::border_faint());
-    if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source) {
-        frame = frame.child(el().w_full().h_full().pixels_fit(pixels, SurfaceFit::Fill));
+    if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source, 480, 360) {
+        let art_key = format!(
+            "plugin-hero-{plugin_id}-{}",
+            artwork_cache_key(plugin_id, &icon.source, 480, 360)
+        );
+        frame = frame.child(
+            el().key(art_key)
+                .w_full()
+                .h_full()
+                .transition(crate::view::enter_anim(0.0, 0.0))
+                .pixels_fit(pixels, SurfaceFit::Fill),
+        );
     } else {
         let glyph = match &icon.source {
             IconSource::Emoji(emoji) => emoji.clone(),
@@ -1581,6 +1623,7 @@ fn detail_view_body(
                 .wrap(),
         );
     }
+    let has_meta = !content.metadata.is_empty();
     let main_pane = col()
         .w_full()
         .grow(1.0)
@@ -1588,7 +1631,7 @@ fn detail_view_body(
         .h_full()
         .min_h(0.0)
         .child(main_scroll(entry, main));
-    if content.metadata.is_empty() {
+    if !has_meta {
         return col()
             .key("plugin-detail")
             .w_full()
@@ -1598,6 +1641,20 @@ fn detail_view_body(
             .min_h(0.0)
             .child(main_pane);
     }
+    let main_focused = !entry.detail_meta_focused;
+    let main_pane = main_pane
+        .radius(13.0)
+        .padding(4.0)
+        .border(
+            1.5,
+            if main_focused {
+                theme::alpha(theme::accent(), 0.45)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_plugin_detail_pane(false, tx));
     let mut meta_col = col().w_full().gap(9.0).pb(SCROLL_END_PAD);
     for (index, item) in content.metadata.iter().enumerate() {
         meta_col = meta_col.child(metadata_item_el(
@@ -1606,28 +1663,54 @@ fn detail_view_body(
             format!("plugin-detail-meta-{index}"),
         ));
     }
-    let metadata_scroll = detail_scroll(
-        "plugin-detail-meta-scroll",
-        "plugin-detail-meta-fade",
-        meta_col,
-        entry.scroll_fades,
-    );
-    let metadata_panel = col()
-        .key("plugin-detail-meta")
-        .w(METADATA_PANEL_WIDTH)
-        .h_full()
+    let metadata_viewport = col()
+        .key("plugin-detail-meta-scroll")
+        .w_full()
+        .grow(1.0)
         .min_h(0.0)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(13.0)
-        .fill(theme::veil(0.03))
-        .border(1.0, theme::border_faint())
-        .child(
-            text("DETAILS")
-                .font(theme::style(9.5, 700.0))
-                .color(theme::muted()),
-        )
-        .child(metadata_scroll);
+        .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_plugin_detail_meta_scroll(pos.offset[1], pos.max[1]) {
+                tx.live_only();
+            }
+        })
+        .child(meta_col);
+    let metadata_scroll = crate::view::scroll_fade_wrap(
+        "plugin-detail-meta-fade",
+        metadata_viewport,
+        entry.detail_meta_scroll_fades,
+        0.05,
+        0.06,
+    );
+    let metadata_panel =
+        col()
+            .key("plugin-detail-meta")
+            .w(METADATA_PANEL_WIDTH)
+            .h_full()
+            .min_h(0.0)
+            .padding(12.0)
+            .gap(8.0)
+            .radius(13.0)
+            .fill(theme::veil(0.03))
+            .border(
+                1.5,
+                if entry.detail_meta_focused {
+                    theme::alpha(theme::accent(), 0.72)
+                } else {
+                    theme::border_faint()
+                },
+            )
+            .preserve_focus_on_press(true)
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.set_plugin_detail_pane(true, tx))
+            .child(text("DETAILS").font(theme::style(9.5, 700.0)).color(
+                if entry.detail_meta_focused {
+                    selected_accent_text()
+                } else {
+                    theme::muted()
+                },
+            ))
+            .child(metadata_scroll);
     row()
         .key("plugin-detail")
         .w_full()
@@ -1682,6 +1765,13 @@ fn form_view_body(
         .border(1.0, theme::alpha(theme::green(), 0.4))
         .hover_fill(theme::alpha(theme::green(), 0.2))
         .preserve_focus_on_press(true)
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            if matches!(ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
+                s.submit_plugin_form_ui(tx);
+                return true;
+            }
+            false
+        })
         .on_press(|s: &mut AppState, tx: &mut Tx| s.submit_plugin_form_ui(tx))
         .child(
             text(submit_label.to_owned())
@@ -1711,6 +1801,7 @@ fn form_view_body(
     );
     col()
         .key("plugin-form-view")
+        .directional_focus()
         .w_full()
         .h_full()
         .grow(1.0)
@@ -1839,6 +1930,18 @@ fn input_text(value: &str, placeholder: Option<&str>, masked: bool, error: bool)
 
 fn on_plugin_form_input_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ctrl = ev.mods.ctrl || ev.mods.cmd;
+    if ev.key == Key::Escape {
+        s.handle_escape(tx);
+        return true;
+    }
+    if ctrl && !ev.mods.shift && matches!(&ev.key, Key::Command('k')) {
+        s.toggle_plugin_action_panel(tx);
+        return true;
+    }
+    if ctrl && !ev.mods.shift && matches!(&ev.key, Key::Text(t) if t.eq_ignore_ascii_case("k")) {
+        s.toggle_plugin_action_panel(tx);
+        return true;
+    }
     if ctrl && !ev.mods.shift && ev.key == Key::Enter {
         s.submit_plugin_form_ui(tx);
         return true;
@@ -1917,13 +2020,31 @@ fn form_control_el(s: &AppState, field: &FormField) -> El {
             checkbox_label,
         } => {
             let field_id = field.id.clone();
+            let key_field_id = field.id.clone();
+            let label_text = checkbox_label
+                .clone()
+                .filter(|label| !label.trim().is_empty())
+                .unwrap_or_else(|| field.label.clone());
             row()
+                .key(format!("plugin-form-check-{}", field.id))
+                .role("checkbox")
+                .label(label_text.clone())
+                .focusable(true)
+                .a11y_selected(*value)
                 .w_full()
                 .min_h(34.0)
+                .px(4.0)
                 .gap(9.0)
                 .center_y()
                 .radius(8.0)
                 .preserve_focus_on_press(true)
+                .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                    if matches!(ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
+                        s.toggle_plugin_form_checkbox(&key_field_id, tx);
+                        return true;
+                    }
+                    false
+                })
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.toggle_plugin_form_checkbox(&field_id, tx);
                 })
@@ -1954,14 +2075,9 @@ fn form_control_el(s: &AppState, field: &FormField) -> El {
                         ),
                 )
                 .child(
-                    text(
-                        checkbox_label
-                            .clone()
-                            .filter(|label| !label.trim().is_empty())
-                            .unwrap_or_else(|| field.label.clone()),
-                    )
-                    .font(theme::style(11.5, 500.0))
-                    .color(theme::ink()),
+                    text(label_text)
+                        .font(theme::style(11.5, 500.0))
+                        .color(theme::ink()),
                 )
         }
         FormFieldKind::Dropdown { value, options } => {
@@ -1976,9 +2092,31 @@ fn form_control_el(s: &AppState, field: &FormField) -> El {
                 .or_else(|| options.first().map(|option| option.label.clone()))
                 .unwrap_or_else(|| "Select an option".to_owned());
             let field_id = field.id.clone();
+            let key_field_id = field.id.clone();
             input_box(38.0, error)
+                .key(format!("plugin-form-drop-{}", field.id))
+                .role("combobox")
+                .label(field.label.clone())
+                .focusable(true)
                 .justify_between()
                 .preserve_focus_on_press(true)
+                .on_key(
+                    move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| match &ev.key {
+                        Key::Enter | Key::Right | Key::Down => {
+                            s.cycle_plugin_form_dropdown(&key_field_id, 1, tx);
+                            true
+                        }
+                        Key::Text(t) if t == " " => {
+                            s.cycle_plugin_form_dropdown(&key_field_id, 1, tx);
+                            true
+                        }
+                        Key::Left | Key::Up => {
+                            s.cycle_plugin_form_dropdown(&key_field_id, -1, tx);
+                            true
+                        }
+                        _ => false,
+                    },
+                )
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.cycle_plugin_form_dropdown(&field_id, 1, tx);
                 })
@@ -2119,6 +2257,11 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            if !s.update_plugin_action_scroll(pos.offset[1], pos.max[1]) {
+                tx.live_only();
+            }
+        })
         .child(list);
     col()
         .key("plugin-action-drawer")
@@ -2166,7 +2309,7 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
         .child(crate::view::scroll_fade_wrap(
             "plugin-action-fade",
             scroll,
-            crate::app::ScrollFades::default(),
+            plugin.action_panel_scroll_fades,
             0.05,
             0.06,
         ))
@@ -2176,25 +2319,33 @@ pub(crate) fn plugin_confirm_overlay(s: &AppState) -> Option<El> {
     let plugin = s.plugin_view.as_ref()?;
     let pending = plugin.pending_confirm.as_ref()?;
     let dialog = &pending.dialog;
-    Some(confirm_modal(dialog))
+    Some(confirm_modal(dialog, pending.focus_cancel))
 }
 
-fn confirm_modal(dialog: &ConfirmDialog) -> El {
+fn confirm_modal(dialog: &ConfirmDialog, focus_cancel: bool) -> El {
     let accent = if dialog.destructive {
         theme::rose()
     } else {
         theme::accent()
     };
-    let cancel = dialog_button("plugin-confirm-cancel", &dialog.cancel_label, false, false)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_plugin_confirm(tx));
+    let cancel = dialog_button(
+        "plugin-confirm-cancel",
+        &dialog.cancel_label,
+        false,
+        false,
+        focus_cancel,
+    )
+    .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_plugin_key(ev, tx))
+    .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_plugin_confirm(tx));
     let confirm = dialog_button(
         "plugin-confirm-ok",
         &dialog.confirm_label,
         true,
         dialog.destructive,
+        !focus_cancel,
     )
     .autofocus()
-    .default_button()
+    .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_plugin_key(ev, tx))
     .on_press(|s: &mut AppState, tx: &mut Tx| s.confirm_plugin_confirm(tx));
     let body = dialog
         .message
@@ -2208,6 +2359,7 @@ fn confirm_modal(dialog: &ConfirmDialog) -> El {
         .modal_tx(true, |s: &mut AppState, tx: &mut Tx| {
             s.cancel_plugin_confirm(tx)
         })
+        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_plugin_key(ev, tx))
         .directional_focus()
         .w(384.0)
         .padding(20.0)
@@ -2271,21 +2423,47 @@ fn confirm_modal(dialog: &ConfirmDialog) -> El {
         .child(dialog_el)
 }
 
-fn dialog_button(key: &'static str, label: &str, primary: bool, destructive: bool) -> El {
+fn dialog_button(
+    key: &'static str,
+    label: &str,
+    primary: bool,
+    destructive: bool,
+    focused: bool,
+) -> El {
     let (fill, border, text_color) = if primary && destructive {
         (
             theme::alpha(theme::rose(), 0.16),
-            theme::alpha(theme::rose(), 0.45),
+            if focused {
+                theme::rose()
+            } else {
+                theme::alpha(theme::rose(), 0.45)
+            },
             theme::error_text(),
         )
     } else if primary {
         (
             theme::alpha(theme::green(), 0.14),
-            theme::alpha(theme::green(), 0.4),
+            if focused {
+                theme::green_soft()
+            } else {
+                theme::alpha(theme::green(), 0.4)
+            },
             theme::green_soft(),
         )
     } else {
-        (theme::veil(0.045), theme::border_soft(), theme::ink())
+        (
+            if focused {
+                theme::veil(0.08)
+            } else {
+                theme::veil(0.045)
+            },
+            if focused {
+                theme::accent()
+            } else {
+                theme::border_soft()
+            },
+            theme::ink(),
+        )
     };
     row()
         .key(key)
@@ -2297,7 +2475,7 @@ fn dialog_button(key: &'static str, label: &str, primary: bool, destructive: boo
         .center()
         .radius(9.0)
         .fill(fill)
-        .border(1.0, border)
+        .border(if focused { 2.0 } else { 1.0 }, border)
         .preserve_focus_on_press(true)
         .child(
             text(label.to_owned())

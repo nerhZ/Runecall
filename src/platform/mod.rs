@@ -581,6 +581,10 @@ pub trait UiHost {
     /// Move a file or folder to the Windows Recycle Bin.
     fn recycle_path(&self, path: &Path) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
+    /// Write text to the clipboard while marking it excluded from clipboard history/cloud sync.
+    fn copy_text_concealed(&self, text: &str) -> Result<(), String> {
+        self.copy_text(text)
+    }
     /// Synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars. When
     /// `restore_previous` is true (action from the visible overlay), restore and verify the
     /// foreground window captured before the overlay appeared; otherwise paste into the current
@@ -744,6 +748,8 @@ pub trait UiHost {
     /// Load and decode one bounded plugin artwork image off-thread.
     #[allow(dead_code)]
     fn load_plugin_artwork(&self, _request: crate::plugins::artwork::PluginArtworkRequest) {}
+    /// Cancel any queued plugin artwork requests older than `generation`.
+    fn cancel_plugin_artwork(&self, _generation: u64) {}
 }
 
 #[cfg(test)]

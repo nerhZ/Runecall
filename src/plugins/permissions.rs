@@ -102,7 +102,7 @@ pub fn check_clipboard(perms: &PermissionsSpec) -> Result<(), PermissionError> {
     }
 }
 
-fn expand_vars(input: &str, vars: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+pub(crate) fn expand_vars(input: &str, vars: &HashMap<String, PathBuf>) -> Option<PathBuf> {
     if let Some(rest) = input.strip_prefix('$') {
         let end = rest.find(['/', '\\']).unwrap_or(rest.len());
         let name = &rest[..end];

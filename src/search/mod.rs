@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
-use runecall_plugin_proto::manifest::CommandMode;
+use runecall_plugin_proto::manifest::{CommandMode, CommandSpec};
 use runecall_plugin_proto::rpc::IndexEntry;
 
 use crate::audio::{AudioAction, AudioDevice, AudioFlow, AudioInfo, AudioQuery, AudioState};
@@ -184,6 +184,7 @@ pub struct SearchInput<'a> {
     pub emoji_category: crate::emoji::EmojiCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: &'a BTreeMap<String, String>,
+    pub plugin_keywords: &'a BTreeMap<String, String>,
     pub plugins: &'a [DiscoveredPlugin],
     pub plugin_indices: &'a HashMap<String, Vec<IndexEntry>>,
 }
@@ -219,6 +220,7 @@ pub struct SearchSnapshot {
     pub emoji_category: crate::emoji::EmojiCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: BTreeMap<String, String>,
+    pub plugin_keywords: BTreeMap<String, String>,
     pub plugins: Vec<DiscoveredPlugin>,
     pub plugin_indices: HashMap<String, Vec<IndexEntry>>,
 }
@@ -266,6 +268,7 @@ impl SearchSnapshot {
             emoji_category: self.emoji_category,
             emoji_skin_tone: self.emoji_skin_tone,
             view_keywords: &self.view_keywords,
+            plugin_keywords: &self.plugin_keywords,
             plugins: &self.plugins,
             plugin_indices: &self.plugin_indices,
         }
@@ -601,6 +604,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut dynamic = Vec::new();
     let mut route_prompt: Option<ResultRow> = None;
+    let mut route_prompt_plugin_cmd: Option<String> = None;
     let calc_error: Option<String> = None;
     if input.scope == Scope::All && alias_kind.is_none() {
         if let Some(eval_res) = crate::eval::evaluate(raw_query, &eval_ctx) {
@@ -631,6 +635,17 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
         if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
             route_prompt = Some(view_prompt_row(scope, input.view_keywords));
+        } else if let Some((plugin, command, keyword)) = crate::plugins::exact_plugin_keyword(
+            raw_query,
+            input.plugins,
+            input.view_keywords,
+            input.plugin_keywords,
+        ) {
+            let cmd_id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
+            if !input.hidden.iter().any(|hidden| hidden == &cmd_id) {
+                route_prompt = Some(plugin_prompt_row(plugin, command, keyword));
+                route_prompt_plugin_cmd = Some(cmd_id);
+            }
         }
     }
 
@@ -1129,7 +1144,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    if input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty() {
+    let include_plugin_commands =
+        (input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty())
+            || (input.scope == Scope::Commands && allow_commands);
+    let include_plugin_index =
+        input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty();
+    if include_plugin_commands {
         for plugin in input.plugins {
             let plugin_id = plugin.manifest.id.as_str();
             let plugin_name = plugin.manifest.name.as_str();
@@ -1137,48 +1157,61 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 if matches!(command.mode, CommandMode::Index) {
                     continue;
                 }
+                if input.scope == Scope::Commands && command.mode != CommandMode::NoView {
+                    continue;
+                }
                 let id = format!("plugin:{plugin_id}:{}", command.id);
-                if input.hidden.iter().any(|hidden| hidden == &id) {
+                if input.hidden.iter().any(|hidden| hidden == &id)
+                    || route_prompt_plugin_cmd.as_deref() == Some(id.as_str())
+                {
                     continue;
                 }
-                let mut fields = vec![
-                    plugin_name,
-                    command.title.as_str(),
-                    command.keyword.as_deref().unwrap_or(""),
-                ];
-                if let Some(subtitle) = &command.subtitle {
-                    fields.push(subtitle.as_str());
-                }
-                fields.extend(command.keywords.iter().map(String::as_str));
-                let mut matcher = Matcher::new(Config::DEFAULT);
-                let matched = fields
-                    .iter()
-                    .filter_map(|field| matcher.fuzzy_match(field, needle))
-                    .max();
-                let Some(score) = matched else {
-                    continue;
+                let effective_keyword = crate::plugins::effective_plugin_keyword(
+                    plugin_id,
+                    command,
+                    input.view_keywords,
+                    input.plugin_keywords,
+                );
+                let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
+                let pinned = input.pinned.iter().any(|p| p == &id);
+                let score = if needle.is_empty() {
+                    0.0
+                } else if exact_alias {
+                    2_000.0
+                } else {
+                    let mut fields = vec![
+                        plugin_name,
+                        command.title.as_str(),
+                        effective_keyword.as_deref().unwrap_or(""),
+                    ];
+                    if let Some(subtitle) = &command.subtitle {
+                        fields.push(subtitle.as_str());
+                    }
+                    fields.extend(command.keywords.iter().map(String::as_str));
+                    let Some(matched) = fields
+                        .iter()
+                        .filter_map(|field| matcher.fuzzy_match(field, needle))
+                        .max()
+                    else {
+                        continue;
+                    };
+                    let boosted = (matched as f32 + 40.0) * input.usage.boost(&id, input.now);
+                    if pinned { boosted * 1.35 } else { boosted }
                 };
-                let subtitle = command
-                    .subtitle
-                    .clone()
-                    .unwrap_or_else(|| format!("{plugin_name} plugin"));
-                let row = ResultRow::new(
-                    id.clone(),
-                    RowKind::Plugin,
-                    command.title.clone(),
-                    subtitle,
-                    Action::PluginCommand {
-                        plugin_id: plugin_id.to_owned(),
-                        command_id: command.id.clone(),
-                        mode: command.mode,
-                        title: command.title.clone(),
-                    },
-                )
-                .in_section(Section::Commands)
-                .with_alias(alias_for(input, &id));
+                let section = if exact_alias {
+                    Section::Top
+                } else if pinned {
+                    Section::Pinned
+                } else if command.mode == CommandMode::View {
+                    Section::ToolsAndViews
+                } else {
+                    Section::Commands
+                };
+                let alias = effective_keyword.or_else(|| alias_for(input, &id));
+                let row = plugin_command_row(plugin, command, alias, section).pinned(pinned);
                 candidates.push(Candidate {
                     row,
-                    score: score as f32 + 40.0,
+                    score,
                     rank: RowKind::Plugin.rank(),
                     order,
                     id,
@@ -1186,24 +1219,40 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 order += 1;
             }
         }
+    }
+    if include_plugin_index {
         for (plugin_id, entries) in input.plugin_indices {
             for entry in entries {
                 let id = format!("plugin-index:{plugin_id}:{}", entry.id);
                 if input.hidden.iter().any(|hidden| hidden == &id) {
                     continue;
                 }
-                let mut fields = vec![entry.title.as_str()];
-                if let Some(subtitle) = &entry.subtitle {
-                    fields.push(subtitle.as_str());
-                }
-                fields.extend(entry.keywords.iter().map(String::as_str));
-                let mut matcher = Matcher::new(Config::DEFAULT);
-                let Some(score) = fields
-                    .iter()
-                    .filter_map(|field| matcher.fuzzy_match(field, needle))
-                    .max()
-                else {
-                    continue;
+                let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
+                let pinned = input.pinned.iter().any(|p| p == &id);
+                let score = if exact_alias {
+                    2_000.0
+                } else {
+                    let mut fields = vec![entry.title.as_str()];
+                    if let Some(subtitle) = &entry.subtitle {
+                        fields.push(subtitle.as_str());
+                    }
+                    fields.extend(entry.keywords.iter().map(String::as_str));
+                    let Some(matched) = fields
+                        .iter()
+                        .filter_map(|field| matcher.fuzzy_match(field, needle))
+                        .max()
+                    else {
+                        continue;
+                    };
+                    let boosted = (matched as f32 + 38.0) * input.usage.boost(&id, input.now);
+                    if pinned { boosted * 1.35 } else { boosted }
+                };
+                let section = if exact_alias {
+                    Section::Top
+                } else if pinned {
+                    Section::Pinned
+                } else {
+                    Section::Commands
                 };
                 let row = ResultRow::new(
                     id.clone(),
@@ -1218,11 +1267,12 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                         entry: entry.clone(),
                     },
                 )
-                .in_section(Section::Commands)
+                .in_section(section)
+                .pinned(pinned)
                 .with_alias(alias_for(input, &id));
                 candidates.push(Candidate {
                     row,
-                    score: score as f32 + 38.0,
+                    score,
                     rank: RowKind::Plugin.rank(),
                     order,
                     id,
@@ -1555,14 +1605,14 @@ fn section_order(section: Section) -> u8 {
         Section::Timers => 2,
         Section::Pinned => 3,
         Section::Applications => 4,
-        Section::Commands => 5,
-        Section::Notes => 6,
-        Section::Actions => 7,
-        Section::OpenWindows => 8,
-        Section::Files => 9,
-        Section::Fallbacks => 10,
-        Section::Recent => 11,
-        Section::ToolsAndViews => 12,
+        Section::ToolsAndViews => 5,
+        Section::Commands => 6,
+        Section::Notes => 7,
+        Section::Actions => 8,
+        Section::OpenWindows => 9,
+        Section::Files => 10,
+        Section::Fallbacks => 11,
+        Section::Recent => 12,
         Section::Clipboard => 13,
     }
 }
@@ -1712,6 +1762,64 @@ fn view_row(scope: Scope, view_keywords: &BTreeMap<String, String>) -> ResultRow
     .in_section(Section::ToolsAndViews)
 }
 
+/// Result row for a plugin command.
+fn plugin_command_row(
+    plugin: &DiscoveredPlugin,
+    command: &CommandSpec,
+    alias: Option<String>,
+    section: Section,
+) -> ResultRow {
+    let plugin_id = plugin.manifest.id.as_str();
+    let subtitle = command
+        .subtitle
+        .clone()
+        .unwrap_or_else(|| format!("{} plugin", plugin.manifest.name));
+    ResultRow::new(
+        format!("plugin:{plugin_id}:{}", command.id),
+        RowKind::Plugin,
+        command.title.clone(),
+        subtitle,
+        Action::PluginCommand {
+            plugin_id: plugin_id.to_owned(),
+            command_id: command.id.clone(),
+            mode: command.mode,
+            title: command.title.clone(),
+        },
+    )
+    .with_alias(alias)
+    .in_section(section)
+}
+
+/// Fixed first-row entry for an exact bare plugin view keyword.
+fn plugin_prompt_row(
+    plugin: &DiscoveredPlugin,
+    command: &CommandSpec,
+    keyword: String,
+) -> ResultRow {
+    let plugin_id = plugin.manifest.id.as_str();
+    let subtitle = format!(
+        "Open view - {}",
+        command
+            .subtitle
+            .as_deref()
+            .unwrap_or(plugin.manifest.name.as_str())
+    );
+    ResultRow::new(
+        format!("plugin-prompt:{plugin_id}:{}", command.id),
+        RowKind::Plugin,
+        command.title.clone(),
+        subtitle,
+        Action::PluginCommand {
+            plugin_id: plugin_id.to_owned(),
+            command_id: command.id.clone(),
+            mode: command.mode,
+            title: command.title.clone(),
+        },
+    )
+    .with_alias(Some(keyword))
+    .in_section(Section::Top)
+}
+
 fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
     const RECENT_LIMIT: usize = 2;
     const COMMAND_LIMIT: usize = 2;
@@ -1752,11 +1860,64 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
                     .pinned(true)
                     .in_section(Section::Pinned),
             );
+        } else if let Some(rest) = id.strip_prefix("plugin:")
+            && let Some((plugin_id, command_id)) = rest.split_once(':')
+            && let Some(plugin) = input
+                .plugins
+                .iter()
+                .find(|plugin| plugin.manifest.id == plugin_id)
+            && let Some(command) = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == command_id && command.mode != CommandMode::Index)
+        {
+            let alias = crate::plugins::effective_plugin_keyword(
+                plugin_id,
+                command,
+                input.view_keywords,
+                input.plugin_keywords,
+            )
+            .or_else(|| alias_for(input, id));
+            included.push(id.clone());
+            rows.push(plugin_command_row(plugin, command, alias, Section::Pinned).pinned(true));
+        } else if let Some(rest) = id.strip_prefix("plugin-index:")
+            && let Some((plugin_id, entry_id)) = rest.split_once(':')
+            && let Some(entry) = input
+                .plugin_indices
+                .get(plugin_id)
+                .and_then(|entries| entries.iter().find(|entry| entry.id == entry_id))
+        {
+            included.push(id.clone());
+            rows.push(
+                ResultRow::new(
+                    id.clone(),
+                    RowKind::Plugin,
+                    entry.title.clone(),
+                    entry
+                        .subtitle
+                        .clone()
+                        .unwrap_or_else(|| "Plugin result".into()),
+                    Action::PluginIndexEntry {
+                        plugin_id: plugin_id.to_owned(),
+                        entry: entry.clone(),
+                    },
+                )
+                .in_section(Section::Pinned)
+                .pinned(true)
+                .with_alias(alias_for(input, id)),
+            );
         }
     }
 
     // 2. Recent / frequent launches.
-    let mut recents: Vec<(String, f64, bool)> = Vec::new();
+    enum RecentTarget {
+        App,
+        Command,
+        PluginCommand(usize, usize),
+        PluginIndex(String, usize),
+    }
+    let mut recents: Vec<(String, f64, RecentTarget)> = Vec::new();
     for app in &input.catalog.apps {
         if input.hidden.iter().any(|h| h == &app.id)
             || included.iter().any(|x| x == &app.id)
@@ -1766,7 +1927,7 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         }
         let heat = input.usage.hotness(&app.id, input.now);
         if heat > 0.0 {
-            recents.push((app.id.clone(), heat, true));
+            recents.push((app.id.clone(), heat, RecentTarget::App));
         }
     }
     for command in &input.catalog.commands {
@@ -1778,17 +1939,80 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         }
         let heat = input.usage.hotness(&command.id, input.now);
         if heat > 0.0 {
-            recents.push((command.id.clone(), heat, false));
+            recents.push((command.id.clone(), heat, RecentTarget::Command));
+        }
+    }
+    for (p_idx, plugin) in input.plugins.iter().enumerate() {
+        for (c_idx, command) in plugin.manifest.commands.iter().enumerate() {
+            if matches!(command.mode, CommandMode::Index) {
+                continue;
+            }
+            let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
+            if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+                continue;
+            }
+            let heat = input.usage.hotness(&id, input.now);
+            if heat > 0.0 {
+                recents.push((id, heat, RecentTarget::PluginCommand(p_idx, c_idx)));
+            }
+        }
+    }
+    for (plugin_id, entries) in input.plugin_indices {
+        for (e_idx, entry) in entries.iter().enumerate() {
+            let id = format!("plugin-index:{plugin_id}:{}", entry.id);
+            if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+                continue;
+            }
+            let heat = input.usage.hotness(&id, input.now);
+            if heat > 0.0 {
+                recents.push((
+                    id,
+                    heat,
+                    RecentTarget::PluginIndex(plugin_id.clone(), e_idx),
+                ));
+            }
         }
     }
     recents.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (id, _, is_app) in recents.into_iter().take(RECENT_LIMIT) {
-        let row = if is_app {
-            let app = input.catalog.apps.iter().find(|a| a.id == id).unwrap();
-            app_row(app, true)
-        } else {
-            let command = input.catalog.commands.iter().find(|c| c.id == id).unwrap();
-            command_row(command, true)
+    for (id, _, target) in recents.into_iter().take(RECENT_LIMIT) {
+        let row = match target {
+            RecentTarget::App => {
+                let app = input.catalog.apps.iter().find(|a| a.id == id).unwrap();
+                app_row(app, true)
+            }
+            RecentTarget::Command => {
+                let command = input.catalog.commands.iter().find(|c| c.id == id).unwrap();
+                command_row(command, true)
+            }
+            RecentTarget::PluginCommand(p_idx, c_idx) => {
+                let plugin = &input.plugins[p_idx];
+                let command = &plugin.manifest.commands[c_idx];
+                let alias = crate::plugins::effective_plugin_keyword(
+                    &plugin.manifest.id,
+                    command,
+                    input.view_keywords,
+                    input.plugin_keywords,
+                )
+                .or_else(|| alias_for(input, &id));
+                plugin_command_row(plugin, command, alias, Section::Recent)
+            }
+            RecentTarget::PluginIndex(plugin_id, e_idx) => {
+                let entry = &input.plugin_indices[&plugin_id][e_idx];
+                ResultRow::new(
+                    id.clone(),
+                    RowKind::Plugin,
+                    entry.title.clone(),
+                    entry
+                        .subtitle
+                        .clone()
+                        .unwrap_or_else(|| "Plugin result".into()),
+                    Action::PluginIndexEntry {
+                        plugin_id,
+                        entry: entry.clone(),
+                    },
+                )
+                .with_alias(alias_for(input, &id))
+            }
         };
         included.push(id);
         rows.push(row.in_section(Section::Recent));
@@ -1805,6 +2029,32 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
         Scope::Commands,
     ] {
         rows.push(view_row(scope, input.view_keywords));
+    }
+    for plugin in input.plugins {
+        for command in &plugin.manifest.commands {
+            if command.mode != CommandMode::View {
+                continue;
+            }
+            let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
+            if input.hidden.iter().any(|hidden| hidden == &id)
+                || included.iter().any(|item| item == &id)
+            {
+                continue;
+            }
+            let alias = crate::plugins::effective_plugin_keyword(
+                &plugin.manifest.id,
+                command,
+                input.view_keywords,
+                input.plugin_keywords,
+            )
+            .or_else(|| alias_for(input, &id));
+            rows.push(plugin_command_row(
+                plugin,
+                command,
+                alias,
+                Section::ToolsAndViews,
+            ));
+        }
     }
     for (id, title, subtitle, action) in [
         (
@@ -5167,6 +5417,7 @@ mod tests {
         emoji_category: crate::emoji::EmojiCategory,
         emoji_skin_tone: u8,
         view_keywords: BTreeMap<String, String>,
+        plugin_keywords: BTreeMap<String, String>,
         plugins: Vec<DiscoveredPlugin>,
         plugin_indices: HashMap<String, Vec<IndexEntry>>,
     }
@@ -5228,6 +5479,7 @@ mod tests {
                 emoji_category: crate::emoji::EmojiCategory::All,
                 emoji_skin_tone: 0,
                 view_keywords: BTreeMap::new(),
+                plugin_keywords: BTreeMap::new(),
                 plugins: Vec::new(),
                 plugin_indices: HashMap::new(),
             }
@@ -5272,6 +5524,7 @@ mod tests {
                 emoji_category: self.emoji_category,
                 emoji_skin_tone: self.emoji_skin_tone,
                 view_keywords: &self.view_keywords,
+                plugin_keywords: &self.plugin_keywords,
                 plugins: &self.plugins,
                 plugin_indices: &self.plugin_indices,
             }
@@ -6407,6 +6660,7 @@ mod tests {
             emoji_category: crate::emoji::EmojiCategory::All,
             emoji_skin_tone: 0,
             view_keywords: &f.view_keywords,
+            plugin_keywords: &f.plugin_keywords,
             plugins: &f.plugins,
             plugin_indices: &f.plugin_indices,
         });
@@ -6581,6 +6835,7 @@ mod tests {
             emoji_category: f.emoji_category,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
+            plugin_keywords: f.plugin_keywords.clone(),
             plugins: f.plugins.clone(),
             plugin_indices: f.plugin_indices.clone(),
         };
@@ -6793,6 +7048,7 @@ mod tests {
             emoji_category: f.emoji_category,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
+            plugin_keywords: f.plugin_keywords.clone(),
             plugins: f.plugins.clone(),
             plugin_indices: f.plugin_indices.clone(),
         };
@@ -7497,6 +7753,191 @@ mod tests {
                 .rows
                 .iter()
                 .all(|row| row.kind != RowKind::Calculator)
+        );
+    }
+
+    fn steam_like_plugin() -> DiscoveredPlugin {
+        use runecall_plugin_proto::manifest::{ExecutableSpec, PermissionsSpec, PluginManifest};
+        use std::path::PathBuf;
+        DiscoveredPlugin {
+            manifest: PluginManifest {
+                id: "steam".into(),
+                name: "Steam".into(),
+                version: "0.1.0".into(),
+                protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+                description: "Browse and launch installed Steam games".into(),
+                author: "Runecall".into(),
+                homepage: None,
+                icon: None,
+                executable: ExecutableSpec::Single("runecall-steam.exe".into()),
+                commands: vec![
+                    CommandSpec {
+                        id: "library".into(),
+                        title: "Steam Library".into(),
+                        subtitle: Some("Browse and launch installed Steam games".into()),
+                        mode: CommandMode::View,
+                        keyword: Some("ste".into()),
+                        keywords: vec!["steam".into(), "games".into(), "play".into()],
+                        placeholder: Some("Search Steam games...".into()),
+                        icon: None,
+                    },
+                    CommandSpec {
+                        id: "sync-library".into(),
+                        title: "Sync Steam Library".into(),
+                        subtitle: Some("Refresh installed Steam games".into()),
+                        mode: CommandMode::Index,
+                        keyword: None,
+                        keywords: Vec::new(),
+                        placeholder: None,
+                        icon: None,
+                    },
+                    CommandSpec {
+                        id: "open-steam".into(),
+                        title: "Open Steam".into(),
+                        subtitle: Some("Bring Steam to the front".into()),
+                        mode: CommandMode::NoView,
+                        keyword: None,
+                        keywords: vec!["steam".into(), "store".into()],
+                        placeholder: None,
+                        icon: None,
+                    },
+                ],
+                preferences: Vec::new(),
+                permissions: PermissionsSpec::default(),
+            },
+            plugin_dir: PathBuf::from("C:/plugins/runecall-steam"),
+            executable_path: PathBuf::from("C:/plugins/runecall-steam/runecall-steam.exe"),
+            is_dev: true,
+        }
+    }
+
+    #[test]
+    fn plugin_view_commands_get_top_prompt_alias_pill_and_tools_section() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Steam"));
+        f.plugins.push(steam_like_plugin());
+
+        // 1. Bare exact keyword promotes the plugin prompt to Top without duplicating the row.
+        let ste = f.run("ste", Scope::All);
+        assert_eq!(ste.rows[0].id, "plugin-prompt:steam:library");
+        assert_eq!(ste.rows[0].section, Section::Top);
+        assert_eq!(ste.rows[0].alias.as_deref(), Some("ste"));
+        assert!(
+            ste.rows.iter().all(|row| row.id != "plugin:steam:library"),
+            "exact keyword prompt must not duplicate the regular plugin row"
+        );
+        assert!(
+            ste.rows.iter().any(|row| row.title == "Steam"),
+            "Steam app stays searchable below the exact keyword prompt"
+        );
+
+        // 2. Searching "steam" puts view command in Tools & Views above Commands with its keyword
+        // pill, while no-view stays in Commands with no pill.
+        let steam = f.run("steam", Scope::All);
+        let lib_pos = steam
+            .rows
+            .iter()
+            .position(|row| row.id == "plugin:steam:library")
+            .expect("Steam Library row");
+        let open_pos = steam
+            .rows
+            .iter()
+            .position(|row| row.id == "plugin:steam:open-steam")
+            .expect("Open Steam row");
+        assert_eq!(steam.rows[lib_pos].section, Section::ToolsAndViews);
+        assert_eq!(steam.rows[lib_pos].alias.as_deref(), Some("ste"));
+        assert_eq!(steam.rows[open_pos].section, Section::Commands);
+        assert_eq!(steam.rows[open_pos].alias, None);
+        assert!(lib_pos < open_pos);
+        if let Some(fb_pos) = steam
+            .rows
+            .iter()
+            .position(|row| row.section == Section::Fallbacks)
+        {
+            assert!(lib_pos < fb_pos);
+        }
+
+        // 3. Idle dashboard includes view commands with alias pills and omits no-view/index.
+        let idle = f.run("", Scope::All);
+        let idle_lib = idle
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:steam:library")
+            .expect("Steam Library on idle dashboard");
+        assert_eq!(idle_lib.section, Section::ToolsAndViews);
+        assert_eq!(idle_lib.alias.as_deref(), Some("ste"));
+        assert!(idle.rows.iter().all(
+            |row| row.id != "plugin:steam:open-steam" && row.id != "plugin:steam:sync-library"
+        ));
+
+        // 4. Overrides change the effective keyword; empty override disables prompt and pill.
+        f.plugin_keywords
+            .insert("steam:library".to_owned(), "gm".to_owned());
+        let gm = f.run("gm", Scope::All);
+        assert_eq!(gm.rows[0].id, "plugin-prompt:steam:library");
+        assert_eq!(gm.rows[0].alias.as_deref(), Some("gm"));
+        let ste_after_override = f.run("ste", Scope::All);
+        assert!(
+            ste_after_override
+                .rows
+                .iter()
+                .all(|row| row.id != "plugin-prompt:steam:library")
+        );
+        let steam_override = f.run("steam", Scope::All);
+        let lib_override = steam_override
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:steam:library")
+            .unwrap();
+        assert_eq!(lib_override.alias.as_deref(), Some("gm"));
+
+        f.plugin_keywords
+            .insert("steam:library".to_owned(), String::new());
+        let gm_disabled = f.run("gm", Scope::All);
+        assert!(
+            gm_disabled
+                .rows
+                .iter()
+                .all(|row| row.id != "plugin-prompt:steam:library")
+        );
+        let steam_disabled = f.run("steam", Scope::All);
+        let lib_disabled = steam_disabled
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:steam:library")
+            .unwrap();
+        assert_eq!(lib_disabled.alias, None);
+
+        // 5. Built-in view keywords win over colliding plugin keywords.
+        f.plugin_keywords.clear();
+        f.plugins[0].manifest.commands[0].keyword = Some("cb".into());
+        let cb = f.run("cb", Scope::All);
+        assert_eq!(cb.rows[0].id, "view-prompt:clipboard");
+
+        // 6. Hidden plugin view commands stay out of Top prompt, search, and idle dashboard.
+        f.plugins[0].manifest.commands[0].keyword = Some("ste".into());
+        f.hidden.push("plugin:steam:library".to_owned());
+        let ste_hidden = f.run("ste", Scope::All);
+        assert!(
+            ste_hidden
+                .rows
+                .iter()
+                .all(|row| row.id != "plugin-prompt:steam:library"
+                    && row.id != "plugin:steam:library")
+        );
+        let steam_hidden = f.run("steam", Scope::All);
+        assert!(
+            steam_hidden
+                .rows
+                .iter()
+                .all(|row| row.id != "plugin:steam:library")
+        );
+        let idle_hidden = f.run("", Scope::All);
+        assert!(
+            idle_hidden
+                .rows
+                .iter()
+                .all(|row| row.id != "plugin:steam:library")
         );
     }
 }

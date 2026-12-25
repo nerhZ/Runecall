@@ -769,6 +769,30 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Write plain text to the Windows clipboard with OS history/cloud exclusion formats set so
+/// sensitive secrets (tokens, passwords) are not recorded by clipboard managers.
+pub fn copy_text_concealed(text: &str) -> Result<(), String> {
+    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut text_bytes = Vec::with_capacity(units.len() * std::mem::size_of::<u16>());
+    for unit in units {
+        text_bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut formats = vec![(CF_UNICODETEXT_U32, text_bytes)];
+    let exclude_monitor = registered_format("ExcludeClipboardContentFromMonitorProcessing");
+    if exclude_monitor != 0 {
+        formats.push((exclude_monitor, 0u32.to_le_bytes().to_vec()));
+    }
+    let include_history = registered_format("CanIncludeInClipboardHistory");
+    if include_history != 0 {
+        formats.push((include_history, 0u32.to_le_bytes().to_vec()));
+    }
+    let upload_cloud = registered_format("CanUploadToCloudClipboard");
+    if upload_cloud != 0 {
+        formats.push((upload_cloud, 0u32.to_le_bytes().to_vec()));
+    }
+    set_clipboard_formats(&formats)
+}
+
 /// Open the clipboard, empty it, and publish each `(format, bytes)` allocation.
 fn set_clipboard_formats(formats: &[(u32, Vec<u8>)]) -> Result<(), String> {
     let _guard = open_clipboard()?;

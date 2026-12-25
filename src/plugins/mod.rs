@@ -104,6 +104,36 @@ pub fn route_plugin_prefix<'a>(
     None
 }
 
+/// Match an exact bare plugin keyword (trimmed, case-insensitive) for the first view-mode
+/// command in plugin order. Returns `(plugin, command, effective_keyword)`.
+pub fn exact_plugin_keyword<'a>(
+    raw: &str,
+    plugins: &'a [DiscoveredPlugin],
+    view_keywords: &BTreeMap<String, String>,
+    plugin_keywords: &BTreeMap<String, String>,
+) -> Option<(&'a DiscoveredPlugin, &'a CommandSpec, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    for plugin in plugins {
+        for command in &plugin.manifest.commands {
+            let Some(keyword) = effective_plugin_keyword(
+                &plugin.manifest.id,
+                command,
+                view_keywords,
+                plugin_keywords,
+            ) else {
+                continue;
+            };
+            if trimmed.eq_ignore_ascii_case(&keyword) {
+                return Some((plugin, command, keyword));
+            }
+        }
+    }
+    None
+}
+
 /// Join a slash-normalized relative path onto `base` component-by-component so Windows
 /// `\\?\` verbatim prefixes never receive literal `/` separators.
 pub(crate) fn join_relative_normalized(base: &Path, relative: &str) -> PathBuf {
@@ -217,8 +247,12 @@ impl PluginPaths {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginHostRequest {
     Reload,
+    RestartPlugin {
+        plugin_id: String,
+    },
     CommandOpen {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: CommandOpenParams,
     },
@@ -232,31 +266,38 @@ pub enum PluginHostRequest {
     },
     EventSearchChanged {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
+        debounce: bool,
         params: SearchChangedParams,
     },
     EventLoadMore {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: LoadMoreParams,
     },
     EventSelectionChanged {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: SelectionChangedParams,
     },
     EventActionInvoked {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: ActionInvokedParams,
     },
     EventFormSubmitted {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: FormSubmittedParams,
     },
     EventNavPopped {
         plugin_id: String,
+        session_id: u64,
         generation: u64,
         params: NavPoppedParams,
     },
@@ -269,6 +310,7 @@ pub enum PluginHostEvent {
     Frame {
         plugin_id: String,
         command_id: String,
+        session_id: Option<u64>,
         generation: u64,
         frame: Box<RenderFrame>,
     },
@@ -283,6 +325,7 @@ pub enum PluginHostEvent {
     },
     Error {
         plugin_id: String,
+        session_id: Option<u64>,
         generation: u64,
         message: String,
     },
@@ -476,5 +519,48 @@ mod keyword_tests {
         );
         let colliding = vec![colliding_plugin];
         assert!(route_plugin_prefix("cb music", &colliding, &none, &none).is_none());
+    }
+
+    #[test]
+    fn exact_plugin_keyword_matches_bare_view_commands_with_overrides() {
+        let none = BTreeMap::new();
+        let plugins = vec![plugin(
+            "steam",
+            vec![
+                command("library", Some("ste"), CommandMode::View),
+                command("open-steam", Some("os"), CommandMode::NoView),
+                command("sync-library", None, CommandMode::Index),
+            ],
+        )];
+
+        let (found_plugin, found_command, keyword) =
+            exact_plugin_keyword("  STE ", &plugins, &none, &none).unwrap();
+        assert_eq!(found_plugin.manifest.id, "steam");
+        assert_eq!(found_command.id, "library");
+        assert_eq!(keyword, "ste");
+
+        assert!(exact_plugin_keyword("ste foo", &plugins, &none, &none).is_none());
+        assert!(exact_plugin_keyword("", &plugins, &none, &none).is_none());
+        assert!(exact_plugin_keyword("   ", &plugins, &none, &none).is_none());
+        assert!(exact_plugin_keyword("os", &plugins, &none, &none).is_none());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("steam:library".to_owned(), "gm".to_owned());
+        assert!(exact_plugin_keyword("ste", &plugins, &none, &overrides).is_none());
+        let (_, _, keyword) = exact_plugin_keyword("gm", &plugins, &none, &overrides).unwrap();
+        assert_eq!(keyword, "gm");
+
+        overrides.insert("steam:library".to_owned(), String::new());
+        assert!(exact_plugin_keyword("gm", &plugins, &none, &overrides).is_none());
+        assert!(exact_plugin_keyword("ste", &plugins, &none, &overrides).is_none());
+
+        let colliding = vec![plugin(
+            "bad",
+            vec![command("search", Some("cb"), CommandMode::View)],
+        )];
+        assert!(exact_plugin_keyword("cb", &colliding, &none, &none).is_none());
+
+        let custom_view = BTreeMap::from([("system".to_owned(), "ste".to_owned())]);
+        assert!(exact_plugin_keyword("ste", &plugins, &custom_view, &none).is_none());
     }
 }

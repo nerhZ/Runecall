@@ -4,12 +4,12 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{
@@ -721,7 +721,25 @@ struct RealPluginServices {
     handle: AppHandle<AppState>,
     store: PluginStore,
     fetcher: Arc<dyn HttpFetcher>,
-    context: Mutex<Option<(String, u64)>>,
+    context: Mutex<Option<(String, Option<u64>, u64)>>,
+}
+
+struct OAuthFlightGuard {
+    handle: AppHandle<AppState>,
+}
+
+impl OAuthFlightGuard {
+    fn new(handle: AppHandle<AppState>) -> Self {
+        handle.update(|state, tx| state.set_plugin_oauth_in_flight(true, tx));
+        Self { handle }
+    }
+}
+
+impl Drop for OAuthFlightGuard {
+    fn drop(&mut self) {
+        self.handle
+            .update(|state, tx| state.set_plugin_oauth_in_flight(false, tx));
+    }
 }
 
 impl RealPluginServices {
@@ -732,9 +750,9 @@ impl RealPluginServices {
         });
     }
 
-    fn set_context(&self, command_id: Option<String>, generation: u64) {
+    fn set_context(&self, command_id: Option<String>, session_id: Option<u64>, generation: u64) {
         *self.context.lock().unwrap_or_else(|err| err.into_inner()) =
-            command_id.map(|command_id| (command_id, generation));
+            command_id.map(|command_id| (command_id, session_id, generation));
     }
 
     fn on_ui_result<T: Send + 'static>(
@@ -761,6 +779,7 @@ impl PluginHostServices for RealPluginServices {
         plugin_id: &str,
         params: &OAuthAuthorizeParams,
     ) -> Result<OAuthTokenResult, String> {
+        let _flight = OAuthFlightGuard::new(self.handle.clone());
         let input = PkceAuthorizeInput {
             store: &self.store,
             plugin_id,
@@ -770,6 +789,8 @@ impl PluginHostServices for RealPluginServices {
             client_id: &params.client_id,
             scopes: &params.scopes,
             extra_params: &params.extra_params,
+            redirect_ports: &params.redirect_ports,
+            callback_path: params.callback_path.as_deref(),
             now_unix: self.now_unix() as i64,
         };
         authorize_pkce(
@@ -797,18 +818,31 @@ impl PluginHostServices for RealPluginServices {
         )
     }
 
+    fn oauth_delete(&self, plugin_id: &str, provider: &str) -> Result<(), String> {
+        self.store.oauth_delete_token(plugin_id, provider)
+    }
+
     fn open_uri(&self, uri: &str) -> Result<(), String> {
         crate::platform::open_plugin_uri(uri)
     }
 
-    fn clipboard_copy(&self, text: &str, _conceal: bool) -> Result<(), String> {
+    fn clipboard_copy(&self, text: &str, conceal: bool) -> Result<(), String> {
         let text = text.to_owned();
-        self.on_ui_result(move |state| state.host.copy_text(&text))?
+        self.on_ui_result(move |state| {
+            if conceal {
+                state.host.copy_text_concealed(&text)
+            } else {
+                state.host.copy_text(&text)
+            }
+        })?
     }
 
     fn clipboard_paste(&self, text: &str) -> Result<(), String> {
         let text = text.to_owned();
-        self.on_ui_result(move |state| state.host.paste_text(&text, 0, false))?
+        self.handle.update(move |state, tx| {
+            state.paste_external_text(&text, tx);
+        });
+        Ok(())
     }
 
     fn clipboard_read(&self) -> Result<Option<String>, String> {
@@ -834,17 +868,21 @@ impl PluginHostServices for RealPluginServices {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone();
-        let (command_id, generation) = context.unwrap_or_default();
+        let (command_id, session_id, generation) = context.unwrap_or_default();
         self.post_event(PluginHostEvent::Frame {
             plugin_id: plugin_id.to_owned(),
             command_id,
+            session_id,
             generation,
             frame: Box::new(frame),
         });
     }
 
-    fn on_index_replaced(&self, plugin_id: &str, _count: usize) {
-        let entries = self.store.load_index(plugin_id).unwrap_or_default();
+    fn on_index_replaced(
+        &self,
+        plugin_id: &str,
+        entries: Vec<runecall_plugin_proto::rpc::IndexEntry>,
+    ) {
         self.post_event(PluginHostEvent::IndexReplaced {
             plugin_id: plugin_id.to_owned(),
             entries,
@@ -867,6 +905,7 @@ fn post_plugin_frame_result(
     services: &RealPluginServices,
     plugin_id: String,
     command_id: String,
+    session_id: u64,
     generation: u64,
     result: Result<Option<RenderFrame>, String>,
 ) {
@@ -875,6 +914,7 @@ fn post_plugin_frame_result(
             services.post_event(PluginHostEvent::Frame {
                 plugin_id,
                 command_id,
+                session_id: Some(session_id),
                 generation,
                 frame: Box::new(frame),
             });
@@ -884,6 +924,7 @@ fn post_plugin_frame_result(
             eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
             services.post_event(PluginHostEvent::Error {
                 plugin_id,
+                session_id: Some(session_id),
                 generation,
                 message,
             });
@@ -891,21 +932,25 @@ fn post_plugin_frame_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_plugin_frame_request<T>(
     manager: &mut PluginManager,
     services: &RealPluginServices,
     plugin_id: String,
     command_id: String,
+    session_id: u64,
     generation: u64,
     call: impl FnOnce(&mut PluginSession, &dyn PluginHostServices) -> Result<T, RpcError>,
     to_frame: impl FnOnce(T) -> Option<RenderFrame>,
 ) {
-    services.set_context(Some(command_id.clone()), generation);
+    services.set_context(Some(command_id.clone()), Some(session_id), generation);
     let result = manager
         .call_session(&plugin_id, services, call)
         .map(to_frame);
-    services.set_context(None, generation);
-    post_plugin_frame_result(services, plugin_id, command_id, generation, result);
+    services.set_context(None, None, generation);
+    post_plugin_frame_result(
+        services, plugin_id, command_id, session_id, generation, result,
+    );
 }
 
 fn dispatch_plugin_request(
@@ -916,6 +961,7 @@ fn dispatch_plugin_request(
     match request {
         PluginHostRequest::CommandOpen {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -925,6 +971,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.open_command(params, services),
                 Some,
@@ -945,6 +992,7 @@ fn dispatch_plugin_request(
                     eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
                     services.post_event(PluginHostEvent::Error {
                         plugin_id,
+                        session_id: None,
                         generation: 0,
                         message,
                     });
@@ -959,6 +1007,7 @@ fn dispatch_plugin_request(
                 eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
                 services.post_event(PluginHostEvent::Error {
                     plugin_id,
+                    session_id: None,
                     generation: 0,
                     message,
                 });
@@ -966,8 +1015,10 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventSearchChanged {
             plugin_id,
+            session_id,
             generation,
             params,
+            ..
         } => {
             let command_id = params.command_id.clone();
             run_plugin_frame_request(
@@ -975,6 +1026,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.search_changed(params, services),
                 Some,
@@ -982,6 +1034,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventLoadMore {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -991,6 +1044,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.load_more(params, services),
                 Some,
@@ -998,6 +1052,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventSelectionChanged {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -1007,6 +1062,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.selection_changed(params, services),
                 |frame| frame,
@@ -1014,6 +1070,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventActionInvoked {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -1023,6 +1080,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.action_invoked(params, services),
                 Some,
@@ -1030,6 +1088,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventFormSubmitted {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -1039,6 +1098,7 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.form_submitted(params, services),
                 Some,
@@ -1046,6 +1106,7 @@ fn dispatch_plugin_request(
         }
         PluginHostRequest::EventNavPopped {
             plugin_id,
+            session_id,
             generation,
             params,
         } => {
@@ -1055,35 +1116,131 @@ fn dispatch_plugin_request(
                 services,
                 plugin_id,
                 command_id,
+                session_id,
                 generation,
                 |session, services| session.nav_popped(params, services),
                 |frame| frame,
             );
         }
         PluginHostRequest::Reload
+        | PluginHostRequest::RestartPlugin { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => {}
     }
 }
 
-fn spawn_plugin_artwork_worker(handle: AppHandle<AppState>) -> mpsc::Sender<PluginArtworkRequest> {
-    let (sender, receiver) = mpsc::channel::<PluginArtworkRequest>();
-    let spawned = std::thread::Builder::new()
-        .name("runecall-plugin-artwork".to_owned())
-        .spawn(move || {
-            while let Ok(request) = receiver.recv() {
-                let result = PluginArtworkResult {
-                    generation: request.generation,
-                    key: request.key.clone(),
-                    pixels: load_artwork(&request),
-                };
-                handle.update(move |state, tx| state.finish_plugin_artwork(result, tx));
+#[derive(Default)]
+struct ArtworkQueue {
+    high: VecDeque<PluginArtworkRequest>,
+    normal: VecDeque<PluginArtworkRequest>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct PluginArtworkDispatcher {
+    shared: Arc<(Mutex<ArtworkQueue>, Condvar)>,
+    latest_generation: Arc<AtomicU64>,
+}
+
+impl PluginArtworkDispatcher {
+    fn spawn(handle: AppHandle<AppState>) -> Self {
+        const ARTWORK_WORKERS: usize = 4;
+        let shared = Arc::new((Mutex::new(ArtworkQueue::default()), Condvar::new()));
+        let latest_generation = Arc::new(AtomicU64::new(0));
+        for index in 0..ARTWORK_WORKERS {
+            let worker_shared = Arc::clone(&shared);
+            let worker_gen = Arc::clone(&latest_generation);
+            let worker_handle = handle.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("runecall-plugin-art-{index}"))
+                .spawn(move || {
+                    loop {
+                        let request = {
+                            let (lock, condvar) = &*worker_shared;
+                            let Ok(mut queue) = lock.lock() else {
+                                break;
+                            };
+                            while queue.high.is_empty() && queue.normal.is_empty() && !queue.closed
+                            {
+                                let Ok(next) = condvar.wait(queue) else {
+                                    return;
+                                };
+                                queue = next;
+                            }
+                            if let Some(req) = queue.high.pop_front() {
+                                req
+                            } else if let Some(req) = queue.normal.pop_front() {
+                                req
+                            } else if queue.closed {
+                                break;
+                            } else {
+                                continue;
+                            }
+                        };
+                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let pixels = load_artwork(&request);
+                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let result = PluginArtworkResult {
+                            generation: request.generation,
+                            key: request.key.clone(),
+                            pixels,
+                        };
+                        worker_handle
+                            .update(move |state, tx| state.finish_plugin_artwork(result, tx));
+                    }
+                });
+            if let Err(err) = spawned {
+                eprintln!("runecall: could not start plugin artwork worker {index}: {err}");
             }
-        });
-    if let Err(err) = spawned {
-        eprintln!("runecall: could not start plugin artwork worker: {err}");
+        }
+        Self {
+            shared,
+            latest_generation,
+        }
     }
-    sender
+
+    fn cancel_before(&self, generation: u64) {
+        self.latest_generation.store(generation, Ordering::Release);
+        let (lock, _) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            queue.high.retain(|req| req.generation >= generation);
+            queue.normal.retain(|req| req.generation >= generation);
+        }
+    }
+
+    fn enqueue(&self, request: PluginArtworkRequest) {
+        if request.generation < self.latest_generation.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, condvar) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            if queue.closed {
+                return;
+            }
+            if request.priority {
+                queue.high.push_front(request);
+            } else {
+                queue.normal.push_back(request);
+            }
+            condvar.notify_one();
+        }
+    }
+}
+
+impl Drop for PluginArtworkDispatcher {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.shared) == 1 {
+            let (lock, condvar) = &*self.shared;
+            if let Ok(mut queue) = lock.lock() {
+                queue.closed = true;
+                condvar.notify_all();
+            }
+        }
+    }
 }
 
 pub struct RealHost {
@@ -1140,7 +1297,7 @@ pub struct RealHost {
     #[allow(dead_code)]
     plugin_platform: String,
     plugin_sender: mpsc::Sender<PluginWorkerMessage>,
-    artwork_sender: mpsc::Sender<PluginArtworkRequest>,
+    artwork_dispatcher: PluginArtworkDispatcher,
     _plugin_worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1180,7 +1337,7 @@ impl RealHost {
             fetcher: Arc::new(CurlHttpFetcher),
             context: Mutex::new(None),
         };
-        let artwork_sender = spawn_plugin_artwork_worker(handle.clone());
+        let artwork_dispatcher = PluginArtworkDispatcher::spawn(handle.clone());
         let worker_paths = plugin_paths.clone();
         let worker_dev_paths = plugin_dev_paths.clone();
         let worker_platform = plugin_platform.clone();
@@ -1196,20 +1353,26 @@ impl RealHost {
                         issue.message
                     );
                 }
+                const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+                let mut pending: VecDeque<PluginWorkerMessage> = VecDeque::new();
                 loop {
-                    let message = match manager.next_idle_deadline() {
-                        None => match plugin_rx.recv() {
-                            Ok(message) => message,
-                            Err(_) => break,
-                        },
-                        Some(wait) => match plugin_rx.recv_timeout(wait) {
-                            Ok(message) => message,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                manager.reap_idle_gracefully(&worker_services);
-                                continue;
-                            }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                        },
+                    let message = if let Some(msg) = pending.pop_front() {
+                        msg
+                    } else {
+                        match manager.next_idle_deadline() {
+                            None => match plugin_rx.recv() {
+                                Ok(message) => message,
+                                Err(_) => break,
+                            },
+                            Some(wait) => match plugin_rx.recv_timeout(wait) {
+                                Ok(message) => message,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    manager.reap_idle_gracefully(&worker_services);
+                                    continue;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            },
+                        }
                     };
                     match message {
                         PluginWorkerMessage::Shutdown => {
@@ -1234,11 +1397,100 @@ impl RealHost {
                                 );
                             }
                         }
+                        PluginWorkerMessage::Request(PluginHostRequest::RestartPlugin {
+                            plugin_id,
+                        }) => {
+                            manager.remove_session(&plugin_id);
+                        }
                         PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
                             let _ = manager.reap_idle_gracefully(&worker_services);
                         }
                         PluginWorkerMessage::Request(PluginHostRequest::ShutdownAll) => {
                             manager.shutdown_all_gracefully(&worker_services);
+                        }
+                        PluginWorkerMessage::Request(
+                            mut req @ PluginHostRequest::EventSearchChanged { .. },
+                        ) => {
+                            let (mut pid, mut sid, mut debounce) = match &req {
+                                PluginHostRequest::EventSearchChanged {
+                                    plugin_id,
+                                    session_id,
+                                    debounce,
+                                    ..
+                                } => (plugin_id.clone(), *session_id, *debounce),
+                                _ => unreachable!(),
+                            };
+                            while debounce {
+                                match plugin_rx.recv_timeout(SEARCH_DEBOUNCE) {
+                                    Ok(PluginWorkerMessage::Request(
+                                        next @ PluginHostRequest::EventSearchChanged { .. },
+                                    )) => {
+                                        let matches = matches!(
+                                            &next,
+                                            PluginHostRequest::EventSearchChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                ..
+                                            } if npid == &pid && *nsid == sid
+                                        );
+                                        if matches {
+                                            if let PluginHostRequest::EventSearchChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                debounce: ndebounce,
+                                                ..
+                                            } = &next
+                                            {
+                                                pid = npid.clone();
+                                                sid = *nsid;
+                                                debounce = *ndebounce;
+                                            }
+                                            req = next;
+                                        } else {
+                                            pending.push_back(PluginWorkerMessage::Request(next));
+                                            break;
+                                        }
+                                    }
+                                    Ok(other) => {
+                                        pending.push_back(other);
+                                        break;
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Timeout)
+                                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                }
+                            }
+                            dispatch_plugin_request(&mut manager, req, &worker_services);
+                        }
+                        PluginWorkerMessage::Request(
+                            mut req @ PluginHostRequest::EventSelectionChanged { .. },
+                        ) => {
+                            while let Ok(next) = plugin_rx.try_recv() {
+                                let superseded = match (&req, &next) {
+                                    (
+                                        PluginHostRequest::EventSelectionChanged {
+                                            plugin_id: pid,
+                                            session_id: sid,
+                                            ..
+                                        },
+                                        PluginWorkerMessage::Request(
+                                            PluginHostRequest::EventSelectionChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                ..
+                                            },
+                                        ),
+                                    ) => pid == npid && sid == nsid,
+                                    _ => false,
+                                };
+                                if superseded {
+                                    if let PluginWorkerMessage::Request(next_req) = next {
+                                        req = next_req;
+                                    }
+                                } else {
+                                    pending.push_back(next);
+                                }
+                            }
+                            dispatch_plugin_request(&mut manager, req, &worker_services);
                         }
                         PluginWorkerMessage::Request(request) => {
                             dispatch_plugin_request(&mut manager, request, &worker_services);
@@ -1346,7 +1598,7 @@ impl RealHost {
             plugin_dev_paths,
             plugin_platform,
             plugin_sender,
-            artwork_sender,
+            artwork_dispatcher,
             _plugin_worker: plugin_worker,
         }
     }
@@ -1810,7 +2062,11 @@ impl UiHost for RealHost {
     }
 
     fn load_plugin_artwork(&self, request: PluginArtworkRequest) {
-        let _ = self.artwork_sender.send(request);
+        self.artwork_dispatcher.enqueue(request);
+    }
+
+    fn cancel_plugin_artwork(&self, generation: u64) {
+        self.artwork_dispatcher.cancel_before(generation);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
@@ -1943,6 +2199,22 @@ impl UiHost for RealHost {
         let token = win_clipboard::SelfCopy::Text(text.to_owned());
         self.clipboard_worker.expect_self_copy(token.clone());
         match win_clipboard::copy_text(text) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.clipboard_worker.cancel_self_copy(&token);
+                Err(err)
+            }
+        }
+    }
+
+    fn copy_text_concealed(&self, text: &str) -> Result<(), String> {
+        let token = win_clipboard::SelfCopy::Text(text.to_owned());
+        self.clipboard_worker.expect_self_copy(token.clone());
+        #[cfg(windows)]
+        let result = win_clipboard::copy_text_concealed(text);
+        #[cfg(not(windows))]
+        let result = win_clipboard::copy_text(text);
+        match result {
             Ok(()) => Ok(()),
             Err(err) => {
                 self.clipboard_worker.cancel_self_copy(&token);
