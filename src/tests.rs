@@ -17171,3 +17171,138 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
         "view:files must not be duplicated in Tools & Views"
     );
 }
+
+#[test]
+fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
+    use runecall_plugin_proto::ui::{
+        FormField, FormFieldKind, FormView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "setup-form".into(),
+                title: "Setup".into(),
+                fields: vec![FormField {
+                    id: "client_id".into(),
+                    label: "Client ID".into(),
+                    required: true,
+                    kind: FormFieldKind::Text {
+                        value: String::new(),
+                        placeholder: None,
+                    },
+                    ..FormField::default()
+                }],
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    rt.update(|s, tx| {
+        if let Some(edit) = s.plugin_form_edits.get_mut("client_id") {
+            edit.text = "my-client-id".into();
+        }
+        s.on_plugin_form_field_changed("client_id", tx);
+    });
+    rt.update(|s, tx| s.hide(tx));
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.plugin_form_edits["client_id"].text, "my-client-id");
+
+    rt.update(|s, tx| s.show(tx));
+    assert!(rt.state.visible);
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert!(!rt.state.query.focused);
+    assert_eq!(rt.state.plugin_form_edits["client_id"].text, "my-client-id");
+
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.subview, None);
+    assert!(rt.state.plugin_view.is_none());
+}
+
+#[test]
+fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ConfirmDialog, FormView, NavDirective,
+        RenderFrame, Tone, View,
+    };
+
+    let copy_action = Action {
+        id: "copy-redirect".into(),
+        title: "Copy Redirect URI".into(),
+        tone: Tone::Neutral,
+        kind: ActionKind::CopyText {
+            text: "http://127.0.0.1:43821/callback".into(),
+            conceal: false,
+        },
+        ..Action::default()
+    };
+    let open_dash = Action {
+        id: "open-dash".into(),
+        title: "Open Spotify Dashboard".into(),
+        tone: Tone::Accent,
+        kind: ActionKind::OpenUri {
+            uri: "https://developer.spotify.com/dashboard".into(),
+        },
+        ..Action::default()
+    };
+    let disconnect = Action {
+        id: "disconnect".into(),
+        title: "Disconnect Spotify".into(),
+        tone: Tone::Danger,
+        confirm: Some(ConfirmDialog {
+            title: "Disconnect?".into(),
+            destructive: true,
+            ..ConfirmDialog::default()
+        }),
+        kind: ActionKind::Callback {
+            payload: serde_json::Value::Null,
+        },
+        ..Action::default()
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "setup-form".into(),
+                title: "Setup".into(),
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![copy_action.clone(), open_dash, disconnect],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+        },
+    );
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("plugin-form-action-copy-redirect").is_some());
+    assert!(rt.find("plugin-form-action-open-dash").is_some());
+    assert!(rt.find("plugin-form-action-disconnect").is_none());
+
+    rt.update(|s, tx| s.invoke_plugin_form_action(copy_action, tx));
+    let toast = rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .toast
+        .as_ref()
+        .expect("toast after copy action");
+    assert_eq!(toast.title, "Copied");
+}

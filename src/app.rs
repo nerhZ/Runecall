@@ -1510,9 +1510,10 @@ impl AppState {
         self.focused_once = false;
         self.visible_signal.store(true, Ordering::Release);
         self.activate_aero_backdrop(tx);
+        let preserve_form = self.plugin_form_preserved_across_hide();
         self.query = TextEdit::new("");
         self.live_intent_active = false;
-        self.query.focused = true;
+        self.query.focused = !preserve_form;
         self.scope = Scope::All;
         self.emoji_category =
             crate::emoji::EmojiCategory::from_index(usize::from(self.local.emoji_category));
@@ -1530,7 +1531,9 @@ impl AppState {
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
-        self.subview = None;
+        if !preserve_form {
+            self.subview = None;
+        }
         self.calc_error = None;
         self.live_eval = None;
         self.live_eval_intent = None;
@@ -1567,7 +1570,17 @@ impl AppState {
         self.recompute_sync(true);
         self.maybe_show_onboarding(tx);
         if !matches!(self.modal, Modal::Onboarding) {
-            self.maybe_show_patch_notes(tx);
+            if preserve_form {
+                let focus_idx = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.top())
+                    .map(|entry| entry.form_focus_index)
+                    .unwrap_or(0);
+                self.focus_plugin_form_field(focus_idx, tx);
+            } else {
+                self.maybe_show_patch_notes(tx);
+            }
         }
     }
 
@@ -1774,18 +1787,27 @@ impl AppState {
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
+        let preserve_form = self.plugin_form_preserved_across_hide();
         self.abort_script_view();
-        self.plugin_view = None;
-        self.plugin_form_edits.clear();
-        self.subview = None;
-        self.plugin_artwork.clear();
-        self.plugin_artwork_order.clear();
-        self.plugin_artwork_pending.clear();
-        self.plugin_artwork_failed.clear();
-        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
-        self.host
-            .cancel_plugin_artwork(self.plugin_artwork_generation);
-        self.host.plugin_request(PluginHostRequest::ReapIdle);
+        if preserve_form {
+            if let Some(view) = self.plugin_view.as_mut() {
+                view.action_panel_open = false;
+                view.action_panel_index = 0;
+                view.pending_confirm = None;
+            }
+        } else {
+            self.plugin_view = None;
+            self.plugin_form_edits.clear();
+            self.subview = None;
+            self.plugin_artwork.clear();
+            self.plugin_artwork_order.clear();
+            self.plugin_artwork_pending.clear();
+            self.plugin_artwork_failed.clear();
+            self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+            self.host
+                .cancel_plugin_artwork(self.plugin_artwork_generation);
+            self.host.plugin_request(PluginHostRequest::ReapIdle);
+        }
         self.tab_switch_anim = false;
         self.multi_selected.clear();
         self.path_back.clear();
@@ -2198,6 +2220,10 @@ impl AppState {
         }
         self.reset_panel_state();
         self.abort_script_view();
+        if self.plugin_view.is_some() {
+            self.plugin_view = None;
+            self.plugin_form_edits.clear();
+        }
         self.subview = None;
         self.tab_switch_anim = true;
         self.selected = 0;
@@ -2816,6 +2842,10 @@ impl AppState {
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
         self.reset_panel_state();
         self.abort_script_view();
+        if self.plugin_view.is_some() {
+            self.plugin_view = None;
+            self.plugin_form_edits.clear();
+        }
         self.subview = None;
         if self.scope == scope {
             if scope == Scope::Notes && self.refresh_notes() {
@@ -3483,6 +3513,9 @@ impl AppState {
                     return;
                 }
                 if effect.close_overlay {
+                    self.plugin_view = None;
+                    self.plugin_form_edits.clear();
+                    self.subview = None;
                     self.hide(tx);
                     return;
                 }
@@ -3772,6 +3805,20 @@ impl AppState {
             .as_ref()
             .and_then(|view| view.top())
             .is_some_and(|entry| matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)))
+    }
+
+    /// Active plugin forms (such as API key or OAuth setup flows) survive hide/reopen so the
+    /// user can switch to a browser to copy a token or open a dashboard link without losing progress.
+    fn plugin_form_preserved_across_hide(&self) -> bool {
+        self.subview == Some(SubView::Plugin) && self.plugin_view_is_form()
+    }
+
+    pub fn invoke_plugin_form_action(
+        &mut self,
+        action: runecall_plugin_proto::ui::Action,
+        tx: &mut Tx,
+    ) {
+        self.execute_plugin_action(action, "", tx);
     }
 
     fn focus_plugin_form_field(&mut self, index: usize, tx: &mut Tx) {

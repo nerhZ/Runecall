@@ -6,9 +6,9 @@ use rune::{
     text, text_input,
 };
 use runecall_plugin_proto::ui::{
-    Accessory, ConfirmDialog, DetailContent, EmptyState, FilterDropdown, FormField, FormFieldKind,
-    GridAspect, GridItem, GridView, IconRef, IconSource, ImageFit, ListItem, ListView,
-    MetadataItem, Toast, ToastStyle, Tone, View,
+    Accessory, Action, ActionKind, ConfirmDialog, DetailContent, EmptyState, FilterDropdown,
+    FormField, FormFieldKind, GridAspect, GridItem, GridView, IconRef, IconSource, ImageFit,
+    ListItem, ListView, MetadataItem, Toast, ToastStyle, Tone, View,
 };
 
 use crate::app::AppState;
@@ -1792,13 +1792,38 @@ fn form_view_body(
                         .color(theme::muted()),
                 ),
         );
-    form = form.child(
-        row().w_full().gap(10.0).center_y().child(submit).child(
+    let quick_actions: Vec<Action> = view
+        .actions
+        .as_ref()
+        .into_iter()
+        .flat_map(|panel| panel.sections.iter())
+        .flat_map(|section| section.actions.iter())
+        .filter(|action| {
+            action.confirm.is_none()
+                && action.tone != Tone::Danger
+                && !matches!(action.kind, ActionKind::SubmitForm)
+        })
+        .take(3)
+        .cloned()
+        .collect();
+    let mut action_row = row().w_full().gap(8.0).center_y().flex_wrap().child(submit);
+    for action in &quick_actions {
+        action_row = action_row.child(form_quick_action_button(action));
+    }
+    if quick_actions.is_empty() {
+        action_row = action_row.child(
             text("Fields marked * are required")
                 .font(theme::style(10.0, 460.0))
                 .color(theme::faint()),
-        ),
-    );
+        );
+        form = form.child(action_row);
+    } else {
+        form = form.child(action_row).child(
+            text("Fields marked * are required")
+                .font(theme::style(10.0, 460.0))
+                .color(theme::faint()),
+        );
+    }
     col()
         .key("plugin-form-view")
         .directional_focus()
@@ -1808,6 +1833,69 @@ fn form_view_body(
         .min_w(0.0)
         .min_h(0.0)
         .child(main_scroll(entry, form))
+}
+
+fn form_quick_action_button(action: &Action) -> El {
+    let is_accent = action.tone == Tone::Accent;
+    let is_link = matches!(action.kind, ActionKind::OpenUri { .. });
+    let fill = if is_accent {
+        theme::alpha(theme::accent(), 0.12)
+    } else {
+        theme::veil(0.04)
+    };
+    let border = if is_accent {
+        theme::alpha(theme::accent(), 0.36)
+    } else {
+        theme::border_soft()
+    };
+    let text_color = if is_accent {
+        theme::accent_soft()
+    } else {
+        theme::ink()
+    };
+    let key_action = action.clone();
+    let press_action = action.clone();
+    let mut button = row()
+        .key(format!("plugin-form-action-{}", action.id))
+        .role("button")
+        .label(action.title.clone())
+        .focusable(true)
+        .h(40.0)
+        .px(13.0)
+        .gap(6.0)
+        .center_y()
+        .radius(10.0)
+        .fill(fill)
+        .border(1.0, border)
+        .hover_fill(theme::veil(0.08))
+        .preserve_focus_on_press(true)
+        .on_key(move |s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            if matches!(ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
+                s.invoke_plugin_form_action(key_action.clone(), tx);
+                return true;
+            }
+            false
+        })
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.invoke_plugin_form_action(press_action.clone(), tx);
+        })
+        .child(
+            text(action.title.clone())
+                .font(theme::style(12.0, 580.0))
+                .color(text_color),
+        );
+    if is_link {
+        button = button.child(
+            text("↗")
+                .font(theme::style(11.0, 620.0))
+                .color(if is_accent {
+                    theme::accent()
+                } else {
+                    theme::muted()
+                }),
+        );
+    }
+    button
 }
 
 fn form_field_el(s: &AppState, field: &FormField, index: usize, entry: &PluginNavEntry) -> El {
