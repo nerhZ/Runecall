@@ -17092,3 +17092,82 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
             .any(|row| row.id == "plugin:spotify:library")
     );
 }
+
+#[test]
+fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
+    use crate::plugins::DiscoveredPlugin;
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+    };
+
+    let steam = DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: "steam".into(),
+            name: "Steam".into(),
+            version: "0.1.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Steam library".into(),
+            author: "Tester".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single("steam.exe".into()),
+            commands: vec![CommandSpec {
+                id: "library".into(),
+                title: "Steam Library".into(),
+                subtitle: None,
+                mode: CommandMode::View,
+                keyword: Some("ste".into()),
+                keywords: Vec::new(),
+                placeholder: None,
+                icon: None,
+            }],
+            preferences: Vec::new(),
+            permissions: PermissionsSpec::default(),
+        },
+        plugin_dir: std::path::PathBuf::from("."),
+        executable_path: std::path::PathBuf::from("steam.exe"),
+        is_dev: false,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.state.usage = Usage::default();
+    rt.state.plugins = vec![steam];
+    rt.state.invalidate_snapshot();
+
+    // Auto-entering a plugin via keyword prefix records canonical plugin usage.
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("ste ");
+        s.on_query_changed(tx);
+    });
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    rt.update(|s, tx| {
+        s.exit_plugin_view(tx);
+        s.recompute(true);
+    });
+    assert_eq!(rt.state.results[0].id, "plugin:steam:library");
+    assert_eq!(rt.state.results[0].section, crate::model::Section::Recent);
+
+    // Advance clock by 1s and auto-enter Files view via `f `.
+    rt.state.now += 1;
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("f ");
+        s.on_query_changed(tx);
+    });
+    assert_eq!(rt.state.scope, Scope::Files);
+    rt.update(|s, tx| {
+        s.back_to_all(tx);
+        s.recompute(true);
+    });
+    assert_eq!(rt.state.results[0].id, "view:files");
+    assert_eq!(rt.state.results[0].section, crate::model::Section::Recent);
+    assert_eq!(rt.state.results[1].id, "plugin:steam:library");
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .filter(|row| row.id == "view:files")
+            .count()
+            == 1,
+        "view:files must not be duplicated in Tools & Views"
+    );
+}

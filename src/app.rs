@@ -2184,6 +2184,9 @@ impl AppState {
     /// Enter a first-class view from the root dashboard, consuming the prefix keyword and
     /// starting the view with `filter` as its query.
     pub fn enter_view(&mut self, scope: Scope, filter: &str, tx: &mut Tx) {
+        if scope != Scope::All {
+            self.record_usage(&format!("view:{}", scope.key()));
+        }
         let len = filter.len();
         self.query = TextEdit::new(filter);
         self.query.focused = true;
@@ -3221,6 +3224,7 @@ impl AppState {
         command_id: String,
         query: String,
     ) {
+        self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
         let plugin_name = self
             .plugins
             .iter()
@@ -7104,7 +7108,8 @@ impl AppState {
     fn run_action(&mut self, row_id: String, action: Action, tx: &mut Tx) {
         match action {
             Action::Launch { name, target } => {
-                self.record_usage(&row_id);
+                let id = canonical_usage_id(&row_id).into_owned();
+                self.record_usage(&id);
                 if let LaunchTarget::Workflow(workflow) = target {
                     self.run_workflow(name, workflow, tx);
                 } else if matches!(
@@ -7144,6 +7149,7 @@ impl AppState {
                 }
             }
             Action::OpenNote { id } => {
+                self.record_usage(&format!("note:{id}"));
                 self.notes.set_active(&id);
                 self.open_subview(SubView::Notes, tx);
             }
@@ -7152,26 +7158,25 @@ impl AppState {
                 command_id,
                 mode,
                 title,
-            } => {
-                self.record_usage(&row_id);
-                match mode {
-                    CommandMode::View => {
-                        self.open_plugin_command(plugin_id, command_id, title, tx);
-                    }
-                    CommandMode::NoView => {
-                        self.run_plugin_no_view(plugin_id, command_id);
-                    }
-                    CommandMode::Index => {
-                        self.host
-                            .plugin_request(PluginHostRequest::CommandIndexSync {
-                                plugin_id,
-                                params: CommandIndexSyncParams { command_id },
-                            });
-                    }
+            } => match mode {
+                CommandMode::View => {
+                    self.open_plugin_command(plugin_id, command_id, title, tx);
                 }
-            }
+                CommandMode::NoView => {
+                    self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
+                    self.run_plugin_no_view(plugin_id, command_id);
+                }
+                CommandMode::Index => {
+                    self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
+                    self.host
+                        .plugin_request(PluginHostRequest::CommandIndexSync {
+                            plugin_id,
+                            params: CommandIndexSyncParams { command_id },
+                        });
+                }
+            },
             Action::PluginIndexEntry { plugin_id, entry } => {
-                self.record_usage(&row_id);
+                self.record_usage(&format!("plugin-index:{plugin_id}:{}", entry.id));
                 self.execute_plugin_index_entry(plugin_id, entry, tx);
             }
             Action::OpenFile { path } => {
@@ -7256,6 +7261,7 @@ impl AppState {
                     self.handle_incomplete_invocation_submit(tx);
                     return;
                 };
+                self.record_usage(&id);
                 let (expanded, cursor_left) = self.expand_snippet(&text, &args);
                 match self.host.copy_text(&expanded) {
                     Ok(()) => {
@@ -7319,7 +7325,23 @@ impl AppState {
                     self.reopen_with_error(format!("Could not run command: {err}"), tx);
                 }
             }
-            Action::Builtin(action) => self.run_builtin(action, tx),
+            Action::Builtin(action) => {
+                match action {
+                    BuiltinAction::SwitchScope(scope) if scope != Scope::All => {
+                        self.record_usage(&format!("view:{}", scope.key()));
+                    }
+                    BuiltinAction::SwitchScope(_)
+                    | BuiltinAction::Quit
+                    | BuiltinAction::ClearClipboard
+                    | BuiltinAction::ReloadCatalog => {}
+                    BuiltinAction::System(sys) if sys.destructive() => {}
+                    _ => {
+                        let id = canonical_usage_id(&row_id).into_owned();
+                        self.record_usage(&id);
+                    }
+                }
+                self.run_builtin(action, tx);
+            }
         }
     }
 
@@ -15330,6 +15352,20 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     false
+}
+
+fn canonical_usage_id(row_id: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = row_id.strip_prefix("plugin-prompt:") {
+        std::borrow::Cow::Owned(format!("plugin:{rest}"))
+    } else if let Some(rest) = row_id.strip_prefix("view-prompt:") {
+        std::borrow::Cow::Owned(format!("view:{rest}"))
+    } else if row_id == "tool:settings" {
+        std::borrow::Cow::Borrowed("builtin:settings")
+    } else if row_id == "tool:guide" {
+        std::borrow::Cow::Borrowed("builtin:guide")
+    } else {
+        std::borrow::Cow::Borrowed(row_id)
+    }
 }
 
 fn is_text_edit_shortcut(ev: &KeyEvent) -> bool {

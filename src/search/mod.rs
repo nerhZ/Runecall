@@ -1820,13 +1820,67 @@ fn plugin_prompt_row(
     .in_section(Section::Top)
 }
 
-fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
-    const RECENT_LIMIT: usize = 2;
+fn recent_quicklink_row(
+    command: &CommandEntry,
+    link: &crate::model::Quicklink,
+    clip_text: &str,
+) -> ResultRow {
+    if crate::quicklink::parse_pattern(&link.pattern)
+        .ok()
+        .is_some_and(|p| p.has_arguments())
+    {
+        let keyword = link.pattern.split_whitespace().next().unwrap_or("");
+        ResultRow::new(
+            command.id.clone(),
+            RowKind::Quicklink,
+            command.name.clone(),
+            link.pattern.clone(),
+            Action::CompleteQuery {
+                query: format!("{keyword} "),
+            },
+        )
+    } else {
+        quicklink_row(command, link, "", clip_text)
+    }
+}
+
+fn is_recentable_builtin(action: &Action) -> bool {
+    match action {
+        Action::Builtin(
+            BuiltinAction::SwitchScope(_)
+            | BuiltinAction::Quit
+            | BuiltinAction::ClearClipboard
+            | BuiltinAction::OpenNotes
+            | BuiltinAction::ReloadCatalog,
+        ) => false,
+        Action::Builtin(BuiltinAction::System(sys)) => !sys.destructive(),
+        _ => true,
+    }
+}
+
+fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
+    const RECENT_LIMIT: usize = 4;
     const COMMAND_LIMIT: usize = 2;
+    const DASHBOARD_SCOPES: [Scope; 7] = [
+        Scope::Clipboard,
+        Scope::Files,
+        Scope::Windows,
+        Scope::Notes,
+        Scope::Emoji,
+        Scope::System,
+        Scope::Commands,
+    ];
+    let builtins = builtin_candidates(input.paused, has_clips);
+    let clip_text = input
+        .clipboard
+        .iter()
+        .find(|c| !c.is_image() && !c.is_files())
+        .map(|c| c.text.as_str())
+        .unwrap_or("");
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
-    // 1. Pinned items (apps, commands, snippets, windows, clipboard entries).
+    // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, notes, builtins).
     for id in input.pinned {
         if included.iter().any(|x| x == id) || input.hidden.iter().any(|h| h == id) {
             continue;
@@ -1835,14 +1889,15 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             included.push(id.clone());
             rows.push(app_row(app, false).pinned(true).in_section(Section::Pinned));
         } else if let Some(command) = input.catalog.commands.iter().find(|c| &c.id == id) {
-            if command.quicklink.is_none() {
-                included.push(id.clone());
-                rows.push(
-                    command_row(command, false)
-                        .pinned(true)
-                        .in_section(Section::Pinned),
-                );
+            included.push(id.clone());
+            let row = match &command.quicklink {
+                Some(link) => recent_quicklink_row(command, link, clip_text),
+                None => command_row(command, false),
             }
+            .with_alias(alias_for(input, id))
+            .pinned(true)
+            .in_section(Section::Pinned);
+            rows.push(row);
         } else if let Some(snippet) = input.catalog.snippets.iter().find(|s| &s.id == id) {
             included.push(id.clone());
             rows.push(
@@ -1907,39 +1962,115 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
                 .pinned(true)
                 .with_alias(alias_for(input, id)),
             );
+        } else if let Some(scope_key) = id.strip_prefix("view:")
+            && let Some(scope) = DASHBOARD_SCOPES
+                .iter()
+                .copied()
+                .find(|scope| scope.key() == scope_key)
+        {
+            included.push(id.clone());
+            rows.push(
+                view_row(scope, input.view_keywords)
+                    .pinned(true)
+                    .in_section(Section::Pinned),
+            );
+        } else if let Some(note_id) = id.strip_prefix("note:")
+            && let Some(note) = input.notes.notes.iter().find(|note| note.id == note_id)
+        {
+            let title = note.display_title();
+            let snippet = note_snippet(&note.body, 72);
+            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
+            let subtitle = if snippet.is_empty() {
+                format!("Updated {age}")
+            } else {
+                format!("{snippet} - {age}")
+            };
+            included.push(id.clone());
+            rows.push(
+                ResultRow::new(
+                    id.clone(),
+                    RowKind::Note,
+                    title,
+                    subtitle,
+                    Action::OpenNote {
+                        id: note.id.clone(),
+                    },
+                )
+                .with_alias(alias_for(input, id))
+                .pinned(true)
+                .in_section(Section::Pinned),
+            );
+        } else if let Some(builtin) = builtins.iter().find(|b| &b.id == id) {
+            let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
+            included.push(id.clone());
+            rows.push(
+                builtin
+                    .row
+                    .clone()
+                    .with_alias(badge)
+                    .pinned(true)
+                    .in_section(Section::Pinned),
+            );
         }
     }
 
-    // 2. Recent / frequent launches.
+    // 2. Recent launches across all item kinds, ordered by most recently used.
     enum RecentTarget {
-        App,
-        Command,
+        App(usize),
+        Command(usize),
+        Snippet(usize),
         PluginCommand(usize, usize),
         PluginIndex(String, usize),
+        View(Scope),
+        Builtin(usize),
+        Note(usize),
     }
-    let mut recents: Vec<(String, f64, RecentTarget)> = Vec::new();
-    for app in &input.catalog.apps {
+    let mut recents: Vec<(String, u64, f64, RecentTarget)> = Vec::new();
+    for (idx, app) in input.catalog.apps.iter().enumerate() {
         if input.hidden.iter().any(|h| h == &app.id)
             || included.iter().any(|x| x == &app.id)
             || (app.tier != AppTier::App && !input.options.include_noise)
         {
             continue;
         }
-        let heat = input.usage.hotness(&app.id, input.now);
-        if heat > 0.0 {
-            recents.push((app.id.clone(), heat, RecentTarget::App));
+        let last_used = input.usage.last_used(&app.id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&app.id, input.now);
+            recents.push((app.id.clone(), last_used, heat, RecentTarget::App(idx)));
         }
     }
-    for command in &input.catalog.commands {
-        if command.quicklink.is_some()
-            || input.hidden.iter().any(|h| h == &command.id)
+    for (idx, command) in input.catalog.commands.iter().enumerate() {
+        if input.hidden.iter().any(|h| h == &command.id)
             || included.iter().any(|x| x == &command.id)
         {
             continue;
         }
-        let heat = input.usage.hotness(&command.id, input.now);
-        if heat > 0.0 {
-            recents.push((command.id.clone(), heat, RecentTarget::Command));
+        let last_used = input.usage.last_used(&command.id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&command.id, input.now);
+            recents.push((
+                command.id.clone(),
+                last_used,
+                heat,
+                RecentTarget::Command(idx),
+            ));
+        }
+    }
+    for (idx, snippet) in input.catalog.snippets.iter().enumerate() {
+        if input.hidden.iter().any(|h| h == &snippet.id)
+            || included.iter().any(|x| x == &snippet.id)
+        {
+            continue;
+        }
+        let last_used = input.usage.last_used(&snippet.id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&snippet.id, input.now);
+            recents.push((
+                snippet.id.clone(),
+                last_used,
+                heat,
+                RecentTarget::Snippet(idx),
+            ));
         }
     }
     for (p_idx, plugin) in input.plugins.iter().enumerate() {
@@ -1951,9 +2082,15 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
                 continue;
             }
-            let heat = input.usage.hotness(&id, input.now);
-            if heat > 0.0 {
-                recents.push((id, heat, RecentTarget::PluginCommand(p_idx, c_idx)));
+            let last_used = input.usage.last_used(&id);
+            if last_used > 0 {
+                let heat = input.usage.hotness(&id, input.now);
+                recents.push((
+                    id,
+                    last_used,
+                    heat,
+                    RecentTarget::PluginCommand(p_idx, c_idx),
+                ));
             }
         }
     }
@@ -1963,26 +2100,82 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
                 continue;
             }
-            let heat = input.usage.hotness(&id, input.now);
-            if heat > 0.0 {
+            let last_used = input.usage.last_used(&id);
+            if last_used > 0 {
+                let heat = input.usage.hotness(&id, input.now);
                 recents.push((
                     id,
+                    last_used,
                     heat,
                     RecentTarget::PluginIndex(plugin_id.clone(), e_idx),
                 ));
             }
         }
     }
-    recents.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (id, _, target) in recents.into_iter().take(RECENT_LIMIT) {
+    for scope in DASHBOARD_SCOPES {
+        let id = format!("view:{}", scope.key());
+        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+            continue;
+        }
+        let last_used = input.usage.last_used(&id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&id, input.now);
+            recents.push((id, last_used, heat, RecentTarget::View(scope)));
+        }
+    }
+    for (idx, builtin) in builtins.iter().enumerate() {
+        if !is_recentable_builtin(&builtin.row.action)
+            || input.hidden.iter().any(|h| h == &builtin.id)
+            || included.iter().any(|x| x == &builtin.id)
+        {
+            continue;
+        }
+        let last_used = input.usage.last_used(&builtin.id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&builtin.id, input.now);
+            recents.push((
+                builtin.id.clone(),
+                last_used,
+                heat,
+                RecentTarget::Builtin(idx),
+            ));
+        }
+    }
+    for (idx, note) in input.notes.notes.iter().enumerate() {
+        let id = format!("note:{}", note.id);
+        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+            continue;
+        }
+        let last_used = input.usage.last_used(&id);
+        if last_used > 0 {
+            let heat = input.usage.hotness(&id, input.now);
+            recents.push((id, last_used, heat, RecentTarget::Note(idx)));
+        }
+    }
+    recents.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (id, _, _, target) in recents.into_iter().take(RECENT_LIMIT) {
         let row = match target {
-            RecentTarget::App => {
-                let app = input.catalog.apps.iter().find(|a| a.id == id).unwrap();
-                app_row(app, true)
+            RecentTarget::App(idx) => {
+                app_row(&input.catalog.apps[idx], true).with_alias(alias_for(input, &id))
             }
-            RecentTarget::Command => {
-                let command = input.catalog.commands.iter().find(|c| c.id == id).unwrap();
-                command_row(command, true)
+            RecentTarget::Command(idx) => {
+                let command = &input.catalog.commands[idx];
+                match &command.quicklink {
+                    Some(link) => recent_quicklink_row(command, link, clip_text),
+                    None => command_row(command, true),
+                }
+                .with_alias(alias_for(input, &id))
+            }
+            RecentTarget::Snippet(idx) => {
+                let snippet = &input.catalog.snippets[idx];
+                snippet_row(snippet, false).with_alias(
+                    alias_for(input, &id)
+                        .or_else(|| snippet_keywords(snippet).first().map(|s| (*s).to_owned())),
+                )
             }
             RecentTarget::PluginCommand(p_idx, c_idx) => {
                 let plugin = &input.plugins[p_idx];
@@ -2013,21 +2206,47 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
                 )
                 .with_alias(alias_for(input, &id))
             }
+            RecentTarget::View(scope) => view_row(scope, input.view_keywords),
+            RecentTarget::Builtin(idx) => {
+                let builtin = &builtins[idx];
+                let badge =
+                    alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
+                builtin.row.clone().with_alias(badge)
+            }
+            RecentTarget::Note(idx) => {
+                let note = &input.notes.notes[idx];
+                let title = note.display_title();
+                let snippet = note_snippet(&note.body, 72);
+                let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
+                let subtitle = if snippet.is_empty() {
+                    format!("Updated {age}")
+                } else {
+                    format!("{snippet} - {age}")
+                };
+                ResultRow::new(
+                    id.clone(),
+                    RowKind::Note,
+                    title,
+                    subtitle,
+                    Action::OpenNote {
+                        id: note.id.clone(),
+                    },
+                )
+                .with_alias(alias_for(input, &id))
+            }
         };
         included.push(id);
         rows.push(row.in_section(Section::Recent));
     }
 
     // 3. Tools & Views entry points (the Option 4 dashboard list).
-    for scope in [
-        Scope::Clipboard,
-        Scope::Files,
-        Scope::Windows,
-        Scope::Notes,
-        Scope::Emoji,
-        Scope::System,
-        Scope::Commands,
-    ] {
+    for scope in DASHBOARD_SCOPES {
+        let view_id = format!("view:{}", scope.key());
+        if input.hidden.iter().any(|h| h == &view_id)
+            || included.iter().any(|item| item == &view_id)
+        {
+            continue;
+        }
         rows.push(view_row(scope, input.view_keywords));
     }
     for plugin in input.plugins {
@@ -2056,23 +2275,32 @@ fn suggestions(input: &SearchInput<'_>, _has_clips: bool) -> Vec<ResultRow> {
             ));
         }
     }
-    for (id, title, subtitle, action) in [
+    for (tool_id, builtin_id, title, subtitle, action) in [
         (
             "tool:settings",
+            "builtin:settings",
             "Settings",
             "Themes, hotkeys, aliases, and diagnostics",
             BuiltinAction::OpenSettings,
         ),
         (
             "tool:guide",
+            "builtin:guide",
             "Guide",
             "Keyboard shortcuts, section aliases, and examples",
             BuiltinAction::OpenGuide,
         ),
     ] {
+        if input.hidden.iter().any(|h| h == builtin_id || h == tool_id)
+            || included
+                .iter()
+                .any(|item| item == builtin_id || item == tool_id)
+        {
+            continue;
+        }
         rows.push(
             ResultRow::new(
-                id,
+                tool_id,
                 RowKind::Action,
                 title,
                 subtitle,
@@ -7938,6 +8166,97 @@ mod tests {
                 .rows
                 .iter()
                 .all(|row| row.id != "plugin:steam:library")
+        );
+    }
+
+    #[test]
+    fn recent_section_prioritizes_most_recently_used_across_all_item_kinds() {
+        let mut f = Fixture::default();
+        f.plugins.push(steam_like_plugin());
+        let quicklink_id = f
+            .catalog
+            .commands
+            .iter()
+            .find(|c| c.quicklink.is_some())
+            .expect("fixture quicklink")
+            .id
+            .clone();
+        let snippet_id = "snip:sig".to_owned();
+        f.catalog.snippets.push(crate::model::SnippetEntry {
+            id: snippet_id.clone(),
+            name: "Signature".into(),
+            keyword: Some(";sig".into()),
+            pattern: None,
+            text: "Best regards".into(),
+            hotkey: String::new(),
+        });
+
+        for _ in 0..10 {
+            f.usage.record("app:terminal", NOW - 3_600);
+        }
+        f.usage.record("plugin:steam:library", NOW - 10);
+        f.usage.record("view:files", NOW - 5);
+        f.usage.record(&snippet_id, NOW - 2);
+        f.usage.record(&quicklink_id, NOW);
+
+        let idle = f.run("", Scope::All);
+        let recent_ids: Vec<&str> = idle
+            .rows
+            .iter()
+            .filter(|row| row.section == Section::Recent)
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(
+            recent_ids,
+            vec![
+                quicklink_id.as_str(),
+                snippet_id.as_str(),
+                "view:files",
+                "plugin:steam:library",
+            ]
+        );
+        assert!(
+            idle.rows
+                .iter()
+                .all(|row| row.section != Section::ToolsAndViews
+                    || (row.id != "view:files" && row.id != "plugin:steam:library")),
+            "items already shown in Recent must not be duplicated in Tools & Views"
+        );
+    }
+
+    #[test]
+    fn open_notes_builtin_stays_out_of_recent() {
+        let mut f = Fixture::default();
+        f.usage.record("builtin:notes", NOW);
+        f.usage.record("view:notes", NOW - 1);
+
+        let idle = f.run("", Scope::All);
+        assert!(
+            idle.rows.iter().all(|row| row.id != "builtin:notes"),
+            "Open Notes duplicates the Notes view and must not appear in Recent"
+        );
+        assert!(
+            idle.rows
+                .iter()
+                .any(|row| row.id == "view:notes" && row.section == Section::Recent),
+            "the Notes view itself must still appear in Recent"
+        );
+    }
+
+    #[test]
+    fn hidden_builtin_ids_hide_tools_and_views_entries() {
+        let f = Fixture {
+            hidden: vec!["builtin:settings".into(), "builtin:guide".into()],
+            ..Fixture::default()
+        };
+
+        let idle = f.run("", Scope::All);
+        assert!(
+            idle.rows.iter().all(|row| row.id != "tool:settings"
+                && row.id != "builtin:settings"
+                && row.id != "tool:guide"
+                && row.id != "builtin:guide"),
+            "hidden builtin ids must suppress their Tools & Views aliases"
         );
     }
 }
