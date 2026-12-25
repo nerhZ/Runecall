@@ -364,12 +364,36 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
             )
     };
     let has_status_bar = plugin.status_bar.is_some();
+    let show_plugin_prefix = !plugin.plugin_name.trim().is_empty()
+        && !plugin.plugin_name.eq_ignore_ascii_case(view_title);
     let mut title_col = col().min_w(0.0).gap(1.0);
     if has_status_bar {
-        title_col = title_col.min_w(130.0).shrink_by(1.0);
+        title_col = title_col.min_w(92.0).shrink_by(1.0);
     } else {
         title_col = title_col.grow(1.0);
     }
+    let mut title_row = row().gap(6.0).center_y();
+    if show_plugin_prefix {
+        title_row = title_row
+            .child(
+                text(plugin.plugin_name.clone())
+                    .font(theme::style(11.0, 640.0))
+                    .color(theme::muted())
+                    .truncate(),
+            )
+            .child(
+                text("/")
+                    .font(theme::style(11.0, 500.0))
+                    .color(theme::faint()),
+            );
+    }
+    title_row = title_row.child(
+        text(view_title.to_owned())
+            .font(theme::style(16.0, 680.0))
+            .color(theme::ink())
+            .min_w(0.0)
+            .truncate(),
+    );
     let mut header = row()
         .key("plugin-header")
         .w_full()
@@ -378,35 +402,11 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
         .center_y()
         .child(icon_tile)
         .child(
-            title_col
-                .child(
-                    row()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            text(plugin.plugin_name.clone())
-                                .font(theme::style(11.0, 640.0))
-                                .color(theme::muted())
-                                .truncate(),
-                        )
-                        .child(
-                            text("/")
-                                .font(theme::style(11.0, 500.0))
-                                .color(theme::faint()),
-                        )
-                        .child(
-                            text(view_title.to_owned())
-                                .font(theme::style(16.0, 680.0))
-                                .color(theme::ink())
-                                .min_w(0.0)
-                                .truncate(),
-                        ),
-                )
-                .child(
-                    text(subtitle)
-                        .font(theme::style(10.0, 480.0))
-                        .color(theme::faint()),
-                ),
+            title_col.child(title_row).child(
+                text(subtitle)
+                    .font(theme::style(10.0, 480.0))
+                    .color(theme::faint()),
+            ),
         );
     if let Some(bar) = &plugin.status_bar {
         header = header.child(plugin_status_bar_widget(s, plugin, bar));
@@ -415,24 +415,23 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
         header = header.child(loading_pill("Loading"));
     }
     let entry_count = plugin.stack.len();
-    let stack_pill = row()
-        .h(24.0)
-        .px(9.0)
-        .gap(5.0)
-        .center_y()
-        .radius(8.0)
-        .fill(theme::veil(0.035))
-        .border(1.0, theme::border_faint())
-        .child(
-            text(if entry_count > 1 {
-                format!("{entry_count} deep")
-            } else {
-                "Root".to_owned()
-            })
-            .font(theme::style(10.0, 580.0))
-            .color(theme::muted()),
-        );
-    header.child(stack_pill)
+    if entry_count > 1 {
+        let stack_pill = row()
+            .h(24.0)
+            .px(9.0)
+            .gap(5.0)
+            .center_y()
+            .radius(8.0)
+            .fill(theme::veil(0.035))
+            .border(1.0, theme::border_faint())
+            .child(
+                text(format!("{entry_count} deep"))
+                    .font(theme::style(10.0, 580.0))
+                    .color(theme::muted()),
+            );
+        header = header.child(stack_pill);
+    }
+    header
 }
 
 fn equalizer_bars(s: &AppState, active: bool) -> El {
@@ -475,6 +474,39 @@ fn equalizer_bars(s: &AppState, active: bool) -> El {
     eq
 }
 
+fn status_bar_shortcut_label(shortcut: &str, strip_alt: bool) -> String {
+    let trimmed = shortcut.trim();
+    if strip_alt && let Some(rest) = trimmed.strip_prefix("Alt+") {
+        return match rest {
+            "Left" => "←".to_owned(),
+            "Right" => "→".to_owned(),
+            "Up" => "↑".to_owned(),
+            "Down" => "↓".to_owned(),
+            "=" => "+".to_owned(),
+            other => other.to_owned(),
+        };
+    }
+    trimmed
+        .replace("Alt+Left", "Alt+←")
+        .replace("Alt+Right", "Alt+→")
+}
+
+fn status_bar_action_group(action: &Action) -> u8 {
+    let name = action.icon.as_ref().and_then(|icon| match &icon.source {
+        IconSource::Named(name) => Some(name.as_str()),
+        _ => None,
+    });
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        Some(
+            "play" | "resume" | "pause" | "stop" | "skip-back" | "skip-forward" | "previous"
+            | "next",
+        ) => 0,
+        Some("rewind-15" | "forward-15" | "rewind" | "fast-forward") => 1,
+        Some("volume-down" | "volume-up" | "volume" | "mute") => 2,
+        _ => 3,
+    }
+}
+
 fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &StatusBar) -> El {
     let mut container = row()
         .key("plugin-status-bar")
@@ -486,8 +518,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         .fill(theme::surface_raised())
         .border(1.0, theme::border_faint())
         .grow(1.0)
-        .min_w(0.0)
-        .max_w(640.0);
+        .min_w(0.0);
     if bar.icon.is_some() {
         container = container.child(plugin_icon_el(
             s,
@@ -577,57 +608,139 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     }
     container = container.child(info);
     if !bar.actions.is_empty() {
-        let mut actions_row = row().gap(3.0).center_y().shrink_by(0.0);
-        for (index, action) in bar.actions.iter().take(7).enumerate() {
-            let action_clone = action.clone();
-            let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
-                IconSource::Named(name) => named_icon_key(name),
-                _ => None,
+        let actions: Vec<&Action> = bar.actions.iter().take(7).collect();
+        let shared_alt_prefix = actions.len() >= 2
+            && actions.iter().all(|a| {
+                a.shortcut
+                    .as_deref()
+                    .is_some_and(|sc| sc.trim().starts_with("Alt+"))
             });
-            let mut button = row()
-                .key(format!("plugin-status-action-{index}"))
+        if shared_alt_prefix {
+            let mut tray = row()
                 .h(26.0)
-                .px(5.0)
-                .gap(3.0)
+                .px(3.0)
+                .gap(2.0)
                 .center_y()
-                .radius(7.0)
-                .fill(theme::veil(0.04))
+                .radius(8.0)
+                .fill(theme::veil(0.03))
                 .border(1.0, theme::border_faint())
-                .hover_fill(theme::veil(0.09))
-                .preserve_focus_on_press(true)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                    let item_id = s
-                        .plugin_view
-                        .as_ref()
-                        .map(PluginViewState::selected_item_id)
-                        .unwrap_or_default();
-                    s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                .shrink_by(0.0)
+                .child(
+                    row().px(4.0).center_y().child(
+                        text("Alt")
+                            .font(theme::style(9.0, 650.0))
+                            .color(theme::faint()),
+                    ),
+                )
+                .child(el().w(1.0).h(14.0).fill(theme::border_faint()));
+            let mut prev_group: Option<u8> = None;
+            for (index, action) in actions.iter().enumerate() {
+                let group = status_bar_action_group(action);
+                if let Some(prev) = prev_group
+                    && actions.len() >= 4
+                    && prev < 3
+                    && group < 3
+                    && prev != group
+                {
+                    tray = tray.child(el().w(1.0).h(14.0).fill(theme::border_faint()));
+                }
+                prev_group = Some(group);
+                let action_clone = (*action).clone();
+                let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
+                    IconSource::Named(name) => named_icon_key(name),
+                    _ => None,
                 });
-            if let Some(key) = icon_key {
-                button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
-            } else {
-                button = button.child(
-                    text(action.title.clone())
-                        .font(theme::style(9.5, 600.0))
-                        .color(theme::ink())
-                        .truncate(),
-                );
+                let mut button = row()
+                    .key(format!("plugin-status-action-{index}"))
+                    .h(22.0)
+                    .px(5.0)
+                    .gap(3.0)
+                    .center_y()
+                    .radius(5.0)
+                    .hover_fill(theme::veil(0.10))
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        let item_id = s
+                            .plugin_view
+                            .as_ref()
+                            .map(PluginViewState::selected_item_id)
+                            .unwrap_or_default();
+                        s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                    });
+                if let Some(key) = icon_key {
+                    button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
+                } else {
+                    button = button.child(
+                        text(action.title.clone())
+                            .font(theme::style(9.5, 600.0))
+                            .color(theme::ink())
+                            .truncate(),
+                    );
+                }
+                if let Some(shortcut) = &action.shortcut
+                    && !shortcut.trim().is_empty()
+                {
+                    let label = status_bar_shortcut_label(shortcut, true);
+                    button = button.child(
+                        text(label)
+                            .font(theme::style(9.0, 600.0))
+                            .color(theme::faint()),
+                    );
+                }
+                tray = tray.child(button);
             }
-            if let Some(shortcut) = &action.shortcut
-                && !shortcut.trim().is_empty()
-            {
-                let label = shortcut
-                    .replace("Alt+Left", "Alt+←")
-                    .replace("Alt+Right", "Alt+→");
-                button = button.child(
-                    text(label)
-                        .font(theme::style(9.0, 600.0))
-                        .color(theme::faint()),
-                );
+            container = container.child(tray);
+        } else {
+            let mut actions_row = row().gap(3.0).center_y().shrink_by(0.0);
+            for (index, action) in actions.iter().enumerate() {
+                let action_clone = (*action).clone();
+                let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
+                    IconSource::Named(name) => named_icon_key(name),
+                    _ => None,
+                });
+                let mut button = row()
+                    .key(format!("plugin-status-action-{index}"))
+                    .h(26.0)
+                    .px(5.0)
+                    .gap(3.0)
+                    .center_y()
+                    .radius(7.0)
+                    .fill(theme::veil(0.04))
+                    .border(1.0, theme::border_faint())
+                    .hover_fill(theme::veil(0.09))
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        let item_id = s
+                            .plugin_view
+                            .as_ref()
+                            .map(PluginViewState::selected_item_id)
+                            .unwrap_or_default();
+                        s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                    });
+                if let Some(key) = icon_key {
+                    button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
+                } else {
+                    button = button.child(
+                        text(action.title.clone())
+                            .font(theme::style(9.5, 600.0))
+                            .color(theme::ink())
+                            .truncate(),
+                    );
+                }
+                if let Some(shortcut) = &action.shortcut
+                    && !shortcut.trim().is_empty()
+                {
+                    let label = status_bar_shortcut_label(shortcut, false);
+                    button = button.child(
+                        text(label)
+                            .font(theme::style(9.0, 600.0))
+                            .color(theme::faint()),
+                    );
+                }
+                actions_row = actions_row.child(button);
             }
-            actions_row = actions_row.child(button);
+            container = container.child(actions_row);
         }
-        container = container.child(actions_row);
     }
     container
 }
@@ -2778,4 +2891,64 @@ fn dialog_button(
                 .font(theme::style(11.5, 620.0))
                 .color(text_color),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action_with_icon(name: &str) -> Action {
+        Action {
+            id: name.to_owned(),
+            title: name.to_owned(),
+            icon: Some(IconRef {
+                source: IconSource::Named(name.to_owned()),
+                tint: None,
+                rounded: false,
+            }),
+            shortcut: None,
+            tone: Tone::default(),
+            confirm: None,
+            kind: ActionKind::Callback {
+                payload: serde_json::Value::Null,
+            },
+        }
+    }
+
+    #[test]
+    fn status_bar_shortcut_label_strips_alt_when_requested() {
+        assert_eq!(status_bar_shortcut_label("Alt+1", true), "1");
+        assert_eq!(status_bar_shortcut_label("Alt+2", true), "2");
+        assert_eq!(status_bar_shortcut_label("Alt+Left", true), "←");
+        assert_eq!(status_bar_shortcut_label("Alt+Right", true), "→");
+        assert_eq!(status_bar_shortcut_label("Alt+Up", true), "↑");
+        assert_eq!(status_bar_shortcut_label("Alt+Down", true), "↓");
+        assert_eq!(status_bar_shortcut_label("Alt+=", true), "+");
+        assert_eq!(status_bar_shortcut_label("Alt+-", true), "-");
+        assert_eq!(status_bar_shortcut_label(" Ctrl+P ", true), "Ctrl+P");
+    }
+
+    #[test]
+    fn status_bar_shortcut_label_keeps_alt_when_not_stripped() {
+        assert_eq!(status_bar_shortcut_label("Alt+1", false), "Alt+1");
+        assert_eq!(status_bar_shortcut_label("Alt+Left", false), "Alt+←");
+        assert_eq!(status_bar_shortcut_label("Alt+Right", false), "Alt+→");
+        assert_eq!(status_bar_shortcut_label("Alt+=", false), "Alt+=");
+    }
+
+    #[test]
+    fn status_bar_action_group_classifies_icons() {
+        assert_eq!(status_bar_action_group(&action_with_icon("play")), 0);
+        assert_eq!(status_bar_action_group(&action_with_icon("PAUSE")), 0);
+        assert_eq!(status_bar_action_group(&action_with_icon("skip-back")), 0);
+        assert_eq!(
+            status_bar_action_group(&action_with_icon("skip-forward")),
+            0
+        );
+        assert_eq!(status_bar_action_group(&action_with_icon("rewind-15")), 1);
+        assert_eq!(status_bar_action_group(&action_with_icon("forward-15")), 1);
+        assert_eq!(status_bar_action_group(&action_with_icon("volume-down")), 2);
+        assert_eq!(status_bar_action_group(&action_with_icon("volume-up")), 2);
+        assert_eq!(status_bar_action_group(&action_with_icon("star")), 3);
+    }
 }
