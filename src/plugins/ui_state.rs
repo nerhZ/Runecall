@@ -11,6 +11,17 @@ use serde_json::Value;
 
 use crate::app::ScrollFades;
 
+fn format_hms(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginFrameEffect {
     pub exit_plugin_view: bool,
@@ -84,6 +95,7 @@ pub struct PluginViewState {
     pub generation: u64,
     pub status_bar: Option<StatusBar>,
     pub status_bar_progress_offset: f32,
+    pub status_bar_elapsed_offset_secs: f32,
 }
 
 impl Default for PluginNavEntry {
@@ -315,6 +327,7 @@ impl PluginViewState {
             generation: 0,
             status_bar: None,
             status_bar_progress_offset: 0.0,
+            status_bar_elapsed_offset_secs: 0.0,
         }
     }
 
@@ -322,18 +335,32 @@ impl PluginViewState {
         let Some(bar) = &self.status_bar else {
             return false;
         };
+        let rate_active = bar.progress_per_sec.is_some_and(|rate| rate > 0.0);
         (!reduced_motion
             && matches!(
                 bar.activity,
                 Some(StatusActivity::Equalizer { active: true })
             ))
-            || (bar.progress_per_sec.is_some_and(|rate| rate > 0.0) && bar.progress.is_some())
+            || (rate_active && (bar.progress.is_some() || bar.elapsed_secs.is_some()))
     }
 
     pub fn effective_status_progress(&self) -> Option<f32> {
         let bar = self.status_bar.as_ref()?;
         bar.progress
             .map(|progress| (progress + self.status_bar_progress_offset).clamp(0.0, 1.0))
+    }
+
+    pub fn effective_status_time_label(&self) -> Option<String> {
+        let bar = self.status_bar.as_ref()?;
+        let elapsed_base = bar.elapsed_secs?;
+        let mut elapsed = elapsed_base
+            .saturating_add(self.status_bar_elapsed_offset_secs.max(0.0).floor() as u64);
+        if let Some(total) = bar.total_secs {
+            elapsed = elapsed.min(total);
+            Some(format!("{} / {}", format_hms(elapsed), format_hms(total)))
+        } else {
+            Some(format_hms(elapsed))
+        }
     }
 
     pub fn top(&self) -> Option<&PluginNavEntry> {
@@ -373,10 +400,12 @@ impl PluginViewState {
                 StatusBarUpdate::Set(bar) => {
                     self.status_bar = Some(bar);
                     self.status_bar_progress_offset = 0.0;
+                    self.status_bar_elapsed_offset_secs = 0.0;
                 }
                 StatusBarUpdate::Clear => {
                     self.status_bar = None;
                     self.status_bar_progress_offset = 0.0;
+                    self.status_bar_elapsed_offset_secs = 0.0;
                 }
             }
         }
@@ -1624,6 +1653,8 @@ mod tests {
             title: "Song".into(),
             progress: Some(0.8),
             progress_per_sec: Some(0.05),
+            elapsed_secs: Some(179),
+            total_secs: Some(180),
             activity: Some(StatusActivity::Equalizer { active: true }),
             ..StatusBar::default()
         };
@@ -1636,9 +1667,18 @@ mod tests {
         assert!(state.status_bar_needs_ticker(false));
         assert!(state.status_bar_needs_ticker(true));
         assert_eq!(state.effective_status_progress(), Some(0.8));
+        assert_eq!(
+            state.effective_status_time_label().as_deref(),
+            Some("02:59 / 03:00")
+        );
 
         state.status_bar_progress_offset = 0.5;
+        state.status_bar_elapsed_offset_secs = 5.0;
         assert_eq!(state.effective_status_progress(), Some(1.0));
+        assert_eq!(
+            state.effective_status_time_label().as_deref(),
+            Some("03:00 / 03:00")
+        );
 
         // Frame without status_bar leaves existing bar and offset intact.
         state.apply_frame(RenderFrame {

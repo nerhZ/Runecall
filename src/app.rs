@@ -4294,10 +4294,14 @@ impl AppState {
         if let Some(bar) = &view.status_bar
             && let Some(rate) = bar.progress_per_sec
             && rate > 0.0
-            && bar.progress.is_some()
         {
-            view.status_bar_progress_offset =
-                (view.status_bar_progress_offset + rate * 0.22).min(1.0);
+            if bar.progress.is_some() {
+                view.status_bar_progress_offset =
+                    (view.status_bar_progress_offset + rate * 0.22).min(1.0);
+            }
+            if bar.elapsed_secs.is_some() {
+                view.status_bar_elapsed_offset_secs += 0.22;
+            }
         }
         self.animate_if_enabled(tx);
     }

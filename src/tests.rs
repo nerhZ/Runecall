@@ -17372,10 +17372,12 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
             rounded: true,
         }),
         title: "Now Track".into(),
-        subtitle: Some("Artist · 01:00 / 03:00".into()),
+        subtitle: Some("Artist".into()),
         badge: None,
         progress: Some(0.5),
         progress_per_sec: Some(0.01),
+        elapsed_secs: Some(60),
+        total_secs: Some(180),
         activity: Some(StatusActivity::Equalizer { active: true }),
         actions: vec![
             Action {
@@ -17468,6 +17470,18 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
             .unwrap()
             .status_bar_progress_offset
             > offset_before
+    );
+    for _ in 0..4 {
+        rt.update(|s, tx| s.tick_plugin_status_viz(tx));
+    }
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .effective_status_time_label()
+            .as_deref(),
+        Some("01:01 / 03:00")
     );
 
     // Alt+1 / Alt+2 / Alt+3 dispatch status bar actions even with a non-empty query.

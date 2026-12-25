@@ -521,7 +521,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     }
     let mut info = col().grow(1.0).min_w(0.0).gap(3.0).child(top_row);
     let effective_progress = plugin.effective_status_progress();
-    if bar.subtitle.is_some() || effective_progress.is_some() {
+    let effective_time = plugin.effective_status_time_label();
+    if bar.subtitle.is_some() || effective_progress.is_some() || effective_time.is_some() {
         let mut bottom_row = row().gap(7.0).center_y().min_w(0.0);
         if let Some(subtitle) = &bar.subtitle
             && !subtitle.trim().is_empty()
@@ -532,6 +533,14 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     .color(theme::muted())
                     .min_w(0.0)
                     .truncate(),
+            );
+        }
+        if let Some(time_label) = effective_time {
+            bottom_row = bottom_row.child(
+                text(time_label)
+                    .font(theme::style(9.5, 540.0))
+                    .color(theme::faint())
+                    .shrink_by(0.0),
             );
         }
         if let Some(progress) = effective_progress {

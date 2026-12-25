@@ -29,6 +29,8 @@ pub struct StatusBar {
     pub badge: Option<Accessory>,
     pub progress: Option<f32>,
     pub progress_per_sec: Option<f32>,
+    pub elapsed_secs: Option<u64>,
+    pub total_secs: Option<u64>,
     pub activity: Option<StatusActivity>,
     pub actions: Vec<Action>,
 }
@@ -1039,6 +1041,8 @@ mod tests {
                 }),
                 progress: Some(0.37),
                 progress_per_sec: Some(1.0 / 225.0),
+                elapsed_secs: Some(83),
+                total_secs: Some(225),
                 activity: Some(StatusActivity::Equalizer { active: true }),
                 actions: vec![Action {
                     id: "toggle".into(),

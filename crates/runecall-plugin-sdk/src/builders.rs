@@ -137,6 +137,8 @@ pub trait StatusBarBuilder: Sized {
     fn badge(self, badge: Accessory) -> Self;
     fn progress(self, progress: f32) -> Self;
     fn progress_per_sec(self, rate: f32) -> Self;
+    fn elapsed_secs(self, secs: u64) -> Self;
+    fn total_secs(self, secs: u64) -> Self;
     fn activity(self, activity: StatusActivity) -> Self;
     fn action(self, action: Action) -> Self;
     fn actions(self, actions: Vec<Action>) -> Self;
@@ -165,6 +167,16 @@ impl StatusBarBuilder for StatusBar {
 
     fn progress_per_sec(mut self, rate: f32) -> Self {
         self.progress_per_sec = Some(rate);
+        self
+    }
+
+    fn elapsed_secs(mut self, secs: u64) -> Self {
+        self.elapsed_secs = Some(secs);
+        self
+    }
+
+    fn total_secs(mut self, secs: u64) -> Self {
+        self.total_secs = Some(secs);
         self
     }
 
