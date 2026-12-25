@@ -397,7 +397,7 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
     let mut header = row()
         .key("plugin-header")
         .w_full()
-        .min_h(42.0)
+        .min_h(46.0)
         .gap(11.0)
         .center_y()
         .child(icon_tile)
@@ -510,8 +510,8 @@ fn status_bar_action_group(action: &Action) -> u8 {
 fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &StatusBar) -> El {
     let mut container = row()
         .key("plugin-status-bar")
-        .h(42.0)
-        .px(9.0)
+        .h(46.0)
+        .px(10.0)
         .gap(9.0)
         .center_y()
         .radius(10.0)
@@ -524,8 +524,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             s,
             &plugin.plugin_id,
             bar.icon.as_ref(),
-            28.0,
-            6.0,
+            32.0,
+            7.0,
             &bar.title,
         ));
     }
@@ -546,7 +546,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     }
     top_row = top_row.child(
         text(bar.title.clone())
-            .font(theme::style(11.0, 620.0))
+            .font(theme::style(11.5, 620.0))
             .color(theme::ink())
             .min_w(0.0)
             .truncate(),
@@ -564,7 +564,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         {
             bottom_row = bottom_row.child(
                 text(subtitle.clone())
-                    .font(theme::style(9.5, 500.0))
+                    .font(theme::style(10.0, 500.0))
                     .color(theme::muted())
                     .min_w(0.0)
                     .truncate(),
@@ -573,8 +573,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         if let Some(time_label) = effective_time {
             bottom_row = bottom_row.child(
                 text(time_label)
-                    .font(theme::style(9.5, 540.0))
-                    .color(theme::faint())
+                    .font(theme::style(10.0, 540.0))
+                    .color(theme::muted())
                     .shrink_by(0.0),
             );
         }
@@ -617,22 +617,22 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             });
         if shared_alt_prefix {
             let mut tray = row()
-                .h(26.0)
-                .px(3.0)
-                .gap(2.0)
+                .h(30.0)
+                .px(4.0)
+                .gap(3.0)
                 .center_y()
                 .radius(8.0)
                 .fill(theme::veil(0.03))
                 .border(1.0, theme::border_faint())
                 .shrink_by(0.0)
                 .child(
-                    row().px(4.0).center_y().child(
+                    row().px(5.0).center_y().child(
                         text("Alt")
-                            .font(theme::style(9.0, 650.0))
-                            .color(theme::faint()),
+                            .font(theme::style(10.5, 660.0))
+                            .color(theme::muted()),
                     ),
                 )
-                .child(el().w(1.0).h(14.0).fill(theme::border_faint()));
+                .child(el().w(1.0).h(16.0).fill(theme::border_faint()));
             let mut prev_group: Option<u8> = None;
             for (index, action) in actions.iter().enumerate() {
                 let group = status_bar_action_group(action);
@@ -642,7 +642,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     && group < 3
                     && prev != group
                 {
-                    tray = tray.child(el().w(1.0).h(14.0).fill(theme::border_faint()));
+                    tray = tray.child(el().w(1.0).h(16.0).fill(theme::border_faint()));
                 }
                 prev_group = Some(group);
                 let action_clone = (*action).clone();
@@ -652,11 +652,11 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
-                    .h(22.0)
-                    .px(5.0)
-                    .gap(3.0)
+                    .h(24.0)
+                    .px(6.0)
+                    .gap(4.0)
                     .center_y()
-                    .radius(5.0)
+                    .radius(6.0)
                     .hover_fill(theme::veil(0.10))
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
@@ -668,7 +668,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 14.0, theme::ink()));
                 } else {
                     button = button.child(
                         text(action.title.clone())
@@ -683,8 +683,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     let label = status_bar_shortcut_label(shortcut, true);
                     button = button.child(
                         text(label)
-                            .font(theme::style(9.0, 600.0))
-                            .color(theme::faint()),
+                            .font(theme::style(10.5, 620.0))
+                            .color(theme::muted()),
                     );
                 }
                 tray = tray.child(button);
@@ -700,9 +700,9 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
-                    .h(26.0)
-                    .px(5.0)
-                    .gap(3.0)
+                    .h(30.0)
+                    .px(6.0)
+                    .gap(4.0)
                     .center_y()
                     .radius(7.0)
                     .fill(theme::veil(0.04))
@@ -718,7 +718,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 12.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 14.0, theme::ink()));
                 } else {
                     button = button.child(
                         text(action.title.clone())
@@ -733,8 +733,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     let label = status_bar_shortcut_label(shortcut, false);
                     button = button.child(
                         text(label)
-                            .font(theme::style(9.0, 600.0))
-                            .color(theme::faint()),
+                            .font(theme::style(10.5, 620.0))
+                            .color(theme::muted()),
                     );
                 }
                 actions_row = actions_row.child(button);
