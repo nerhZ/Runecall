@@ -777,6 +777,56 @@ impl PluginViewState {
         }
     }
 
+    pub fn jump_section_selection(&mut self, delta: isize) {
+        if delta == 0 {
+            return;
+        }
+        let Some(entry) = self.stack.last() else {
+            return;
+        };
+        let mut starts = Vec::new();
+        let mut offset = 0usize;
+        match &entry.view {
+            View::List(_) => {
+                for section in self.filtered_list_items() {
+                    if !section.items.is_empty() {
+                        starts.push(offset);
+                        offset += section.items.len();
+                    }
+                }
+            }
+            View::Grid(_) => {
+                for section in self.filtered_grid_items() {
+                    if !section.items.is_empty() {
+                        starts.push(offset);
+                        offset += section.items.len();
+                    }
+                }
+            }
+            View::Detail(_) | View::Form(_) => return,
+        }
+        if starts.is_empty() {
+            return;
+        }
+        let current = entry.selected_index;
+        let cur_section = starts
+            .iter()
+            .rposition(|&start| start <= current)
+            .unwrap_or(0);
+        let target = if delta > 0 {
+            if cur_section + 1 < starts.len() {
+                starts[cur_section + 1]
+            } else {
+                return;
+            }
+        } else {
+            starts[cur_section.saturating_sub(1)]
+        };
+        if let Some(entry) = self.stack.last_mut() {
+            entry.selected_index = target;
+        }
+    }
+
     pub fn selected_list_item(&self) -> Option<ListItem> {
         let entry = self.stack.last()?;
         let View::List(view) = &entry.view else {
@@ -1645,5 +1695,132 @@ mod tests {
         assert_eq!(state.top().unwrap().selected_index, 9);
         state.move_grid_selection(-1, 0);
         assert_eq!(state.top().unwrap().selected_index, 1);
+    }
+
+    #[test]
+    fn jump_section_selection_moves_across_list_and_grid_sections() {
+        let list = ListView {
+            id: "search".into(),
+            title: "Search".into(),
+            sections: vec![
+                ListSection {
+                    title: Some("Tracks".into()),
+                    items: vec![
+                        ListItem {
+                            id: "t0".into(),
+                            title: "T0".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "t1".into(),
+                            title: "T1".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                },
+                ListSection {
+                    title: Some("Albums".into()),
+                    items: vec![
+                        ListItem {
+                            id: "a0".into(),
+                            title: "A0".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "a1".into(),
+                            title: "A1".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "a2".into(),
+                            title: "A2".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                },
+                ListSection {
+                    title: Some("Artists".into()),
+                    items: vec![
+                        ListItem {
+                            id: "ar0".into(),
+                            title: "AR0".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "ar1".into(),
+                            title: "AR1".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                },
+            ],
+            ..ListView::default()
+        };
+        let mut state = PluginViewState::new("spotify", "Spotify", "search");
+        state.apply_frame(frame_with_view(View::List(list)));
+        assert_eq!(state.top().unwrap().selected_index, 0);
+
+        state.jump_section_selection(1);
+        assert_eq!(state.top().unwrap().selected_index, 2);
+
+        // From middle of Albums section, jumping forward lands on Artists start.
+        state.top_mut().unwrap().selected_index = 4;
+        state.jump_section_selection(1);
+        assert_eq!(state.top().unwrap().selected_index, 5);
+
+        // From middle of last section, jumping forward does NOT move backward.
+        state.top_mut().unwrap().selected_index = 6;
+        state.jump_section_selection(1);
+        assert_eq!(state.top().unwrap().selected_index, 6);
+
+        // Jumping backward from last section lands on Albums start, then Tracks start.
+        state.jump_section_selection(-1);
+        assert_eq!(state.top().unwrap().selected_index, 2);
+        state.jump_section_selection(-1);
+        assert_eq!(state.top().unwrap().selected_index, 0);
+        state.jump_section_selection(-1);
+        assert_eq!(state.top().unwrap().selected_index, 0);
+
+        let grid = GridView {
+            id: "albums".into(),
+            title: "Albums".into(),
+            columns: 4,
+            sections: vec![
+                GridSection {
+                    title: Some("Recent".into()),
+                    items: vec![GridItem {
+                        id: "g0".into(),
+                        title: "G0".into(),
+                        ..GridItem::default()
+                    }],
+                    ..GridSection::default()
+                },
+                GridSection {
+                    title: Some("Saved".into()),
+                    items: vec![
+                        GridItem {
+                            id: "g1".into(),
+                            title: "G1".into(),
+                            ..GridItem::default()
+                        },
+                        GridItem {
+                            id: "g2".into(),
+                            title: "G2".into(),
+                            ..GridItem::default()
+                        },
+                    ],
+                    ..GridSection::default()
+                },
+            ],
+            ..GridView::default()
+        };
+        state.apply_frame(frame_with_view(View::Grid(grid)));
+        state.jump_section_selection(1);
+        assert_eq!(state.top().unwrap().selected_index, 1);
+        state.jump_section_selection(-1);
+        assert_eq!(state.top().unwrap().selected_index, 0);
     }
 }

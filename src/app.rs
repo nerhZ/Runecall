@@ -3778,6 +3778,29 @@ impl AppState {
         }
     }
 
+    fn jump_plugin_section(&mut self, delta: isize, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let before = view.top().map(|entry| entry.selected_index);
+        view.jump_section_selection(delta);
+        let after = view.top().map(|entry| entry.selected_index);
+        if before != after {
+            if let Some(entry) = view.top_mut() {
+                entry.split_detail_scroll_offset = 0.0;
+                entry.split_detail_scroll_measured = false;
+                entry.split_detail_scroll_fades = ScrollFades::default();
+            }
+            tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, 0.0);
+            if let Some(key) = self.plugin_selected_anchor_key() {
+                tx.scroll_into_view(key);
+            }
+            self.send_plugin_selection_changed();
+            self.queue_plugin_view_artwork();
+            self.animate_if_enabled(tx);
+        }
+    }
+
     fn request_plugin_load_more(&mut self, tx: &mut Tx) {
         let Some(view) = self.plugin_view.as_mut() else {
             return;
@@ -4907,6 +4930,17 @@ impl AppState {
                 )
             })
         {
+            match ev.key {
+                Key::Down => {
+                    self.jump_plugin_section(1, tx);
+                    return true;
+                }
+                Key::Up => {
+                    self.jump_plugin_section(-1, tx);
+                    return true;
+                }
+                _ => {}
+            }
             match ctrl_char(ev) {
                 Some('n') => {
                     self.move_plugin_selection(1, 0, tx);

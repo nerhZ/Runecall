@@ -17630,3 +17630,95 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
     });
     assert!(!sent_without_more);
 }
+
+#[test]
+fn plugin_ctrl_up_down_jumps_between_sections() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "search".into(),
+                title: "Search".into(),
+                sections: vec![
+                    ListSection {
+                        title: Some("Tracks".into()),
+                        items: (0..2)
+                            .map(|i| ListItem {
+                                id: format!("t{i}"),
+                                title: format!("Track {i}"),
+                                ..ListItem::default()
+                            })
+                            .collect(),
+                        ..ListSection::default()
+                    },
+                    ListSection {
+                        title: Some("Albums".into()),
+                        items: (0..3)
+                            .map(|i| ListItem {
+                                id: format!("a{i}"),
+                                title: format!("Album {i}"),
+                                ..ListItem::default()
+                            })
+                            .collect(),
+                        ..ListSection::default()
+                    },
+                    ListSection {
+                        title: Some("Artists".into()),
+                        items: (0..2)
+                            .map(|i| ListItem {
+                                id: format!("ar{i}"),
+                                title: format!("Artist {i}"),
+                                ..ListItem::default()
+                            })
+                            .collect(),
+                        ..ListSection::default()
+                    },
+                ],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let selected = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .selected_index
+    };
+    assert_eq!(selected(&rt), 0);
+
+    send(&mut rt, with_mods(Key::Down, ctrl()));
+    assert_eq!(selected(&rt), 2);
+
+    send(&mut rt, with_mods(Key::Down, ctrl()));
+    assert_eq!(selected(&rt), 5);
+
+    // From the second item of the last section, Ctrl+Down does not jump backward.
+    rt.update(|s, _tx| {
+        s.plugin_view
+            .as_mut()
+            .unwrap()
+            .top_mut()
+            .unwrap()
+            .selected_index = 6;
+    });
+    send(&mut rt, with_mods(Key::Down, ctrl()));
+    assert_eq!(selected(&rt), 6);
+
+    send(&mut rt, with_mods(Key::Up, ctrl()));
+    assert_eq!(selected(&rt), 2);
+
+    send(&mut rt, with_mods(Key::Up, ctrl()));
+    assert_eq!(selected(&rt), 0);
+}
