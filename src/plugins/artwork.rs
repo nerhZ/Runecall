@@ -135,18 +135,25 @@ fn curl_program() -> PathBuf {
 }
 
 fn fetch_artwork_bytes(url: &str) -> Option<Vec<u8>> {
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
     let mut command = Command::new(curl_program());
     command
         .args([
             "--silent",
             "--show-error",
             "--fail",
+            "--globoff",
+            "--proto",
+            "=https",
             "--max-time",
             "10",
             "--max-filesize",
             &MAX_ARTWORK_DOWNLOAD_BYTES.to_string(),
-            "--url",
-            url,
+            "--",
+            parsed.as_str(),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

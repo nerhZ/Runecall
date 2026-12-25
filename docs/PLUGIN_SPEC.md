@@ -73,6 +73,7 @@ Debug builds use `runecall-dev` via `config::app_dir_name()` so local developmen
 | Artwork / KV cache | `%LOCALAPPDATA%\runecall\plugin-cache\<plugin-id>\` | `$XDG_DATA_HOME/runecall/plugin-cache/<plugin-id>/` |
 | Encrypted secrets & OAuth tokens | `%LOCALAPPDATA%\runecall\plugin-secrets\<plugin-id>.json` | `$XDG_DATA_HOME/runecall/plugin-secrets/<plugin-id>.json` |
 | Root-search index cache | `%LOCALAPPDATA%\runecall\plugin-index\<plugin-id>.json` | `$XDG_DATA_HOME/runecall/plugin-index/<plugin-id>.json` |
+| Marketplace registry cache | `%LOCALAPPDATA%\runecall\plugin-cache\marketplace-index.json` | `$XDG_DATA_HOME/runecall/plugin-cache/marketplace-index.json` |
 
 Each installed plugin directory contains:
 - `plugin.toml` (manifest)
@@ -438,41 +439,60 @@ pub struct IndexEntry {
 
 ---
 
-## 8. Marketplace & Registry Schema (Phase 6 Preview)
+## 8. Marketplace & Registry Schema (Phase 6B)
 
-The community catalog repo (`runecall-plugins`) publishes:
-- `registry.json`
-- `registry.json.minisig` (verified with `minisign-verify`, reusing `src/updater.rs`'s trust model)
+The community catalog repo (`runecall-plugins`) publishes `index.json`. Runecall fetches it from `Settings.plugin_registry_url`, which defaults to `https://raw.githubusercontent.com/nerhZ/Runecall-Plugins/main/index.json` and is stored in `config.toml` with a backwards-compatible serde default. For the official registry URL, Runecall also fetches `index.json.minisig` and verifies it against the embedded `minisign.pub` (custom/local registries remain unsigned without granting the `VERIFIED` badge). The last successfully fetched JSON is cached at `plugin-cache/marketplace-index.json` so an offline Marketplace still shows the cached catalog with an offline notice.
 
 ```json
 {
   "schema_version": 1,
-  "generated_at_unix": 1766620800,
+  "updated_at": "2026-01-01T00:00:00Z",
   "plugins": [
     {
       "id": "steam",
       "name": "Steam Library",
-      "description": "Browse and launch installed Steam games.",
-      "author": "Runecall",
       "version": "0.1.0",
-      "protocol": 1,
-      "categories": ["gaming", "launchers"],
-      "permissions": { "open_uri": ["steam"], "fs_read": ["$STEAM_DIR"] },
+      "author": "Runecall",
+      "verified": true,
+      "description": "Browse and launch installed Steam games.",
+      "homepage": "https://github.com/nerhZ/Runecall-Steam",
       "icon_url": "https://example.invalid/steam/icon.png",
-      "screenshots": [],
+      "default_keyword": "ste",
+      "default_hotkey": "Alt+S",
+      "permissions": {
+        "network": [],
+        "oauth": [],
+        "fs_read": ["$STEAM_DIR"],
+        "open_uri": ["steam"],
+        "clipboard": false,
+        "registry_read": []
+      },
       "artifacts": {
-        "windows-x86_64": { "url": "https://...", "sha256": "...", "size": 524288 }
+        "windows-x86_64": {
+          "url": "https://example.invalid/releases/steam-0.1.0-windows-x86_64.zip",
+          "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size_bytes": 524288
+        }
       }
     }
   ]
 }
 ```
 
+Registry structs use `#[serde(default)]`: `RegistryIndex` contains `schema_version`, optional `updated_at`, and `plugins`; `MarketplacePlugin` contains `id`, `name`, `version`, `author`, `verified`, `description`, optional `homepage`, `icon_url`, `default_keyword`, `default_hotkey`, `permissions` (`PermissionsSpec`), and `artifacts` keyed by target triple (`windows-x86_64`, `windows-aarch64`, `linux-x86_64`, `linux-aarch64`). `MarketplaceArtifact` contains `url`, `sha256`, and optional `size_bytes`. The installer selects the entry for `current_target_key()`.
+
 Security invariants:
-- Verify `registry.json.minisig` **before** parsing `registry.json`.
-- Verify each downloaded bundle's SHA-256 against the signed registry before extraction.
-- Display declared `permissions` badges before the user clicks Install.
-- Validate `plugin.toml` inside the extracted bundle and confirm `id`, `version`, and `protocol` match the registry entry.
+- Marketplace registry and archive URLs require HTTPS; `http://127.0.0.1` and `http://localhost` are allowed only for local testing. Registry responses are capped at 2 MiB with a 15s timeout; archives at 64 MiB with a 60s timeout.
+- Confirm the SHA-256 of the downloaded ZIP before parsing any ZIP bytes. Expected digests must be exactly 64 hexadecimal characters; mismatches abort installation.
+- Display declared permissions, the artifact SHA-256 prefix, and an explicit **Confirm Install** / **Cancel** review before downloading.
+- Stop the plugin worker before replacing an installed executable so Windows file locks are released.
+- Parse ZIP central and local headers using pure safe Rust, supporting stored (method 0) and deflate (method 8) entries and verifying CRC-32 per entry. Reject absolute paths, Windows drive prefixes, `..` components, null bytes, symlinks, duplicate normalized paths, more than 200 entries, and more than 100 MiB total uncompressed size.
+- Support flat archives (`plugin.toml` at the root) and single top-level wrapper folders. Extract into `.staging-<id>-*`, validate `plugin.toml` with the manifest schema, confirm `manifest.id == expected_plugin_id` and that the declared platform executable exists, then atomically swap into `plugins_dir/<id>` with `.backup-<id>` rollback on failure.
+- Disable or hide Install for plugins loaded from Dev Folders; marketplace installs never overwrite dev builds. Show `Install`, `Update to vX.Y.Z`, `Installed`, `Dev build`, or platform-unavailable state per card.
+
+### Installed plugin cards
+
+`Settings -> Plugins -> Installed` uses collapsible cards stored in memory (`expanded_plugin_cards`), starting collapsed so the list stays compact. A collapsed card shows only its header: icon, name, version, source badge, author plus a green `VERIFIED` pill for verified authors (`Runecall`, `Nerhz`, `Runecall / Nerhz`; display maps `Runecall` to `Runecall / Nerhz`), description, stacked right-side actions (Restart, Uninstall or `Managed via Dev Folders`, and the expand/collapse chevron). Expanding reveals the enabled toggle, command keyword/alias and summon-hotkey rows, preferences, and permission pills.
 
 ---
 
@@ -500,4 +520,4 @@ Security invariants:
 5. **Phase 5 - Reference Plugin: Spotify**
    - OAuth PKCE plugin proving `host.http_fetch`, remote artwork caching, `Push`/`Pop` views, and `no-view` hotkeyable actions.
 6. **Phase 6 - Marketplace & Settings -> Plugins UI**
-   - Signed `registry.json` fetching/verification, in-app Marketplace browse/install/update view, permission badges, and per-plugin Preferences/Aliases/Hotkeys in the standalone Settings window.
+   - Phase 6A delivered per-plugin Preferences/Aliases/Hotkeys, enable/disable, dev folders, and hotkeys in the standalone Settings window. Phase 6B adds the cached `index.json` Marketplace browser, permission-review confirmation, SHA-256 verified pure-Rust ZIP installs/updates with atomic rollback, and compact collapsible Installed cards with verified author badges.

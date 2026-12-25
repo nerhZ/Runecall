@@ -1011,6 +1011,7 @@ pub enum BuiltinAction {
     OpenSettings,
     OpenAppearance,
     OpenHotkeys,
+    OpenPlugins,
     OpenGuide,
     OpenPatchNotes,
     OpenNotes,
@@ -1046,6 +1047,7 @@ impl BuiltinAction {
                 | BuiltinAction::OpenSettings
                 | BuiltinAction::OpenAppearance
                 | BuiltinAction::OpenHotkeys
+                | BuiltinAction::OpenPlugins
                 | BuiltinAction::OpenGuide
                 | BuiltinAction::OpenPatchNotes
                 | BuiltinAction::PublicIp
@@ -1181,6 +1183,7 @@ impl Action {
             Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
             Action::Builtin(BuiltinAction::OpenAppearance) => "Edit",
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
+            Action::Builtin(BuiltinAction::OpenPlugins) => "Edit",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::OpenNotes) => "Open",
             Action::Builtin(BuiltinAction::PublicIp) => "Look up",
@@ -1346,6 +1349,13 @@ impl ResultRow {
     }
 }
 
+pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/nerhZ/Runecall-Plugins/main/index.json";
+
+pub fn default_plugin_registry_url() -> String {
+    DEFAULT_PLUGIN_REGISTRY_URL.to_owned()
+}
+
 /// Keyboard availability and record controls in one small serialisable struct.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1398,6 +1408,9 @@ pub struct Settings {
     pub evaluation: crate::eval::EngineConfig,
     /// Optional local plugin directories sideloaded for development.
     pub plugin_dev_paths: Vec<String>,
+    /// HTTPS registry index used by Settings -> Plugins -> Marketplace.
+    #[serde(default = "default_plugin_registry_url")]
+    pub plugin_registry_url: String,
 }
 
 impl Default for Settings {
@@ -1427,6 +1440,7 @@ impl Default for Settings {
             acrylic_material: true,
             evaluation: crate::eval::EngineConfig::default(),
             plugin_dev_paths: Vec::new(),
+            plugin_registry_url: default_plugin_registry_url(),
         }
     }
 }

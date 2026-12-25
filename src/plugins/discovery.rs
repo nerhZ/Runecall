@@ -122,6 +122,11 @@ fn immediate_subdirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
             entry.map_err(|err| format!("could not read entry in {}: {err}", dir.display()))?;
         let path = entry.path();
         if path.is_dir() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".staging-") || name.starts_with(".backup-") {
+                continue;
+            }
             dirs.push(path);
         }
     }

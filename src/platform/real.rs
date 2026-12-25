@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -714,11 +714,169 @@ impl Drop for FileScanGuard {
 enum PluginWorkerMessage {
     #[allow(dead_code)]
     Request(PluginHostRequest),
+    StopPluginSync {
+        plugin_id: String,
+        reply: mpsc::Sender<()>,
+    },
     UninstallPlugin {
         plugin_id: String,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Shutdown,
+}
+
+fn marketplace_curl_program() -> PathBuf {
+    #[cfg(windows)]
+    {
+        crate::platform::windows::shell::system_binary(r"System32\curl.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("curl")
+    }
+}
+
+fn fetch_marketplace_bytes(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let parsed = crate::plugins::marketplace::validate_marketplace_url(url)?;
+    let is_https = parsed.scheme() == "https";
+    let mut command = Command::new(marketplace_curl_program());
+    command
+        .arg("--silent")
+        .arg("--show-error")
+        .arg("--fail")
+        .arg("--globoff");
+    if is_https {
+        command
+            .arg("--location")
+            .arg("--max-redirs")
+            .arg("5")
+            .arg("--proto")
+            .arg("=https")
+            .arg("--proto-redir")
+            .arg("=https");
+    } else {
+        // Loopback HTTP only: disallow redirects so a local server cannot bounce to a remote HTTP host.
+        command.arg("--proto").arg("=http");
+    }
+    command
+        .arg("--max-time")
+        .arg(timeout_secs.to_string())
+        .arg("--max-filesize")
+        .arg(max_bytes.to_string())
+        .arg("--")
+        .arg(parsed.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not start curl for marketplace request: {err}"))?;
+    let stderr_thread = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut limited = stderr.take(64 * 1024);
+            let _ = limited.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    });
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "curl stdout was not piped".to_owned())?;
+    let mut bytes = Vec::new();
+    let read_result = stdout
+        .by_ref()
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes);
+    if read_result.is_err() || bytes.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(thread) = stderr_thread {
+            let _ = thread.join();
+        }
+        return Err(if read_result.is_err() {
+            "could not read marketplace response".to_owned()
+        } else {
+            format!(
+                "marketplace response exceeds the {} limit",
+                if max_bytes >= 1024 * 1024 {
+                    format!("{} MiB", max_bytes / (1024 * 1024))
+                } else {
+                    format!("{max_bytes} byte")
+                }
+            )
+        });
+    }
+    drop(stdout);
+    let status = child
+        .wait()
+        .map_err(|err| format!("could not wait for curl: {err}"))?;
+    let stderr_text = stderr_thread
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let detail = stderr_text.trim();
+        return Err(if detail.is_empty() {
+            format!("marketplace request failed ({status})")
+        } else {
+            format!("marketplace request failed: {detail}")
+        });
+    }
+    Ok(bytes)
+}
+
+fn fetch_plugin_registry_blocking(url: &str) -> Result<String, String> {
+    let bytes = fetch_marketplace_bytes(
+        url,
+        crate::plugins::marketplace::REGISTRY_TIMEOUT_SECS,
+        crate::plugins::marketplace::MAX_REGISTRY_BYTES,
+    )?;
+    if crate::plugins::marketplace::requires_registry_signature(url) {
+        let sig_url = crate::plugins::marketplace::registry_signature_url(url)?;
+        let sig_bytes = fetch_marketplace_bytes(
+            &sig_url,
+            crate::plugins::marketplace::REGISTRY_TIMEOUT_SECS,
+            crate::plugins::marketplace::MAX_SIGNATURE_BYTES,
+        )
+        .map_err(|err| format!("could not fetch plugin registry signature: {err}"))?;
+        let sig_text = std::str::from_utf8(&sig_bytes)
+            .map_err(|_| "plugin registry signature is not valid UTF-8".to_owned())?;
+        crate::plugins::marketplace::verify_registry_signature(&bytes, sig_text)?;
+    }
+    String::from_utf8(bytes).map_err(|_| "plugin registry is not valid UTF-8".to_owned())
+}
+
+fn download_plugin_archive_blocking(url: &str) -> Result<Vec<u8>, String> {
+    fetch_marketplace_bytes(
+        url,
+        crate::plugins::marketplace::ARCHIVE_TIMEOUT_SECS,
+        crate::plugins::marketplace::MAX_ARCHIVE_BYTES,
+    )
+}
+
+fn stop_plugin_worker_sync(
+    sender: &mpsc::Sender<PluginWorkerMessage>,
+    plugin_id: &str,
+) -> Result<(), String> {
+    let (reply, response) = mpsc::channel();
+    sender
+        .send(PluginWorkerMessage::StopPluginSync {
+            plugin_id: plugin_id.to_owned(),
+            reply,
+        })
+        .map_err(|_| "Plugin host is not available".to_owned())?;
+    response
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "Timed out while stopping the plugin".to_owned())
 }
 
 struct RealPluginServices {
@@ -1407,6 +1565,10 @@ impl RealHost {
                                     issue.message
                                 );
                             }
+                        }
+                        PluginWorkerMessage::StopPluginSync { plugin_id, reply } => {
+                            manager.remove_session(&plugin_id);
+                            let _ = reply.send(());
                         }
                         PluginWorkerMessage::UninstallPlugin { plugin_id, reply } => {
                             let result = if !crate::plugins::valid_plugin_id(&plugin_id) {
@@ -2253,6 +2415,102 @@ impl UiHost for RealHost {
         response
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "Timed out while removing the plugin".to_owned())?
+    }
+
+    fn stop_plugin_worker(&self, plugin_id: &str) {
+        self.plugin_request(PluginHostRequest::StopPlugin {
+            plugin_id: plugin_id.to_owned(),
+        });
+    }
+
+    fn fetch_plugin_registry(&self, url: &str) -> Result<String, String> {
+        fetch_plugin_registry_blocking(url)
+    }
+
+    fn download_plugin_archive(&self, url: &str) -> Result<Vec<u8>, String> {
+        download_plugin_archive_blocking(url)
+    }
+
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        let path = self.plugin_paths.cache_dir.join("marketplace-index.json");
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("could not read {}: {err}", path.display())),
+        }
+    }
+
+    fn write_plugin_registry_cache(&self, json: &str) -> Result<(), String> {
+        let cache_dir = &self.plugin_paths.cache_dir;
+        std::fs::create_dir_all(cache_dir)
+            .map_err(|err| format!("could not create {}: {err}", cache_dir.display()))?;
+        let path = cache_dir.join("marketplace-index.json");
+        crate::config::write_atomic_bytes(&path, json.as_bytes())
+    }
+
+    fn spawn_plugin_registry_fetch(&self, url: &str) {
+        let handle = self.handle.clone();
+        let url = url.to_owned();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-marketplace-fetch".to_owned())
+            .spawn(move || {
+                let result = fetch_plugin_registry_blocking(&url);
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_marketplace_registry_fetch(result, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            let handle = self.handle.clone();
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_marketplace_registry_fetch(
+                    Err(format!("could not start marketplace worker: {err}")),
+                    tx,
+                );
+            });
+        }
+    }
+
+    fn spawn_plugin_install(
+        &self,
+        request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+        let handle = self.handle.clone();
+        let sender = self.plugin_sender.clone();
+        let error_plugin_id = request.plugin_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-marketplace-install".to_owned())
+            .spawn(move || {
+                let plugin_id = request.plugin_id.clone();
+                let result = download_plugin_archive_blocking(&request.url)
+                    .and_then(|bytes| {
+                        crate::plugins::marketplace::verify_sha256(&bytes, &request.sha256)?;
+                        Ok(bytes)
+                    })
+                    .and_then(|bytes| {
+                        stop_plugin_worker_sync(&sender, &request.plugin_id)?;
+                        crate::plugins::marketplace::extract_verified_plugin_zip_with_version(
+                            &bytes,
+                            &request.plugin_id,
+                            request.expected_version.as_deref(),
+                            &request.sha256,
+                            &request.plugins_dir,
+                        )
+                    });
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_marketplace_install(plugin_id, result, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            let plugin_id = error_plugin_id;
+            let handle = self.handle.clone();
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_marketplace_install(
+                    plugin_id,
+                    Err(format!("could not start marketplace install worker: {err}")),
+                    tx,
+                );
+            });
+        }
     }
 
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

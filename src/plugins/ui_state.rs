@@ -96,6 +96,7 @@ pub struct PluginViewState {
     pub status_bar: Option<StatusBar>,
     pub status_bar_progress_offset: f32,
     pub status_bar_elapsed_offset_secs: f32,
+    pub status_bar_end_notified: bool,
 }
 
 impl Default for PluginNavEntry {
@@ -328,7 +329,30 @@ impl PluginViewState {
             status_bar: None,
             status_bar_progress_offset: 0.0,
             status_bar_elapsed_offset_secs: 0.0,
+            status_bar_end_notified: false,
         }
+    }
+
+    pub fn status_bar_elapsed_past_end(&self) -> bool {
+        let Some(bar) = &self.status_bar else {
+            return false;
+        };
+        if self.status_bar_end_notified {
+            return false;
+        }
+        let Some(rate) = bar.progress_per_sec else {
+            return false;
+        };
+        if rate <= 0.0 {
+            return false;
+        }
+        let (Some(elapsed_base), Some(total)) = (bar.elapsed_secs, bar.total_secs) else {
+            return false;
+        };
+        if total == 0 {
+            return false;
+        }
+        (elapsed_base as f32 + self.status_bar_elapsed_offset_secs) >= (total as f32 + 1.0)
     }
 
     pub fn status_bar_needs_ticker(&self, reduced_motion: bool) -> bool {
@@ -401,11 +425,13 @@ impl PluginViewState {
                     self.status_bar = Some(bar);
                     self.status_bar_progress_offset = 0.0;
                     self.status_bar_elapsed_offset_secs = 0.0;
+                    self.status_bar_end_notified = false;
                 }
                 StatusBarUpdate::Clear => {
                     self.status_bar = None;
                     self.status_bar_progress_offset = 0.0;
                     self.status_bar_elapsed_offset_secs = 0.0;
+                    self.status_bar_end_notified = false;
                 }
             }
         }
@@ -1698,6 +1724,45 @@ mod tests {
         assert_eq!(state.status_bar_progress_offset, 0.0);
         assert!(!state.status_bar_needs_ticker(false));
         assert_eq!(state.effective_status_progress(), None);
+    }
+
+    #[test]
+    fn status_bar_elapsed_past_end_triggers_once_and_resets_on_set() {
+        let mut state = PluginViewState::new("spotify", "Spotify", "library");
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                title: "Looped Track".to_owned(),
+                progress: Some(0.99),
+                progress_per_sec: Some(0.01),
+                elapsed_secs: Some(179),
+                total_secs: Some(180),
+                ..StatusBar::default()
+            })),
+            ..RenderFrame::default()
+        });
+        assert!(!state.status_bar_elapsed_past_end());
+        state.status_bar_elapsed_offset_secs = 1.5;
+        assert!(!state.status_bar_elapsed_past_end());
+        state.status_bar_elapsed_offset_secs = 2.0;
+        assert!(state.status_bar_elapsed_past_end());
+        state.status_bar_end_notified = true;
+        assert!(!state.status_bar_elapsed_past_end());
+
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                title: "Looped Track".to_owned(),
+                progress: Some(0.0),
+                progress_per_sec: Some(0.01),
+                elapsed_secs: Some(0),
+                total_secs: Some(180),
+                ..StatusBar::default()
+            })),
+            ..RenderFrame::default()
+        });
+        assert!(!state.status_bar_end_notified);
+        assert!(!state.status_bar_elapsed_past_end());
     }
 
     #[test]

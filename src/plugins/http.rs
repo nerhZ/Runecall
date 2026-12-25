@@ -67,13 +67,16 @@ fn curl_program() -> PathBuf {
 fn build_curl_args(params: &HttpFetchParams) -> Result<Vec<String>, String> {
     validate_method(&params.method)?;
     validate_headers(&params.headers)?;
-    validate_fetch_url(&params.url)?;
+    let parsed = validate_fetch_url(&params.url)?;
     let timeout_ms = params.timeout_ms.unwrap_or(10_000).clamp(1_000, 30_000);
     let max_time_secs = timeout_ms.div_ceil(1000);
     let mut args = vec![
         "--silent".to_owned(),
         "--show-error".to_owned(),
         "--include".to_owned(),
+        "--globoff".to_owned(),
+        "--proto".to_owned(),
+        "=https".to_owned(),
         "--max-time".to_owned(),
         max_time_secs.to_string(),
         "--max-filesize".to_owned(),
@@ -101,7 +104,8 @@ fn build_curl_args(params: &HttpFetchParams) -> Result<Vec<String>, String> {
         args.push("--header".to_owned());
         args.push("Content-Length: 0".to_owned());
     }
-    args.push(params.url.clone());
+    args.push("--".to_owned());
+    args.push(parsed.as_str().to_owned());
     Ok(args)
 }
 

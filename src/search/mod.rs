@@ -589,7 +589,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             rows.extend(active_reminder_rows(input));
             if !rows.is_empty() {
                 rows.extend(suggestions(input, has_clips));
-                rows.truncate(input.max_rows);
             } else {
                 rows = suggestions(input, has_clips);
             }
@@ -1096,6 +1095,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     needle_lower.as_str(),
                     "hotkeys" | "globalhotkeys" | "keybindings" | "bindings"
                 );
+            let exact_plugins = builtin.action == BuiltinAction::OpenPlugins
+                && matches!(
+                    needle_lower.as_str(),
+                    "plugin" | "plugins" | "marketplace" | "pluginmarketplace" | "extensions"
+                );
             let exact_patch_notes = builtin.action == BuiltinAction::OpenPatchNotes
                 && matches!(
                     needle_no_apostrophes.as_str(),
@@ -1107,6 +1111,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 || exact_appearance
                 || exact_guide
                 || exact_hotkeys
+                || exact_plugins
                 || exact_patch_notes;
             let matched = if needle.is_empty() {
                 Some(0.0)
@@ -2249,6 +2254,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
         }
         rows.push(view_row(scope, input.view_keywords));
     }
+    let mut plugin_tool_count = 0usize;
     for plugin in input.plugins {
         let view_commands: Vec<_> = plugin
             .manifest
@@ -2292,6 +2298,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
                 alias,
                 Section::ToolsAndViews,
             ));
+            plugin_tool_count += 1;
         }
     }
     for (tool_id, builtin_id, title, subtitle, action) in [
@@ -2366,7 +2373,8 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
             row.alias = alias_for(input, &row.id);
         }
     }
-    rows.truncate(input.max_rows.min(SUGGESTION_LIMIT));
+    let idle_limit = SUGGESTION_LIMIT.saturating_add(plugin_tool_count);
+    rows.truncate(idle_limit);
     rows
 }
 
@@ -4788,6 +4796,26 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             "bindings",
             "shortcuts",
             "keyboard shortcuts",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
+        id: "builtin:plugins".into(),
+        row: ResultRow::new(
+            "builtin:plugins",
+            RowKind::Action,
+            "Open Plugins",
+            "Manage installed plugins, aliases, hotkeys, and browse the Marketplace",
+            Action::Builtin(BuiltinAction::OpenPlugins),
+        ),
+        action: BuiltinAction::OpenPlugins,
+        keywords: &[
+            "plugin",
+            "plugins",
+            "marketplace",
+            "plugin marketplace",
+            "extensions",
+            "plugin settings",
         ],
         alias: None,
     });
@@ -7866,6 +7894,17 @@ mod tests {
                 Action::Builtin(BuiltinAction::OpenHotkeys)
             );
         }
+        for query in ["plugin", "plugins", "marketplace"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:plugins",
+                "query {query:?} should open Plugins first"
+            );
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::OpenPlugins)
+            );
+        }
         // Similar prefix queries still surface the Guide as a normal built-in match.
         let out = f.run("hel", Scope::All);
         assert!(out.rows.iter().any(|row| row.id == "builtin:guide"));
@@ -8280,5 +8319,44 @@ mod tests {
                 && row.id != "builtin:guide"),
             "hidden builtin ids must suppress their Tools & Views aliases"
         );
+    }
+
+    #[test]
+    fn idle_tools_and_views_shows_all_installed_plugins_past_max_rows() {
+        let mut plugins = Vec::new();
+        for i in 1..=6 {
+            let mut plugin = steam_like_plugin();
+            plugin.manifest.id = format!("demo-{i}");
+            plugin.manifest.name = format!("Demo {i}");
+            plugin.manifest.commands = vec![CommandSpec {
+                id: "open".into(),
+                title: format!("Demo Plugin {i}"),
+                subtitle: Some(format!("Open demo {i}")),
+                mode: CommandMode::View,
+                keyword: Some(format!("d{i}")),
+                keywords: Vec::new(),
+                placeholder: None,
+                icon: None,
+                default_hotkey: None,
+            }];
+            plugins.push(plugin);
+        }
+        let f = Fixture {
+            plugins,
+            ..Fixture::default()
+        };
+        let idle = f.run("", Scope::All);
+        for i in 1..=6 {
+            let row = idle
+                .rows
+                .iter()
+                .find(|r| r.id == format!("plugin:demo-{i}:open"))
+                .unwrap_or_else(|| panic!("plugin demo-{i} missing from idle Tools & Views"));
+            assert_eq!(row.section, Section::ToolsAndViews);
+            let expected_kw = format!("d{i}");
+            assert_eq!(row.alias.as_deref(), Some(expected_kw.as_str()));
+        }
+        assert!(idle.rows.iter().any(|r| r.id == "tool:settings"));
+        assert!(idle.rows.iter().any(|r| r.id == "tool:guide"));
     }
 }

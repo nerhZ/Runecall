@@ -2,6 +2,7 @@ pub mod artwork;
 pub mod discovery;
 pub mod host;
 pub mod http;
+pub mod marketplace;
 pub mod oauth;
 pub mod permissions;
 pub mod store;
@@ -292,7 +293,7 @@ pub fn default_fs_vars(plugin_dir: Option<&Path>) -> HashMap<String, PathBuf> {
         }
         #[cfg(target_os = "linux")]
         {
-            if let Some(home) = vars.get("HOME") {
+            if let Some(home) = vars.get("HOME").cloned() {
                 let local_share = home.join(".local/share/Steam");
                 let dot_steam = home.join(".steam/steam");
                 if local_share.exists() {

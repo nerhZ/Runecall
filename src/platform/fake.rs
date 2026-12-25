@@ -193,6 +193,16 @@ struct FakeHostInner {
     plugin_preference_writes: RefCell<Vec<PluginPreferenceWrite>>,
     uninstalled_plugins: RefCell<Vec<String>>,
     plugin_dev_paths: RefCell<Vec<String>>,
+    plugin_registry_json: RefCell<Option<String>>,
+    plugin_registry_error: RefCell<Option<String>>,
+    plugin_archive_bytes: RefCell<Option<Vec<u8>>>,
+    plugin_archive_error: RefCell<Option<String>>,
+    plugin_registry_cache: RefCell<Option<String>>,
+    plugin_registry_fetches: RefCell<Vec<String>>,
+    plugin_archive_fetches: RefCell<Vec<String>>,
+    marketplace_registry_requests: RefCell<Vec<String>>,
+    marketplace_install_requests:
+        RefCell<Vec<crate::plugins::marketplace::MarketplaceInstallRequest>>,
     clipboard_text: RefCell<Option<String>>,
     plugin_artwork_requests: RefCell<Vec<crate::plugins::artwork::PluginArtworkRequest>>,
 }
@@ -417,6 +427,46 @@ impl FakeHost {
 
     pub fn plugin_dev_paths(&self) -> Vec<String> {
         self.inner.plugin_dev_paths.borrow().clone()
+    }
+
+    pub fn set_plugin_registry_json(&self, json: &str) {
+        *self.inner.plugin_registry_json.borrow_mut() = Some(json.to_owned());
+        *self.inner.plugin_registry_error.borrow_mut() = None;
+    }
+
+    pub fn set_plugin_registry_error(&self, message: Option<&str>) {
+        *self.inner.plugin_registry_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn set_plugin_archive_bytes(&self, bytes: &[u8]) {
+        *self.inner.plugin_archive_bytes.borrow_mut() = Some(bytes.to_vec());
+        *self.inner.plugin_archive_error.borrow_mut() = None;
+    }
+
+    pub fn set_plugin_archive_error(&self, message: Option<&str>) {
+        *self.inner.plugin_archive_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn plugin_registry_fetches(&self) -> Vec<String> {
+        self.inner.plugin_registry_fetches.borrow().clone()
+    }
+
+    pub fn plugin_archive_fetches(&self) -> Vec<String> {
+        self.inner.plugin_archive_fetches.borrow().clone()
+    }
+
+    pub fn marketplace_registry_requests(&self) -> Vec<String> {
+        self.inner.marketplace_registry_requests.borrow().clone()
+    }
+
+    pub fn marketplace_install_requests(
+        &self,
+    ) -> Vec<crate::plugins::marketplace::MarketplaceInstallRequest> {
+        self.inner.marketplace_install_requests.borrow().clone()
+    }
+
+    pub fn set_plugin_registry_cache(&self, json: Option<&str>) {
+        *self.inner.plugin_registry_cache.borrow_mut() = json.map(str::to_owned);
     }
 
     pub fn plugin_artwork_requests(&self) -> Vec<crate::plugins::artwork::PluginArtworkRequest> {
@@ -790,6 +840,76 @@ impl UiHost for FakeHost {
             .0
             .retain(|plugin| plugin.manifest.id != plugin_id);
         Ok(())
+    }
+
+    fn stop_plugin_worker(&self, plugin_id: &str) {
+        self.inner.plugin_requests.borrow_mut().push(
+            crate::plugins::PluginHostRequest::StopPlugin {
+                plugin_id: plugin_id.to_owned(),
+            },
+        );
+    }
+
+    fn fetch_plugin_registry(&self, url: &str) -> Result<String, String> {
+        crate::plugins::marketplace::validate_marketplace_url(url)?;
+        self.inner
+            .plugin_registry_fetches
+            .borrow_mut()
+            .push(url.to_owned());
+        if let Some(message) = self.inner.plugin_registry_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let Some(json) = self.inner.plugin_registry_json.borrow().clone() else {
+            return Err("No mock plugin registry configured".to_owned());
+        };
+        if json.len() > crate::plugins::marketplace::MAX_REGISTRY_BYTES {
+            return Err("Plugin registry response exceeds the 2 MiB limit".to_owned());
+        }
+        Ok(json)
+    }
+
+    fn download_plugin_archive(&self, url: &str) -> Result<Vec<u8>, String> {
+        crate::plugins::marketplace::validate_marketplace_url(url)?;
+        self.inner
+            .plugin_archive_fetches
+            .borrow_mut()
+            .push(url.to_owned());
+        if let Some(message) = self.inner.plugin_archive_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let Some(bytes) = self.inner.plugin_archive_bytes.borrow().clone() else {
+            return Err("No mock plugin archive configured".to_owned());
+        };
+        if bytes.len() > crate::plugins::marketplace::MAX_ARCHIVE_BYTES {
+            return Err("Plugin archive exceeds the 64 MiB limit".to_owned());
+        }
+        Ok(bytes)
+    }
+
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        Ok(self.inner.plugin_registry_cache.borrow().clone())
+    }
+
+    fn write_plugin_registry_cache(&self, json: &str) -> Result<(), String> {
+        *self.inner.plugin_registry_cache.borrow_mut() = Some(json.to_owned());
+        Ok(())
+    }
+
+    fn spawn_plugin_registry_fetch(&self, url: &str) {
+        self.inner
+            .marketplace_registry_requests
+            .borrow_mut()
+            .push(url.to_owned());
+    }
+
+    fn spawn_plugin_install(
+        &self,
+        request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+        self.inner
+            .marketplace_install_requests
+            .borrow_mut()
+            .push(request);
     }
 
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

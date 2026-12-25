@@ -103,6 +103,8 @@ auto_update = true
 # font_scale = 100
 # Use the Windows Acrylic popover material behind the panel and HUD (dark themes).
 # acrylic_material = true
+# Plugin Marketplace registry index URL (HTTPS).
+# plugin_registry_url = "https://raw.githubusercontent.com/nerhZ/Runecall-Plugins/main/index.json"
 "#;
 
 #[cfg(target_os = "linux")]
@@ -175,6 +177,8 @@ auto_update = true
 # font_scale = 100
 # Use the Windows Acrylic popover material behind the panel and HUD (dark themes).
 # acrylic_material = true
+# Plugin Marketplace registry index URL (HTTPS).
+# plugin_registry_url = "https://raw.githubusercontent.com/nerhZ/Runecall-Plugins/main/index.json"
 "#;
 
 #[cfg(not(target_os = "linux"))]
@@ -612,6 +616,20 @@ pub fn load_settings(path: &Path, issues: &mut Vec<String>) -> Settings {
                 ));
                 settings.font_scale = crate::theme::DEFAULT_FONT_SCALE;
             }
+            let trimmed_registry = settings.plugin_registry_url.trim();
+            if trimmed_registry.is_empty() {
+                settings.plugin_registry_url = crate::model::default_plugin_registry_url();
+            } else if let Err(err) =
+                crate::plugins::marketplace::validate_marketplace_url(trimmed_registry)
+            {
+                issues.push(format!(
+                    "{}: invalid plugin_registry_url: {err}; using default",
+                    file_label(path, "config.toml")
+                ));
+                settings.plugin_registry_url = crate::model::default_plugin_registry_url();
+            } else if trimmed_registry.len() != settings.plugin_registry_url.len() {
+                settings.plugin_registry_url = trimmed_registry.to_owned();
+            }
             if !settings.clipboard_hotkey.is_empty() {
                 let clip_invalid = match settings.clipboard_hotkey.parse::<rune::Shortcut>() {
                     Ok(shortcut) => shortcut.require_modifier().err().map(|err| {
@@ -667,7 +685,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\nplugin_registry_url = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -691,6 +709,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.font_scale,
         settings.acrylic_material,
         list(&settings.plugin_dev_paths),
+        toml_string(&settings.plugin_registry_url),
         eval.syntax_highlighting,
         eval.enable_color_conversion,
         eval.enable_weather,
@@ -2252,6 +2271,7 @@ mod tests {
             acrylic_material: false,
             evaluation: crate::eval::EngineConfig::default(),
             plugin_dev_paths: vec!["C:/dev/my-plugin".into()],
+            plugin_registry_url: "https://example.com/plugins/index.json".into(),
         };
         save_settings(&paths.settings, &changed).unwrap();
         let mut issues = Vec::new();
@@ -3083,6 +3103,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
                 ..Default::default()
             },
             plugin_dev_paths: vec!["C:/dev/plugins/one".into(), "C:/dev/plugins/two".into()],
+            plugin_registry_url: crate::model::default_plugin_registry_url(),
         };
         save_settings(&path, &settings).unwrap();
         let mut issues = Vec::new();
@@ -3111,6 +3132,30 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         let settings = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert!(settings.plugin_dev_paths.is_empty());
+        assert_eq!(
+            settings.plugin_registry_url,
+            crate::model::DEFAULT_PLUGIN_REGISTRY_URL
+        );
+
+        std::fs::write(&path, "plugin_registry_url = \"   \"\n").unwrap();
+        let settings = load_settings(&path, &mut issues);
+        assert_eq!(
+            settings.plugin_registry_url,
+            crate::model::DEFAULT_PLUGIN_REGISTRY_URL
+        );
+
+        let mut bad_issues = Vec::new();
+        std::fs::write(
+            &path,
+            "plugin_registry_url = \"http://example.com/index.json\"\n",
+        )
+        .unwrap();
+        let settings = load_settings(&path, &mut bad_issues);
+        assert!(!bad_issues.is_empty());
+        assert_eq!(
+            settings.plugin_registry_url,
+            crate::model::DEFAULT_PLUGIN_REGISTRY_URL
+        );
     }
 
     #[test]

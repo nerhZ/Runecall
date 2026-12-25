@@ -66,6 +66,26 @@ fn named_icon_key(name: &str) -> Option<&'static str> {
         "forward-15" | "seek-forward" => Some("forward-15"),
         "volume-down" | "vol-down" => Some("volume-down"),
         "volume-up" | "vol-up" => Some("volume-up"),
+        "repeat" | "loop" => Some("repeat"),
+        "repeat-one" | "repeat-1" | "loop-one" => Some("repeat-one"),
+        "repeat-off" | "loop-off" => Some("repeat-off"),
+        "plug" | "plugin" | "plugins" | "extension" => Some("plug"),
+        "search" | "find" | "magnify" => Some("search"),
+        "refresh" | "reload" | "sync" => Some("refresh"),
+        "plus" | "add" | "new" | "create" => Some("plus"),
+        "trash" | "delete" | "remove" => Some("trash"),
+        "check" | "done" | "success" | "ok" => Some("check"),
+        "x" | "close" | "cancel" | "dismiss" => Some("x"),
+        "external-link" | "link" | "open" | "external" => Some("external-link"),
+        "heart" | "like" | "love" => Some("heart"),
+        "star" | "favorite" | "favourite" | "rated" => Some("star"),
+        "download" | "install" | "save" => Some("download"),
+        "upload" | "share" | "send" => Some("upload"),
+        "globe" | "web" | "browser" | "network" | "internet" => Some("globe"),
+        "lock" | "secure" | "password" | "key" | "auth" => Some("lock"),
+        "shuffle" | "random" => Some("shuffle"),
+        "volume-mute" | "mute" | "muted" => Some("volume-mute"),
+        "music" | "track" | "song" | "album" | "artist" | "playlist" | "spotify" => Some("music"),
         _ => None,
     }
 }
@@ -502,8 +522,12 @@ fn status_bar_action_group(action: &Action) -> u8 {
             | "next",
         ) => 0,
         Some("rewind-15" | "forward-15" | "rewind" | "fast-forward") => 1,
-        Some("volume-down" | "volume-up" | "volume" | "mute") => 2,
-        _ => 3,
+        Some("volume-down" | "volume-up" | "volume-mute" | "volume" | "mute" | "muted") => 2,
+        Some(
+            "repeat" | "repeat-one" | "repeat-1" | "repeat-off" | "loop" | "loop-one" | "loop-off"
+            | "shuffle" | "random",
+        ) => 3,
+        _ => 4,
     }
 }
 
@@ -608,7 +632,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     }
     container = container.child(info);
     if !bar.actions.is_empty() {
-        let actions: Vec<&Action> = bar.actions.iter().take(7).collect();
+        let actions: Vec<&Action> = bar.actions.iter().take(8).collect();
         let shared_alt_prefix = actions.len() >= 2
             && actions.iter().all(|a| {
                 a.shortcut
@@ -638,8 +662,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 let group = status_bar_action_group(action);
                 if let Some(prev) = prev_group
                     && actions.len() >= 4
-                    && prev < 3
-                    && group < 3
+                    && prev < 4
+                    && group < 4
                     && prev != group
                 {
                     tray = tray.child(el().w(1.0).h(18.0).fill(theme::border_faint()));
@@ -650,6 +674,18 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     IconSource::Named(name) => named_icon_key(name),
                     _ => None,
                 });
+                let icon_tint = action
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| icon.tint)
+                    .map(tone_color)
+                    .unwrap_or_else(|| match action.tone {
+                        Tone::Success => theme::mint(),
+                        Tone::Muted => theme::faint(),
+                        Tone::Warning => theme::amber(),
+                        Tone::Danger => theme::rose(),
+                        _ => theme::ink(),
+                    });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
                     .h(26.0)
@@ -668,7 +704,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 16.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 16.0, icon_tint));
                 } else {
                     button = button.child(
                         text(action.title.clone())
@@ -698,6 +734,18 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     IconSource::Named(name) => named_icon_key(name),
                     _ => None,
                 });
+                let icon_tint = action
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| icon.tint)
+                    .map(tone_color)
+                    .unwrap_or_else(|| match action.tone {
+                        Tone::Success => theme::mint(),
+                        Tone::Muted => theme::faint(),
+                        Tone::Warning => theme::amber(),
+                        Tone::Danger => theme::rose(),
+                        _ => theme::ink(),
+                    });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
                     .h(32.0)
@@ -718,7 +766,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 16.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 16.0, icon_tint));
                 } else {
                     button = button.child(
                         text(action.title.clone())
@@ -2949,6 +2997,40 @@ mod tests {
         assert_eq!(status_bar_action_group(&action_with_icon("forward-15")), 1);
         assert_eq!(status_bar_action_group(&action_with_icon("volume-down")), 2);
         assert_eq!(status_bar_action_group(&action_with_icon("volume-up")), 2);
-        assert_eq!(status_bar_action_group(&action_with_icon("star")), 3);
+        assert_eq!(status_bar_action_group(&action_with_icon("repeat")), 3);
+        assert_eq!(status_bar_action_group(&action_with_icon("repeat-one")), 3);
+        assert_eq!(status_bar_action_group(&action_with_icon("repeat-off")), 3);
+        assert_eq!(status_bar_action_group(&action_with_icon("shuffle")), 3);
+        assert_eq!(status_bar_action_group(&action_with_icon("volume-mute")), 2);
+        assert_eq!(status_bar_action_group(&action_with_icon("star")), 4);
+    }
+
+    #[test]
+    fn common_plugin_named_icons_resolve() {
+        for name in [
+            "plug",
+            "search",
+            "refresh",
+            "plus",
+            "trash",
+            "check",
+            "x",
+            "external-link",
+            "heart",
+            "star",
+            "download",
+            "upload",
+            "globe",
+            "lock",
+            "shuffle",
+            "volume-mute",
+            "music",
+            "repeat",
+            "repeat-one",
+            "repeat-off",
+        ] {
+            let key = named_icon_key(name).unwrap_or_else(|| panic!("missing icon key for {name}"));
+            let _ = crate::ui_icons::icon(key, 16.0, theme::ink());
+        }
     }
 }

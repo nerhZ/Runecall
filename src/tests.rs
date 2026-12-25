@@ -15704,6 +15704,173 @@ fn runtime_with_discovered(
     (rt, host)
 }
 
+fn test_sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn test_zip_u16(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn test_zip_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn marketplace_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let mut hasher = crc32fast::Hasher::new();
+        hasher.update(data);
+        let crc = hasher.finalize();
+        let name_bytes = name.as_bytes();
+        test_zip_u32(&mut out, 0x0403_4b50);
+        test_zip_u16(&mut out, 20);
+        test_zip_u16(&mut out, 0x0800);
+        test_zip_u16(&mut out, 0);
+        test_zip_u16(&mut out, 0);
+        test_zip_u16(&mut out, 0);
+        test_zip_u32(&mut out, crc);
+        test_zip_u32(&mut out, data.len() as u32);
+        test_zip_u32(&mut out, data.len() as u32);
+        test_zip_u16(&mut out, name_bytes.len() as u16);
+        test_zip_u16(&mut out, 0);
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        test_zip_u32(&mut central, 0x0201_4b50);
+        test_zip_u16(&mut central, 20);
+        test_zip_u16(&mut central, 20);
+        test_zip_u16(&mut central, 0x0800);
+        test_zip_u16(&mut central, 0);
+        test_zip_u16(&mut central, 0);
+        test_zip_u16(&mut central, 0);
+        test_zip_u32(&mut central, crc);
+        test_zip_u32(&mut central, data.len() as u32);
+        test_zip_u32(&mut central, data.len() as u32);
+        test_zip_u16(&mut central, name_bytes.len() as u16);
+        test_zip_u16(&mut central, 0);
+        test_zip_u16(&mut central, 0);
+        test_zip_u16(&mut central, 0);
+        test_zip_u16(&mut central, 0);
+        test_zip_u32(&mut central, 0);
+        test_zip_u32(&mut central, offset);
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    test_zip_u32(&mut out, 0x0605_4b50);
+    test_zip_u16(&mut out, 0);
+    test_zip_u16(&mut out, 0);
+    test_zip_u16(&mut out, entries.len() as u16);
+    test_zip_u16(&mut out, entries.len() as u16);
+    test_zip_u32(&mut out, central_size);
+    test_zip_u32(&mut out, central_offset);
+    test_zip_u16(&mut out, 0);
+    out
+}
+
+fn marketplace_manifest_bytes(id: &str, version: &str) -> Vec<u8> {
+    format!(
+        "id = \"{id}\"\nname = \"Market {id}\"\nversion = \"{version}\"\nprotocol = {}\ndescription = \"Marketplace test plugin\"\nauthor = \"Runecall\"\nexecutable = \"plugin.exe\"\n[[commands]]\nid = \"run\"\ntitle = \"Run\"\nmode = \"view\"\n",
+        runecall_plugin_proto::PROTOCOL_VERSION
+    )
+    .into_bytes()
+}
+
+fn marketplace_zip_for(id: &str, version: &str) -> (Vec<u8>, String) {
+    let manifest = marketplace_manifest_bytes(id, version);
+    let zip = marketplace_test_zip(&[("plugin.toml", &manifest), ("plugin.exe", b"fake exe")]);
+    let hash = test_sha256_hex(&zip);
+    (zip, hash)
+}
+
+fn installed_marketplace_plugin(
+    id: &str,
+    version: &str,
+    plugins_dir: &std::path::Path,
+) -> crate::plugins::DiscoveredPlugin {
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+    };
+    let plugin_dir = plugins_dir.join(id);
+    crate::plugins::DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: id.into(),
+            name: format!("Market {id}"),
+            version: version.into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Marketplace test plugin".into(),
+            author: "Runecall".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single("plugin.exe".into()),
+            commands: vec![CommandSpec {
+                id: "run".into(),
+                title: "Run".into(),
+                subtitle: None,
+                mode: CommandMode::View,
+                keyword: None,
+                keywords: Vec::new(),
+                placeholder: None,
+                icon: None,
+                default_hotkey: None,
+            }],
+            preferences: Vec::new(),
+            permissions: PermissionsSpec::default(),
+        },
+        plugin_dir: plugin_dir.clone(),
+        executable_path: plugin_dir.join("plugin.exe"),
+        is_dev: false,
+    }
+}
+
+fn marketplace_registry_two_plugins(first_version: &str, first_zip_hash: &str) -> String {
+    serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "market-one",
+                "name": "Market One",
+                "version": first_version,
+                "author": "Runecall",
+                "verified": false,
+                "description": "Search and play music",
+                "default_keyword": "mkt",
+                "default_hotkey": "Alt+M",
+                "permissions": {
+                    "network": ["api.example.com"],
+                    "clipboard": true
+                },
+                "artifacts": {
+                    crate::plugins::marketplace::current_target_key(): {
+                        "url": "https://example.com/market-one.zip",
+                        "sha256": first_zip_hash,
+                        "size_bytes": 123
+                    }
+                }
+            },
+            {
+                "id": "market-two",
+                "name": "Market Two",
+                "version": "1.0.0",
+                "author": "Other Author",
+                "verified": false,
+                "description": "A different utility",
+                "permissions": {},
+                "artifacts": {}
+            }
+        ]
+    })
+    .to_string()
+}
+
 #[test]
 fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_views() {
     let (mut rt, _host) = runtime_with_discovered(vec![
@@ -15961,6 +16128,78 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
 }
 
 #[test]
+fn plugin_view_swallows_conflicting_app_hotkey_and_routes_to_status_bar() {
+    let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
+    rt.update(|s, tx| {
+        s.catalog.apps.push(crate::model::AppEntry {
+            id: "app:little-zen".into(),
+            name: "Little Zen".into(),
+            path: std::path::PathBuf::from(r"C:\Apps\Little Zen.lnk"),
+            keywords: Vec::new(),
+            icon_key: None,
+            packaged_id: None,
+            tier: crate::model::AppTier::App,
+        });
+        s.local
+            .app_hotkeys
+            .insert("app:little-zen".into(), "Alt+L".into());
+        s.shortcuts_ready = true;
+        s.sync_entry_hotkeys();
+        s.show(tx);
+        let mut view =
+            crate::plugins::ui_state::PluginViewState::new("demo-ui", "Demo UI", "search");
+        view.apply_frame(runecall_plugin_proto::ui::RenderFrame {
+            nav: runecall_plugin_proto::ui::NavDirective::Replace,
+            view: Some(runecall_plugin_proto::ui::View::List(
+                runecall_plugin_proto::ui::ListView {
+                    id: "root".into(),
+                    title: "Demo UI".into(),
+                    ..Default::default()
+                },
+            )),
+            status_bar: Some(runecall_plugin_proto::ui::StatusBarUpdate::Set(
+                runecall_plugin_proto::ui::StatusBar {
+                    title: "Now Playing".into(),
+                    actions: vec![runecall_plugin_proto::ui::Action {
+                        id: "cycle-repeat".into(),
+                        title: "Repeat".into(),
+                        shortcut: Some("Alt+L".into()),
+                        kind: runecall_plugin_proto::ui::ActionKind::Callback {
+                            payload: serde_json::Value::Null,
+                        },
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        });
+        s.plugin_view = Some(view);
+        s.subview = Some(SubView::Plugin);
+    });
+    let launches_before = host.launches().len();
+
+    rt.update(|s, tx| s.run_entry_hotkey("app:little-zen", tx));
+    assert_eq!(
+        host.launches().len(),
+        launches_before,
+        "conflicting app hotkey must not launch while a plugin view is open"
+    );
+    assert!(host.plugin_requests().iter().any(|request| matches!(
+        request,
+        crate::plugins::PluginHostRequest::EventActionInvoked { plugin_id, params, .. }
+            if plugin_id == "demo-ui" && params.action_id == "cycle-repeat"
+    )));
+
+    // After hiding Runecall, the app hotkey works normally again.
+    rt.update(|s, tx| {
+        s.hide(tx);
+        s.run_entry_hotkey("app:little-zen", tx);
+    });
+    assert!(host.launches().len() > launches_before);
+}
+
+#[test]
 fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     let dir = tempfile::tempdir().unwrap();
     let state_path = dir.path().join("state.json");
@@ -15984,15 +16223,38 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     assert!(rt.find("settings-plugin-subtab-installed").is_some());
     assert!(rt.find("settings-plugin-subtab-marketplace").is_some());
     assert!(rt.find("plugin-card-demo-ui").is_some());
+    assert!(rt.find("plugin-expand-demo-ui").is_some());
+    assert!(rt.find("plugin-verified-demo-ui").is_some());
+    assert!(
+        !rt.state.expanded_plugin_cards.contains("demo-ui"),
+        "installed plugin cards start collapsed"
+    );
+    assert!(rt.find("plugin-keyword-input-demo-ui-search").is_none());
+    assert!(rt.find("plugin-pref-input-demo-ui-api_base").is_none());
+    assert!(rt.find("plugin-toggle-demo-ui").is_none());
+
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.find("plugin-toggle-demo-ui").is_some());
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
     assert!(rt.find("plugin-pref-input-demo-ui-api_base").is_some());
     assert!(rt.find("plugin-pref-input-demo-ui-client_secret").is_some());
     assert!(rt.find("plugin-pref-check-demo-ui-auto_sync").is_some());
     assert!(rt.find("plugin-pref-option-demo-ui-region-GB").is_some());
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(!rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.find("plugin-keyword-input-demo-ui-search").is_none());
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
 
+    assert!(
+        host.marketplace_registry_requests().is_empty(),
+        "visiting Installed sub-tab must not trigger a marketplace fetch"
+    );
     tap_key(&mut rt, "settings-plugin-subtab-marketplace");
-    assert!(rt.find("plugins-marketplace-card").is_some());
+    assert!(rt.find("settings-plugins-marketplace").is_some());
     assert!(rt.find("settings-plugins-installed").is_none());
+    assert!(!host.marketplace_registry_requests().is_empty());
     tap_key(&mut rt, "settings-plugin-subtab-installed");
     assert!(rt.find("settings-plugins-installed").is_some());
 
@@ -16070,6 +16332,219 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     rt.update(|s, tx| s.remove_plugin_dev_folder("C:/dev/demo-plugin", tx));
     assert!(rt.state.settings.plugin_dev_paths.is_empty());
     assert!(host.plugin_dev_paths().is_empty());
+}
+
+#[test]
+fn settings_marketplace_loads_filters_and_installs_verified_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let (zip, hash) = marketplace_zip_for("market-one", "1.0.0");
+    let registry = marketplace_registry_two_plugins("1.0.0", &hash);
+    let (mut rt, host) = runtime();
+    host.set_plugin_registry_json(&registry);
+    host.set_plugin_archive_bytes(&zip);
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+    });
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        host.marketplace_registry_requests().is_empty(),
+        "visiting Installed sub-tab must not trigger a marketplace fetch"
+    );
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    assert!(rt.state.marketplace_loading);
+    let url = host
+        .marketplace_registry_requests()
+        .pop()
+        .expect("marketplace fetch request");
+    assert_eq!(url, crate::model::DEFAULT_PLUGIN_REGISTRY_URL);
+    let raw = host.fetch_plugin_registry(&url).unwrap();
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(raw), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.marketplace_loading);
+    assert_eq!(rt.state.marketplace_plugins.len(), 2);
+    assert!(rt.find("marketplace-card-market-one").is_some());
+    assert!(rt.find("marketplace-card-market-two").is_some());
+    assert!(rt.find("plugin-verified-market-one").is_some());
+    assert!(rt.find("marketplace-action-market-one").is_some());
+    assert!(host.plugin_registry_fetches().contains(&url.to_owned()));
+
+    rt.update(|s, _tx| s.marketplace_search.text = "different".into());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("marketplace-card-market-one").is_none());
+    assert!(rt.find("marketplace-card-market-two").is_some());
+    rt.update(|s, _tx| s.marketplace_search.text = "mkt".into());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("marketplace-card-market-one").is_some());
+    assert!(rt.find("marketplace-card-market-two").is_none());
+    rt.update(|s, _tx| s.marketplace_search.text.clear());
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("marketplace-action-market-one", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.marketplace_confirm_install.as_deref(),
+        Some("market-one")
+    );
+    assert!(rt.find("marketplace-confirm-market-one").is_some());
+    assert!(rt.find("marketplace-cancel-market-one").is_some());
+    rt.update(|_, tx| tx.focus("marketplace-confirm-market-one", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.marketplace_busy_plugin.as_deref(),
+        Some("market-one")
+    );
+    let request = host
+        .marketplace_install_requests()
+        .pop()
+        .expect("marketplace install request");
+    assert_eq!(request.plugin_id, "market-one");
+    assert_eq!(request.expected_version.as_deref(), Some("1.0.0"));
+    assert_eq!(request.url, "https://example.com/market-one.zip");
+    assert_eq!(request.sha256, hash);
+    assert_eq!(request.plugins_dir, plugins_dir);
+
+    let bytes = host.download_plugin_archive(&request.url).unwrap();
+    let installed_result = crate::plugins::marketplace::extract_verified_plugin_zip(
+        &bytes,
+        &request.plugin_id,
+        &request.sha256,
+        &request.plugins_dir,
+    );
+    assert!(installed_result.is_ok(), "{installed_result:?}");
+    host.set_discovered_plugins(
+        vec![installed_marketplace_plugin(
+            "market-one",
+            "1.0.0",
+            &plugins_dir,
+        )],
+        Vec::new(),
+    );
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("market-one".into(), installed_result, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugins.iter().any(|plugin| {
+        plugin.manifest.id == "market-one" && plugin.manifest.version == "1.0.0"
+    }));
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("Installed market-one"))
+    );
+    assert!(rt.find("marketplace-action-market-one").is_none());
+    assert!(rt.find("marketplace-installed-market-one").is_some());
+    assert!(rt.find("marketplace-card-market-one").is_some());
+}
+
+#[test]
+fn settings_marketplace_update_replaces_existing_plugin_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let existing = plugins_dir.join("market-one");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("old.txt"), b"old").unwrap();
+    let installed = installed_marketplace_plugin("market-one", "1.0.0", &plugins_dir);
+    let (mut rt, host) = runtime_with_discovered(vec![installed]);
+    let (zip, hash) = marketplace_zip_for("market-one", "2.0.0");
+    let registry = marketplace_registry_two_plugins("2.0.0", &hash);
+    host.set_plugin_registry_json(&registry);
+    host.set_plugin_archive_bytes(&zip);
+    rt.update(|s, _tx| s.paths.plugins_dir = Some(plugins_dir.clone()));
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        host.marketplace_registry_requests().is_empty(),
+        "visiting Installed sub-tab must not trigger a marketplace fetch"
+    );
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    let raw = host
+        .fetch_plugin_registry(crate::model::DEFAULT_PLUGIN_REGISTRY_URL)
+        .unwrap();
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(raw), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("marketplace-action-market-one").is_some());
+    rt.update(|_, tx| tx.focus("marketplace-action-market-one", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    rt.update(|_, tx| tx.focus("marketplace-confirm-market-one", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    let request = host
+        .marketplace_install_requests()
+        .pop()
+        .expect("update install request");
+    assert_eq!(request.sha256, hash);
+    let bytes = host.download_plugin_archive(&request.url).unwrap();
+    let result = crate::plugins::marketplace::extract_verified_plugin_zip(
+        &bytes,
+        &request.plugin_id,
+        &request.sha256,
+        &request.plugins_dir,
+    );
+    assert!(result.is_ok(), "{result:?}");
+    let manifest =
+        std::fs::read_to_string(plugins_dir.join("market-one").join("plugin.toml")).unwrap();
+    assert!(manifest.contains("version = \"2.0.0\""));
+    assert!(!plugins_dir.join("market-one").join("old.txt").exists());
+    host.set_discovered_plugins(
+        vec![installed_marketplace_plugin(
+            "market-one",
+            "2.0.0",
+            &plugins_dir,
+        )],
+        Vec::new(),
+    );
+    rt.update(|s, tx| s.finish_marketplace_install("market-one".into(), result, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.plugins.iter().any(|plugin| {
+        plugin.manifest.id == "market-one" && plugin.manifest.version == "2.0.0"
+    }));
+    assert!(rt.find("marketplace-action-market-one").is_none());
+    assert!(rt.find("marketplace-installed-market-one").is_some());
+}
+
+#[test]
+fn settings_marketplace_offline_fetch_uses_cached_catalog() {
+    let (zip, hash) = marketplace_zip_for("market-one", "1.0.0");
+    let _ = zip;
+    let registry = marketplace_registry_two_plugins("1.0.0", &hash);
+    let (mut rt, host) = runtime();
+    host.set_plugin_registry_cache(Some(&registry));
+    host.set_plugin_registry_error(Some("network down"));
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        host.marketplace_registry_requests().is_empty(),
+        "visiting Installed sub-tab must not trigger a marketplace fetch"
+    );
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    let url = host
+        .marketplace_registry_requests()
+        .pop()
+        .expect("marketplace fetch request");
+    let err = host.fetch_plugin_registry(&url).unwrap_err();
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Err(err), tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.marketplace_plugins.len(), 2);
+    assert!(
+        rt.state
+            .marketplace_error
+            .as_deref()
+            .is_some_and(|error| error.contains("Offline"))
+    );
+    assert!(rt.find("marketplace-error").is_some());
+    assert!(rt.find("marketplace-card-market-one").is_some());
 }
 
 #[test]
@@ -17034,6 +17509,12 @@ fn plugin_concealed_copy_omits_secret_from_toast_message() {
             status_bar: None,
         },
     );
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
     send(&mut rt, key(Key::Enter));
     let toast = rt
         .state
@@ -17127,6 +17608,12 @@ fn plugin_form_keys_and_validation_focus() {
 
     let (mut rt, _host) = runtime();
     open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
     send_demo_frame(
         &mut rt,
         0,
@@ -17783,6 +18270,12 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
 
     let (mut rt, _host) = runtime();
     open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
     send_demo_frame(
         &mut rt,
         0,
@@ -17873,6 +18366,12 @@ fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones
 
     let (mut rt, _host) = runtime();
     open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
     send_demo_frame(
         &mut rt,
         0,

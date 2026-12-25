@@ -3,7 +3,7 @@
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
 //! and headless runs use the exact same logic against recorded fakes.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -428,6 +428,16 @@ pub struct AppState {
     pub plugin_pref_errors: BTreeMap<String, String>,
     pub plugin_uninstall_confirm: Option<String>,
     pub plugin_dev_path_draft: TextEdit,
+    pub expanded_plugin_cards: BTreeSet<String>,
+    pub hovered_plugin_expand: Option<String>,
+    pub marketplace_plugins: Vec<crate::plugins::marketplace::MarketplacePlugin>,
+    pub marketplace_loading: bool,
+    pub marketplace_error: Option<String>,
+    pub marketplace_search: TextEdit,
+    pub marketplace_confirm_install: Option<String>,
+    pub marketplace_busy_plugin: Option<String>,
+    pub marketplace_status: Option<Notice>,
+    marketplace_loaded: bool,
     pub settings_window_open: bool,
     pub settings_window: Option<rune::WindowHandle>,
     pub settings_notice: Option<Notice>,
@@ -784,6 +794,16 @@ impl AppState {
             plugin_pref_errors: BTreeMap::new(),
             plugin_uninstall_confirm: None,
             plugin_dev_path_draft: TextEdit::new(""),
+            expanded_plugin_cards: BTreeSet::new(),
+            hovered_plugin_expand: None,
+            marketplace_plugins: Vec::new(),
+            marketplace_loading: false,
+            marketplace_error: None,
+            marketplace_search: TextEdit::new(""),
+            marketplace_confirm_install: None,
+            marketplace_busy_plugin: None,
+            marketplace_status: None,
+            marketplace_loaded: false,
             settings_window_open: false,
             settings_window,
             settings_notice: None,
@@ -1142,8 +1162,197 @@ impl AppState {
     ) {
         self.plugin_settings_subtab = tab;
         self.plugin_uninstall_confirm = None;
+        self.marketplace_confirm_install = None;
         self.settings_notice = None;
-        let _ = tx;
+        if tab == crate::model::PluginSettingsSubTab::Marketplace {
+            self.ensure_marketplace_loaded(tx);
+        }
+    }
+
+    pub fn toggle_plugin_card_expanded(&mut self, plugin_id: &str) {
+        if !self.expanded_plugin_cards.remove(plugin_id) {
+            self.expanded_plugin_cards.insert(plugin_id.to_owned());
+        }
+    }
+
+    pub fn ensure_marketplace_loaded(&mut self, tx: &mut Tx) {
+        if self.settings_tab != SettingsTab::Plugins
+            || self.plugin_settings_subtab != crate::model::PluginSettingsSubTab::Marketplace
+        {
+            return;
+        }
+        if !self.marketplace_loaded && !self.marketplace_loading {
+            self.refresh_marketplace(tx);
+        }
+    }
+
+    pub fn refresh_marketplace(&mut self, tx: &mut Tx) {
+        if self.marketplace_loading {
+            return;
+        }
+        self.marketplace_loading = true;
+        self.marketplace_error = None;
+        self.marketplace_confirm_install = None;
+        self.marketplace_status = None;
+        let url = self.settings.plugin_registry_url.clone();
+        self.host.spawn_plugin_registry_fetch(&url);
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn finish_marketplace_registry_fetch(
+        &mut self,
+        result: Result<String, String>,
+        tx: &mut Tx,
+    ) {
+        self.marketplace_loading = false;
+        self.marketplace_loaded = true;
+        self.marketplace_confirm_install = None;
+        match result {
+            Ok(raw) => match crate::plugins::marketplace::parse_registry_index(&raw) {
+                Ok(index) => {
+                    self.marketplace_plugins = index.plugins;
+                    self.marketplace_error = None;
+                    let _ = self.host.write_plugin_registry_cache(&raw);
+                }
+                Err(err) => {
+                    self.marketplace_error =
+                        Some(format!("Could not parse plugin registry: {err}"));
+                }
+            },
+            Err(fetch_err) => match self.host.read_plugin_registry_cache() {
+                Ok(Some(raw)) => match crate::plugins::marketplace::parse_registry_index(&raw) {
+                    Ok(index) => {
+                        self.marketplace_plugins = index.plugins;
+                        self.marketplace_error =
+                            Some(format!("Offline - showing cached catalog: {fetch_err}"));
+                    }
+                    Err(cache_err) => {
+                        self.marketplace_error = Some(format!(
+                            "Could not reach marketplace ({fetch_err}); cached catalog is invalid: {cache_err}"
+                        ));
+                    }
+                },
+                Ok(None) => {
+                    self.marketplace_error =
+                        Some(format!("Could not reach marketplace: {fetch_err}"));
+                }
+                Err(cache_err) => {
+                    self.marketplace_error = Some(format!(
+                        "Could not reach marketplace ({fetch_err}); cache unavailable: {cache_err}"
+                    ));
+                }
+            },
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn request_marketplace_install_review(&mut self, plugin_id: &str) {
+        if self.marketplace_busy_plugin.is_some() {
+            self.marketplace_status = Some(Notice::info("Another plugin is currently installing"));
+            return;
+        }
+        self.marketplace_confirm_install = Some(plugin_id.to_owned());
+        self.marketplace_status = None;
+    }
+
+    pub fn cancel_marketplace_install(&mut self) {
+        self.marketplace_confirm_install = None;
+    }
+
+    pub fn confirm_marketplace_install(&mut self, plugin_id: &str, tx: &mut Tx) {
+        if self.marketplace_busy_plugin.is_some() {
+            self.marketplace_status = Some(Notice::info("Another plugin is currently installing"));
+            return;
+        }
+        let Some(plugin) = self
+            .marketplace_plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .cloned()
+        else {
+            return;
+        };
+        if self
+            .plugins
+            .iter()
+            .any(|installed| installed.manifest.id == plugin_id && installed.is_dev)
+        {
+            self.marketplace_confirm_install = None;
+            self.marketplace_status = Some(Notice::info(
+                "This plugin is loaded from a Dev Folder and cannot be overwritten",
+            ));
+            return;
+        }
+        if !crate::plugins::valid_plugin_id(&plugin.id) {
+            self.marketplace_confirm_install = None;
+            self.marketplace_status = Some(Notice::error("Marketplace plugin ID is invalid"));
+            return;
+        }
+        let Some(artifact) = plugin.artifact_for_current_platform().cloned() else {
+            self.marketplace_confirm_install = None;
+            self.marketplace_status = Some(Notice::error(format!(
+                "No Marketplace build is available for {}",
+                crate::plugins::marketplace::current_target_key()
+            )));
+            return;
+        };
+        if let Err(err) = crate::plugins::marketplace::validate_marketplace_url(&artifact.url) {
+            self.marketplace_confirm_install = None;
+            self.marketplace_status = Some(Notice::error(format!(
+                "Marketplace artifact URL is invalid: {err}"
+            )));
+            return;
+        }
+        let Some(plugins_dir) = self.paths.plugins_dir.clone() else {
+            self.marketplace_confirm_install = None;
+            self.marketplace_status = Some(Notice::error("Plugins directory is unavailable"));
+            return;
+        };
+        self.marketplace_confirm_install = None;
+        self.marketplace_status = None;
+        self.marketplace_busy_plugin = Some(plugin.id.clone());
+        self.host
+            .spawn_plugin_install(crate::plugins::marketplace::MarketplaceInstallRequest {
+                plugin_id: plugin.id,
+                expected_version: Some(plugin.version),
+                url: artifact.url,
+                sha256: artifact.sha256,
+                plugins_dir,
+            });
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn finish_marketplace_install(
+        &mut self,
+        plugin_id: String,
+        result: Result<PathBuf, String>,
+        tx: &mut Tx,
+    ) {
+        self.marketplace_busy_plugin = None;
+        self.marketplace_confirm_install = None;
+        match result {
+            Err(err) => {
+                self.marketplace_status = Some(Notice::error(format!(
+                    "Could not install {plugin_id}: {err}"
+                )));
+            }
+            Ok(_path) => {
+                self.reload_plugins();
+                let version = self
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.manifest.id == plugin_id)
+                    .map(|plugin| plugin.manifest.version.clone());
+                self.marketplace_status = Some(Notice::success(match version {
+                    Some(version) => format!("Installed {plugin_id} v{version}"),
+                    None => format!("Installed {plugin_id}"),
+                }));
+                if self.visible {
+                    self.recompute(false);
+                }
+            }
+        }
+        self.animate_if_enabled(tx);
     }
 
     pub fn toggle_plugin_pref_checkbox(&mut self, plugin_id: &str, key: &str) {
@@ -1345,6 +1554,10 @@ impl AppState {
                     .retain(|key, _| !key.starts_with(&prefix));
                 self.plugin_pref_edits.remove(plugin_id);
                 self.plugin_pref_errors.remove(plugin_id);
+                self.expanded_plugin_cards.remove(plugin_id);
+                if self.hovered_plugin_expand.as_deref() == Some(plugin_id) {
+                    self.hovered_plugin_expand = None;
+                }
                 if self.subview == Some(SubView::Plugin)
                     && self
                         .plugin_view
@@ -2620,7 +2833,7 @@ impl AppState {
         false
     }
 
-    fn animate_if_enabled(&self, tx: &mut Tx) {
+    pub(crate) fn animate_if_enabled(&self, tx: &mut Tx) {
         if self.settings.reduced_motion {
             tx.instant();
         } else {
@@ -3919,6 +4132,17 @@ impl AppState {
         }
     }
 
+    fn check_plugin_clipboard_allowed(&self, plugin_id: &str) -> bool {
+        let Some(plugin) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+        else {
+            return false;
+        };
+        crate::plugins::permissions::check_clipboard(&plugin.manifest.permissions).is_ok()
+    }
+
     pub fn execute_plugin_index_entry(
         &mut self,
         plugin_id: String,
@@ -3930,6 +4154,12 @@ impl AppState {
                 self.open_plugin_uri_for(&plugin_id, &uri, tx);
             }
             PluginActionKind::CopyText { text, conceal } => {
+                if !self.check_plugin_clipboard_allowed(&plugin_id) {
+                    self.notice = Some(Notice::error(
+                        "Plugin is not permitted to access the clipboard",
+                    ));
+                    return;
+                }
                 let title = if conceal {
                     "Copied privately"
                 } else {
@@ -3938,6 +4168,12 @@ impl AppState {
                 self.copy_with_hud(&text, title, tx);
             }
             PluginActionKind::PasteText { text } => {
+                if !self.check_plugin_clipboard_allowed(&plugin_id) {
+                    self.notice = Some(Notice::error(
+                        "Plugin is not permitted to access the clipboard",
+                    ));
+                    return;
+                }
                 self.paste_external_text(&text, tx);
             }
             PluginActionKind::Callback { payload } => {
@@ -4560,6 +4796,15 @@ impl AppState {
                 self.open_plugin_uri_for(&plugin_id, &uri, tx);
             }
             PluginActionKind::CopyText { text, conceal } => {
+                let plugin_id = self
+                    .plugin_view
+                    .as_ref()
+                    .map(|view| view.plugin_id.clone())
+                    .unwrap_or_default();
+                if !self.check_plugin_clipboard_allowed(&plugin_id) {
+                    self.plugin_toast_error("Clipboard access is not allowed by this plugin.", tx);
+                    return;
+                }
                 let result = if conceal {
                     self.host.copy_text_concealed(&text)
                 } else {
@@ -4579,6 +4824,15 @@ impl AppState {
                 }
             }
             PluginActionKind::PasteText { text } => {
+                let plugin_id = self
+                    .plugin_view
+                    .as_ref()
+                    .map(|view| view.plugin_id.clone())
+                    .unwrap_or_default();
+                if !self.check_plugin_clipboard_allowed(&plugin_id) {
+                    self.plugin_toast_error("Clipboard access is not allowed by this plugin.", tx);
+                    return;
+                }
                 self.paste_external_text(&text, tx);
             }
             PluginActionKind::Pop => self.pop_plugin_level(tx),
@@ -4842,6 +5096,7 @@ impl AppState {
         if !reduced_motion {
             self.plugin_viz_phase = self.plugin_viz_phase.wrapping_add(1);
         }
+        let mut end_event = None;
         if let Some(bar) = &view.status_bar
             && let Some(rate) = bar.progress_per_sec
             && rate > 0.0
@@ -4853,6 +5108,32 @@ impl AppState {
             if bar.elapsed_secs.is_some() {
                 view.status_bar_elapsed_offset_secs += 0.22;
             }
+            if view.status_bar_elapsed_past_end() {
+                view.status_bar_end_notified = true;
+                end_event = Some((
+                    view.plugin_id.clone(),
+                    view.session_id,
+                    view.generation,
+                    view.command_id.clone(),
+                    view.active_view_id().unwrap_or_default().to_owned(),
+                    view.selected_item_id(),
+                ));
+            }
+        }
+        if let Some((plugin_id, session_id, generation, command_id, view_id, item_id)) = end_event {
+            self.host
+                .plugin_request(PluginHostRequest::EventActionInvoked {
+                    plugin_id,
+                    session_id,
+                    generation,
+                    params: ActionInvokedParams {
+                        command_id,
+                        view_id,
+                        item_id,
+                        action_id: "__status_bar_elapsed_end".to_owned(),
+                        payload: serde_json::Value::Null,
+                    },
+                });
         }
         self.animate_if_enabled(tx);
     }
@@ -9400,6 +9681,7 @@ impl AppState {
             }
             BuiltinAction::OpenAppearance => self.open_appearance(tx),
             BuiltinAction::OpenHotkeys => self.open_hotkeys(tx),
+            BuiltinAction::OpenPlugins => self.open_plugins(tx),
             BuiltinAction::OpenGuide => self.open_guide(tx),
             BuiltinAction::OpenPatchNotes => self.open_patch_notes(tx),
             BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
@@ -9539,6 +9821,9 @@ impl AppState {
         }
         if entering_plugins {
             self.refresh_plugin_settings_drafts();
+        } else if tab != SettingsTab::Plugins {
+            self.marketplace_confirm_install = None;
+            self.hovered_plugin_expand = None;
         }
         if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
             self.refresh_system_drives();
@@ -9575,6 +9860,7 @@ impl AppState {
         self.settings_notice = None;
         let tab = tabs[next];
         self.set_settings_tab(tab);
+        self.ensure_marketplace_loaded(tx);
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         let key = self.settings_initial_focus_key();
         self.settings_pending_focus = Some(key.clone());
@@ -9597,6 +9883,7 @@ impl AppState {
         self.recording_hotkey = None;
         self.settings_notice = None;
         self.set_settings_tab(tab);
+        self.ensure_marketplace_loaded(tx);
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         self.settings_pending_focus = None;
         tx.focus(format!("settings-tab-{}", tab.key()), true);
@@ -9828,6 +10115,7 @@ impl AppState {
                 && tab != self.settings_tab
             {
                 self.set_settings_tab(tab);
+                self.ensure_marketplace_loaded(tx);
                 tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
             }
             match ev.key {
@@ -10162,6 +10450,9 @@ impl AppState {
         }
         if self.settings_tab == SettingsTab::Plugins && (!already_open || tab_changed) {
             self.refresh_plugin_settings_drafts();
+            if self.plugin_settings_subtab == crate::model::PluginSettingsSubTab::Marketplace {
+                self.ensure_marketplace_loaded(tx);
+            }
         }
         let key = self.settings_initial_focus_key();
         self.settings_pending_focus = if already_open && !tab_changed {
@@ -10880,9 +11171,74 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    fn try_dispatch_plugin_chord(
+        &mut self,
+        chord: &str,
+        status_bar_only: bool,
+        tx: &mut Tx,
+    ) -> bool {
+        if !self.visible || self.subview != Some(SubView::Plugin) {
+            return false;
+        }
+        let matched = self.plugin_view.as_ref().and_then(|view| {
+            let status_action =
+                view.status_bar
+                    .as_ref()
+                    .and_then(|bar| {
+                        bar.actions.iter().find(|action| {
+                            action.shortcut.as_deref().is_some_and(|shortcut| {
+                                plugin_shortcut_matches_chord(shortcut, chord)
+                            })
+                        })
+                    })
+                    .map(|action| (action.clone(), view.selected_item_id()));
+            if status_action.is_some() || status_bar_only {
+                return status_action;
+            }
+            view.flattened_actions()
+                .into_iter()
+                .find(|row| {
+                    row.action
+                        .shortcut
+                        .as_deref()
+                        .is_some_and(|shortcut| plugin_shortcut_matches_chord(shortcut, chord))
+                })
+                .map(|row| (row.action, view.selected_item_id()))
+        });
+        if let Some((action, item_id)) = matched {
+            self.execute_plugin_action(action, &item_id, tx);
+            return true;
+        }
+        false
+    }
+
     /// Run a command, quicklink, snippet, or installed app bound to a global hotkey.
     pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
         self.refresh_clock();
+        if self.visible && self.subview == Some(SubView::Plugin) {
+            let is_active_plugin_cmd = entry_id
+                .strip_prefix("plugin:")
+                .and_then(|rest| rest.split_once(':'))
+                .is_some_and(|(plugin_id, command_id)| {
+                    self.plugin_view.as_ref().is_some_and(|view| {
+                        view.plugin_id == plugin_id && view.command_id == command_id
+                    })
+                });
+            let chord = self.registered_entry_hotkeys.get(entry_id).cloned();
+            let is_summon_hotkey = entry_id.starts_with("plugin:") || entry_id.starts_with("view:");
+            if !is_active_plugin_cmd {
+                if let Some(chord) = chord.as_deref()
+                    && self.try_dispatch_plugin_chord(chord, is_summon_hotkey, tx)
+                {
+                    return;
+                }
+                if !is_summon_hotkey {
+                    // Swallow conflicting app/command/snippet hotkeys while inside a plugin view
+                    // so they cannot launch external apps while the user is using plugin shortcuts.
+                    return;
+                }
+            }
+        }
         if let Some(rest) = entry_id.strip_prefix("plugin:")
             && let Some((plugin_id, command_id)) = rest.split_once(':')
         {
@@ -11029,6 +11385,10 @@ impl AppState {
 
     pub fn open_hotkeys(&mut self, tx: &mut Tx) {
         self.open_settings_tab(SettingsTab::Hotkeys, tx);
+    }
+
+    pub fn open_plugins(&mut self, tx: &mut Tx) {
+        self.open_settings_tab(SettingsTab::Plugins, tx);
     }
 
     pub fn open_appearance(&mut self, tx: &mut Tx) {
@@ -16329,7 +16689,7 @@ fn is_text_edit_shortcut(ev: &KeyEvent) -> bool {
         && matches!(ctrl_char(ev), Some('a' | 'c' | 'v' | 'x' | 'z' | 'y'))
 }
 
-fn plugin_shortcut_matches(shortcut: &str, ev: &KeyEvent) -> bool {
+fn parse_plugin_shortcut(shortcut: &str) -> Option<(bool, bool, bool, String)> {
     let mut want_ctrl = false;
     let mut want_shift = false;
     let mut want_alt = false;
@@ -16345,15 +16705,13 @@ fn plugin_shortcut_matches(shortcut: &str, ev: &KeyEvent) -> bool {
             "alt" | "option" => want_alt = true,
             _ => {
                 if key_token.is_some() {
-                    return false;
+                    return None;
                 }
                 key_token = Some(token);
             }
         }
     }
-    let Some(token) = key_token else {
-        return false;
-    };
+    let token = key_token?;
     let is_fn_key = token.starts_with('f')
         && token.len() >= 2
         && token.len() <= 3
@@ -16361,8 +16719,25 @@ fn plugin_shortcut_matches(shortcut: &str, ev: &KeyEvent) -> bool {
             .parse::<u8>()
             .is_ok_and(|n| (1..=12).contains(&n));
     if !want_ctrl && !want_shift && !want_alt && !is_fn_key {
-        return false;
+        return None;
     }
+    Some((want_ctrl, want_shift, want_alt, token))
+}
+
+fn plugin_shortcut_matches_chord(shortcut: &str, chord: &str) -> bool {
+    let Some(left) = parse_plugin_shortcut(shortcut) else {
+        return false;
+    };
+    let Some(right) = parse_plugin_shortcut(chord) else {
+        return false;
+    };
+    left == right
+}
+
+fn plugin_shortcut_matches(shortcut: &str, ev: &KeyEvent) -> bool {
+    let Some((want_ctrl, want_shift, want_alt, token)) = parse_plugin_shortcut(shortcut) else {
+        return false;
+    };
     let has_ctrl = ev.mods.ctrl || ev.mods.cmd;
     if has_ctrl != want_ctrl || ev.mods.shift != want_shift || ev.mods.alt != want_alt {
         return false;

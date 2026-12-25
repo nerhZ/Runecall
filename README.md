@@ -1,4 +1,8 @@
-# Runecall
+<p align="center">
+  <img src="packaging/linux/runecall.svg" width="88" height="88" alt="Runecall logo" />
+</p>
+
+<h1 align="center">Runecall</h1>
 
 A fast, keyboard-first launcher for Windows and Linux - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
 
@@ -16,6 +20,36 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
   <img src="docs/images/action-panel.png" width="49%" alt="Overlay Action Drawer" />
   <img src="docs/images/settings.png" width="49%" alt="Standalone Settings window" />
 </p>
+
+## Plugins
+
+Runecall is built to be extended. **Settings -> Plugins** is the home for installed plugins, with compact collapsible cards that expand to show enable/disable, restart, uninstall, keyword aliases, global summon hotkeys, preferences, permissions, and developer folders. The built-in **Marketplace** tab browses the community registry, shows requested permissions before install, verifies every download with SHA-256, and installs or updates plugins in place.
+
+Want to build or submit your own plugin? Head to **[Runecall Plugins](https://github.com/nerhZ/Runecall-Plugins)** for the developer and AI-agent guide, manifest reference, icon list, and Marketplace submission steps.
+
+Plugins bring rich, native-feeling experiences right into the launcher:
+
+### [Runecall Spotify](https://github.com/nerhZ/Runecall-Spotify)
+
+Search tracks, browse saved albums, and control playback without leaving Runecall.
+
+<p align="center">
+  <img src="docs/images/plugin-spotify-home.png" width="49%" alt="Runecall Spotify plugin home view" />
+  <img src="docs/images/plugin-spotify-saved-albums.png" width="49%" alt="Runecall Spotify plugin saved albums view" />
+</p>
+
+**[View Runecall Spotify on GitHub](https://github.com/nerhZ/Runecall-Spotify)**
+
+### [Runecall Steam](https://github.com/nerhZ/Runecall-Steam)
+
+Browse your Steam library, inspect game details, and launch games straight from Runecall.
+
+<p align="center">
+  <img src="docs/images/plugin-steam-library.png" width="49%" alt="Runecall Steam plugin library view" />
+  <img src="docs/images/plugin-steam-detail.png" width="49%" alt="Runecall Steam plugin game detail view" />
+</p>
+
+**[View Runecall Steam on GitHub](https://github.com/nerhZ/Runecall-Steam)**
 
 ## Highlights
 
@@ -56,7 +90,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 - **Custom global hotkeys** - Assign a global shortcut to any installed app from **Settings -> Applications**, any command, quicklink, snippet, plugin command, or Tools & Views shortcut from **Settings -> Hotkeys** (or `hotkey = "..."` on entries in `commands.toml`), alongside Toggle Runecall and Clipboard History. Duplicate or unavailable chords are rejected with a clear message, and type `hotkeys` to jump straight to the Hotkeys section.
 - **Discoverable Help & Guide** - Type `help`, `?`, `guide`, `docs`, `documentation`, `manual`, `tutorial`, `shortcuts`, or `how to` to open the in-app Guide above other results.
 - **Rich clipboard transforms** - Besides case, JSON, URL, Base64, hash, JWT, sort, and dedupe transforms, the Action Panel adds HTML entity encode/decode, slugify, reverse lines, number lines, remove blank lines, and extract URLs or emails when relevant.
-- **UI-first Settings window** - **Alt+S** / **Ctrl+,**, the header cog, or the tray icon opens a standalone Settings window with a spacious Raycast-style sidebar, section icons, grouped cards, inset separators, and an aggressively rounded frameless card matching the launcher's 28 pt continuous corners. The custom frame keeps native resize edges, Aero Snap, and Alt+Space while drawing its own close control. The window always opens centered on the same monitor as Runecall, remembers its size, shares the active theme, hides the launcher while open, and lets the hotkey summon the launcher over it. Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, and aliases without touching text files. **Applications** lists installed apps with search, alias, global hotkey, and show-in-search controls. **Files** controls file search, **Include system and app folders**, whole-drive and per-drive indexing, built-in and custom specific folders, excluded folders, **Refresh file index**, privileged routes, and live indexing progress, and **Commands & Snippets** manages custom commands, quicklinks, and snippets, and **Plugins** manages installed plugins: enable/disable, restart, uninstall, keywords, summon hotkeys, preferences, permissions, and dev folders (with a Marketplace preview). Closing Settings or pressing **Esc** summons and focuses Runecall, while **Esc** first unwinds any open form or dialog.
+- **UI-first Settings window** - **Alt+S** / **Ctrl+,**, the header cog, or the tray icon opens a standalone Settings window with a spacious Raycast-style sidebar, section icons, grouped cards, inset separators, and an aggressively rounded frameless card matching the launcher's 28 pt continuous corners. The custom frame keeps native resize edges, Aero Snap, and Alt+Space while drawing its own close control. The window always opens centered on the same monitor as Runecall, remembers its size, shares the active theme, hides the launcher while open, and lets the hotkey summon the launcher over it. Configure hotkeys (live rebinding, no restart), start on sign-in, appearance, evaluation options, and aliases without touching text files. **Applications** lists installed apps with search, alias, global hotkey, and show-in-search controls. **Files** controls file search, **Include system and app folders**, whole-drive and per-drive indexing, built-in and custom specific folders, excluded folders, **Refresh file index**, privileged routes, and live indexing progress, and **Commands & Snippets** manages custom commands, quicklinks, and snippets, and **Plugins** manages installed plugins with expandable cards plus a Marketplace browser with permission review and SHA-256 verified installs and updates. Closing Settings or pressing **Esc** summons and focuses Runecall, while **Esc** first unwinds any open form or dialog.
 - **Appearance & first-run onboarding** - **Settings -> Appearance** (or type `appearance` / `theme`) switches between full themes: Warm Carbon, Paper (light), Blush (light pink), Frutiger Aero (animated water, bubbles, skyline, and grass), Ocean, Violet, Rose, Forest, and OLED (pure black), plus Windows Acrylic and type-on-select panel opacity and font scale percentage fields with a Defaults button. A seven-slide animated tour (including the Actions button walkthrough) appears once per onboarding version, so fresh installs and upgrades from older tours see it once until dismissed, with a live hotkey test, progress dots, Back/Skip/Next controls, and reduced-motion fallbacks; hiding the launcher resumes the tour at the same slide until it is explicitly dismissed, and it can be replayed anytime from **Settings -> Guide**.
 
 ## Themes

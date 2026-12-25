@@ -768,6 +768,35 @@ pub trait UiHost {
     fn uninstall_plugin(&self, _plugin_id: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Stop one plugin worker session so its executable can be replaced safely.
+    #[allow(dead_code)]
+    fn stop_plugin_worker(&self, _plugin_id: &str) {}
+    /// Fetch the Marketplace registry JSON (HTTPS or loopback HTTP, 15s, max 2 MiB).
+    #[allow(dead_code)]
+    fn fetch_plugin_registry(&self, _url: &str) -> Result<String, String> {
+        Err("Plugin Marketplace fetching is unavailable".to_owned())
+    }
+    /// Download a Marketplace plugin archive (HTTPS or loopback HTTP, 60s, max 64 MiB).
+    #[allow(dead_code)]
+    fn download_plugin_archive(&self, _url: &str) -> Result<Vec<u8>, String> {
+        Err("Plugin Marketplace downloads are unavailable".to_owned())
+    }
+    /// Load the last successfully fetched Marketplace registry JSON.
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Persist the last successfully fetched Marketplace registry JSON.
+    fn write_plugin_registry_cache(&self, _json: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Fetch the Marketplace registry on a background worker and deliver the result.
+    fn spawn_plugin_registry_fetch(&self, _url: &str) {}
+    /// Stop any matching plugin worker, download, verify, extract, and deliver the result.
+    fn spawn_plugin_install(
+        &self,
+        _request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+    }
     /// Read current clipboard text through the host boundary.
     #[allow(dead_code)]
     fn read_clipboard_text(&self) -> Result<Option<String>, String> {

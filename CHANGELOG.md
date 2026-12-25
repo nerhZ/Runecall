@@ -1,5 +1,13 @@
 # Runecall Changelog
 
+## 0.13.0
+
+- Plugin System: added out-of-process Rust plugins with JSON-RPC 2.0 over stdio, host-enforced permissions (`network`, `fs_read`, `registry_read`, `oauth`, `clipboard`, `open_uri`), OS-encrypted secrets and OAuth 2.0 PKCE token storage, native Rune declarative views (`ListView`, `GridView`, `DetailView`, `FormView`), cached root-search index callbacks, keyword auto-entry aliases, and 42 built-in vector SVG icons plus custom SVG/PNG/URL/emoji icons.
+- Persistent plugin StatusBar: added a header status bar with artwork thumbnail, 5-bar equalizer, live elapsed/total timer, progress bar, up to 8 inline quick actions grouped under a shared `Alt` tray, automatic silent resync ~1s past track end for looped playback, and auto-dismissing toasts (3s success/info, 5s error).
+- Plugin Marketplace & Settings -> Plugins: added collapsible Installed plugin cards (default collapsed with hover-animated disclosure chevron), compact normalized `DEV` / `INSTALLED` / `VERIFIED` badges, stacked actions, global summon/toggle hotkeys for plugins and Tools & Views, and a full Marketplace browser with inline permission review, SHA-256 verification before ZIP extraction, zip-slip/zip-bomb protection, Unix executable bit handling, atomic swap/rollback, and offline catalog caching.
+- Search & dashboard: typing `plugin`, `plugins`, or `marketplace` opens **Settings -> Plugins** directly, and idle **Tools & Views** now shows every installed plugin and alias without truncating at the default row cap.
+- Security: enforced `permissions.clipboard` on declarative UI and index `CopyText`/`PasteText` actions, hardened `curl` flags across Marketplace/HTTP/artwork downloads, validated `plugin_registry_url` at config load time, and kept conflicting app/command/snippet hotkeys swallowed while inside a plugin view.
+
 ## 0.12.0
 
 - Action Panel redesign: replaced the persistent right rail with an opaque overlay **Action Drawer** (`284 pt`), giving Search and Calculator full width and widening Clipboard and File Preview lists (`328 pt` -> `368 pt`) into a clean 2-column split. The footer (`36 pt`) now shows contextual shortcuts for the selected row on the left and places `Esc` directly beside a prominent **Actions · N** pill on the right with a GPU-accelerated rotating border glow (automatically falling back to a crisp static border under reduced motion), paired with a clickable `→` micro-pill on the active row (`result_row`, `clipboard_row`, and `calc_card`). Open the drawer with `→`, `Ctrl+K`, the footer button, or the row cue; dismiss with `Esc`, `←`, the close badge, or clicking the scrim. The Emoji picker keeps all its actions directly in the footer with no drawer.
