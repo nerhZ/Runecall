@@ -114,10 +114,141 @@ fn expand_vars(input: &str, vars: &HashMap<String, PathBuf>) -> Option<PathBuf> 
         if suffix.is_empty() {
             Some(base.clone())
         } else {
-            Some(base.join(suffix))
+            Some(crate::plugins::join_relative_normalized(base, suffix))
         }
     } else {
         Some(PathBuf::from(input))
+    }
+}
+
+fn expand_fs_roots(root: &str, vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
+    if root.trim() == "$STEAM_LIBRARIES" {
+        steam_library_roots(vars)
+    } else {
+        expand_vars(root, vars).into_iter().collect()
+    }
+}
+
+fn steam_library_roots(vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
+    let Some(steam_dir) = vars.get("STEAM_DIR") else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(steam_dir.join("steamapps").join("libraryfolders.vdf"))
+    else {
+        return Vec::new();
+    };
+    parse_steam_library_paths(&text)
+        .into_iter()
+        .filter(|path| path.is_absolute())
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VdfToken {
+    Str(String),
+    Open,
+    Close,
+}
+
+fn vdf_tokens(text: &str) -> Vec<VdfToken> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                let mut value = String::new();
+                while let Some(next) = chars.next() {
+                    match next {
+                        '\\' => match chars.next() {
+                            Some('\\') => value.push('\\'),
+                            Some('"') => value.push('"'),
+                            Some('n') => value.push('\n'),
+                            Some('t') => value.push('\t'),
+                            Some(other) => {
+                                value.push('\\');
+                                value.push(other);
+                            }
+                            None => break,
+                        },
+                        '"' => break,
+                        other => value.push(other),
+                    }
+                }
+                tokens.push(VdfToken::Str(value));
+            }
+            '{' => tokens.push(VdfToken::Open),
+            '}' => tokens.push(VdfToken::Close),
+            '/' if chars.peek() == Some(&'/') => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens
+}
+
+fn parse_steam_library_paths(text: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut tokens = vdf_tokens(text).into_iter();
+    while let Some(token) = tokens.next() {
+        let VdfToken::Str(key) = token else {
+            continue;
+        };
+        match tokens.next() {
+            Some(VdfToken::Open) if key.eq_ignore_ascii_case("libraryfolders") => {
+                collect_library_folder_entries(&mut tokens, &mut paths, true);
+            }
+            Some(VdfToken::Open) => skip_vdf_object(&mut tokens),
+            Some(VdfToken::Str(_)) => {}
+            Some(VdfToken::Close) | None => break,
+        }
+    }
+    paths
+}
+
+fn skip_vdf_object(tokens: &mut std::vec::IntoIter<VdfToken>) {
+    let mut depth = 1_usize;
+    for token in tokens.by_ref() {
+        match token {
+            VdfToken::Open => depth += 1,
+            VdfToken::Close => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            VdfToken::Str(_) => {}
+        }
+    }
+}
+
+fn collect_library_folder_entries(
+    tokens: &mut std::vec::IntoIter<VdfToken>,
+    paths: &mut Vec<PathBuf>,
+    top_level: bool,
+) {
+    while let Some(token) = tokens.next() {
+        let key = match token {
+            VdfToken::Str(key) => key,
+            VdfToken::Close => break,
+            VdfToken::Open => continue,
+        };
+        match tokens.next() {
+            Some(VdfToken::Open) => {
+                collect_library_folder_entries(tokens, paths, false);
+            }
+            Some(VdfToken::Str(value)) => {
+                let is_numeric = !key.is_empty() && key.chars().all(|ch| ch.is_ascii_digit());
+                if key.eq_ignore_ascii_case("path") || (top_level && is_numeric) {
+                    paths.push(PathBuf::from(value));
+                }
+            }
+            Some(VdfToken::Close) | None => break,
+        }
     }
 }
 
@@ -139,15 +270,14 @@ pub fn check_fs_read_path(
     })?;
     let mut any_root = false;
     for root in &perms.fs_read {
-        let Some(expanded_root) = expand_vars(root, vars) else {
-            continue;
-        };
-        let Ok(canonical_root) = std::fs::canonicalize(&expanded_root) else {
-            continue;
-        };
-        any_root = true;
-        if canonical_target.starts_with(&canonical_root) {
-            return Ok(canonical_target);
+        for expanded_root in expand_fs_roots(root, vars) {
+            let Ok(canonical_root) = std::fs::canonicalize(&expanded_root) else {
+                continue;
+            };
+            any_root = true;
+            if canonical_target.starts_with(&canonical_root) {
+                return Ok(canonical_target);
+            }
         }
     }
     if any_root {
@@ -269,6 +399,89 @@ mod tests {
         let escape = root.join("..").join("outside/secret.txt");
         assert!(check_fs_read_path(&p, &escape, &vars).is_err());
         assert!(check_fs_read_path(&p, Path::new("$UNKNOWN/file.txt"), &vars).is_err());
+
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        vars.insert("ROOT".to_owned(), canonical_root);
+        assert!(check_fs_read_path(&p, Path::new("$ROOT/sub/file.txt"), &vars).is_ok());
+    }
+
+    #[test]
+    fn steam_library_vdf_parser_handles_modern_and_legacy_entries() {
+        let modern = r#"
+        "libraryfolders"
+        {
+            "0" { "path" "D:\\SteamLibrary" "apps" { "440" "1" } }
+            "1" { "path" "E:\\Steam Library" }
+        }
+        "#;
+        assert_eq!(
+            parse_steam_library_paths(modern),
+            vec![
+                PathBuf::from(r"D:\SteamLibrary"),
+                PathBuf::from(r"E:\Steam Library")
+            ]
+        );
+
+        let legacy = r#"
+        // legacy format
+        "LibraryFolders"
+        {
+            "TimeNextStatsReport" "1670000000"
+            "ContentStatsID" "-1"
+            "1" "F:\\Legacy Library"
+        }
+        "#;
+        assert_eq!(
+            parse_steam_library_paths(legacy),
+            vec![PathBuf::from(r"F:\Legacy Library")]
+        );
+        assert!(parse_steam_library_paths("not a vdf").is_empty());
+    }
+
+    #[test]
+    fn steam_libraries_root_allows_secondary_library_paths_but_not_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let steam_dir = dir.path().join("Steam");
+        let secondary = dir.path().join("SteamLibrary");
+        let outside = dir.path().join("Outside");
+        fs::create_dir_all(steam_dir.join("steamapps")).unwrap();
+        fs::create_dir_all(secondary.join("steamapps")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let manifest = secondary.join("steamapps").join("appmanifest_440.acf");
+        fs::write(&manifest, r#""AppState" {}"#).unwrap();
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "no").unwrap();
+
+        let escape = |path: &Path| path.display().to_string().replace('\\', "\\\\");
+        fs::write(
+            steam_dir.join("steamapps").join("libraryfolders.vdf"),
+            format!(
+                r#"
+                "libraryfolders"
+                {{
+                    "0" {{ "path" "{}" }}
+                    "1" {{ "path" "{}" }}
+                }}
+                "#,
+                escape(&steam_dir),
+                escape(&secondary),
+            ),
+        )
+        .unwrap();
+
+        let mut vars = HashMap::new();
+        vars.insert("STEAM_DIR".to_owned(), steam_dir.clone());
+        let mut p = perms();
+        p.fs_read = vec!["$STEAM_LIBRARIES".to_owned()];
+        assert!(check_fs_read_path(&p, &manifest, &vars).is_ok());
+        assert!(check_fs_read_path(&p, &secret, &vars).is_err());
+
+        p.fs_read = vec!["$STEAM_DIR".to_owned()];
+        assert!(check_fs_read_path(&p, &manifest, &vars).is_err());
+
+        fs::remove_file(steam_dir.join("steamapps").join("libraryfolders.vdf")).unwrap();
+        p.fs_read = vec!["$STEAM_LIBRARIES".to_owned()];
+        assert!(check_fs_read_path(&p, &manifest, &vars).is_err());
     }
 
     #[test]

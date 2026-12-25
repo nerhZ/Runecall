@@ -161,9 +161,9 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
         IconSource::File(path) => {
             let raw_path = Path::new(path);
             let candidate = if raw_path.is_absolute() {
-                raw_path.to_path_buf()
+                crate::plugins::clean_display_path(raw_path)
             } else {
-                request.plugin_dir.join(raw_path)
+                crate::plugins::join_relative_normalized(&request.plugin_dir, path)
             };
             let Ok(canonical) = fs::canonicalize(&candidate) else {
                 return None;

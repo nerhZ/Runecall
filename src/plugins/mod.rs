@@ -104,6 +104,30 @@ pub fn route_plugin_prefix<'a>(
     None
 }
 
+/// Join a slash-normalized relative path onto `base` component-by-component so Windows
+/// `\\?\` verbatim prefixes never receive literal `/` separators.
+pub(crate) fn join_relative_normalized(base: &Path, relative: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for segment in relative.split(['/', '\\']) {
+        if !segment.is_empty() && segment != "." {
+            out.push(segment);
+        }
+    }
+    out
+}
+
+/// Strip the Windows `\\?\` verbatim prefix for display/spawn paths after canonicalization.
+pub(crate) fn clean_display_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        crate::platform::windows::shortcut::strip_extended_prefix(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 /// Resolve standard plugin filesystem permission variables (`$HOME`, `$STEAM_DIR`, etc.).
 pub fn default_fs_vars(plugin_dir: Option<&Path>) -> HashMap<String, PathBuf> {
     let mut vars = HashMap::new();

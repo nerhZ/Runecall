@@ -71,7 +71,7 @@ fn parse_plugin_dir(
             format!("no executable declared for platform '{platform}'"),
         ));
     };
-    let candidate = canonical_dir.join(relative_exe);
+    let candidate = crate::plugins::join_relative_normalized(&canonical_dir, relative_exe);
     let canonical_exe = fs::canonicalize(&candidate).map_err(|err| {
         issue(
             &manifest_path,
@@ -104,8 +104,8 @@ fn parse_plugin_dir(
     }
     Ok(DiscoveredPlugin {
         manifest,
-        plugin_dir: canonical_dir,
-        executable_path: canonical_exe,
+        plugin_dir: crate::plugins::clean_display_path(&canonical_dir),
+        executable_path: crate::plugins::clean_display_path(&canonical_exe),
         is_dev,
     })
 }
@@ -242,7 +242,10 @@ mod tests {
         assert_eq!(ids, vec!["alpha", "beta", "gamma"]);
         assert!(!plugins[0].is_dev);
         assert!(plugins[1].is_dev);
-        assert_eq!(plugins[1].plugin_dir, fs::canonicalize(&dev_a).unwrap());
+        assert_eq!(
+            plugins[1].plugin_dir,
+            crate::plugins::clean_display_path(&fs::canonicalize(&dev_a).unwrap())
+        );
         assert!(plugins[2].is_dev);
     }
 
@@ -349,6 +352,63 @@ mod tests {
                 .iter()
                 .any(|issue| issue.message.contains("escapes plugin directory")),
             "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn discovers_nested_forward_slash_executable_and_directory_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("steam-dev");
+        let exe_dir = plugin_dir.join("target").join("release");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::write(exe_dir.join("demo.exe"), b"exe").unwrap();
+        fs::write(exe_dir.join("demo"), b"exe").unwrap();
+        fs::write(
+            plugin_dir.join("plugin.toml"),
+            r#"
+id = "steam"
+name = "Steam"
+version = "0.1.0"
+protocol = 1
+description = "Steam test"
+author = "Tester"
+
+[executable]
+windows = "target/release/demo.exe"
+linux = "target/release/demo"
+
+[[commands]]
+id = "library"
+title = "Steam Library"
+mode = "view"
+keyword = "ste"
+
+[[preferences]]
+key = "steam_path"
+title = "Steam Folder Override"
+kind = "directory"
+required = false
+default = ""
+"#,
+        )
+        .unwrap();
+
+        let (plugins, issues) = discover_plugins(
+            &dir.path().join("empty"),
+            std::slice::from_ref(&plugin_dir),
+            "windows",
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(plugins.len(), 1);
+        assert!(plugins[0].executable_path.is_file());
+        #[cfg(windows)]
+        assert!(!plugins[0].plugin_dir.to_string_lossy().starts_with(r"\\?\"));
+        #[cfg(windows)]
+        assert!(
+            !plugins[0]
+                .executable_path
+                .to_string_lossy()
+                .starts_with(r"\\?\")
         );
     }
 }
