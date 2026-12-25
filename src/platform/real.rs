@@ -4,18 +4,24 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{
     Align, AppHandle, DisplayTarget, OverlayHandle, OverlayPlacement, Pixels, ScreenEdge, Shortcut,
     ShortcutId, Tx,
 };
+
+use runecall_plugin_proto::rpc::{
+    HttpFetchParams, HttpFetchResult, OAuthAuthorizeParams, OAuthTokenParams, OAuthTokenResult,
+    RpcError,
+};
+use runecall_plugin_proto::ui::RenderFrame;
 
 use crate::app::AppState;
 use crate::catalog;
@@ -27,6 +33,16 @@ use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
 use crate::platform::linux as native;
 #[cfg(windows)]
 use crate::platform::windows as native;
+use crate::plugins::artwork::{PluginArtworkRequest, PluginArtworkResult, load_artwork};
+use crate::plugins::host::{PluginHostServices, PluginManager, PluginSession};
+use crate::plugins::http::{CurlHttpFetcher, HttpFetcher};
+use crate::plugins::oauth::{
+    DEFAULT_TIMEOUT, OAuthTokenLookup, PkceAuthorizeInput, authorize_pkce, get_or_refresh_token,
+};
+use crate::plugins::store::PluginStore;
+use crate::plugins::{
+    DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginIssue, PluginPaths,
+};
 
 use crate::platform::{
     AppUninstallRequest, CaptureCancel, ClipImageKind, ClipImageRequest, ClipboardCommand,
@@ -297,6 +313,7 @@ const FILE_INDEX_SAVE_DEBOUNCE: Duration = Duration::from_secs(15);
 struct CachedFileIndex {
     generation: u64,
     roots: Vec<PathBuf>,
+    options: crate::file_index::FileScanOptions,
     cache_path: PathBuf,
     files: Arc<Vec<FileEntry>>,
     /// Built lazily on the first watcher mutation so cache startup does not allocate a
@@ -376,13 +393,14 @@ fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
             state.revision,
             state.cache_path.clone(),
             state.roots.clone(),
+            state.options.clone(),
             Arc::clone(&state.files),
         )
     };
-    let (epoch, revision, cache_path, roots, files) = snapshot;
+    let (epoch, revision, cache_path, roots, options, files) = snapshot;
     // JSON serialization, DPAPI encryption, and the temporary-file write/fsync are potentially
     // expensive on a multi-million-file index; perform them without holding either cache lock.
-    let prepared = match crate::file_index::encode_cache(&roots, &files)
+    let prepared = match crate::file_index::encode_cache(&roots, &options, &files)
         .and_then(|bytes| crate::config::prepare_atomic_bytes(&cache_path, &bytes))
     {
         Ok(tmp) => tmp,
@@ -540,6 +558,7 @@ fn apply_file_watch_to_cache_locked(
     cache: &FileIndexCacheSlot,
     generation: u64,
     roots: &[PathBuf],
+    options: &crate::file_index::FileScanOptions,
     changed: &[PathBuf],
     cache_path: &Path,
 ) -> FileWatchOutcome {
@@ -554,7 +573,10 @@ fn apply_file_watch_to_cache_locked(
         }
         let epoch = cache.epoch.load(Ordering::Acquire);
         let existing = if slot.as_ref().is_some_and(|state| {
-            state.generation == generation && state.roots == roots && state.cache_path == cache_path
+            state.generation == generation
+                && state.roots == roots
+                && state.options == *options
+                && state.cache_path == cache_path
         }) {
             slot.take()
         } else {
@@ -565,12 +587,13 @@ fn apply_file_watch_to_cache_locked(
     let mut state = match existing {
         Some(existing) => existing,
         None => {
-            let Some(files) = crate::file_index::load_cache(cache_path, roots) else {
+            let Some(files) = crate::file_index::load_cache(cache_path, roots, options) else {
                 return FileWatchOutcome::MissingCache;
             };
             CachedFileIndex {
                 generation,
                 roots: roots.to_vec(),
+                options: options.clone(),
                 cache_path: cache_path.to_path_buf(),
                 files: Arc::new(files),
                 keys: None,
@@ -582,7 +605,8 @@ fn apply_file_watch_to_cache_locked(
     };
     let CachedFileIndex { files, keys, .. } = &mut state;
     let keys = keys.get_or_insert_with(|| crate::file_index::file_index_keys(files));
-    let modified = crate::file_index::apply_path_changes_to_arc(files, keys, roots, changed);
+    let modified =
+        crate::file_index::apply_path_changes_to_arc(files, keys, roots, options, changed);
     if modified {
         state.dirty = true;
         state.last_change = Instant::now();
@@ -610,7 +634,8 @@ fn apply_file_watch_to_cache(
     cache_path: &Path,
 ) -> FileWatchOutcome {
     let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-    apply_file_watch_to_cache_locked(cache, generation, roots, changed, cache_path)
+    let options = crate::file_index::FileScanOptions::default();
+    apply_file_watch_to_cache_locked(cache, generation, roots, &options, changed, cache_path)
 }
 
 fn apply_file_watch_request(
@@ -623,11 +648,19 @@ fn apply_file_watch_request(
     let FileWatchRequest {
         generation,
         roots,
+        options,
         changed,
         cache_path,
     } = request;
     let _index_guard = index_lock.lock().unwrap_or_else(|err| err.into_inner());
-    match apply_file_watch_to_cache_locked(cache, generation, &roots, &changed, &cache_path) {
+    match apply_file_watch_to_cache_locked(
+        cache,
+        generation,
+        &roots,
+        &options,
+        &changed,
+        &cache_path,
+    ) {
         FileWatchOutcome::Updated(files) => {
             let privileged = privileged_files_for_generation(privileged_files, generation);
             let merged = if privileged.is_empty() {
@@ -678,6 +711,701 @@ impl Drop for FileScanGuard {
     }
 }
 
+enum PluginWorkerMessage {
+    #[allow(dead_code)]
+    Request(PluginHostRequest),
+    StopPluginSync {
+        plugin_id: String,
+        reply: mpsc::Sender<()>,
+    },
+    UninstallPlugin {
+        plugin_id: String,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    Shutdown,
+}
+
+fn marketplace_curl_program() -> PathBuf {
+    #[cfg(windows)]
+    {
+        crate::platform::windows::shell::system_binary(r"System32\curl.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("curl")
+    }
+}
+
+fn fetch_marketplace_bytes(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let parsed = crate::plugins::marketplace::validate_marketplace_url(url)?;
+    let is_https = parsed.scheme() == "https";
+    let mut command = Command::new(marketplace_curl_program());
+    command
+        .arg("--silent")
+        .arg("--show-error")
+        .arg("--fail")
+        .arg("--globoff");
+    if is_https {
+        command
+            .arg("--location")
+            .arg("--max-redirs")
+            .arg("5")
+            .arg("--proto")
+            .arg("=https")
+            .arg("--proto-redir")
+            .arg("=https");
+    } else {
+        // Loopback HTTP only: disallow redirects so a local server cannot bounce to a remote HTTP host.
+        command.arg("--proto").arg("=http");
+    }
+    command
+        .arg("--max-time")
+        .arg(timeout_secs.to_string())
+        .arg("--max-filesize")
+        .arg(max_bytes.to_string())
+        .arg("--")
+        .arg(parsed.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not start curl for marketplace request: {err}"))?;
+    let stderr_thread = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut limited = stderr.take(64 * 1024);
+            let _ = limited.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+    });
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "curl stdout was not piped".to_owned())?;
+    let mut bytes = Vec::new();
+    let read_result = stdout
+        .by_ref()
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes);
+    if read_result.is_err() || bytes.len() > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(thread) = stderr_thread {
+            let _ = thread.join();
+        }
+        return Err(if read_result.is_err() {
+            "could not read marketplace response".to_owned()
+        } else {
+            format!(
+                "marketplace response exceeds the {} limit",
+                if max_bytes >= 1024 * 1024 {
+                    format!("{} MiB", max_bytes / (1024 * 1024))
+                } else {
+                    format!("{max_bytes} byte")
+                }
+            )
+        });
+    }
+    drop(stdout);
+    let status = child
+        .wait()
+        .map_err(|err| format!("could not wait for curl: {err}"))?;
+    let stderr_text = stderr_thread
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        let detail = stderr_text.trim();
+        return Err(if detail.is_empty() {
+            format!("marketplace request failed ({status})")
+        } else {
+            format!("marketplace request failed: {detail}")
+        });
+    }
+    Ok(bytes)
+}
+
+fn fetch_plugin_registry_blocking(url: &str) -> Result<String, String> {
+    let bytes = fetch_marketplace_bytes(
+        url,
+        crate::plugins::marketplace::REGISTRY_TIMEOUT_SECS,
+        crate::plugins::marketplace::MAX_REGISTRY_BYTES,
+    )?;
+    if crate::plugins::marketplace::requires_registry_signature(url) {
+        let sig_url = crate::plugins::marketplace::registry_signature_url(url)?;
+        let sig_bytes = fetch_marketplace_bytes(
+            &sig_url,
+            crate::plugins::marketplace::REGISTRY_TIMEOUT_SECS,
+            crate::plugins::marketplace::MAX_SIGNATURE_BYTES,
+        )
+        .map_err(|err| format!("could not fetch plugin registry signature: {err}"))?;
+        let sig_text = std::str::from_utf8(&sig_bytes)
+            .map_err(|_| "plugin registry signature is not valid UTF-8".to_owned())?;
+        crate::plugins::marketplace::verify_registry_signature(&bytes, sig_text)?;
+    }
+    String::from_utf8(bytes).map_err(|_| "plugin registry is not valid UTF-8".to_owned())
+}
+
+fn download_plugin_archive_blocking(url: &str) -> Result<Vec<u8>, String> {
+    fetch_marketplace_bytes(
+        url,
+        crate::plugins::marketplace::ARCHIVE_TIMEOUT_SECS,
+        crate::plugins::marketplace::MAX_ARCHIVE_BYTES,
+    )
+}
+
+fn stop_plugin_worker_sync(
+    sender: &mpsc::Sender<PluginWorkerMessage>,
+    plugin_id: &str,
+) -> Result<(), String> {
+    let (reply, response) = mpsc::channel();
+    sender
+        .send(PluginWorkerMessage::StopPluginSync {
+            plugin_id: plugin_id.to_owned(),
+            reply,
+        })
+        .map_err(|_| "Plugin host is not available".to_owned())?;
+    response
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "Timed out while stopping the plugin".to_owned())
+}
+
+struct RealPluginServices {
+    handle: AppHandle<AppState>,
+    store: PluginStore,
+    fetcher: Arc<dyn HttpFetcher>,
+    context: Mutex<Option<(String, Option<u64>, u64)>>,
+}
+
+struct OAuthFlightGuard {
+    handle: AppHandle<AppState>,
+}
+
+impl OAuthFlightGuard {
+    fn new(handle: AppHandle<AppState>) -> Self {
+        handle.update(|state, tx| state.set_plugin_oauth_in_flight(true, tx));
+        Self { handle }
+    }
+}
+
+impl Drop for OAuthFlightGuard {
+    fn drop(&mut self) {
+        self.handle
+            .update(|state, tx| state.set_plugin_oauth_in_flight(false, tx));
+    }
+}
+
+impl RealPluginServices {
+    fn post_event(&self, event: PluginHostEvent) {
+        let handle = self.handle.clone();
+        handle.update(move |state, tx| {
+            state.finish_plugin_event(event, tx);
+        });
+    }
+
+    fn set_context(&self, command_id: Option<String>, session_id: Option<u64>, generation: u64) {
+        *self.context.lock().unwrap_or_else(|err| err.into_inner()) =
+            command_id.map(|command_id| (command_id, session_id, generation));
+    }
+
+    fn on_ui_result<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut AppState) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (sender, receiver) = mpsc::channel();
+        self.handle.update(move |state, _tx| {
+            let _ = sender.send(work(state));
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "UI host operation timed out".to_owned())
+    }
+}
+
+impl PluginHostServices for RealPluginServices {
+    fn http_fetch(&self, params: &HttpFetchParams) -> Result<HttpFetchResult, String> {
+        self.fetcher.fetch(params)
+    }
+
+    fn oauth_authorize(
+        &self,
+        plugin_id: &str,
+        params: &OAuthAuthorizeParams,
+    ) -> Result<OAuthTokenResult, String> {
+        let _flight = OAuthFlightGuard::new(self.handle.clone());
+        let input = PkceAuthorizeInput {
+            store: &self.store,
+            plugin_id,
+            provider: &params.provider,
+            auth_url: &params.auth_url,
+            token_url: &params.token_url,
+            client_id: &params.client_id,
+            scopes: &params.scopes,
+            extra_params: &params.extra_params,
+            redirect_ports: &params.redirect_ports,
+            callback_path: params.callback_path.as_deref(),
+            now_unix: self.now_unix() as i64,
+        };
+        authorize_pkce(
+            &input,
+            self.fetcher.as_ref(),
+            &|url| crate::platform::open_plugin_uri(url),
+            DEFAULT_TIMEOUT,
+        )
+    }
+
+    fn oauth_token(
+        &self,
+        plugin_id: &str,
+        params: &OAuthTokenParams,
+    ) -> Result<Option<OAuthTokenResult>, String> {
+        get_or_refresh_token(
+            &OAuthTokenLookup {
+                store: &self.store,
+                plugin_id,
+                provider: &params.provider,
+                force_refresh: params.force_refresh,
+                now_unix: self.now_unix() as i64,
+            },
+            self.fetcher.as_ref(),
+        )
+    }
+
+    fn oauth_delete(&self, plugin_id: &str, provider: &str) -> Result<(), String> {
+        self.store.oauth_delete_token(plugin_id, provider)
+    }
+
+    fn open_uri(&self, uri: &str) -> Result<(), String> {
+        crate::platform::open_plugin_uri(uri)
+    }
+
+    fn clipboard_copy(&self, text: &str, conceal: bool) -> Result<(), String> {
+        let text = text.to_owned();
+        self.on_ui_result(move |state| {
+            if conceal {
+                state.host.copy_text_concealed(&text)
+            } else {
+                state.host.copy_text(&text)
+            }
+        })?
+    }
+
+    fn clipboard_paste(&self, text: &str) -> Result<(), String> {
+        let text = text.to_owned();
+        self.handle.update(move |state, tx| {
+            state.paste_external_text(&text, tx);
+        });
+        Ok(())
+    }
+
+    fn clipboard_read(&self) -> Result<Option<String>, String> {
+        crate::platform::read_clipboard_text()
+    }
+
+    fn hud_show(&self, title: &str, body: &str) -> Result<(), String> {
+        let title = title.to_owned();
+        let body = body.to_owned();
+        self.handle.update(move |state, _tx| {
+            state.host.show_hud(&title, &body);
+        });
+        Ok(())
+    }
+
+    fn registry_read(&self, key: &str, value_name: &str) -> Result<Option<String>, String> {
+        crate::platform::read_registry_value(key, value_name)
+    }
+
+    fn on_ui_render(&self, plugin_id: &str, frame: RenderFrame) {
+        let context = self
+            .context
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        let (command_id, session_id, generation) = context.unwrap_or_default();
+        self.post_event(PluginHostEvent::Frame {
+            plugin_id: plugin_id.to_owned(),
+            command_id,
+            session_id,
+            generation,
+            frame: Box::new(frame),
+        });
+    }
+
+    fn on_index_replaced(
+        &self,
+        plugin_id: &str,
+        entries: Vec<runecall_plugin_proto::rpc::IndexEntry>,
+    ) {
+        self.post_event(PluginHostEvent::IndexReplaced {
+            plugin_id: plugin_id.to_owned(),
+            entries,
+        });
+    }
+
+    fn fs_vars(&self) -> HashMap<String, PathBuf> {
+        crate::plugins::default_fs_vars(None)
+    }
+
+    fn now_unix(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+    }
+}
+
+fn post_plugin_frame_result(
+    services: &RealPluginServices,
+    plugin_id: String,
+    command_id: String,
+    session_id: u64,
+    generation: u64,
+    result: Result<Option<RenderFrame>, String>,
+) {
+    match result {
+        Ok(Some(frame)) => {
+            services.post_event(PluginHostEvent::Frame {
+                plugin_id,
+                command_id,
+                session_id: Some(session_id),
+                generation,
+                frame: Box::new(frame),
+            });
+        }
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+            services.post_event(PluginHostEvent::Error {
+                plugin_id,
+                session_id: Some(session_id),
+                generation,
+                message,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_plugin_frame_request<T>(
+    manager: &mut PluginManager,
+    services: &RealPluginServices,
+    plugin_id: String,
+    command_id: String,
+    session_id: u64,
+    generation: u64,
+    call: impl FnOnce(&mut PluginSession, &dyn PluginHostServices) -> Result<T, RpcError>,
+    to_frame: impl FnOnce(T) -> Option<RenderFrame>,
+) {
+    services.set_context(Some(command_id.clone()), Some(session_id), generation);
+    let result = manager
+        .call_session(&plugin_id, services, call)
+        .map(to_frame);
+    services.set_context(None, None, generation);
+    post_plugin_frame_result(
+        services, plugin_id, command_id, session_id, generation, result,
+    );
+}
+
+fn dispatch_plugin_request(
+    manager: &mut PluginManager,
+    request: PluginHostRequest,
+    services: &RealPluginServices,
+) {
+    match request {
+        PluginHostRequest::CommandOpen {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.open_command(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::CommandNoView { plugin_id, params } => {
+            let command_id = params.command_id.clone();
+            let result = manager.call_session(&plugin_id, services, |session, services| {
+                session.run_no_view(params, services)
+            });
+            match result {
+                Ok(outcome) => services.post_event(PluginHostEvent::NoViewOutcome {
+                    plugin_id,
+                    command_id,
+                    outcome,
+                }),
+                Err(message) => {
+                    eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+                    services.post_event(PluginHostEvent::Error {
+                        plugin_id,
+                        session_id: None,
+                        generation: 0,
+                        message,
+                    });
+                }
+            }
+        }
+        PluginHostRequest::CommandIndexSync { plugin_id, params } => {
+            let result = manager.call_session(&plugin_id, services, |session, services| {
+                session.sync_index(params, services)
+            });
+            if let Err(message) = result {
+                eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+                services.post_event(PluginHostEvent::Error {
+                    plugin_id,
+                    session_id: None,
+                    generation: 0,
+                    message,
+                });
+            }
+        }
+        PluginHostRequest::EventSearchChanged {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+            ..
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.search_changed(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventLoadMore {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.load_more(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventSelectionChanged {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.selection_changed(params, services),
+                |frame| frame,
+            );
+        }
+        PluginHostRequest::EventActionInvoked {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.action_invoked(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventFormSubmitted {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.form_submitted(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventNavPopped {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| session.nav_popped(params, services),
+                |frame| frame,
+            );
+        }
+        PluginHostRequest::Reload
+        | PluginHostRequest::RestartPlugin { .. }
+        | PluginHostRequest::StopPlugin { .. }
+        | PluginHostRequest::ReapIdle
+        | PluginHostRequest::ShutdownAll => {}
+    }
+}
+
+#[derive(Default)]
+struct ArtworkQueue {
+    high: VecDeque<PluginArtworkRequest>,
+    normal: VecDeque<PluginArtworkRequest>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct PluginArtworkDispatcher {
+    shared: Arc<(Mutex<ArtworkQueue>, Condvar)>,
+    latest_generation: Arc<AtomicU64>,
+}
+
+impl PluginArtworkDispatcher {
+    fn spawn(handle: AppHandle<AppState>) -> Self {
+        const ARTWORK_WORKERS: usize = 4;
+        let shared = Arc::new((Mutex::new(ArtworkQueue::default()), Condvar::new()));
+        let latest_generation = Arc::new(AtomicU64::new(0));
+        for index in 0..ARTWORK_WORKERS {
+            let worker_shared = Arc::clone(&shared);
+            let worker_gen = Arc::clone(&latest_generation);
+            let worker_handle = handle.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("runecall-plugin-art-{index}"))
+                .spawn(move || {
+                    loop {
+                        let request = {
+                            let (lock, condvar) = &*worker_shared;
+                            let Ok(mut queue) = lock.lock() else {
+                                break;
+                            };
+                            while queue.high.is_empty() && queue.normal.is_empty() && !queue.closed
+                            {
+                                let Ok(next) = condvar.wait(queue) else {
+                                    return;
+                                };
+                                queue = next;
+                            }
+                            if let Some(req) = queue.high.pop_front() {
+                                req
+                            } else if let Some(req) = queue.normal.pop_front() {
+                                req
+                            } else if queue.closed {
+                                break;
+                            } else {
+                                continue;
+                            }
+                        };
+                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let pixels = load_artwork(&request);
+                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        let result = PluginArtworkResult {
+                            generation: request.generation,
+                            key: request.key.clone(),
+                            pixels,
+                        };
+                        worker_handle
+                            .update(move |state, tx| state.finish_plugin_artwork(result, tx));
+                    }
+                });
+            if let Err(err) = spawned {
+                eprintln!("runecall: could not start plugin artwork worker {index}: {err}");
+            }
+        }
+        Self {
+            shared,
+            latest_generation,
+        }
+    }
+
+    fn cancel_before(&self, generation: u64) {
+        self.latest_generation.store(generation, Ordering::Release);
+        let (lock, _) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            queue.high.retain(|req| req.generation >= generation);
+            queue.normal.retain(|req| req.generation >= generation);
+        }
+    }
+
+    fn enqueue(&self, request: PluginArtworkRequest) {
+        if request.generation < self.latest_generation.load(Ordering::Acquire) {
+            return;
+        }
+        let (lock, condvar) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            if queue.closed {
+                return;
+            }
+            if request.priority {
+                queue.high.push_front(request);
+            } else {
+                queue.normal.push_back(request);
+            }
+            condvar.notify_one();
+        }
+    }
+}
+
+impl Drop for PluginArtworkDispatcher {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.shared) == 1 {
+            let (lock, condvar) = &*self.shared;
+            if let Ok(mut queue) = lock.lock() {
+                queue.closed = true;
+                condvar.notify_all();
+            }
+        }
+    }
+}
+
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
@@ -725,6 +1453,16 @@ pub struct RealHost {
     /// Monitor last used to place the launcher, reused when Settings opens while the launcher is
     /// hidden.
     launcher_monitor: Mutex<Option<LauncherMonitor>>,
+    #[allow(dead_code)]
+    plugin_paths: PluginPaths,
+    plugin_dev_paths: Arc<std::sync::RwLock<Vec<String>>>,
+    #[allow(dead_code)]
+    plugin_platform: String,
+    plugin_sender: mpsc::Sender<PluginWorkerMessage>,
+    artwork_dispatcher: PluginArtworkDispatcher,
+    _plugin_worker: Option<std::thread::JoinHandle<()>>,
+    plugin_status_ticker: Arc<(Mutex<bool>, Condvar)>,
+    plugin_status_ticker_started: AtomicBool,
 }
 
 impl RealHost {
@@ -739,7 +1477,248 @@ impl RealHost {
         clipboard_denylist: Vec<String>,
         hud: Option<OverlayHandle<crate::hud::HudState>>,
         tray_slot: TraySlot,
+        plugin_paths: PluginPaths,
+        plugin_dev_paths: Vec<String>,
     ) -> Self {
+        let plugin_platform = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            std::env::consts::OS
+        }
+        .to_owned();
+        let dev_paths: Vec<PathBuf> = plugin_dev_paths.iter().map(PathBuf::from).collect();
+        let (initial_plugins, initial_issues) = crate::plugins::discovery::discover_plugins(
+            &plugin_paths.plugins_dir,
+            &dev_paths,
+            &plugin_platform,
+        );
+        let (plugin_sender, plugin_rx) = mpsc::channel::<PluginWorkerMessage>();
+        let worker_services = RealPluginServices {
+            handle: handle.clone(),
+            store: PluginStore::new(plugin_paths.clone()),
+            fetcher: Arc::new(CurlHttpFetcher),
+            context: Mutex::new(None),
+        };
+        let artwork_dispatcher = PluginArtworkDispatcher::spawn(handle.clone());
+        let shared_dev_paths = Arc::new(std::sync::RwLock::new(plugin_dev_paths.clone()));
+        let worker_paths = plugin_paths.clone();
+        let worker_dev_paths = Arc::clone(&shared_dev_paths);
+        let worker_platform = plugin_platform.clone();
+        let plugin_worker = std::thread::Builder::new()
+            .name("runecall-plugins".to_owned())
+            .spawn(move || {
+                let mut manager =
+                    PluginManager::new(initial_plugins, initial_issues, worker_paths.clone());
+                for issue in manager.issues() {
+                    eprintln!(
+                        "runecall: plugin issue at {}: {}",
+                        issue.path.display(),
+                        issue.message
+                    );
+                }
+                const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+                let mut pending: VecDeque<PluginWorkerMessage> = VecDeque::new();
+                loop {
+                    let message = if let Some(msg) = pending.pop_front() {
+                        msg
+                    } else {
+                        match manager.next_idle_deadline() {
+                            None => match plugin_rx.recv() {
+                                Ok(message) => message,
+                                Err(_) => break,
+                            },
+                            Some(wait) => match plugin_rx.recv_timeout(wait) {
+                                Ok(message) => message,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    manager.reap_idle_gracefully(&worker_services);
+                                    continue;
+                                }
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            },
+                        }
+                    };
+                    match message {
+                        PluginWorkerMessage::Shutdown => {
+                            manager.shutdown_all_gracefully(&worker_services);
+                            break;
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::Reload) => {
+                            let dev: Vec<PathBuf> = worker_dev_paths
+                                .read()
+                                .unwrap_or_else(|err| err.into_inner())
+                                .iter()
+                                .map(PathBuf::from)
+                                .collect();
+                            let (plugins, issues) = crate::plugins::discovery::discover_plugins(
+                                &worker_paths.plugins_dir,
+                                &dev,
+                                &worker_platform,
+                            );
+                            manager.shutdown_all_gracefully(&worker_services);
+                            manager = PluginManager::new(plugins, issues, worker_paths.clone());
+                            for issue in manager.issues() {
+                                eprintln!(
+                                    "runecall: plugin issue at {}: {}",
+                                    issue.path.display(),
+                                    issue.message
+                                );
+                            }
+                        }
+                        PluginWorkerMessage::StopPluginSync { plugin_id, reply } => {
+                            manager.remove_session(&plugin_id);
+                            let _ = reply.send(());
+                        }
+                        PluginWorkerMessage::UninstallPlugin { plugin_id, reply } => {
+                            let result = if !crate::plugins::valid_plugin_id(&plugin_id) {
+                                Err("invalid plugin id".to_owned())
+                            } else {
+                                manager.remove_session(&plugin_id);
+                                let plugin_dir = worker_paths.plugins_dir.join(&plugin_id);
+                                let remove_result = match std::fs::remove_dir_all(&plugin_dir) {
+                                    Ok(()) => Ok(()),
+                                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                        Ok(())
+                                    }
+                                    Err(err) => Err(format!(
+                                        "could not remove {}: {err}",
+                                        plugin_dir.display()
+                                    )),
+                                };
+                                remove_result.and_then(|()| {
+                                    PluginStore::new(worker_paths.clone())
+                                        .clear_plugin_data(&plugin_id)
+                                })
+                            };
+                            if result.is_ok() {
+                                manager.shutdown_all_gracefully(&worker_services);
+                                let dev: Vec<PathBuf> = worker_dev_paths
+                                    .read()
+                                    .unwrap_or_else(|err| err.into_inner())
+                                    .iter()
+                                    .map(PathBuf::from)
+                                    .collect();
+                                let (plugins, issues) = crate::plugins::discovery::discover_plugins(
+                                    &worker_paths.plugins_dir,
+                                    &dev,
+                                    &worker_platform,
+                                );
+                                manager = PluginManager::new(plugins, issues, worker_paths.clone());
+                                for issue in manager.issues() {
+                                    eprintln!(
+                                        "runecall: plugin issue at {}: {}",
+                                        issue.path.display(),
+                                        issue.message
+                                    );
+                                }
+                            }
+                            let _ = reply.send(result);
+                        }
+                        PluginWorkerMessage::Request(
+                            PluginHostRequest::RestartPlugin { plugin_id }
+                            | PluginHostRequest::StopPlugin { plugin_id },
+                        ) => {
+                            manager.remove_session(&plugin_id);
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
+                            let _ = manager.reap_idle_gracefully(&worker_services);
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ShutdownAll) => {
+                            manager.shutdown_all_gracefully(&worker_services);
+                        }
+                        PluginWorkerMessage::Request(
+                            mut req @ PluginHostRequest::EventSearchChanged { .. },
+                        ) => {
+                            let (mut pid, mut sid, mut debounce) = match &req {
+                                PluginHostRequest::EventSearchChanged {
+                                    plugin_id,
+                                    session_id,
+                                    debounce,
+                                    ..
+                                } => (plugin_id.clone(), *session_id, *debounce),
+                                _ => unreachable!(),
+                            };
+                            while debounce {
+                                match plugin_rx.recv_timeout(SEARCH_DEBOUNCE) {
+                                    Ok(PluginWorkerMessage::Request(
+                                        next @ PluginHostRequest::EventSearchChanged { .. },
+                                    )) => {
+                                        let matches = matches!(
+                                            &next,
+                                            PluginHostRequest::EventSearchChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                ..
+                                            } if npid == &pid && *nsid == sid
+                                        );
+                                        if matches {
+                                            if let PluginHostRequest::EventSearchChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                debounce: ndebounce,
+                                                ..
+                                            } = &next
+                                            {
+                                                pid = npid.clone();
+                                                sid = *nsid;
+                                                debounce = *ndebounce;
+                                            }
+                                            req = next;
+                                        } else {
+                                            pending.push_back(PluginWorkerMessage::Request(next));
+                                            break;
+                                        }
+                                    }
+                                    Ok(other) => {
+                                        pending.push_back(other);
+                                        break;
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Timeout)
+                                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                }
+                            }
+                            dispatch_plugin_request(&mut manager, req, &worker_services);
+                        }
+                        PluginWorkerMessage::Request(
+                            mut req @ PluginHostRequest::EventSelectionChanged { .. },
+                        ) => {
+                            while let Ok(next) = plugin_rx.try_recv() {
+                                let superseded = match (&req, &next) {
+                                    (
+                                        PluginHostRequest::EventSelectionChanged {
+                                            plugin_id: pid,
+                                            session_id: sid,
+                                            ..
+                                        },
+                                        PluginWorkerMessage::Request(
+                                            PluginHostRequest::EventSelectionChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                ..
+                                            },
+                                        ),
+                                    ) => pid == npid && sid == nsid,
+                                    _ => false,
+                                };
+                                if superseded {
+                                    if let PluginWorkerMessage::Request(next_req) = next {
+                                        req = next_req;
+                                    }
+                                } else {
+                                    pending.push_back(next);
+                                }
+                            }
+                            dispatch_plugin_request(&mut manager, req, &worker_services);
+                        }
+                        PluginWorkerMessage::Request(request) => {
+                            dispatch_plugin_request(&mut manager, request, &worker_services);
+                        }
+                    }
+                }
+                manager.shutdown_all_gracefully(&worker_services);
+            })
+            .ok();
         let icon_cache_dir = clipboard_path
             .as_ref()
             .and_then(|p| p.parent().map(|dir| dir.join("icon-cache")))
@@ -834,6 +1813,14 @@ impl RealHost {
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
             launcher_monitor: Mutex::new(None),
+            plugin_paths,
+            plugin_dev_paths: shared_dev_paths,
+            plugin_platform,
+            plugin_sender,
+            artwork_dispatcher,
+            _plugin_worker: plugin_worker,
+            plugin_status_ticker: Arc::new((Mutex::new(false), Condvar::new())),
+            plugin_status_ticker_started: AtomicBool::new(false),
         }
     }
 
@@ -962,9 +1949,13 @@ impl RealHost {
                             let privileged_path =
                                 crate::file_index::privileged_cache_path(cache_path);
                             let mut loaded_privileged: Option<Arc<Vec<FileEntry>>> = None;
-                            if let Some(cached) =
-                                crate::file_index::load_cache(&privileged_path, &request.roots)
-                            {
+                            let privileged_options =
+                                crate::file_index::FileScanOptions::privileged();
+                            if let Some(cached) = crate::file_index::load_cache(
+                                &privileged_path,
+                                &request.roots,
+                                &privileged_options,
+                            ) {
                                 let loaded = Arc::new(cached);
                                 let mut slot = privileged_slot
                                     .lock()
@@ -982,6 +1973,7 @@ impl RealHost {
                                     crate::file_index::load_cache_with_legacy(
                                         cache_path,
                                         &request.roots,
+                                        &request.options,
                                     )
                             {
                                 let cached = Arc::new(cached);
@@ -1003,6 +1995,7 @@ impl RealHost {
                                     *slot = Some(CachedFileIndex {
                                         generation,
                                         roots: request.roots.clone(),
+                                        options: request.options.clone(),
                                         cache_path: cache_path.to_path_buf(),
                                         files: cached,
                                         keys: None,
@@ -1031,6 +2024,7 @@ impl RealHost {
                             let progress_handle = handle.clone();
                             let scan = crate::file_index::scan_file_roots_with_progress(
                                 &request.roots,
+                                &request.options,
                                 Some(&cancel),
                                 &mut |progress| {
                                     if last_progress.elapsed() >= Duration::from_millis(120) {
@@ -1058,6 +2052,7 @@ impl RealHost {
                                     let save_result = crate::file_index::save_cache(
                                         cache_path,
                                         &request.roots,
+                                        &request.options,
                                         &scan_files,
                                     );
                                     let dirty = match save_result {
@@ -1077,6 +2072,7 @@ impl RealHost {
                                         *slot = Some(CachedFileIndex {
                                             generation,
                                             roots: request.roots.clone(),
+                                            options: request.options.clone(),
                                             cache_path: cache_path.clone(),
                                             files: Arc::clone(&scan_files),
                                             keys: Some(crate::file_index::file_index_keys(
@@ -1246,6 +2242,64 @@ impl UiHost for RealHost {
         self.reduced_motion.store(reduced, Ordering::Release);
     }
 
+    fn schedule_plugin_toast_clear(&self, seq: u64, delay: Duration) {
+        let handle = self.handle.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-plugin-toast".to_owned())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.clear_plugin_toast_if_seq(seq, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            eprintln!("runecall: could not schedule plugin toast clear: {err}");
+        }
+    }
+
+    fn set_plugin_status_ticker(&self, active: bool) {
+        let (lock, cvar) = &*self.plugin_status_ticker;
+        {
+            let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+            *guard = active;
+            cvar.notify_all();
+        }
+        if active
+            && !self
+                .plugin_status_ticker_started
+                .swap(true, Ordering::AcqRel)
+        {
+            let state = Arc::clone(&self.plugin_status_ticker);
+            let handle = self.handle.clone();
+            let spawned = std::thread::Builder::new()
+                .name("runecall-plugin-viz".to_owned())
+                .spawn(move || {
+                    let (lock, cvar) = &*state;
+                    loop {
+                        let mut guard = lock.lock().unwrap_or_else(|err| err.into_inner());
+                        while !*guard {
+                            guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
+                        }
+                        let (next_guard, _) = cvar
+                            .wait_timeout(guard, Duration::from_millis(220))
+                            .unwrap_or_else(|err| err.into_inner());
+                        let still_active = *next_guard;
+                        drop(next_guard);
+                        if still_active {
+                            handle.update(|s: &mut AppState, tx: &mut Tx| {
+                                s.tick_plugin_status_viz(tx);
+                            });
+                        }
+                    }
+                });
+            if let Err(err) = spawned {
+                self.plugin_status_ticker_started
+                    .store(false, Ordering::Release);
+                eprintln!("runecall: could not start plugin status ticker: {err}");
+            }
+        }
+    }
+
     fn queue_entrance(&self) -> bool {
         let handle = self.handle.clone();
         handle.update(|s: &mut AppState, tx: &mut Tx| {
@@ -1258,8 +2312,217 @@ impl UiHost for RealHost {
     }
 
     fn quit(&self) {
+        self.set_plugin_status_ticker(false);
+        self.plugin_shutdown_all();
         self.flush_file_index_cache_blocking(Duration::from_millis(750));
         self.handle.quit();
+    }
+
+    fn discover_plugins(&self) -> (Vec<DiscoveredPlugin>, Vec<PluginIssue>) {
+        let dev_paths: Vec<PathBuf> = self
+            .plugin_dev_paths
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        crate::plugins::discovery::discover_plugins(
+            &self.plugin_paths.plugins_dir,
+            &dev_paths,
+            &self.plugin_platform,
+        )
+    }
+
+    fn plugin_request(&self, request: PluginHostRequest) {
+        let _ = self
+            .plugin_sender
+            .send(PluginWorkerMessage::Request(request));
+    }
+
+    fn plugin_shutdown_all(&self) {
+        let _ = self.plugin_sender.send(PluginWorkerMessage::Shutdown);
+    }
+
+    fn set_plugin_dev_paths(&self, paths: &[String]) {
+        *self
+            .plugin_dev_paths
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = paths.to_vec();
+    }
+
+    fn read_plugin_preferences(
+        &self,
+        plugin_id: &str,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let store = PluginStore::new(self.plugin_paths.clone());
+        let (mut values, secrets) = store.prefs_snapshot(plugin_id)?;
+        for key in secrets.keys() {
+            values.insert(
+                key.clone(),
+                serde_json::Value::String(crate::plugins::SECRET_PREF_MASK.to_owned()),
+            );
+        }
+        Ok(values)
+    }
+
+    fn write_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: &std::collections::BTreeMap<String, serde_json::Value>,
+        secret_keys: &[String],
+    ) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let store = PluginStore::new(self.plugin_paths.clone());
+        for (key, value) in values {
+            if secret_keys.iter().any(|secret| secret == key) {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("Secret preference `{key}` must be text"))?;
+                if value == crate::plugins::SECRET_PREF_MASK {
+                    continue;
+                }
+                if value.is_empty() {
+                    store.secret_pref_delete(plugin_id, key)?;
+                } else {
+                    store.secret_pref_set(plugin_id, key, value)?;
+                }
+            } else {
+                store.prefs_set(plugin_id, key, value.clone())?;
+            }
+        }
+        self.plugin_request(PluginHostRequest::RestartPlugin {
+            plugin_id: plugin_id.to_owned(),
+        });
+        Ok(())
+    }
+
+    fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        let (reply, response) = mpsc::channel();
+        self.plugin_sender
+            .send(PluginWorkerMessage::UninstallPlugin {
+                plugin_id: plugin_id.to_owned(),
+                reply,
+            })
+            .map_err(|_| "Plugin host is not available".to_owned())?;
+        response
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|_| "Timed out while removing the plugin".to_owned())?
+    }
+
+    fn stop_plugin_worker(&self, plugin_id: &str) {
+        self.plugin_request(PluginHostRequest::StopPlugin {
+            plugin_id: plugin_id.to_owned(),
+        });
+    }
+
+    fn fetch_plugin_registry(&self, url: &str) -> Result<String, String> {
+        fetch_plugin_registry_blocking(url)
+    }
+
+    fn download_plugin_archive(&self, url: &str) -> Result<Vec<u8>, String> {
+        download_plugin_archive_blocking(url)
+    }
+
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        let path = self.plugin_paths.cache_dir.join("marketplace-index.json");
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("could not read {}: {err}", path.display())),
+        }
+    }
+
+    fn write_plugin_registry_cache(&self, json: &str) -> Result<(), String> {
+        let cache_dir = &self.plugin_paths.cache_dir;
+        std::fs::create_dir_all(cache_dir)
+            .map_err(|err| format!("could not create {}: {err}", cache_dir.display()))?;
+        let path = cache_dir.join("marketplace-index.json");
+        crate::config::write_atomic_bytes(&path, json.as_bytes())
+    }
+
+    fn spawn_plugin_registry_fetch(&self, url: &str) {
+        let handle = self.handle.clone();
+        let url = url.to_owned();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-marketplace-fetch".to_owned())
+            .spawn(move || {
+                let result = fetch_plugin_registry_blocking(&url);
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_marketplace_registry_fetch(result, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            let handle = self.handle.clone();
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_marketplace_registry_fetch(
+                    Err(format!("could not start marketplace worker: {err}")),
+                    tx,
+                );
+            });
+        }
+    }
+
+    fn spawn_plugin_install(
+        &self,
+        request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+        let handle = self.handle.clone();
+        let sender = self.plugin_sender.clone();
+        let error_plugin_id = request.plugin_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("runecall-marketplace-install".to_owned())
+            .spawn(move || {
+                let plugin_id = request.plugin_id.clone();
+                let result = download_plugin_archive_blocking(&request.url)
+                    .and_then(|bytes| {
+                        crate::plugins::marketplace::verify_sha256(&bytes, &request.sha256)?;
+                        Ok(bytes)
+                    })
+                    .and_then(|bytes| {
+                        stop_plugin_worker_sync(&sender, &request.plugin_id)?;
+                        crate::plugins::marketplace::extract_verified_plugin_zip_with_version(
+                            &bytes,
+                            &request.plugin_id,
+                            request.expected_version.as_deref(),
+                            &request.sha256,
+                            &request.plugins_dir,
+                        )
+                    });
+                handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                    s.finish_marketplace_install(plugin_id, result, tx);
+                });
+            });
+        if let Err(err) = spawned {
+            let plugin_id = error_plugin_id;
+            let handle = self.handle.clone();
+            handle.update(move |s: &mut AppState, tx: &mut Tx| {
+                s.finish_marketplace_install(
+                    plugin_id,
+                    Err(format!("could not start marketplace install worker: {err}")),
+                    tx,
+                );
+            });
+        }
+    }
+
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        crate::platform::read_clipboard_text()
+    }
+
+    fn load_plugin_artwork(&self, request: PluginArtworkRequest) {
+        self.artwork_dispatcher.enqueue(request);
+    }
+
+    fn cancel_plugin_artwork(&self, generation: u64) {
+        self.artwork_dispatcher.cancel_before(generation);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
@@ -1392,6 +2655,22 @@ impl UiHost for RealHost {
         let token = win_clipboard::SelfCopy::Text(text.to_owned());
         self.clipboard_worker.expect_self_copy(token.clone());
         match win_clipboard::copy_text(text) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.clipboard_worker.cancel_self_copy(&token);
+                Err(err)
+            }
+        }
+    }
+
+    fn copy_text_concealed(&self, text: &str) -> Result<(), String> {
+        let token = win_clipboard::SelfCopy::Text(text.to_owned());
+        self.clipboard_worker.expect_self_copy(token.clone());
+        #[cfg(windows)]
+        let result = win_clipboard::copy_text_concealed(text);
+        #[cfg(not(windows))]
+        let result = win_clipboard::copy_text(text);
+        match result {
             Ok(()) => Ok(()),
             Err(err) => {
                 self.clipboard_worker.cancel_self_copy(&token);
@@ -1887,6 +3166,7 @@ impl UiHost for RealHost {
                             && let Err(err) = crate::file_index::save_cache(
                                 cache_path,
                                 &roots,
+                                &crate::file_index::FileScanOptions::privileged(),
                                 &merged_privileged,
                             )
                         {
@@ -2497,6 +3777,7 @@ mod tests {
         *cache.slot.lock().unwrap_or_else(|err| err.into_inner()) = Some(CachedFileIndex {
             generation: 1,
             roots: roots.clone(),
+            options: crate::file_index::FileScanOptions::default(),
             cache_path: cache_path.clone(),
             files: Arc::clone(&shared),
             keys: Some(crate::file_index::file_index_keys(&files)),
@@ -2550,7 +3831,8 @@ mod tests {
         let roots = vec![root.clone()];
         let files = vec![FileEntry::from_path(keep.clone())];
         let cache_path = dir.path().join("file-index.json");
-        crate::file_index::save_cache(&cache_path, &roots, &files).unwrap();
+        let options = crate::file_index::FileScanOptions::default();
+        crate::file_index::save_cache(&cache_path, &roots, &options, &files).unwrap();
         let cache: FileIndexCacheSlot = Arc::new(FileIndexCache::default());
         let lock = Mutex::new(());
 
@@ -2598,7 +3880,7 @@ mod tests {
                 .unwrap()
                 .dirty
         );
-        let saved = crate::file_index::load_cache(&cache_path, &roots).unwrap();
+        let saved = crate::file_index::load_cache(&cache_path, &roots, &options).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "new.txt");
 
@@ -2634,6 +3916,7 @@ mod tests {
         let make_state = || CachedFileIndex {
             generation: 5,
             roots: roots.clone(),
+            options: options.clone(),
             cache_path: cache_path.clone(),
             files: Arc::new(files.clone()),
             keys: Some(crate::file_index::file_index_keys(&files)),

@@ -7,9 +7,9 @@ use std::num::NonZeroU8;
 use std::sync::OnceLock;
 
 use rune::{
-    Align, Color, Cx, El, ElementShader, GrowthSpec, Key, KeyEvent, Link, RenderTier, ScrollPos,
-    ScrollSpec, ShaderSpec, ShaderStatus, Span, SpanFamily, Spring, SurfaceFit, SystemMaterial,
-    Transition, Tx, col, el, row, text, text_input,
+    Align, Color, Cx, El, ElementShader, FocusGroupAxis, GrowthSpec, Key, KeyEvent, Link,
+    RenderTier, ScrollPos, ScrollSpec, ShaderSpec, ShaderStatus, Span, SpanFamily, Spring,
+    SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
 };
 
 use crate::app::{AppState, ListEntry};
@@ -53,7 +53,7 @@ fn reduced_motion() -> bool {
     REDUCED_MOTION.get()
 }
 
-fn spring_or_none(s: Spring) -> Spring {
+pub(crate) fn spring_or_none(s: Spring) -> Spring {
     if reduced_motion() { Spring::NONE } else { s }
 }
 
@@ -109,13 +109,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         0.0
     };
 
-    let glow_status = cx.shader_status(&action_glow_shader_spec());
     let render_tier = cx.render_tier();
-    let glow_env = ActionGlowEnv {
-        ready: glow_status.is_ready(),
-        failed: glow_status == ShaderStatus::Failed,
-        software_cpu: render_tier == Some(RenderTier::SoftwareCpu),
-    };
+    let glow_env = action_glow_env(cx);
 
     let content = col()
         .key("content")
@@ -174,12 +169,15 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .padding(PANEL_INSET)
         .child(card);
     if s.render_launcher_modal()
-        && let Some(modal) = modal_overlay(s)
+        && let Some(modal) = modal_overlay(s, glow_env)
     {
         root = root.child(modal);
     }
     if let Some(dropdown) = emoji_dropdown_overlay(s) {
         root = root.child(dropdown);
+    }
+    if let Some(modal) = crate::plugin_view::plugin_confirm_overlay(s) {
+        root = root.child(modal);
     }
     root
 }
@@ -191,7 +189,7 @@ const TOOL_ICON_SIZE: f32 = 16.0;
 
 fn scope_icon(scope: Scope, color: Color) -> El {
     match scope {
-        Scope::All => text(">").font(theme::style(15.5, 750.0)).color(color),
+        Scope::All => crate::ui_icons::icon("runecall-rune", 18.0, color),
         Scope::Applications => crate::ui_icons::icon("grid", TOOL_ICON_SIZE, color),
         Scope::Windows => crate::ui_icons::icon("windows", TOOL_ICON_SIZE, color),
         Scope::Clipboard => crate::ui_icons::icon("clipboard", TOOL_ICON_SIZE, color),
@@ -199,6 +197,7 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Notes => crate::ui_icons::icon("notes", TOOL_ICON_SIZE, color),
         Scope::Commands => crate::ui_icons::icon("terminal", TOOL_ICON_SIZE, color),
         Scope::Emoji => crate::ui_icons::icon("smile", TOOL_ICON_SIZE, color),
+        Scope::Files => crate::ui_icons::icon("folder", TOOL_ICON_SIZE, color),
     }
 }
 
@@ -219,6 +218,7 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search Emoji & Symbols...",
+        Scope::Files => "Search indexed files...",
     }
 }
 
@@ -247,7 +247,7 @@ fn estimate_query_width_pt(s: &str) -> f32 {
 
 /// Wrap a scroll viewport in a non-scrolling container whose vertical edge mask tracks the
 /// viewport's real measured scroll range.
-fn scroll_fade_wrap(
+pub(crate) fn scroll_fade_wrap(
     key: &'static str,
     scroll: El,
     fades: crate::app::ScrollFades,
@@ -263,7 +263,7 @@ fn scroll_fade_wrap(
     wrap
 }
 
-fn enter_anim(dx: f32, dy: f32) -> Transition {
+pub(crate) fn enter_anim(dx: f32, dy: f32) -> Transition {
     if reduced_motion() {
         return Transition::none();
     }
@@ -274,7 +274,7 @@ fn enter_anim(dx: f32, dy: f32) -> Transition {
     .springs(theme::ENTER_SPRINGS)
 }
 
-fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
+pub(crate) fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
     if reduced_motion() {
         return Transition::none();
     }
@@ -305,7 +305,9 @@ fn brand_mark(s: &AppState) -> El {
             }
         }
         Scope::Windows | Scope::System | Scope::Notes => theme::green(),
-        Scope::Clipboard | Scope::Emoji | Scope::Applications => theme::accent_soft(),
+        Scope::Clipboard | Scope::Emoji | Scope::Applications | Scope::Files => {
+            theme::accent_soft()
+        }
         Scope::Commands => theme::mint(),
     };
     let border_color = if has_eval {
@@ -323,14 +325,33 @@ fn brand_mark(s: &AppState) -> El {
         .motion(spring_or_none(theme::CARD_MOTION))
         .shadow(2.0, 10.0, theme::brand_shadow())
         .center()
-        .child(scope_icon(s.scope, theme::ink()))
+        .child(if s.scope == Scope::All {
+            el().pr(5.0)
+                .child(crate::ui_icons::icon("runecall-rune", 24.0, theme::ink()))
+        } else {
+            scope_icon(s.scope, theme::ink())
+        })
         .child(
             // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
             el().key(format!("brand-dot-{}", s.query.text.len() % 2))
-                .pin(None, Some(5.0), Some(5.0), None)
+                .pin(
+                    None,
+                    if s.scope == Scope::All {
+                        None
+                    } else {
+                        Some(5.0)
+                    },
+                    Some(if s.scope == Scope::All { 7.0 } else { 5.0 }),
+                    if s.scope == Scope::All {
+                        Some(11.0)
+                    } else {
+                        None
+                    },
+                )
                 .size(5.0, 5.0)
-                .radius(2.5)
+                .radius(999.0)
                 .fill(dot_color)
+                .shadow(0.0, 4.0, theme::alpha(dot_color, 0.55))
                 .scale(if typing { 1.25 } else { 1.0 })
                 .scale_motion(spring_or_none(Spring::new(0.30, 0.22)))
                 .transition(if reduced_motion() {
@@ -352,7 +373,29 @@ fn text_glow(el: El) -> El {
     el.text_shadow(0.0, 0.0, radius, color)
 }
 
+fn plugin_query_placeholder(s: &AppState) -> Option<String> {
+    if s.subview != Some(SubView::Plugin) {
+        return None;
+    }
+    let plugin = s.plugin_view.as_ref()?;
+    let entry = plugin.top()?;
+    let explicit = match &entry.view {
+        runecall_plugin_proto::ui::View::List(view) => view.search_placeholder.clone(),
+        runecall_plugin_proto::ui::View::Grid(view) => view.search_placeholder.clone(),
+        runecall_plugin_proto::ui::View::Detail(_) | runecall_plugin_proto::ui::View::Form(_) => {
+            None
+        }
+    };
+    Some(
+        explicit
+            .filter(|placeholder| !placeholder.trim().is_empty())
+            .unwrap_or_else(|| format!("Search {}...", plugin.plugin_name)),
+    )
+}
+
 fn header(s: &AppState) -> El {
+    let placeholder =
+        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.scope).to_owned());
     let active_key = if s.modal != Modal::None || s.subview.is_some() {
         None
     } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
@@ -363,6 +406,7 @@ fn header(s: &AppState) -> El {
         None
     };
     let use_highlight_overlay = s.settings.evaluation.syntax_highlighting
+        && s.subview.is_none()
         && !s.query.text.is_empty()
         && s.query.text.is_ascii()
         && s.query.text.len() <= 48
@@ -373,7 +417,7 @@ fn header(s: &AppState) -> El {
 
     let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
-        .label(placeholder_for(s.scope))
+        .label(placeholder.clone())
         .single_line()
         .grow(1.0)
         .min_w(0.0)
@@ -382,7 +426,7 @@ fn header(s: &AppState) -> El {
         } else {
             theme::ink()
         })
-        .placeholder(placeholder_for(s.scope), theme::muted())
+        .placeholder(placeholder, theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
@@ -493,6 +537,8 @@ fn header(s: &AppState) -> El {
 
     let leading = if s.scope != Scope::All && s.subview.is_none() {
         view_breadcrumb(s)
+    } else if s.subview == Some(SubView::Plugin) && s.plugin_view.is_some() {
+        plugin_breadcrumb(s)
     } else {
         brand_mark(s)
     };
@@ -542,9 +588,90 @@ fn view_breadcrumb(s: &AppState) -> El {
         .child(alias_badge(&keyword))
 }
 
+/// Header back pill shown inside a plugin view; pops one stack level or returns to All.
+fn plugin_breadcrumb(s: &AppState) -> El {
+    let Some(plugin) = s.plugin_view.as_ref() else {
+        return brand_mark(s);
+    };
+    let command = s
+        .plugins
+        .iter()
+        .find(|discovered| discovered.manifest.id == plugin.plugin_id)
+        .and_then(|discovered| {
+            discovered
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == plugin.command_id)
+        });
+    let title = command
+        .map(|command| command.title.as_str())
+        .unwrap_or(plugin.plugin_name.as_str());
+    let label = if plugin.stack.len() > 1 {
+        format!("Back in {title}")
+    } else {
+        format!("Back to All from {title}")
+    };
+    let icon = if let Some(pixels) = s.plugin_icon(&plugin.plugin_id, Some(&plugin.command_id)) {
+        el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
+            .pixels_fit(pixels, SurfaceFit::Fit)
+    } else {
+        el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
+            .radius(4.0)
+            .fill(theme::alpha(theme::accent(), 0.16))
+            .border(1.0, theme::alpha(theme::accent(), 0.36))
+            .center()
+            .child(
+                text(theme::monogram(&plugin.plugin_name))
+                    .font(theme::style(9.5, 720.0))
+                    .color(theme::accent_soft()),
+            )
+    };
+    let keyword = command.and_then(|command| {
+        crate::plugins::effective_plugin_keyword(
+            &plugin.plugin_id,
+            command,
+            &s.local.view_keywords,
+            &s.local.plugin_keywords,
+        )
+    });
+    let mut pill = row()
+        .key("plugin-breadcrumb")
+        .role("button")
+        .label(label)
+        .h(32.0)
+        .px(9.0)
+        .gap(6.0)
+        .radius(9.0)
+        .center_y()
+        .fill(theme::surface_raised())
+        .border(1.0, theme::selection_border())
+        .hover_fill(theme::tab_active_fill())
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.pop_plugin_level(tx))
+        .child(
+            text("←")
+                .font(theme::style(13.0, 650.0))
+                .color(theme::accent_soft()),
+        )
+        .child(icon)
+        .child(
+            text(title.to_owned())
+                .font(theme::style(12.0, 620.0))
+                .color(theme::ink())
+                .max_w(140.0)
+                .truncate(),
+        );
+    if let Some(keyword) = keyword {
+        pill = pill.child(alias_badge(&keyword));
+    }
+    pill
+}
+
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
-    let show_file_scan =
-        s.scope == Scope::All && file_index::has_file_prefix(&s.query.text) && s.files_loading;
+    let show_file_scan = s.files_loading
+        && (s.scope == Scope::Files
+            || (s.scope == Scope::All && file_index::has_file_prefix(&s.query.text)));
     let trimmed_query = s.query.text.trim();
     let bare_file_hint =
         s.scope == Scope::All && s.settings.file_search && trimmed_query.eq_ignore_ascii_case("f");
@@ -552,11 +679,11 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
         && s.settings.file_search
         && file_index::has_file_prefix(&s.query.text)
         && !file_index::has_explicit_file_prefix(&s.query.text);
-    let searching_files = s.scope == Scope::All
-        && s.settings.file_search
-        && file_index::has_explicit_file_prefix(&s.query.text)
+    let searching_files = s.settings.file_search
         && s.search_status_visible
-        && !s.files_loading;
+        && !s.files_loading
+        && ((s.scope == Scope::Files && !trimmed_query.is_empty())
+            || (s.scope == Scope::All && file_index::has_explicit_file_prefix(&s.query.text)));
     let loading_index_label = if s.file_scan_dirs_scanned > 0 || s.file_scan_files_found > 0 {
         "Indexing files…"
     } else {
@@ -2225,10 +2352,51 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                         .transition(enter_anim(0.0, 6.0)),
                 ),
         );
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        card_row = card_row.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         card_row = card_row.child(row_action_cue("→"));
     }
     card_row
+}
+
+fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
+    if index >= crate::app::RESULT_SHORTCUT_LIMIT || s.panel_open || s.modal.is_open() {
+        return None;
+    }
+    let number = index + 1;
+    Some(
+        row()
+            .key(format!("result-alt-{number}"))
+            .h(16.0)
+            .px(5.0)
+            .radius(4.0)
+            .center()
+            .shrink_by(0.0)
+            .fill(if selected {
+                theme::alpha(theme::accent(), 0.16)
+            } else {
+                theme::veil(0.055)
+            })
+            .border(
+                1.0,
+                if selected {
+                    theme::alpha(theme::accent(), 0.38)
+                } else {
+                    theme::border_faint()
+                },
+            )
+            .child(
+                text(format!("Alt+{number}"))
+                    .font(theme::style(8.5, 680.0))
+                    .color(if selected {
+                        theme::accent_soft()
+                    } else {
+                        theme::muted()
+                    }),
+            ),
+    )
 }
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
@@ -2414,6 +2582,9 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             .color(category_color);
         row_el = row_el.child(if selected { cat } else { text_glow(cat) });
     }
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        row_el = row_el.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
@@ -2437,6 +2608,23 @@ fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
 }
 
 fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pixels> {
+    match &row_data.action {
+        Action::PluginCommand {
+            plugin_id,
+            command_id,
+            ..
+        } => {
+            if let Some(pixels) = s.plugin_icon(plugin_id, Some(command_id)) {
+                return Some(pixels);
+            }
+        }
+        Action::PluginIndexEntry { plugin_id, .. } => {
+            if let Some(pixels) = s.plugin_icon(plugin_id, None) {
+                return Some(pixels);
+            }
+        }
+        _ => {}
+    }
     if let Some(key) = &row_data.icon_key
         && let Some(pixels) = s.icons.get(key)
     {
@@ -2509,6 +2697,9 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
                 })
                 .shrink_by(0.0),
         );
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        row_el = row_el.child(badge);
+    }
     if selected && !s.panel_open && !s.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
@@ -2693,6 +2884,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Action::PasteEmoji { ch, .. } => (ch.clone(), theme::ink()),
             _ => ("☺".into(), theme::ink()),
         },
+        RowKind::Plugin => (theme::monogram(&row_data.title), theme::accent()),
         RowKind::File => ("▤".into(), theme::cyan()),
         RowKind::Timer => ("T".into(), theme::amber()),
         RowKind::Brightness => ("BR".into(), theme::amber()),
@@ -2725,16 +2917,18 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenSettings) => ("⚙".into(), theme::iris_soft()),
             Some(BuiltinAction::OpenAppearance) => ("TH".into(), theme::amber()),
             Some(BuiltinAction::OpenHotkeys) => ("HK".into(), theme::amber()),
+            Some(BuiltinAction::OpenPlugins) => ("PL".into(), theme::green_soft()),
             Some(BuiltinAction::OpenGuide) => ("?".into(), theme::green_soft()),
             Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), theme::iris_soft()),
             Some(BuiltinAction::OpenNotes) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
+            Some(BuiltinAction::SwitchScope(Scope::Files)) => ("F".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Notes)) => ("N".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::accent_soft()),
+            Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::System)) => ("⚙".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::mint()),
+            Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(_)) => (">".into(), theme::green_soft()),
             Some(BuiltinAction::System(sys)) => {
                 let glyph = match sys {
@@ -3136,13 +3330,27 @@ pub fn action_glow_shader_spec() -> ShaderSpec {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ActionGlowEnv {
-    ready: bool,
-    failed: bool,
-    software_cpu: bool,
+pub(crate) struct ActionGlowEnv {
+    pub(crate) ready: bool,
+    pub(crate) failed: bool,
+    pub(crate) software_cpu: bool,
 }
 
-fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
+fn action_glow_env(cx: &Cx<AppState>) -> ActionGlowEnv {
+    let glow_status = cx.shader_status(&action_glow_shader_spec());
+    let render_tier = cx.render_tier();
+    ActionGlowEnv {
+        ready: glow_status.is_ready(),
+        failed: glow_status == ShaderStatus::Failed,
+        software_cpu: render_tier == Some(RenderTier::SoftwareCpu),
+    }
+}
+
+pub(crate) fn action_glow_layer_with_key(
+    glow: ActionGlowEnv,
+    key: &'static str,
+    radius: f32,
+) -> Option<El> {
     if reduced_motion() || glow.software_cpu || glow.failed {
         return None;
     }
@@ -3156,13 +3364,17 @@ fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
         .uniform_f32(accent.b)
         .uniform_f32(is_light);
     Some(
-        el().key("footer-actions-glow")
+        el().key(key)
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .radius(6.5)
-            .clip_rounded(6.5)
+            .radius(radius)
+            .clip_rounded(radius)
             .fill(Color::TRANSPARENT)
             .shader(shader),
     )
+}
+
+fn action_glow_layer(glow: ActionGlowEnv) -> Option<El> {
+    action_glow_layer_with_key(glow, "footer-actions-glow", 6.5)
 }
 
 fn row_action_cue(trigger: &'static str) -> El {
@@ -3197,6 +3409,35 @@ fn row_action_cue(trigger: &'static str) -> El {
 }
 
 fn footer_actions_button(s: &AppState, trigger: &'static str, glow: ActionGlowEnv) -> El {
+    footer_actions_button_with_handler(
+        trigger,
+        s.panel_actions.len(),
+        glow,
+        |s: &mut AppState, tx: &mut Tx| {
+            if s.panel_open {
+                s.close_panel(tx);
+            } else {
+                let _ = s.open_panel(tx);
+            }
+        },
+    )
+}
+
+fn plugin_footer_actions_button(action_count: usize, glow: ActionGlowEnv) -> El {
+    footer_actions_button_with_handler(
+        "Ctrl+K",
+        action_count,
+        glow,
+        |s: &mut AppState, tx: &mut Tx| s.toggle_plugin_action_panel(tx),
+    )
+}
+
+fn footer_actions_button_with_handler(
+    trigger: &'static str,
+    action_count: usize,
+    glow: ActionGlowEnv,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
     let light = theme::theme_is_light();
     let label_fg = if light {
         theme::ink()
@@ -3243,22 +3484,16 @@ fn footer_actions_button(s: &AppState, trigger: &'static str, glow: ActionGlowEn
             theme::alpha(theme::accent(), if light { 0.14 } else { 0.22 }),
         )
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut AppState, tx: &mut Tx| {
-            if s.panel_open {
-                s.close_panel(tx);
-            } else {
-                let _ = s.open_panel(tx);
-            }
-        })
+        .on_press(on_press)
         .children(glow_layer)
         .child(
             text("Actions")
                 .font(theme::style(10.5, 680.0))
                 .color(label_fg),
         );
-    if !s.panel_actions.is_empty() {
+    if action_count > 0 {
         btn = btn.child(
-            text(format!("· {}", s.panel_actions.len()))
+            text(format!("· {action_count}"))
                 .font(theme::style(10.0, 600.0))
                 .color(accent_fg),
         );
@@ -3528,6 +3763,7 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::ScreenOcr => screen_ocr_view(s),
         SubView::Notes => notes_view(s),
         SubView::ColorPalette => color_palette_view(s),
+        SubView::Plugin => crate::plugin_view::plugin_view(s),
     }
 }
 
@@ -4015,7 +4251,7 @@ fn markdown_table_row(cells: &[Vec<crate::markdown::Inline>], header: bool, mute
     row_el
 }
 
-fn markdown_view(body: &str) -> El {
+pub(crate) fn markdown_view(body: &str) -> El {
     let doc = crate::markdown::parse(body);
     markdown_blocks_el(&doc.blocks, 0.0, false)
 }
@@ -4839,9 +5075,9 @@ fn stat_row(label: &str, value: String) -> El {
     row()
         .w_full()
         .gap(16.0)
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .center_y()
         .child(
             text(label.to_owned())
@@ -4921,12 +5157,15 @@ fn settings_card(key: &'static str, children: Vec<El>) -> El {
 }
 
 fn settings_toggle_row(
-    key: &'static str,
-    label: &'static str,
-    subtitle: &'static str,
+    key: impl Into<String>,
+    label: impl Into<String>,
+    subtitle: impl Into<String>,
     enabled: bool,
-    on_press: fn(&mut AppState, &mut Tx),
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let key = key.into();
+    let label = label.into();
+    let subtitle = subtitle.into();
     row()
         .key(key)
         .role("switch")
@@ -5001,9 +5240,9 @@ fn guide_alias_row(prefix: String, display: &str, desc: &'static str) -> El {
         .label(format!("Try {display}: {desc}"))
         .focusable(true)
         .w_full()
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(10.0)
         .radius(9.0)
         .center_y()
@@ -5032,9 +5271,9 @@ fn guide_alias_row(prefix: String, display: &str, desc: &'static str) -> El {
 fn guide_key_row(key: &str, desc: &'static str) -> El {
     row()
         .w_full()
-        .min_h(46.0)
+        .min_h(48.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(14.0)
         .center_y()
         .child(
@@ -5082,6 +5321,9 @@ fn settings_tab_description(tab: crate::model::SettingsTab) -> &'static str {
         }
         SettingsTab::Files => "Choose which files and folders Runecall indexes for f search.",
         SettingsTab::Commands => "Manage custom commands, quicklinks, and snippets.",
+        SettingsTab::Plugins => {
+            "Manage installed plugins, keywords, summon hotkeys, preferences, and marketplace."
+        }
         SettingsTab::Guide => "Quick reference for views, shortcuts, keywords, and examples.",
         SettingsTab::Aliases => "Review custom aliases plus the items you pinned or hid.",
         SettingsTab::Diagnostics => {
@@ -5100,6 +5342,7 @@ fn settings_tab_icon(tab: crate::model::SettingsTab, color: Color) -> El {
         SettingsTab::Applications => "grid",
         SettingsTab::Files => "folder",
         SettingsTab::Commands => "terminal",
+        SettingsTab::Plugins => "plug",
         SettingsTab::Guide => "book-open",
         SettingsTab::Aliases => "tags",
         SettingsTab::Diagnostics => "activity",
@@ -5149,6 +5392,7 @@ fn settings_nav_item(s: &AppState, tab: crate::model::SettingsTab) -> El {
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             s.settings_pending_focus = None;
             s.set_settings_tab(tab);
+            s.ensure_marketplace_loaded(tx);
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         })
         .child(
@@ -5238,6 +5482,7 @@ fn settings_sidebar(s: &AppState) -> El {
         .child(settings_nav_item(s, SettingsTab::Applications))
         .child(settings_nav_item(s, SettingsTab::Files))
         .child(settings_nav_item(s, SettingsTab::Commands))
+        .child(settings_nav_item(s, SettingsTab::Plugins))
         .child(settings_nav_item(s, SettingsTab::Guide))
         .child(settings_nav_item(s, SettingsTab::Aliases))
         .child(settings_sidebar_group_label("SYSTEM"))
@@ -5355,6 +5600,7 @@ fn settings_tab_content(s: &AppState) -> El {
         SettingsTab::Applications => settings_applications_tab(s),
         SettingsTab::Files => settings_files_tab(s),
         SettingsTab::Commands => settings_commands_tab(s),
+        SettingsTab::Plugins => settings_plugins_tab(s),
         SettingsTab::Guide => settings_guide_tab(s),
         SettingsTab::Aliases => settings_aliases_tab(s),
         SettingsTab::Diagnostics => settings_diagnostics_tab(s),
@@ -5454,16 +5700,31 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         )
                         .child(settings_window_controls()),
                 ),
-        )
-        .child(
-            col()
-                .key("settings-content")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .gap(0.0)
-                .child(scroll),
         );
+    if s.settings_tab == crate::model::SettingsTab::Plugins {
+        pane = pane.child(
+            row()
+                .w_full()
+                .justify_center()
+                .px(SETTINGS_CONTENT_PAD_X)
+                .pb(10.0)
+                .child(
+                    row()
+                        .w_full()
+                        .max_w(SETTINGS_CONTENT_MAX_WIDTH)
+                        .child(settings_plugin_subtabs(s)),
+                ),
+        );
+    }
+    pane = pane.child(
+        col()
+            .key("settings-content")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(0.0)
+            .child(scroll),
+    );
     if let Some(notice) = notice_strip(s.settings_notice.as_ref()) {
         pane = pane.child(
             row()
@@ -5518,8 +5779,9 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             }
         })
         .child(card);
+    let glow_env = action_glow_env(cx);
     if s.render_settings_modal()
-        && let Some(modal) = modal_overlay(s)
+        && let Some(modal) = modal_overlay(s, glow_env)
     {
         root = root.child(modal);
     }
@@ -5661,9 +5923,9 @@ fn settings_eval_field(
 ) -> El {
     row()
         .w_full()
-        .min_h(56.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(14.0)
         .radius(10.0)
         .center_y()
@@ -5916,9 +6178,8 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .color(theme::muted())
                     .wrap()
                     .px(16.0)
-                    .pt(8.0)
-                    .pb(4.0),
-                theme_grid.px(16.0).pt(8.0).pb(4.0),
+                    .py(12.0),
+                theme_grid.px(16.0).py(12.0),
             ],
         ))
         .child(section_label("Panel").key("appearance-label-panel"))
@@ -5940,7 +6201,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .w_full()
                     .gap(10.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(12.0)
                     .flex_wrap()
                     .child(appearance_number_field(
                         s,
@@ -5967,8 +6228,7 @@ fn settings_appearance_tab(s: &AppState) -> El {
                     .color(theme::muted())
                     .wrap()
                     .px(16.0)
-                    .pt(8.0)
-                    .pb(8.0),
+                    .py(12.0),
             ],
         ))
 }
@@ -6581,6 +6841,50 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
         ],
     );
 
+    let tool_rows: Vec<El> = [
+        (Scope::Files, "Files", "Summon or hide the Files view."),
+        (
+            Scope::Windows,
+            "Switch Windows",
+            "Summon or hide the open windows switcher.",
+        ),
+        (Scope::Notes, "Notes", "Summon or hide the Notes view."),
+        (
+            Scope::Emoji,
+            "Emoji & Symbols",
+            "Summon or hide emoji and symbols.",
+        ),
+        (
+            Scope::System,
+            "System & Controls",
+            "Summon or hide system controls.",
+        ),
+        (
+            Scope::Commands,
+            "Commands & Snippets",
+            "Summon or hide commands and snippets.",
+        ),
+    ]
+    .into_iter()
+    .map(|(scope, label, subtitle)| {
+        let entry_id = crate::plugins::view_entry_id(scope);
+        let chord = s
+            .local
+            .tool_hotkeys
+            .get(scope.key())
+            .map(String::as_str)
+            .unwrap_or("");
+        settings_hotkey_row(
+            s,
+            crate::model::entry_hotkey_key(&entry_id),
+            crate::model::HotkeyTarget::Entry(entry_id),
+            label,
+            subtitle,
+            chord,
+        )
+    })
+    .collect();
+
     let mut entries = Vec::new();
     for command in &s.catalog.commands {
         let kind = if command.quicklink.is_some() {
@@ -6648,6 +6952,8 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
         .virtualize(116.0)
         .child(section_label("Global hotkeys").key("hotkeys-label-global"))
         .child(global)
+        .child(section_label("Tools & Views").key("hotkeys-label-tools"))
+        .child(settings_card("hotkeys-tools-card", tool_rows))
         .child(section_label("Section aliases").key("hotkeys-label-keywords"))
         .child(settings_card(
             "hotkeys-keywords-card",
@@ -6663,9 +6969,9 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                     .label("Open Applications to change app aliases")
                     .focusable(true)
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -6736,7 +7042,7 @@ fn settings_general_tab(s: &AppState) -> El {
         .w_full()
         .gap(10.0)
         .px(16.0)
-        .py(8.0)
+        .py(12.0)
         .flex_wrap()
         .child(reload_button)
         .child(update_button)
@@ -6873,7 +7179,7 @@ fn settings_general_tab(s: &AppState) -> El {
                 .font(theme::style(12.0, 480.0))
                 .color(theme::muted())
                 .px(16.0)
-                .pb(8.0),
+                .py(12.0),
             ],
         ))
 }
@@ -6886,9 +7192,9 @@ fn guide_example_tile(index: usize, example: &'static str, desc: &'static str) -
         .focusable(true)
         .grow(1.0)
         .min_w(0.0)
-        .min_h(54.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(2.0)
         .justify_center()
         .fill(Color::TRANSPARENT)
@@ -6950,6 +7256,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row(&hotkey, "Toggle Runecall"),
         guide_key_row("↑↓ / Ctrl+N/P", "Move selection"),
         guide_key_row("Enter", "Open, switch, or paste the selected item"),
+        guide_key_row("Alt+1..9", "Open the 1st to 9th result directly"),
         guide_key_row("Ctrl+Enter", "Copy only (no paste)"),
         guide_key_row("Ctrl+Space", "Select multiple files"),
         guide_key_row("Enter / Esc", "Confirm or cancel a dialogue"),
@@ -6987,6 +7294,7 @@ fn settings_guide_tab(s: &AppState) -> El {
     };
     let alias_rows = vec![
         scope_row(Scope::Clipboard, "Open Clipboard History"),
+        scope_row(Scope::Files, "Open Files"),
         scope_row(Scope::Windows, "Open Switch Windows"),
         scope_row(Scope::Notes, "Open Notes"),
         scope_row(
@@ -7009,11 +7317,6 @@ fn settings_guide_tab(s: &AppState) -> El {
             "web ".to_owned(),
             "web",
             "Search the web in your default browser (also g / search)",
-        ),
-        guide_alias_row(
-            "f ".to_owned(),
-            "f",
-            "Search indexed files (whole system or specific folders)",
         ),
     ];
     let calculator_examples = [
@@ -7042,9 +7345,9 @@ fn settings_guide_tab(s: &AppState) -> El {
         .label("Replay the welcome tour")
         .focusable(true)
         .w_full()
-        .min_h(54.0)
+        .min_h(58.0)
         .px(16.0)
-        .py(8.0)
+        .py(10.0)
         .gap(12.0)
         .radius(9.0)
         .center_y()
@@ -7068,7 +7371,7 @@ fn settings_guide_tab(s: &AppState) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Walk through the six-slide Runecall tour again.")
+                    text("Walk through the seven-slide Runecall tour again.")
                         .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
@@ -7424,13 +7727,22 @@ fn files_privileged_card(s: &AppState) -> El {
 fn settings_files_tab(s: &AppState) -> El {
     use crate::app::LibAddMode;
 
-    let mut file_search_rows = vec![settings_toggle_row(
-        "toggle-file-search",
-        "File search",
-        "Index every file for f search. Turn off to disable file search completely.",
-        s.settings.file_search,
-        |s, _tx| s.toggle_file_search(),
-    )];
+    let mut file_search_rows = vec![
+        settings_toggle_row(
+            "toggle-file-search",
+            "File search",
+            "Index every file for f search. Turn off to disable file search completely.",
+            s.settings.file_search,
+            |s, _tx| s.toggle_file_search(),
+        ),
+        settings_toggle_row(
+            "toggle-file-search-include-system",
+            "Include system and app folders",
+            "Index Windows, Program Files, Steam libraries, SDK caches, and dependency folders. Off by default to keep results focused on your files.",
+            s.settings.file_search_include_system,
+            |s, _tx| s.toggle_file_search_include_system(),
+        ),
+    ];
     file_search_rows.push(
         row()
             .key("files-refresh-row")
@@ -7473,11 +7785,14 @@ fn settings_files_tab(s: &AppState) -> El {
     let master = settings_card("files-search-card", file_search_rows);
 
     let drive_roots = &s.system_drives;
-    let mut drive_rows: Vec<El> = drive_roots
-        .iter()
-        .map(|root| file_drive_row(s, root))
-        .collect();
-    if drive_rows.is_empty() {
+    let mut drive_rows: Vec<El> = vec![settings_toggle_row(
+        "toggle-file-search-index-drives",
+        "Index entire drives",
+        "Scan every enabled local drive instead of only your user and custom folders.",
+        s.settings.file_search_index_drives,
+        |s, _tx| s.toggle_file_search_index_drives(),
+    )];
+    if drive_roots.is_empty() {
         drive_rows.push(
             text("No local drives were found.")
                 .font(theme::style(12.5, 450.0).lh(17.0))
@@ -7485,42 +7800,56 @@ fn settings_files_tab(s: &AppState) -> El {
                 .px(16.0)
                 .py(12.0),
         );
+    } else {
+        drive_rows.extend(drive_roots.iter().map(|root| file_drive_row(s, root)));
     }
     let drives_card = settings_card("files-drives-card", drive_rows);
     let any_drive_enabled = drive_roots
         .iter()
         .any(|root| crate::file_index::drive_enabled(&s.settings, root));
 
-    let add_bar = row()
-        .w_full()
-        .gap(8.0)
-        .flex_wrap()
-        .child(settings_action_button(
-            "lib-add-root",
-            "+ Add Folder",
-            s.lib_mode == LibAddMode::FileRoot,
-            |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
-        ));
     let add_rows = vec![
-        text(if !s.settings.file_search {
-            "File search is off. Turn it on above to index folders."
-        } else if s.settings.file_search_specific_folders {
-            "Add folders here. They are indexed alongside the built-in Desktop, Documents, and Downloads folders."
-        } else {
-            "Add folders here, then turn on Specific folders to index them."
-        })
-        .key("files-roots-hint")
-        .font(theme::style(12.0, 450.0).lh(17.0))
-        .color(if !s.settings.file_search {
-            theme::amber()
-        } else {
-            theme::muted()
-        })
-        .wrap()
-        .px(16.0)
-        .pt(8.0)
-        .pb(2.0),
-        add_bar.px(16.0).py(2.0),
+        row()
+            .key("files-add-folder-row")
+            .w_full()
+            .gap(12.0)
+            .px(16.0)
+            .py(10.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text("Custom folders")
+                            .font(theme::style(13.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text(if !s.settings.file_search {
+                            "File search is off. Turn it on above to index folders."
+                        } else if s.settings.file_search_specific_folders {
+                            "Add folders here. They are indexed alongside your built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive)."
+                        } else {
+                            "Add folders here, then turn on Specific folders to index them."
+                        })
+                        .key("files-roots-hint")
+                        .font(theme::style(11.5, 450.0).lh(16.0))
+                        .color(if !s.settings.file_search {
+                            theme::amber()
+                        } else {
+                            theme::muted()
+                        })
+                        .wrap(),
+                    ),
+            )
+            .child(settings_action_button(
+                "lib-add-root",
+                "+ Add Folder",
+                s.lib_mode == LibAddMode::FileRoot,
+                |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
+            )),
     ];
 
     let default_roots = file_index::default_root_entries();
@@ -7533,7 +7862,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::amber())
                 .wrap()
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     }
     if !s.settings.file_search_specific_folders {
@@ -7544,7 +7873,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::muted())
                 .wrap()
                 .px(16.0)
-                .py(8.0),
+                .py(12.0),
         );
     }
     for (i, root) in default_roots.iter().enumerate() {
@@ -7552,9 +7881,9 @@ fn settings_files_tab(s: &AppState) -> El {
             row()
                 .key(format!("lib-default-root-{i}"))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -7603,7 +7932,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .color(theme::muted())
                 .wrap()
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     }
     if s.settings.file_search_roots.is_empty() {
@@ -7613,7 +7942,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 .font(theme::style(12.0, 450.0))
                 .color(theme::muted())
                 .px(16.0)
-                .py(10.0),
+                .py(12.0),
         );
     } else {
         for (i, root) in s.settings.file_search_roots.iter().enumerate() {
@@ -7621,9 +7950,9 @@ fn settings_files_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-root-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -7662,10 +7991,6 @@ fn settings_files_tab(s: &AppState) -> El {
         body = body.child(files_index_progress_card(s).mt(10.0));
     }
     body = body
-        .child(section_label("Drives").key("files-label-drives"))
-        .child(drives_card)
-        .child(section_label("Privileged routes").key("files-label-privileged"))
-        .child(files_privileged_card(s))
         .child(section_label("Specific folders").key("files-label-folders"))
         .child(
             settings_card(
@@ -7673,7 +7998,7 @@ fn settings_files_tab(s: &AppState) -> El {
                 std::iter::once(settings_toggle_row(
                     "toggle-file-search-specific-folders",
                     "Specific folders",
-                    "Index Desktop, Documents, Downloads, and the folders you add below.",
+                    "Index Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive, and the folders you add below.",
                     s.settings.file_search_specific_folders,
                     |s, _tx| s.toggle_file_search_specific_folders(),
                 ))
@@ -7686,38 +8011,165 @@ fn settings_files_tab(s: &AppState) -> El {
         let form = settings_card(
             "lib-form",
             vec![
-                lib_input_box(
-                    "lib-target",
-                    "Folder path to index for f search",
-                    "C:/Users/you/Documents",
-                    &s.lib_target,
-                    |s| &mut s.lib_target,
-                )
-                .px(16.0)
-                .py(8.0),
-                row()
+                col()
                     .w_full()
-                    .gap(8.0)
                     .px(16.0)
-                    .py(8.0)
-                    .child(el().grow(1.0))
-                    .child(settings_action_button(
-                        "lib-cancel",
-                        "Cancel",
-                        false,
-                        |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::None, tx),
+                    .py(12.0)
+                    .gap(12.0)
+                    .child(lib_input_box(
+                        "lib-target",
+                        "Folder path to index for f search",
+                        "C:/Users/you/Documents",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
                     ))
-                    .child(settings_action_button(
-                        "lib-save",
-                        "Save",
-                        true,
-                        |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
-                    )),
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(el().grow(1.0))
+                            .child(settings_action_button(
+                                "lib-cancel",
+                                "Cancel",
+                                false,
+                                |s: &mut AppState, tx: &mut Tx| {
+                                    s.set_lib_mode(LibAddMode::None, tx)
+                                },
+                            ))
+                            .child(settings_action_button(
+                                "lib-save",
+                                "Save",
+                                true,
+                                |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                            )),
+                    ),
             ],
         );
         body = body.child(form.mb(12.0));
     }
-    body.child(settings_card("files-roots-card", root_rows))
+    let exclude_add_rows = vec![
+        row()
+            .key("files-add-exclude-row")
+            .w_full()
+            .gap(12.0)
+            .px(16.0)
+            .py(10.0)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text("Exclude a folder")
+                            .font(theme::style(13.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text("Skip specific folders during scanning and watching, even when their drive is enabled.")
+                            .key("files-excludes-hint")
+                            .font(theme::style(11.5, 450.0).lh(16.0))
+                            .color(theme::muted())
+                            .wrap(),
+                    ),
+            )
+            .child(settings_action_button(
+                "lib-add-exclude",
+                "+ Exclude Folder",
+                s.lib_mode == LibAddMode::FileExclude,
+                |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileExclude, tx),
+            )),
+    ];
+    let mut exclude_rows = Vec::new();
+    if s.settings.file_search_excludes.is_empty() {
+        exclude_rows.push(
+            text("No excluded folders added yet.")
+                .key("files-no-excludes")
+                .font(theme::style(12.0, 450.0).lh(17.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(12.0),
+        );
+    } else {
+        for (i, excluded) in s.settings.file_search_excludes.iter().enumerate() {
+            exclude_rows.push(
+                row()
+                    .key(format!("lib-exclude-{i}"))
+                    .w_full()
+                    .min_h(58.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .radius(9.0)
+                    .center_y()
+                    .hover_fill(theme::veil(0.045))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
+                    .child(
+                        text(excluded.clone())
+                            .font(theme::style(13.0, 480.0))
+                            .color(theme::ink())
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(settings_action_button(
+                        format!("lib-exclude-rm-{i}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, _tx: &mut Tx| s.remove_file_exclude(i),
+                    )),
+            );
+        }
+    }
+
+    body = body
+        .child(settings_card("files-roots-card", root_rows))
+        .child(section_label("Excluded folders").key("files-label-excludes"))
+        .child(settings_card("files-excludes-add-card", exclude_add_rows).mb(12.0));
+    if s.lib_mode == LibAddMode::FileExclude {
+        let form = settings_card(
+            "lib-exclude-form",
+            vec![
+                col()
+                    .w_full()
+                    .px(16.0)
+                    .py(12.0)
+                    .gap(12.0)
+                    .child(lib_input_box(
+                        "lib-target",
+                        "Folder path to exclude from f search",
+                        "C:/flutter",
+                        &s.lib_target,
+                        |s| &mut s.lib_target,
+                    ))
+                    .child(
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(el().grow(1.0))
+                            .child(settings_action_button(
+                                "lib-exclude-cancel",
+                                "Cancel",
+                                false,
+                                |s: &mut AppState, tx: &mut Tx| {
+                                    s.set_lib_mode(LibAddMode::None, tx)
+                                },
+                            ))
+                            .child(settings_action_button(
+                                "lib-exclude-save",
+                                "Save",
+                                true,
+                                |s: &mut AppState, tx: &mut Tx| s.submit_library_form(tx),
+                            )),
+                    ),
+            ],
+        );
+        body = body.child(form.mb(12.0));
+    }
+    body.child(settings_card("files-excludes-card", exclude_rows))
+        .child(section_label("Drives").key("files-label-drives"))
+        .child(drives_card)
+        .child(section_label("Privileged routes").key("files-label-privileged"))
+        .child(files_privileged_card(s))
 }
 
 fn settings_commands_tab(s: &AppState) -> El {
@@ -7751,7 +8203,7 @@ fn settings_commands_tab(s: &AppState) -> El {
         .virtualize(90.0)
         .child(settings_card(
             "lib-add-card",
-            vec![add_bar.px(16.0).py(4.0)],
+            vec![add_bar.px(16.0).py(10.0)],
         ));
 
     if matches!(
@@ -7762,8 +8214,8 @@ fn settings_commands_tab(s: &AppState) -> El {
             .key("lib-form")
             .w_full()
             .px(16.0)
-            .py(6.0)
-            .gap(8.0)
+            .py(12.0)
+            .gap(10.0)
             .on_mount(|s: &mut AppState, tx: &mut Tx| {
                 if let Some(key) = s.settings_focus_request.take() {
                     tx.focus_when_shown(key, true);
@@ -7842,7 +8294,7 @@ fn settings_commands_tab(s: &AppState) -> El {
                         |s| &mut s.lib_target,
                     ));
             }
-            LibAddMode::FileRoot | LibAddMode::None => {}
+            LibAddMode::FileRoot | LibAddMode::FileExclude | LibAddMode::None => {}
         }
         form = form.child(
             row()
@@ -7899,9 +8351,9 @@ fn settings_commands_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-cmd-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -7961,9 +8413,9 @@ fn settings_commands_tab(s: &AppState) -> El {
                 row()
                     .key(format!("lib-snip-{i}"))
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .center_y()
@@ -7995,6 +8447,1411 @@ fn settings_commands_tab(s: &AppState) -> El {
     body
 }
 
+fn settings_plugin_pill(label: impl Into<String>, color: Color, fill: Color, border: Color) -> El {
+    let label = label.into();
+    row()
+        .h(16.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(fill)
+        .border(1.0, border)
+        .child(text(label).font(theme::style(8.5, 680.0)).color(color))
+}
+
+fn settings_plugin_verified_pill() -> El {
+    settings_plugin_pill(
+        "VERIFIED",
+        theme::green_soft(),
+        theme::alpha(theme::prompt_green(), 0.14),
+        theme::alpha(theme::prompt_green(), 0.36),
+    )
+}
+
+fn settings_plugin_author_row(plugin_id: &str, author: &str, verified: bool) -> El {
+    let mut row = row().gap(6.0).center_y().child(
+        text(format!(
+            "by {}",
+            crate::plugins::marketplace::display_plugin_author(author)
+        ))
+        .font(theme::style(11.0, 500.0))
+        .color(theme::muted())
+        .truncate(),
+    );
+    if verified {
+        row =
+            row.child(settings_plugin_verified_pill().key(format!("plugin-verified-{plugin_id}")));
+    }
+    row
+}
+
+fn settings_permission_labels(
+    permissions: &runecall_plugin_proto::manifest::PermissionsSpec,
+) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    if !permissions.network.is_empty() {
+        labels.push("Network");
+    }
+    if !permissions.fs_read.is_empty() {
+        labels.push("Files read");
+    }
+    if !permissions.registry_read.is_empty() {
+        labels.push("Registry read");
+    }
+    if !permissions.oauth.is_empty() {
+        labels.push("OAuth");
+    }
+    if permissions.clipboard {
+        labels.push("Clipboard");
+    }
+    if !permissions.open_uri.is_empty() {
+        labels.push("Open URI");
+    }
+    labels
+}
+
+fn settings_permission_pills(permissions: &runecall_plugin_proto::manifest::PermissionsSpec) -> El {
+    let labels = settings_permission_labels(permissions);
+    if labels.is_empty() {
+        text("No special permissions")
+            .font(theme::style(11.5, 460.0))
+            .color(theme::muted())
+    } else {
+        let mut row = row().gap(6.0).flex_wrap();
+        for label in labels {
+            row = row.child(settings_plugin_pill(
+                label,
+                theme::muted(),
+                theme::veil(0.04),
+                theme::border_soft(),
+            ));
+        }
+        row
+    }
+}
+
+fn settings_permission_summary(
+    permissions: &runecall_plugin_proto::manifest::PermissionsSpec,
+) -> String {
+    let labels = settings_permission_labels(permissions);
+    if labels.is_empty() {
+        "No special permissions".to_owned()
+    } else {
+        labels.join(", ")
+    }
+}
+
+fn settings_plugin_subtabs(s: &AppState) -> El {
+    use crate::model::PluginSettingsSubTab;
+    let mut strip = row()
+        .key("settings-plugin-subtabs")
+        .role("tablist")
+        .label("Plugin sections")
+        .gap(6.0)
+        .center_y()
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .focus_group_wrap(false);
+    for tab in [
+        PluginSettingsSubTab::Installed,
+        PluginSettingsSubTab::Marketplace,
+    ] {
+        let selected = s.plugin_settings_subtab == tab;
+        strip = strip.child(
+            row()
+                .key(format!("settings-plugin-subtab-{}", tab.key()))
+                .role("tab")
+                .label(tab.label())
+                .focusable(true)
+                .a11y_selected(selected)
+                .h(32.0)
+                .px(14.0)
+                .radius(9.0)
+                .center()
+                .fill(if selected {
+                    theme::tab_active_fill()
+                } else {
+                    theme::veil(0.035)
+                })
+                .border(
+                    1.0,
+                    if selected {
+                        theme::tab_active_border()
+                    } else {
+                        theme::border_soft()
+                    },
+                )
+                .hover_fill(if selected {
+                    theme::tab_active_fill()
+                } else {
+                    theme::veil(0.08)
+                })
+                .focus_border(theme::alpha(theme::accent(), 0.72))
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.set_plugin_settings_subtab(tab, tx);
+                })
+                .child(
+                    text(tab.label())
+                        .font(theme::style(12.5, 620.0))
+                        .color(if selected {
+                            theme::ink()
+                        } else {
+                            theme::muted()
+                        }),
+                ),
+        );
+    }
+    strip
+}
+
+fn settings_plugin_icon(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
+    if let Some(pixels) = s.plugin_icon(&plugin.manifest.id, None) {
+        row()
+            .size(40.0, 40.0)
+            .radius(11.0)
+            .fill(theme::surface_raised())
+            .border(1.0, theme::selection_border())
+            .center()
+            .child(el().size(26.0, 26.0).pixels_fit(pixels, SurfaceFit::Fit))
+    } else {
+        row()
+            .size(40.0, 40.0)
+            .radius(11.0)
+            .fill(theme::alpha(theme::accent(), 0.13))
+            .border(1.0, theme::alpha(theme::accent(), 0.34))
+            .center()
+            .child(
+                text(theme::monogram(&plugin.manifest.name))
+                    .font(theme::style(15.0, 720.0))
+                    .color(theme::accent_soft()),
+            )
+    }
+}
+
+fn settings_plugin_keyword_row(
+    s: &AppState,
+    plugin_id: &str,
+    command: &runecall_plugin_proto::manifest::CommandSpec,
+) -> El {
+    let map_key = format!("{plugin_id}:{}", command.id);
+    let error = s.plugin_keyword_error(plugin_id, &command.id);
+    let mut body = col()
+        .key(format!("plugin-keyword-row-{plugin_id}-{}", command.id))
+        .w_full()
+        .gap(7.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Keyword / Alias")
+                        .font(theme::style(12.5, 560.0))
+                        .color(theme::ink()),
+                )
+                .child(el().grow(1.0)),
+        );
+    if let Some(edit) = s.plugin_keyword_edits.get(&map_key) {
+        let edit_map_key = map_key.clone();
+        let submit_id = plugin_id.to_owned();
+        let submit_cmd = command.id.clone();
+        let save_id = plugin_id.to_owned();
+        let save_cmd = command.id.clone();
+        let reset_id = plugin_id.to_owned();
+        let reset_cmd = command.id.clone();
+        let input_key = format!("plugin-keyword-input-{plugin_id}-{}", command.id);
+        body = body.child(
+            row()
+                .key(format!(
+                    "plugin-keyword-controls-{plugin_id}-{}",
+                    command.id
+                ))
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(32.0)
+                        .px(10.0)
+                        .radius(8.0)
+                        .center_y()
+                        .fill(theme::surface_raised())
+                        .border(1.0, theme::selection_border())
+                        .child(
+                            text_input(edit, theme::style(12.5, 460.0))
+                                .key(input_key)
+                                .label("Keyword / Alias")
+                                .single_line()
+                                .grow(1.0)
+                                .color(theme::ink())
+                                .placeholder("e.g. sp", theme::faint())
+                                .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+                                .on_edit_opt(move |s: &mut AppState| {
+                                    s.plugin_keyword_edits.get_mut(&edit_map_key)
+                                })
+                                .on_submit(move |s: &mut AppState, tx: &mut Tx| {
+                                    s.save_plugin_keyword(&submit_id, &submit_cmd, tx);
+                                }),
+                        ),
+                )
+                .child(settings_action_button(
+                    format!("plugin-keyword-save-{plugin_id}-{}", command.id),
+                    "Save",
+                    true,
+                    move |s: &mut AppState, tx: &mut Tx| {
+                        s.save_plugin_keyword(&save_id, &save_cmd, tx);
+                    },
+                ))
+                .child(settings_action_button(
+                    format!("plugin-keyword-reset-{plugin_id}-{}", command.id),
+                    "Reset",
+                    false,
+                    move |s: &mut AppState, tx: &mut Tx| {
+                        s.reset_plugin_keyword(&reset_id, &reset_cmd, tx);
+                    },
+                )),
+        );
+    }
+    if let Some(message) = error {
+        body = body.child(
+            text(message)
+                .font(theme::style(11.0, 500.0))
+                .color(theme::error_text())
+                .wrap(),
+        );
+    }
+    body
+}
+
+fn settings_plugin_command_row(
+    s: &AppState,
+    plugin_id: &str,
+    command: &runecall_plugin_proto::manifest::CommandSpec,
+) -> El {
+    let mode_label = match command.mode {
+        runecall_plugin_proto::manifest::CommandMode::View => "View",
+        runecall_plugin_proto::manifest::CommandMode::NoView => "Action",
+        runecall_plugin_proto::manifest::CommandMode::Index => "Index",
+    };
+    let entry_id = crate::plugins::plugin_entry_id(plugin_id, &command.id);
+    let chord =
+        crate::plugins::effective_plugin_hotkey(plugin_id, command, &s.local.plugin_hotkeys)
+            .unwrap_or_default();
+    let hotkey_subtitle = format!("Summon {} globally.", command.title);
+    let mut body = col()
+        .key(format!("plugin-command-{plugin_id}-{}", command.id))
+        .w_full()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(command.title.clone())
+                        .font(theme::style(13.0, 580.0))
+                        .color(theme::ink())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(settings_plugin_pill(
+                    mode_label,
+                    theme::muted(),
+                    theme::veil(0.05),
+                    theme::border_soft(),
+                )),
+        );
+    if command.mode == runecall_plugin_proto::manifest::CommandMode::View {
+        body = body.child(settings_plugin_keyword_row(s, plugin_id, command));
+    }
+    body.child(settings_hotkey_row(
+        s,
+        format!("plugin-hotkey-{plugin_id}-{}", command.id),
+        crate::model::HotkeyTarget::Entry(entry_id),
+        "Summon Hotkey",
+        &hotkey_subtitle,
+        &chord,
+    ))
+}
+
+fn settings_plugin_preference_row(
+    s: &AppState,
+    plugin_id: &str,
+    preference: &runecall_plugin_proto::manifest::PreferenceSpec,
+) -> El {
+    use runecall_plugin_proto::manifest::PreferenceKind;
+    let checked = s
+        .plugin_pref_edits
+        .get(plugin_id)
+        .and_then(|draft| draft.checked.get(&preference.key))
+        .copied()
+        .or_else(|| {
+            preference
+                .default
+                .as_ref()
+                .and_then(serde_json::Value::as_bool)
+        })
+        .unwrap_or(false);
+    let text_value = s
+        .plugin_pref_edits
+        .get(plugin_id)
+        .and_then(|draft| draft.text.get(&preference.key))
+        .map(|edit| edit.text.clone())
+        .unwrap_or_default();
+    let mut col = col()
+        .key(format!("plugin-pref-{plugin_id}-{}", preference.key))
+        .w_full()
+        .gap(5.0)
+        .px(16.0)
+        .py(10.0)
+        .child(
+            text(preference.title.clone())
+                .font(theme::style(12.5, 560.0))
+                .color(theme::ink()),
+        );
+    if let Some(description) = &preference.description {
+        col = col.child(
+            text(description.clone())
+                .font(theme::style(11.5, 450.0).lh(16.0))
+                .color(theme::muted())
+                .wrap(),
+        );
+    }
+    match preference.kind {
+        PreferenceKind::Checkbox => {
+            let toggle_id = plugin_id.to_owned();
+            let toggle_key = preference.key.clone();
+            col = col.child(
+                row()
+                    .key(format!("plugin-pref-check-{plugin_id}-{}", preference.key))
+                    .role("switch")
+                    .label(format!(
+                        "{}, {}",
+                        preference.title,
+                        if checked { "on" } else { "off" }
+                    ))
+                    .focusable(true)
+                    .h(30.0)
+                    .px(10.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(if checked {
+                        theme::alpha(theme::prompt_green(), 0.16)
+                    } else {
+                        theme::surface_raised()
+                    })
+                    .border(
+                        1.0,
+                        if checked {
+                            theme::alpha(theme::prompt_green(), 0.42)
+                        } else {
+                            theme::border_soft()
+                        },
+                    )
+                    .hover_fill(theme::veil(0.09))
+                    .focus_border(theme::alpha(theme::accent(), 0.72))
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                        s.toggle_plugin_pref_checkbox(&toggle_id, &toggle_key);
+                    })
+                    .child(
+                        text(if checked { "On" } else { "Off" })
+                            .font(theme::style(11.0, 650.0))
+                            .color(if checked {
+                                theme::green_soft()
+                            } else {
+                                theme::muted()
+                            }),
+                    ),
+            );
+        }
+        PreferenceKind::Dropdown => {
+            let mut options = row().gap(6.0).flex_wrap();
+            for option in &preference.options {
+                let selected = text_value == option.value;
+                let set_id = plugin_id.to_owned();
+                let set_key = preference.key.clone();
+                let set_value = option.value.clone();
+                options = options.child(
+                    row()
+                        .key(format!(
+                            "plugin-pref-option-{plugin_id}-{}-{}",
+                            preference.key, option.value
+                        ))
+                        .role("button")
+                        .label(option.label.clone())
+                        .focusable(true)
+                        .a11y_selected(selected)
+                        .h(28.0)
+                        .px(10.0)
+                        .radius(8.0)
+                        .center()
+                        .fill(if selected {
+                            theme::tab_active_fill()
+                        } else {
+                            theme::veil(0.035)
+                        })
+                        .border(
+                            1.0,
+                            if selected {
+                                theme::tab_active_border()
+                            } else {
+                                theme::border_soft()
+                            },
+                        )
+                        .hover_fill(theme::veil(0.09))
+                        .focus_border(theme::alpha(theme::accent(), 0.72))
+                        .preserve_focus_on_press(true)
+                        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+                            s.set_plugin_pref_text(&set_id, &set_key, &set_value);
+                        })
+                        .child(
+                            text(option.label.clone())
+                                .font(theme::style(11.0, 560.0))
+                                .color(if selected {
+                                    theme::ink()
+                                } else {
+                                    theme::muted()
+                                }),
+                        ),
+                );
+            }
+            col = col.child(options);
+        }
+        PreferenceKind::Text
+        | PreferenceKind::Password
+        | PreferenceKind::File
+        | PreferenceKind::Directory => {
+            if let Some(edit) = s
+                .plugin_pref_edits
+                .get(plugin_id)
+                .and_then(|draft| draft.text.get(&preference.key))
+            {
+                let edit_id = plugin_id.to_owned();
+                let edit_key = preference.key.clone();
+                let secure =
+                    preference.kind == PreferenceKind::Password || preference.is_effective_secret();
+                let placeholder = if preference.is_effective_secret() {
+                    "Leave unchanged, enter a new value, or clear to remove"
+                } else {
+                    "Enter value"
+                };
+                let mut input = text_input(edit, theme::style(12.5, 460.0))
+                    .key(format!("plugin-pref-input-{plugin_id}-{}", preference.key))
+                    .label(preference.title.clone())
+                    .single_line()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .color(theme::ink())
+                    .placeholder(placeholder, theme::faint())
+                    .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+                    .on_edit_opt(move |s: &mut AppState| {
+                        s.plugin_pref_edits
+                            .get_mut(&edit_id)
+                            .and_then(|draft| draft.text.get_mut(&edit_key))
+                    });
+                if secure {
+                    input = input.secure();
+                }
+                col = col.child(
+                    row()
+                        .w_full()
+                        .h(32.0)
+                        .px(10.0)
+                        .radius(8.0)
+                        .center_y()
+                        .fill(theme::surface_raised())
+                        .border(1.0, theme::selection_border())
+                        .child(input),
+                );
+            }
+        }
+    }
+    col
+}
+
+fn settings_plugin_permissions(plugin: &crate::plugins::DiscoveredPlugin) -> El {
+    col()
+        .w_full()
+        .gap(7.0)
+        .px(16.0)
+        .py(10.0)
+        .child(
+            text("Permissions")
+                .font(theme::style(12.0, 580.0))
+                .color(theme::ink()),
+        )
+        .child(settings_permission_pills(&plugin.manifest.permissions))
+}
+
+fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
+    let plugin_id = plugin.manifest.id.clone();
+    let enabled = s.plugin_is_enabled(&plugin_id);
+    let expanded = s.expanded_plugin_cards.contains(&plugin_id);
+    let verified = crate::plugins::marketplace::is_verified_plugin_author(&plugin.manifest.author);
+    let source_label = if plugin.is_dev { "DEV" } else { "INSTALLED" };
+    let source_pill = if plugin.is_dev {
+        settings_plugin_pill(
+            source_label,
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.12),
+            theme::alpha(theme::accent(), 0.34),
+        )
+    } else {
+        settings_plugin_pill(
+            source_label,
+            theme::green_soft(),
+            theme::alpha(theme::prompt_green(), 0.14),
+            theme::alpha(theme::prompt_green(), 0.36),
+        )
+    };
+    let restart_id = plugin_id.clone();
+    let mut top_actions = row().gap(6.0).center_y().child(settings_action_button(
+        format!("plugin-restart-{plugin_id}"),
+        "Restart",
+        false,
+        move |s: &mut AppState, _tx: &mut Tx| s.restart_plugin(&restart_id),
+    ));
+    if !plugin.is_dev {
+        let uninstall_id = plugin_id.clone();
+        let confirming = s.plugin_uninstall_confirm.as_deref() == Some(plugin_id.as_str());
+        top_actions = top_actions.child(settings_action_button(
+            format!("plugin-uninstall-{plugin_id}"),
+            if confirming {
+                "Confirm Uninstall"
+            } else {
+                "Uninstall"
+            },
+            confirming,
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.request_uninstall_plugin(&uninstall_id, tx);
+            },
+        ));
+    }
+    let expand_id = plugin_id.clone();
+    let hover_id = plugin_id.clone();
+    let is_expand_hovered = s.hovered_plugin_expand.as_deref() == Some(plugin_id.as_str());
+    let expand_strip = row()
+        .key(format!("plugin-expand-{plugin_id}"))
+        .role("button")
+        .label(if expanded {
+            "Collapse plugin details"
+        } else {
+            "Expand plugin details"
+        })
+        .focusable(true)
+        .w_full()
+        .h(20.0)
+        .center()
+        .focus_border(theme::alpha(theme::accent(), 0.55))
+        .preserve_focus_on_press(true)
+        .on_hover_change(move |s: &mut AppState, hovered: bool, tx: &mut Tx| {
+            if hovered {
+                s.hovered_plugin_expand = Some(hover_id.clone());
+            } else if s.hovered_plugin_expand.as_deref() == Some(hover_id.as_str()) {
+                s.hovered_plugin_expand = None;
+            }
+            s.animate_if_enabled(tx);
+        })
+        .on_press(move |s: &mut AppState, _tx: &mut Tx| {
+            s.toggle_plugin_card_expanded(&expand_id);
+        })
+        .child(
+            el().center()
+                .scale(if is_expand_hovered { 1.38 } else { 1.0 })
+                .scale_motion(spring_or_none(theme::CARD_MOTION))
+                .child(crate::ui_icons::icon(
+                    if expanded {
+                        "chevron-up"
+                    } else {
+                        "chevron-down"
+                    },
+                    12.0,
+                    if is_expand_hovered {
+                        theme::ink()
+                    } else {
+                        theme::muted()
+                    },
+                )),
+        );
+    let mut actions = col().items_end().gap(5.0).shrink_by(0.0).child(top_actions);
+    if plugin.is_dev {
+        actions = actions.child(
+            text("Managed via Dev Folders")
+                .font(theme::style(10.5, 500.0))
+                .color(theme::faint()),
+        );
+    }
+    let toggle_id = plugin_id.clone();
+    let header = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .px(16.0)
+        .py(12.0)
+        .child(settings_plugin_icon(s, plugin))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
+                .child(
+                    row()
+                        .gap(7.0)
+                        .center_y()
+                        .child(
+                            text(plugin.manifest.name.clone())
+                                .font(theme::style(14.0, 640.0))
+                                .color(theme::ink())
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("v{}", plugin.manifest.version))
+                                .font(theme::style(11.0, 540.0))
+                                .color(theme::muted()),
+                        )
+                        .child(source_pill),
+                )
+                .child(settings_plugin_author_row(
+                    &plugin_id,
+                    &plugin.manifest.author,
+                    verified,
+                ))
+                .child(
+                    text(plugin.manifest.description.clone())
+                        .font(theme::style(11.5, 450.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap(),
+                ),
+        )
+        .child(actions);
+    let mut blocks = vec![header, settings_separator(), expand_strip];
+    if expanded {
+        blocks.push(settings_separator());
+        blocks.push(settings_toggle_row(
+            format!("plugin-toggle-{plugin_id}"),
+            format!("{} enabled", plugin.manifest.name),
+            "Show this plugin in search, Tools & Views, and global hotkeys.",
+            enabled,
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.toggle_plugin_enabled(&toggle_id, tx);
+            },
+        ));
+        if !plugin.manifest.commands.is_empty() {
+            blocks.push(settings_separator());
+            blocks.push(
+                text("Commands")
+                    .font(theme::style(12.0, 620.0))
+                    .color(theme::muted())
+                    .px(16.0)
+                    .pt(10.0)
+                    .pb(2.0),
+            );
+            for command in &plugin.manifest.commands {
+                blocks.push(settings_separator());
+                blocks.push(settings_plugin_command_row(s, &plugin_id, command));
+            }
+        }
+        if !plugin.manifest.preferences.is_empty() {
+            blocks.push(settings_separator());
+            blocks.push(
+                text("Preferences")
+                    .font(theme::style(12.0, 620.0))
+                    .color(theme::muted())
+                    .px(16.0)
+                    .pt(10.0)
+                    .pb(2.0),
+            );
+            if let Some(error) = s.plugin_pref_errors.get(&plugin_id) {
+                blocks.push(
+                    text(format!("Could not load saved preferences: {error}"))
+                        .font(theme::style(11.0, 500.0))
+                        .color(theme::error_text())
+                        .px(16.0)
+                        .pb(4.0)
+                        .wrap(),
+                );
+            }
+            for preference in &plugin.manifest.preferences {
+                blocks.push(settings_plugin_preference_row(s, &plugin_id, preference));
+            }
+            let save_id = plugin_id.clone();
+            blocks.push(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .pb(12.0)
+                    .child(settings_action_button(
+                        format!("plugin-pref-save-{plugin_id}"),
+                        "Save Preferences",
+                        true,
+                        move |s: &mut AppState, _tx: &mut Tx| {
+                            s.save_plugin_preferences(&save_id);
+                        },
+                    )),
+            );
+        }
+        blocks.push(settings_separator());
+        blocks.push(settings_plugin_permissions(plugin));
+    }
+    col()
+        .key(format!("plugin-card-{plugin_id}"))
+        .w_full()
+        .gap(0.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .clip_rounded(15.0)
+        .children(blocks)
+}
+
+fn settings_plugins_installed_tab(s: &AppState) -> El {
+    let count = s.plugins.len();
+    let enabled = s
+        .plugins
+        .iter()
+        .filter(|plugin| s.plugin_is_enabled(&plugin.manifest.id))
+        .count();
+    let summary = col()
+        .key("plugins-summary")
+        .w_full()
+        .gap(10.0)
+        .padding(8.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(format!(
+                                "{count} installed {} · {enabled} enabled",
+                                if count == 1 { "plugin" } else { "plugins" }
+                            ))
+                            .font(theme::style(14.0, 620.0))
+                            .color(theme::ink()),
+                        )
+                        .child(
+                            text("Reload to rediscover installed builds and dev folders.")
+                                .font(theme::style(11.5, 450.0).lh(16.0))
+                                .color(theme::muted())
+                                .wrap(),
+                        ),
+                )
+                .child(settings_action_button(
+                    "plugins-reload",
+                    "Reload Plugins",
+                    false,
+                    |s: &mut AppState, _tx: &mut Tx| s.reload_plugins_from_settings(),
+                )),
+        );
+    let mut body = col()
+        .key("settings-plugins-installed")
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .child(section_label("Installed plugins").key("plugins-label-installed"))
+        .child(summary);
+    if !s.plugin_issues.is_empty() {
+        let mut issues = col().w_full().gap(4.0).px(16.0).py(10.0);
+        for issue in &s.plugin_issues {
+            issues = issues.child(
+                text(format!("{}: {}", issue.path.display(), issue.message))
+                    .font(theme::style(11.5, 470.0).lh(16.0))
+                    .color(theme::warning_text())
+                    .wrap(),
+            );
+        }
+        body = body.child(
+            col()
+                .key("plugins-issues")
+                .w_full()
+                .pt(10.0)
+                .radius(13.0)
+                .fill(theme::alpha(theme::warning_text(), 0.08))
+                .border(1.0, theme::alpha(theme::warning_text(), 0.28))
+                .child(issues),
+        );
+    }
+    if s.plugins.is_empty() {
+        body = body.child(settings_card(
+            "plugins-empty-card",
+            vec![
+                text("No plugins installed yet.")
+                    .font(theme::style(13.0, 560.0))
+                    .color(theme::ink())
+                    .px(16.0)
+                    .pt(12.0),
+                text("Add a dev folder below or install a plugin build into the plugins folder.")
+                    .font(theme::style(12.0, 450.0).lh(17.0))
+                    .color(theme::muted())
+                    .px(16.0)
+                    .pb(12.0)
+                    .wrap(),
+            ],
+        ));
+    } else {
+        for plugin in &s.plugins {
+            body = body
+                .child(el().h(14.0))
+                .child(settings_plugin_card(s, plugin));
+        }
+    }
+    body = body.child(section_label("Dev folders").key("plugins-label-dev-folders"));
+    let mut dev_rows = Vec::new();
+    if s.settings.plugin_dev_paths.is_empty() {
+        dev_rows.push(
+            text("No dev folders configured.")
+                .font(theme::style(12.0, 450.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(10.0),
+        );
+    } else {
+        for (index, path) in s.settings.plugin_dev_paths.iter().enumerate() {
+            let remove_path = path.clone();
+            dev_rows.push(
+                row()
+                    .key(format!("plugin-dev-path-{index}"))
+                    .w_full()
+                    .min_h(46.0)
+                    .px(16.0)
+                    .py(8.0)
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        text(path.clone())
+                            .font(theme::style(12.0, 500.0))
+                            .color(theme::ink())
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate(),
+                    )
+                    .child(settings_action_button(
+                        format!("plugin-dev-remove-{index}"),
+                        "Remove",
+                        false,
+                        move |s: &mut AppState, tx: &mut Tx| {
+                            s.remove_plugin_dev_folder(&remove_path, tx);
+                        },
+                    )),
+            );
+        }
+    }
+    let add_row = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .px(16.0)
+        .py(10.0)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .h(32.0)
+                .px(10.0)
+                .radius(8.0)
+                .center_y()
+                .fill(theme::surface_raised())
+                .border(1.0, theme::selection_border())
+                .child(
+                    text_input(&s.plugin_dev_path_draft, theme::style(12.5, 460.0))
+                        .key("plugin-dev-path-input")
+                        .label("Add dev folder path")
+                        .single_line()
+                        .grow(1.0)
+                        .color(theme::ink())
+                        .placeholder("C:\\dev\\my-plugin", theme::faint())
+                        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+                        .on_edit(|s: &mut AppState| &mut s.plugin_dev_path_draft)
+                        .on_submit(|s: &mut AppState, tx: &mut Tx| {
+                            s.add_plugin_dev_folder(tx);
+                        }),
+                ),
+        )
+        .child(settings_action_button(
+            "plugin-dev-add",
+            "Add Folder",
+            false,
+            |s: &mut AppState, tx: &mut Tx| s.add_plugin_dev_folder(tx),
+        ));
+    dev_rows.push(add_row);
+    let mut dev_card = col()
+        .key("plugins-dev-card")
+        .w_full()
+        .padding(8.0)
+        .gap(0.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border());
+    for row in dev_rows {
+        dev_card = dev_card.child(row);
+    }
+    body.child(dev_card)
+}
+
+fn marketplace_status_banner(s: &AppState) -> Option<El> {
+    let notice = s.marketplace_status.as_ref()?;
+    let (fg, bg, border) = match notice.tone {
+        NoticeTone::Info => (
+            theme::iris_soft(),
+            theme::alpha(theme::iris(), 0.13),
+            theme::alpha(theme::iris(), 0.28),
+        ),
+        NoticeTone::Success => (
+            theme::mint(),
+            theme::alpha(theme::mint(), 0.10),
+            theme::alpha(theme::mint(), 0.26),
+        ),
+        NoticeTone::Error => (
+            theme::error_text(),
+            theme::alpha(theme::rose(), 0.14),
+            theme::alpha(theme::rose(), 0.32),
+        ),
+    };
+    Some(
+        row()
+            .key("marketplace-status")
+            .role("status")
+            .label(notice.text.clone())
+            .w_full()
+            .mt(10.0)
+            .px(12.0)
+            .py(8.0)
+            .gap(8.0)
+            .radius(10.0)
+            .fill(bg)
+            .border(1.0, border)
+            .center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(fg))
+            .child(
+                text(notice.text.clone())
+                    .font(theme::style(11.5, 550.0))
+                    .color(fg)
+                    .wrap()
+                    .grow(1.0),
+            ),
+    )
+}
+
+fn settings_marketplace_card(
+    s: &AppState,
+    plugin: &crate::plugins::marketplace::MarketplacePlugin,
+) -> El {
+    use crate::plugins::marketplace::{is_verified_plugin_author, version_is_newer};
+    let installed = s
+        .plugins
+        .iter()
+        .find(|installed| installed.manifest.id == plugin.id);
+    let is_dev = installed.is_some_and(|installed| installed.is_dev);
+    let is_busy = s.marketplace_busy_plugin.as_deref() == Some(plugin.id.as_str());
+    let official_registry =
+        crate::plugins::marketplace::requires_registry_signature(&s.settings.plugin_registry_url);
+    let verified =
+        official_registry && (plugin.verified || is_verified_plugin_author(&plugin.author));
+    let has_tags = plugin.default_keyword.is_some() || plugin.default_hotkey.is_some();
+    let installed_pill = |plugin_id: &str| {
+        settings_plugin_pill(
+            "INSTALLED",
+            theme::green_soft(),
+            theme::alpha(theme::prompt_green(), 0.14),
+            theme::alpha(theme::prompt_green(), 0.36),
+        )
+        .key(format!("marketplace-installed-{plugin_id}"))
+    };
+    let mut tags = row().gap(6.0).flex_wrap();
+    if let Some(keyword) = &plugin.default_keyword {
+        tags = tags.child(settings_plugin_pill(
+            format!("keyword: {keyword}"),
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.10),
+            theme::alpha(theme::accent(), 0.30),
+        ));
+    }
+    if let Some(hotkey) = &plugin.default_hotkey {
+        tags = tags.child(settings_plugin_pill(
+            format!("hotkey: {hotkey}"),
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.10),
+            theme::alpha(theme::accent(), 0.30),
+        ));
+    }
+    let mut info = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(
+            row()
+                .gap(7.0)
+                .center_y()
+                .child(
+                    row()
+                        .size(34.0, 34.0)
+                        .radius(10.0)
+                        .shrink_by(0.0)
+                        .center()
+                        .fill(theme::alpha(theme::accent(), 0.13))
+                        .border(1.0, theme::alpha(theme::accent(), 0.34))
+                        .child(
+                            text(theme::monogram(&plugin.name))
+                                .font(theme::style(13.5, 720.0))
+                                .color(theme::accent_soft()),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(7.0)
+                        .center_y()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(
+                            text(plugin.name.clone())
+                                .font(theme::style(14.0, 640.0))
+                                .color(theme::ink())
+                                .truncate(),
+                        )
+                        .child(
+                            text(format!("v{}", plugin.version))
+                                .font(theme::style(11.0, 540.0))
+                                .color(theme::muted()),
+                        ),
+                ),
+        )
+        .child(settings_plugin_author_row(
+            &plugin.id,
+            &plugin.author,
+            verified,
+        ))
+        .child(
+            text(plugin.description.clone())
+                .font(theme::style(11.5, 450.0).lh(16.0))
+                .color(theme::muted())
+                .wrap(),
+        );
+    if has_tags {
+        info = info.child(tags);
+    }
+    info = info.child(
+        row()
+            .gap(6.0)
+            .center_y()
+            .flex_wrap()
+            .child(
+                text("Permissions")
+                    .font(theme::style(10.5, 600.0))
+                    .color(theme::faint()),
+            )
+            .child(settings_permission_pills(&plugin.permissions)),
+    );
+    let mut action_col = col().items_end().gap(6.0).shrink_by(0.0);
+    if is_busy {
+        action_col = action_col.child(settings_plugin_pill(
+            "Installing...",
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.12),
+            theme::alpha(theme::accent(), 0.34),
+        ));
+    } else if is_dev {
+        action_col = action_col.child(settings_plugin_pill(
+            "DEV BUILD",
+            theme::muted(),
+            theme::veil(0.05),
+            theme::border_soft(),
+        ));
+    } else if let Some(installed) = installed {
+        if version_is_newer(&installed.manifest.version, &plugin.version) {
+            let install_id = plugin.id.clone();
+            action_col = action_col.child(settings_action_button(
+                format!("marketplace-action-{}", plugin.id),
+                format!("Update to v{}", plugin.version),
+                true,
+                move |s: &mut AppState, _tx: &mut Tx| {
+                    s.request_marketplace_install_review(&install_id);
+                },
+            ));
+        } else {
+            action_col = action_col.child(installed_pill(&plugin.id));
+        }
+    } else if plugin.artifact_for_current_platform().is_none() {
+        action_col = action_col.child(settings_plugin_pill(
+            "Unavailable",
+            theme::muted(),
+            theme::veil(0.05),
+            theme::border_soft(),
+        ));
+    } else {
+        let install_id = plugin.id.clone();
+        action_col = action_col.child(settings_action_button(
+            format!("marketplace-action-{}", plugin.id),
+            "Install",
+            true,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                s.request_marketplace_install_review(&install_id);
+            },
+        ));
+    }
+    let header = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .px(16.0)
+        .py(12.0)
+        .child(info)
+        .child(action_col);
+    let mut blocks = vec![header];
+    if s.marketplace_confirm_install.as_deref() == Some(plugin.id.as_str()) {
+        let artifact = plugin.artifact_for_current_platform();
+        let permission_summary = settings_permission_summary(&plugin.permissions);
+        let sha_summary = artifact
+            .map(|artifact| {
+                let short: String = artifact.sha256.chars().take(8).collect();
+                format!("sha256: {short}...")
+            })
+            .unwrap_or_else(|| "No build for this platform".to_owned());
+        let confirm_id = plugin.id.clone();
+        blocks.push(settings_separator());
+        blocks.push(
+            col()
+                .w_full()
+                .gap(8.0)
+                .px(16.0)
+                .py(12.0)
+                .child(
+                    text("Confirm install")
+                        .font(theme::style(12.5, 620.0))
+                        .color(theme::ink()),
+                )
+                .child(
+                    text(format!("Requested permissions: {permission_summary}"))
+                        .font(theme::style(11.5, 460.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap(),
+                )
+                .child(
+                    text(sha_summary)
+                        .font(theme::style(11.0, 500.0))
+                        .color(theme::faint()),
+                )
+                .child(
+                    row()
+                        .gap(8.0)
+                        .center_y()
+                        .child(settings_action_button(
+                            format!("marketplace-confirm-{}", plugin.id),
+                            "Confirm Install",
+                            true,
+                            move |s: &mut AppState, tx: &mut Tx| {
+                                s.confirm_marketplace_install(&confirm_id, tx);
+                            },
+                        ))
+                        .child(settings_action_button(
+                            format!("marketplace-cancel-{}", plugin.id),
+                            "Cancel",
+                            false,
+                            |s: &mut AppState, _tx: &mut Tx| s.cancel_marketplace_install(),
+                        )),
+                ),
+        );
+    }
+    col()
+        .key(format!("marketplace-card-{}", plugin.id))
+        .w_full()
+        .gap(0.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .clip_rounded(15.0)
+        .children(blocks)
+}
+
+fn settings_plugins_marketplace_tab(s: &AppState) -> El {
+    let query = s.marketplace_search.text.trim().to_ascii_lowercase();
+    let filtered: Vec<_> = s
+        .marketplace_plugins
+        .iter()
+        .filter(|plugin| {
+            query.is_empty()
+                || plugin.name.to_ascii_lowercase().contains(&query)
+                || plugin.description.to_ascii_lowercase().contains(&query)
+                || plugin.author.to_ascii_lowercase().contains(&query)
+                || plugin
+                    .default_keyword
+                    .as_deref()
+                    .is_some_and(|keyword| keyword.to_ascii_lowercase().contains(&query))
+        })
+        .collect();
+    let count_label = if s.marketplace_loading {
+        "Loading marketplace...".to_owned()
+    } else if query.is_empty() {
+        format!(
+            "{} available {}",
+            s.marketplace_plugins.len(),
+            if s.marketplace_plugins.len() == 1 {
+                "plugin"
+            } else {
+                "plugins"
+            }
+        )
+    } else {
+        format!(
+            "{} of {} plugins match",
+            filtered.len(),
+            s.marketplace_plugins.len()
+        )
+    };
+    let topbar = col()
+        .key("marketplace-topbar")
+        .w_full()
+        .gap(10.0)
+        .padding(8.0)
+        .radius(15.0)
+        .fill(theme::settings_card_fill())
+        .border(1.0, theme::settings_card_border())
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .px(8.0)
+                .py(4.0)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .h(34.0)
+                        .px(10.0)
+                        .radius(9.0)
+                        .center_y()
+                        .fill(theme::surface_raised())
+                        .border(1.0, theme::selection_border())
+                        .child(
+                            text_input(&s.marketplace_search, theme::style(12.5, 460.0))
+                                .key("marketplace-search-input")
+                                .label("Search marketplace")
+                                .single_line()
+                                .grow(1.0)
+                                .color(theme::ink())
+                                .placeholder(
+                                    "Search plugins, authors, or keywords...",
+                                    theme::faint(),
+                                )
+                                .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+                                .on_edit(|s: &mut AppState| &mut s.marketplace_search),
+                        ),
+                )
+                .child(settings_action_button(
+                    "marketplace-refresh",
+                    if s.marketplace_loading {
+                        "Refreshing..."
+                    } else {
+                        "Refresh"
+                    },
+                    false,
+                    |s: &mut AppState, tx: &mut Tx| s.refresh_marketplace(tx),
+                )),
+        )
+        .child(
+            row().w_full().px(8.0).pb(2.0).gap(8.0).center_y().child(
+                text(count_label)
+                    .font(theme::style(11.5, 500.0))
+                    .color(theme::muted()),
+            ),
+        );
+    let mut body = col()
+        .key("settings-plugins-marketplace")
+        .w_full()
+        .gap(0.0)
+        .growth(GrowthSpec::default())
+        .child(section_label("Plugin Marketplace").key("plugins-label-marketplace"))
+        .child(topbar);
+    if let Some(error) = &s.marketplace_error {
+        body = body.child(
+            col()
+                .key("marketplace-error")
+                .w_full()
+                .mt(10.0)
+                .px(12.0)
+                .py(9.0)
+                .radius(10.0)
+                .fill(theme::alpha(theme::warning_text(), 0.08))
+                .border(1.0, theme::alpha(theme::warning_text(), 0.28))
+                .child(
+                    text(error.clone())
+                        .font(theme::style(11.5, 500.0).lh(16.0))
+                        .color(theme::warning_text())
+                        .wrap(),
+                ),
+        );
+    }
+    if let Some(banner) = marketplace_status_banner(s) {
+        body = body.child(banner);
+    }
+    if s.marketplace_loading && s.marketplace_plugins.is_empty() {
+        body = body.child(settings_card(
+            "marketplace-loading-card",
+            vec![
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .px(16.0)
+                    .py(14.0)
+                    .child(el().size(8.0, 8.0).radius(4.0).fill(theme::accent()))
+                    .child(
+                        text("Loading plugin catalog...")
+                            .font(theme::style(12.5, 500.0))
+                            .color(theme::muted()),
+                    ),
+            ],
+        ));
+    } else if filtered.is_empty() {
+        body = body.child(settings_card(
+            "marketplace-empty-card",
+            vec![
+                text(if query.is_empty() {
+                    "No plugins are available in the registry yet."
+                } else {
+                    "No plugins match your search."
+                })
+                .font(theme::style(12.5, 500.0).lh(17.0))
+                .color(theme::muted())
+                .px(16.0)
+                .py(14.0)
+                .wrap(),
+            ],
+        ));
+    } else {
+        for plugin in filtered {
+            body = body
+                .child(el().h(14.0))
+                .child(settings_marketplace_card(s, plugin));
+        }
+    }
+    body
+}
+
+fn settings_plugins_tab(s: &AppState) -> El {
+    match s.plugin_settings_subtab {
+        crate::model::PluginSettingsSubTab::Installed => settings_plugins_installed_tab(s),
+        crate::model::PluginSettingsSubTab::Marketplace => settings_plugins_marketplace_tab(s),
+    }
+}
+
 fn settings_keyword_rows(s: &AppState) -> Vec<El> {
     crate::model::VIEW_SCOPES
         .iter()
@@ -8017,9 +9874,9 @@ fn settings_keyword_rows(s: &AppState) -> Vec<El> {
             row()
                 .key(format!("hotkeys-keyword-{}", scope.key()))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -8105,9 +9962,9 @@ fn settings_alias_list_rows(
             row()
                 .key(format!("{row_prefix}{index}"))
                 .w_full()
-                .min_h(54.0)
+                .min_h(58.0)
                 .px(16.0)
-                .py(8.0)
+                .py(10.0)
                 .gap(12.0)
                 .radius(9.0)
                 .center_y()
@@ -8168,9 +10025,9 @@ fn settings_aliases_tab(s: &AppState) -> El {
                     .key(format!("managed-{index}"))
                     .role("listitem")
                     .w_full()
-                    .min_h(54.0)
+                    .min_h(58.0)
                     .px(16.0)
-                    .py(8.0)
+                    .py(10.0)
                     .gap(12.0)
                     .radius(9.0)
                     .hover_fill(theme::veil(0.045))
@@ -8392,7 +10249,7 @@ fn settings_diagnostics_tab(s: &AppState) -> El {
                     .font(theme::style(12.0, 480.0).lh(17.0))
                     .color(theme::amber())
                     .px(16.0)
-                    .py(4.0)
+                    .py(6.0)
                     .wrap(),
             );
         }
@@ -8709,6 +10566,41 @@ fn empty_state(s: &AppState) -> El {
                 "No matching emoji".to_owned(),
                 "Try rocket, check, arrow, heart, or currency names.".to_owned(),
             ),
+            Scope::Files => {
+                if !s.settings.file_search {
+                    (
+                        "F",
+                        "File search is off".to_owned(),
+                        "Turn on File search in Settings -> Files to index your folders."
+                            .to_owned(),
+                    )
+                } else if s.files_loading {
+                    (
+                        "F",
+                        "Indexing files…".to_owned(),
+                        "Scanning your configured folders in the background.".to_owned(),
+                    )
+                } else if s.files.is_empty() {
+                    (
+                        "F",
+                        "No files indexed yet".to_owned(),
+                        "Add folders in Settings -> Files or click Refresh index.".to_owned(),
+                    )
+                } else if s.query.text.trim().is_empty() {
+                    (
+                        "F",
+                        "Start typing to search files".to_owned(),
+                        "Type a filename or folder path to search your indexed files.".to_owned(),
+                    )
+                } else {
+                    (
+                        "F",
+                        "No matching files".to_owned(),
+                        "Try a different filename, or add more folders in Settings -> Files."
+                            .to_owned(),
+                    )
+                }
+            }
         }
     };
 
@@ -8791,6 +10683,11 @@ fn esc_label(s: &AppState) -> &'static str {
     match s.esc_layer() {
         crate::app::EscLayer::Modal => "Cancel",
         crate::app::EscLayer::ActionPanel => "Close panel",
+        crate::app::EscLayer::PluginConfirm => "Cancel",
+        crate::app::EscLayer::PluginActionPanel => "Close panel",
+        crate::app::EscLayer::PluginQuery => "Clear",
+        crate::app::EscLayer::PluginPop => "Back",
+        crate::app::EscLayer::PluginExit => "Back",
         crate::app::EscLayer::EmojiMenu => "Close menu",
         crate::app::EscLayer::SubView => "Back",
         crate::app::EscLayer::ClipFilter => "All types",
@@ -8913,6 +10810,94 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓←→", "Select"))
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
+        } else if s.subview == Some(SubView::Plugin) {
+            let plugin = s.plugin_view.as_ref();
+            let top = plugin.and_then(|view| view.top());
+            let is_grid = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Grid(_))
+            });
+            let is_list = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::List(_))
+            });
+            let is_form = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Form(_))
+            });
+            let is_detail = top.is_some_and(|entry| {
+                matches!(entry.view, runecall_plugin_proto::ui::View::Detail(_))
+            });
+            let detail_has_meta = top.is_some_and(|entry| {
+                matches!(
+                    &entry.view,
+                    runecall_plugin_proto::ui::View::Detail(detail)
+                        if !detail.content.metadata.is_empty()
+                )
+            });
+            let has_filter_tabs = top.is_some_and(|entry| match &entry.view {
+                runecall_plugin_proto::ui::View::List(list) => list
+                    .filter_dropdown
+                    .as_ref()
+                    .is_some_and(|filter| filter.options.len() > 1),
+                runecall_plugin_proto::ui::View::Grid(grid) => grid
+                    .filter_dropdown
+                    .as_ref()
+                    .is_some_and(|filter| filter.options.len() > 1),
+                runecall_plugin_proto::ui::View::Detail(_)
+                | runecall_plugin_proto::ui::View::Form(_) => false,
+            });
+            // Left: default framework navigation hints.
+            hints = hints.child(footer_hint("Esc", "Back"));
+            if is_grid {
+                hints = hints.child(footer_hint("Arrows", "Select"));
+            } else if is_list {
+                hints = hints.child(footer_hint("Up/Down", "Select"));
+            } else if is_form {
+                hints = hints.child(footer_hint("Tab", "Next field"));
+            } else if is_detail {
+                hints = hints.child(footer_hint("↑↓", "Scroll"));
+                if detail_has_meta {
+                    hints = hints.child(footer_hint("←→", "Pane"));
+                }
+            }
+            if has_filter_tabs {
+                hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Tabs"));
+            }
+            // Right: plugin-defined actions and the animated Actions button.
+            if !is_form {
+                let primary_label = plugin
+                    .and_then(|view| view.primary_action())
+                    .map(|action| action.title)
+                    .map(|title| title.trim().to_owned())
+                    .filter(|title| !title.is_empty() && title.chars().count() <= 22)
+                    .unwrap_or_else(|| "Open".to_owned());
+                right = right.child(
+                    el().key(format!("footer-plugin-enter-{primary_label}"))
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint("Enter", &primary_label)),
+                );
+            }
+            if let Some(secondary_label) = plugin
+                .and_then(|view| view.secondary_action())
+                .map(|action| action.title)
+                .map(|title| title.trim().to_owned())
+                .filter(|title| !title.is_empty())
+                .map(|title| {
+                    if title.chars().count() <= 22 {
+                        title
+                    } else {
+                        "Action".to_owned()
+                    }
+                })
+            {
+                right = right.child(
+                    el().key(format!("footer-plugin-secondary-{secondary_label}"))
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint("Ctrl+Enter", &secondary_label)),
+                );
+            }
+            let action_count = plugin.map_or(0, |view| view.flattened_actions().len());
+            if action_count > 0 {
+                right = right.child(plugin_footer_actions_button(action_count, glow));
+            }
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -9138,7 +11123,7 @@ fn confirm_dialog(
         .child(dialog)
 }
 
-fn modal_overlay(s: &AppState) -> Option<El> {
+fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
     match &s.modal {
         Modal::None => None,
         Modal::ClearClipboard => {
@@ -9253,7 +11238,7 @@ fn modal_overlay(s: &AppState) -> Option<El> {
                 |s, tx| s.confirm_recycle_path(tx),
             ))
         }
-        Modal::Onboarding => Some(crate::onboarding::dialog(s)),
+        Modal::Onboarding => Some(crate::onboarding::dialog(s, glow)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
         Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),

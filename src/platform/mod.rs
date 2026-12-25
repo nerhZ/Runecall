@@ -14,6 +14,7 @@ pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -186,6 +187,7 @@ pub fn is_cloud_reparse_point(_path: &Path) -> bool {
 pub struct FileScanRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    pub options: crate::file_index::FileScanOptions,
     /// Encrypted cache target saved by the background worker (never on the UI thread).
     pub cache_path: Option<PathBuf>,
     /// Current elevated-only file list so the worker merges it off the UI thread.
@@ -237,6 +239,7 @@ pub fn run_privileged_scan_helper(
 pub struct FileWatchRequest {
     pub generation: u64,
     pub roots: Vec<PathBuf>,
+    pub options: crate::file_index::FileScanOptions,
     pub changed: Vec<PathBuf>,
     pub cache_path: PathBuf,
 }
@@ -426,6 +429,109 @@ pub enum ClipboardCommand {
     Wake,
 }
 
+/// Owned child process handle for a spawned plugin executable.
+pub struct PluginProcessHandle {
+    pub child: std::process::Child,
+    #[cfg(windows)]
+    job: windows::shell::ScriptJob,
+    #[cfg(target_os = "linux")]
+    job: linux::shell::ScriptJob,
+    #[cfg(not(any(windows, target_os = "linux")))]
+    _private: (),
+}
+
+impl PluginProcessHandle {
+    pub fn terminate(&self) {
+        #[cfg(windows)]
+        {
+            self.job.terminate();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.job.terminate();
+        }
+    }
+}
+
+impl Drop for PluginProcessHandle {
+    fn drop(&mut self) {
+        self.terminate();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Spawn a plugin executable with piped stdin/stdout/stderr and automatic cleanup.
+pub fn spawn_plugin_process(program: &Path, cwd: &Path) -> Result<PluginProcessHandle, String> {
+    #[cfg(windows)]
+    {
+        let captured = windows::shell::spawn_plugin_process(program, cwd)?;
+        Ok(PluginProcessHandle {
+            child: captured.child,
+            job: captured.job,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let captured = linux::shell::spawn_plugin_process(program, cwd)?;
+        Ok(PluginProcessHandle {
+            child: captured.child,
+            job: captured.job,
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (program, cwd);
+        Err("Plugins are not supported on this platform".to_owned())
+    }
+}
+
+/// Read a string or DWORD registry value. Non-Windows platforms return `Ok(None)`.
+pub fn read_registry_value(key: &str, value_name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        windows::registry::read_value(key, value_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value_name);
+        Ok(None)
+    }
+}
+
+/// Read current clipboard text, returning `Ok(None)` when no text format is available.
+pub fn read_clipboard_text() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::read_text()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::clipboard::read_text()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Ok(None)
+    }
+}
+
+/// Open a plugin-provided URI with the native shell handler.
+pub fn open_plugin_uri(uri: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::shell::open_url(uri)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::shell::open_url(uri)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = uri;
+        Err("Opening URIs is not supported on this platform".to_owned())
+    }
+}
+
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
@@ -438,6 +544,10 @@ pub trait UiHost {
     fn schedule_memory_trim(&self) {}
     /// Keep host-owned overlay surfaces such as the HUD aligned with reduced-motion settings.
     fn set_reduced_motion(&self, _reduced: bool) {}
+    /// Enable or pause the background status-bar ticker while a plugin view animates or advances progress.
+    fn set_plugin_status_ticker(&self, _active: bool) {}
+    /// Schedule clearing a plugin toast banner after `delay` if `seq` is still current.
+    fn schedule_plugin_toast_clear(&self, _seq: u64, _delay: std::time::Duration) {}
     /// Schedule the spring entrance once the first shown frame has committed.
     ///
     /// Returns `true` when the host will set `entered` asynchronously; `false` lets the state
@@ -476,6 +586,10 @@ pub trait UiHost {
     /// Move a file or folder to the Windows Recycle Bin.
     fn recycle_path(&self, path: &Path) -> Result<(), String>;
     fn copy_text(&self, text: &str) -> Result<(), String>;
+    /// Write text to the clipboard while marking it excluded from clipboard history/cloud sync.
+    fn copy_text_concealed(&self, text: &str) -> Result<(), String> {
+        self.copy_text(text)
+    }
     /// Synthesize Ctrl+V and optionally move the caret left by `cursor_left` scalars. When
     /// `restore_previous` is true (action from the visible overlay), restore and verify the
     /// foreground window captured before the overlay appeared; otherwise paste into the current
@@ -616,6 +730,83 @@ pub trait UiHost {
     fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
     /// Check GitHub Releases for a newer version (`manual` reports up-to-date/errors to the UI).
     fn check_for_updates(&self, manual: bool);
+    /// Discover plugin manifests and executable paths for the current platform.
+    #[allow(dead_code)]
+    fn discover_plugins(
+        &self,
+    ) -> (
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    ) {
+        (Vec::new(), Vec::new())
+    }
+    /// Queue one plugin host request for the background plugin manager worker.
+    #[allow(dead_code)]
+    fn plugin_request(&self, _request: crate::plugins::PluginHostRequest) {}
+    /// Shut down all active plugin sessions.
+    fn plugin_shutdown_all(&self) {}
+    /// Replace the developer plugin folders used by future discovery. Callers re-run discovery
+    /// and request a plugin reload afterward.
+    fn set_plugin_dev_paths(&self, _paths: &[String]) {}
+    /// Read stored non-secret and masked secret preferences for Settings.
+    fn read_plugin_preferences(
+        &self,
+        _plugin_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        Ok(BTreeMap::new())
+    }
+    /// Persist Settings preference edits and restart a running plugin session.
+    fn write_plugin_preferences(
+        &self,
+        _plugin_id: &str,
+        _values: &BTreeMap<String, serde_json::Value>,
+        _secret_keys: &[String],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Stop and remove an installed plugin plus its cache, index, preferences, and secrets.
+    fn uninstall_plugin(&self, _plugin_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Stop one plugin worker session so its executable can be replaced safely.
+    #[allow(dead_code)]
+    fn stop_plugin_worker(&self, _plugin_id: &str) {}
+    /// Fetch the Marketplace registry JSON (HTTPS or loopback HTTP, 15s, max 2 MiB).
+    #[allow(dead_code)]
+    fn fetch_plugin_registry(&self, _url: &str) -> Result<String, String> {
+        Err("Plugin Marketplace fetching is unavailable".to_owned())
+    }
+    /// Download a Marketplace plugin archive (HTTPS or loopback HTTP, 60s, max 64 MiB).
+    #[allow(dead_code)]
+    fn download_plugin_archive(&self, _url: &str) -> Result<Vec<u8>, String> {
+        Err("Plugin Marketplace downloads are unavailable".to_owned())
+    }
+    /// Load the last successfully fetched Marketplace registry JSON.
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Persist the last successfully fetched Marketplace registry JSON.
+    fn write_plugin_registry_cache(&self, _json: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// Fetch the Marketplace registry on a background worker and deliver the result.
+    fn spawn_plugin_registry_fetch(&self, _url: &str) {}
+    /// Stop any matching plugin worker, download, verify, extract, and deliver the result.
+    fn spawn_plugin_install(
+        &self,
+        _request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+    }
+    /// Read current clipboard text through the host boundary.
+    #[allow(dead_code)]
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Load and decode one bounded plugin artwork image off-thread.
+    #[allow(dead_code)]
+    fn load_plugin_artwork(&self, _request: crate::plugins::artwork::PluginArtworkRequest) {}
+    /// Cancel any queued plugin artwork requests older than `generation`.
+    fn cancel_plugin_artwork(&self, _generation: u64) {}
 }
 
 #[cfg(test)]

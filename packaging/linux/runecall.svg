@@ -1,5 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Runecall">
-  <rect x="5" y="5" width="54" height="54" rx="12" fill="#151412" stroke="#2C2A27" stroke-width="2"/>
-  <path d="M20 24 L34 32 L20 40" fill="none" stroke="#ECEAE5" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="45" cy="19" r="4" fill="#EB7B3E"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Runecall">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22201D"/>
+      <stop offset="100%" stop-color="#11100E"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4A453F"/>
+      <stop offset="35%" stop-color="#2C2A27"/>
+      <stop offset="100%" stop-color="#22201D"/>
+    </linearGradient>
+    <radialGradient id="sparkGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EB7B3E" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#EB7B3E" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#EB7B3E" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="54" fill="url(#bg)" stroke="url(#rim)" stroke-width="4"/>
+  <circle cx="170" cy="144" r="46" fill="url(#sparkGlow)"/>
+  <g fill="#ECEAE5">
+    <path d="M76 50 L164 100 L96 139 L156 196 L141 209 L94 164 L94 202 L76 202 Z M94 82 L94 119 L126 100 Z"/>
+  </g>
+  <path d="M170 118 Q170 144 196 144 Q170 144 170 170 Q170 144 144 144 Q170 144 170 118 Z" fill="#EB7B3E"/>
 </svg>

@@ -20,11 +20,12 @@ pub enum Scope {
     Commands,
     Emoji,
     Notes,
+    Files,
 }
 
 impl Scope {
     #[cfg(test)]
-    pub const ALL: [Scope; 8] = [
+    pub const ALL: [Scope; 9] = [
         Scope::All,
         Scope::Applications,
         Scope::Windows,
@@ -33,6 +34,7 @@ impl Scope {
         Scope::Commands,
         Scope::Emoji,
         Scope::Notes,
+        Scope::Files,
     ];
 
     #[cfg(test)]
@@ -46,6 +48,7 @@ impl Scope {
             Scope::Commands => 5,
             Scope::Emoji => 6,
             Scope::Notes => 7,
+            Scope::Files => 8,
         }
     }
 
@@ -59,6 +62,7 @@ impl Scope {
             5 => Scope::Commands,
             6 => Scope::Emoji,
             7 => Scope::Notes,
+            8 => Scope::Files,
             _ => Scope::All,
         }
     }
@@ -73,6 +77,7 @@ impl Scope {
             Scope::Notes => "Notes",
             Scope::Commands => "Commands",
             Scope::Emoji => "Emoji",
+            Scope::Files => "Files",
         }
     }
 
@@ -86,6 +91,7 @@ impl Scope {
             Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
+            Scope::Files => "files",
         }
     }
 
@@ -100,6 +106,7 @@ impl Scope {
             Scope::Emoji => Some("Emoji & Symbols"),
             Scope::System => Some("System & Controls"),
             Scope::Commands => Some("Commands & Snippets"),
+            Scope::Files => Some("Files"),
         }
     }
 
@@ -114,6 +121,7 @@ impl Scope {
             Scope::Emoji => Some("Search and copy any emoji or symbol"),
             Scope::System => Some("Commands, brightness, volume, and window snapping"),
             Scope::Commands => Some("Custom commands, quicklinks, and snippets"),
+            Scope::Files => Some("Search indexed files and folders"),
         }
     }
 
@@ -128,6 +136,7 @@ impl Scope {
             Scope::Emoji => "em",
             Scope::System => "sys",
             Scope::Commands => "cmd",
+            Scope::Files => "f",
         }
     }
 
@@ -142,9 +151,27 @@ impl Scope {
     }
 }
 
+/// First-class views that can be summoned with a global shortcut from Settings -> Hotkeys.
+pub const TOOL_HOTKEY_SCOPES: [Scope; 6] = [
+    Scope::Files,
+    Scope::Windows,
+    Scope::Notes,
+    Scope::Emoji,
+    Scope::System,
+    Scope::Commands,
+];
+
+/// Resolve a persisted tool-hotkey scope key to its view scope.
+pub fn tool_hotkey_scope(key: &str) -> Option<Scope> {
+    TOOL_HOTKEY_SCOPES
+        .into_iter()
+        .find(|scope| scope.key() == key)
+}
+
 /// First-class views whose root keywords can be customized (Guide order).
-pub const VIEW_SCOPES: [Scope; 7] = [
+pub const VIEW_SCOPES: [Scope; 8] = [
     Scope::Clipboard,
+    Scope::Files,
     Scope::Windows,
     Scope::Notes,
     Scope::Emoji,
@@ -161,6 +188,7 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("cb", Scope::Clipboard),
     ("clip", Scope::Clipboard),
     ("clipboard", Scope::Clipboard),
+    ("f", Scope::Files),
     ("win", Scope::Windows),
     ("windows", Scope::Windows),
     ("note", Scope::Notes),
@@ -174,7 +202,7 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("commands", Scope::Commands),
 ];
 
-const RESERVED_ROOT_KEYWORDS: [&str; 11] = [
+const RESERVED_ROOT_KEYWORDS: [&str; 10] = [
     "snip",
     "snippets",
     "calc",
@@ -184,7 +212,6 @@ const RESERVED_ROOT_KEYWORDS: [&str; 11] = [
     "web",
     "g",
     "search",
-    "f",
     "settings",
 ];
 
@@ -222,6 +249,22 @@ pub fn view_keyword_for(scope: Scope, overrides: &BTreeMap<String, String>) -> S
         .get(scope.key())
         .and_then(|raw| clean_view_keyword(raw).ok())
         .unwrap_or_else(|| scope.view_keyword().to_owned())
+}
+
+/// True when `keyword` is already owned by a built-in, custom, or reserved root view keyword.
+pub(crate) fn view_keyword_reserved_for_plugin(
+    keyword: &str,
+    overrides: &BTreeMap<String, String>,
+) -> bool {
+    VIEW_KEYWORDS
+        .iter()
+        .any(|&(builtin, _)| builtin.eq_ignore_ascii_case(keyword))
+        || RESERVED_ROOT_KEYWORDS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(keyword))
+        || overrides.values().any(|raw| {
+            clean_view_keyword(raw).is_ok_and(|custom| custom.eq_ignore_ascii_case(keyword))
+        })
 }
 
 /// Return the other scope already using `keyword`, if any. Built-in long aliases stay reserved
@@ -354,6 +397,7 @@ pub enum RowKind {
     Note,
     Generator,
     Fallback,
+    Plugin,
 }
 
 impl RowKind {
@@ -378,6 +422,7 @@ impl RowKind {
             RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
+            RowKind::Plugin => "Plugin",
         }
     }
 
@@ -402,6 +447,7 @@ impl RowKind {
             RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
+            RowKind::Plugin => 5,
         }
     }
 }
@@ -965,6 +1011,7 @@ pub enum BuiltinAction {
     OpenSettings,
     OpenAppearance,
     OpenHotkeys,
+    OpenPlugins,
     OpenGuide,
     OpenPatchNotes,
     OpenNotes,
@@ -1000,6 +1047,7 @@ impl BuiltinAction {
                 | BuiltinAction::OpenSettings
                 | BuiltinAction::OpenAppearance
                 | BuiltinAction::OpenHotkeys
+                | BuiltinAction::OpenPlugins
                 | BuiltinAction::OpenGuide
                 | BuiltinAction::OpenPatchNotes
                 | BuiltinAction::PublicIp
@@ -1026,7 +1074,7 @@ impl BuiltinAction {
 }
 
 /// What pressing Enter on a row does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Launch {
         name: String,
@@ -1080,6 +1128,16 @@ pub enum Action {
     CompleteQuery {
         query: String,
     },
+    PluginCommand {
+        plugin_id: String,
+        command_id: String,
+        mode: runecall_plugin_proto::manifest::CommandMode,
+        title: String,
+    },
+    PluginIndexEntry {
+        plugin_id: String,
+        entry: runecall_plugin_proto::rpc::IndexEntry,
+    },
     Builtin(BuiltinAction),
 }
 
@@ -1113,12 +1171,19 @@ impl Action {
             Action::SearchWeb { .. } => "Search web",
             Action::RunCommand { .. } => "Run",
             Action::CompleteQuery { .. } => "Fill",
+            Action::PluginCommand { mode, .. } => match mode {
+                runecall_plugin_proto::manifest::CommandMode::View => "Open",
+                runecall_plugin_proto::manifest::CommandMode::NoView => "Run",
+                runecall_plugin_proto::manifest::CommandMode::Index => "Sync",
+            },
+            Action::PluginIndexEntry { .. } => "Open",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::PasteStackNext) => "Paste",
             Action::Builtin(BuiltinAction::OpenGuide) => "Read",
             Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
             Action::Builtin(BuiltinAction::OpenAppearance) => "Edit",
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
+            Action::Builtin(BuiltinAction::OpenPlugins) => "Edit",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
             Action::Builtin(BuiltinAction::OpenNotes) => "Open",
             Action::Builtin(BuiltinAction::PublicIp) => "Look up",
@@ -1284,6 +1349,13 @@ impl ResultRow {
     }
 }
 
+pub const DEFAULT_PLUGIN_REGISTRY_URL: &str =
+    "https://raw.githubusercontent.com/nerhZ/Runecall-Plugins/main/index.json";
+
+pub fn default_plugin_registry_url() -> String {
+    DEFAULT_PLUGIN_REGISTRY_URL.to_owned()
+}
+
 /// Keyboard availability and record controls in one small serialisable struct.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1298,12 +1370,18 @@ pub struct Settings {
     pub include_start_menu_noise: bool,
     /// Background file search. Enabled by default.
     pub file_search: bool,
-    /// Fixed-drive roots explicitly turned off in Settings -> Files. Empty means every drive.
+    /// Fixed-drive roots explicitly turned off in Settings -> Files when `file_search_index_drives` is enabled.
     pub file_search_disabled_drives: Vec<String>,
-    /// Index the built-in Desktop, Documents, and Downloads folders plus `file_search_roots`.
+    /// Index whole local drives in addition to user/custom folders. Off by default.
+    pub file_search_index_drives: bool,
+    /// Index the built-in user folders (Desktop, Documents, Downloads, Pictures, Videos, Music, OneDrive) plus `file_search_roots`.
     pub file_search_specific_folders: bool,
     /// Additional folders for specific-folder indexing.
     pub file_search_roots: Vec<String>,
+    /// Include OS, app, dependency, game library, and cache folders in file search.
+    pub file_search_include_system: bool,
+    /// Folder paths excluded from file search scanning and watching.
+    pub file_search_excludes: Vec<String>,
     /// Extract searchable text from copied images locally. Enabled by default.
     pub ocr_images: bool,
     /// Offer a web-search fallback when local matches are weak.
@@ -1328,6 +1406,11 @@ pub struct Settings {
     pub acrylic_material: bool,
     /// Unified evaluation engine settings (`[evaluation]`).
     pub evaluation: crate::eval::EngineConfig,
+    /// Optional local plugin directories sideloaded for development.
+    pub plugin_dev_paths: Vec<String>,
+    /// HTTPS registry index used by Settings -> Plugins -> Marketplace.
+    #[serde(default = "default_plugin_registry_url")]
+    pub plugin_registry_url: String,
 }
 
 impl Default for Settings {
@@ -1340,8 +1423,11 @@ impl Default for Settings {
             include_start_menu_noise: false,
             file_search: true,
             file_search_disabled_drives: Vec::new(),
-            file_search_specific_folders: false,
+            file_search_index_drives: false,
+            file_search_specific_folders: true,
             file_search_roots: Vec::new(),
+            file_search_include_system: false,
+            file_search_excludes: Vec::new(),
             ocr_images: true,
             web_fallback: true,
             run_command_fallback: false,
@@ -1353,6 +1439,8 @@ impl Default for Settings {
             font_scale: crate::theme::DEFAULT_FONT_SCALE,
             acrylic_material: true,
             evaluation: crate::eval::EngineConfig::default(),
+            plugin_dev_paths: Vec::new(),
+            plugin_registry_url: default_plugin_registry_url(),
         }
     }
 }
@@ -1495,19 +1583,17 @@ pub struct FileEntry {
     pub name_offset: u32,
     /// Precomputed relevance tier so search does not re-parse every extension.
     pub rank: u8,
+    /// Last-modified timestamp as Unix epoch seconds (`0` when unknown).
+    pub modified: u64,
 }
 
 impl FileEntry {
     pub fn from_path(path: PathBuf) -> Self {
-        Self::from_path_and_rank(path, None)
+        Self::from_path_with_meta(path, None, 0)
     }
 
-    /// Rebuild an entry from cache using its stored relevance rank.
-    pub fn from_path_with_rank(path: PathBuf, rank: u8) -> Self {
-        Self::from_path_and_rank(path, Some(rank))
-    }
-
-    fn from_path_and_rank(path: PathBuf, rank: Option<u8>) -> Self {
+    /// Build or rebuild an entry with an optional precomputed rank and Unix mtime.
+    pub fn from_path_with_meta(path: PathBuf, rank: Option<u8>, modified: u64) -> Self {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -1519,13 +1605,15 @@ impl FileEntry {
             (Some(index), None) | (None, Some(index)) => index + 1,
             (None, None) => 0,
         };
-        let rank = rank.unwrap_or_else(|| crate::file_index::file_search_rank(&name));
+        let rank =
+            rank.unwrap_or_else(|| crate::file_index::file_search_rank_for_path(&search, &name));
         Self {
             path,
             name,
             search,
             name_offset: name_offset as u32,
             rank,
+            modified,
         }
     }
 
@@ -1572,7 +1660,7 @@ fn normalized_file_path_text(path: &Path) -> String {
 
 /// Lowercased normalized path text without a second intermediate allocation on the ASCII fast
 /// path, used for every indexed file's secondary search text.
-fn normalized_lower_path_text(path: &Path) -> String {
+pub(crate) fn normalized_lower_path_text(path: &Path) -> String {
     let text = path.to_string_lossy();
     let mut out = String::with_capacity(text.len());
     if text.is_ascii() {
@@ -2244,13 +2332,14 @@ pub enum SettingsTab {
     Applications,
     Files,
     Commands,
+    Plugins,
     Guide,
     Aliases,
     Diagnostics,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 10] = [
+    pub const ALL: [SettingsTab; 11] = [
         SettingsTab::General,
         SettingsTab::Appearance,
         SettingsTab::Hotkeys,
@@ -2258,6 +2347,7 @@ impl SettingsTab {
         SettingsTab::Applications,
         SettingsTab::Files,
         SettingsTab::Commands,
+        SettingsTab::Plugins,
         SettingsTab::Guide,
         SettingsTab::Aliases,
         SettingsTab::Diagnostics,
@@ -2272,6 +2362,7 @@ impl SettingsTab {
             SettingsTab::Applications => "Applications",
             SettingsTab::Files => "Files",
             SettingsTab::Commands => "Commands & Snippets",
+            SettingsTab::Plugins => "Plugins",
             SettingsTab::Guide => "Guide",
             SettingsTab::Aliases => "Aliases",
             SettingsTab::Diagnostics => "Diagnostics",
@@ -2295,9 +2386,34 @@ impl SettingsTab {
             SettingsTab::Applications => "applications",
             SettingsTab::Files => "files",
             SettingsTab::Commands => "commands",
+            SettingsTab::Plugins => "plugins",
             SettingsTab::Guide => "guide",
             SettingsTab::Aliases => "aliases",
             SettingsTab::Diagnostics => "diagnostics",
+        }
+    }
+}
+
+/// Tabs inside Settings -> Plugins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PluginSettingsSubTab {
+    #[default]
+    Installed,
+    Marketplace,
+}
+
+impl PluginSettingsSubTab {
+    pub const fn label(self) -> &'static str {
+        match self {
+            PluginSettingsSubTab::Installed => "Installed",
+            PluginSettingsSubTab::Marketplace => "Marketplace",
+        }
+    }
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            PluginSettingsSubTab::Installed => "installed",
+            PluginSettingsSubTab::Marketplace => "marketplace",
         }
     }
 }
@@ -2317,6 +2433,8 @@ pub enum SubView {
     Notes,
     /// Scrollable swatch grid of all CSS named colours.
     ColorPalette,
+    /// Native rendered plugin view and navigation stack.
+    Plugin,
 }
 
 impl SubView {
@@ -2328,6 +2446,7 @@ impl SubView {
             SubView::ScreenOcr => "Text from Screen",
             SubView::Notes => "Notes",
             SubView::ColorPalette => "Colours",
+            SubView::Plugin => "Plugin",
         }
     }
 }
@@ -2341,6 +2460,7 @@ pub enum PanelAction {
     OpenFileLocation,
     OpenFolder,
     OpenInTerminal,
+    ExcludeFolderFromSearch,
     CopyPath,
     InspectUrl,
     SaveImage,
@@ -2412,6 +2532,7 @@ impl PanelAction {
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
+            PanelAction::ExcludeFolderFromSearch => "Exclude Folder from File Search".to_owned(),
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::InspectUrl => "Inspect URL".to_owned(),
             PanelAction::SaveImage => "Save Image…".to_owned(),
@@ -2495,6 +2616,9 @@ impl PanelAction {
             PanelAction::OpenFileLocation => "reveal explorer location containing folder",
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
+            PanelAction::ExcludeFolderFromSearch => {
+                "exclude ignore hide folder directory file search blocklist"
+            }
             PanelAction::CopyPath => "copy path url title",
             PanelAction::InspectUrl => {
                 "inspect url parse breakdown query params host scheme path link"
@@ -2633,6 +2757,9 @@ pub struct LocalPrefs {
     /// onboarding (migrated to `Some(true)` silently).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboarding_complete: Option<bool>,
+    /// Highest onboarding tour version dismissed by the user.
+    #[serde(default)]
+    pub onboarding_version: u32,
     /// Last size and position of the standalone Settings window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_window_placement: Option<SavedWindowPlacement>,
@@ -2645,6 +2772,19 @@ pub struct LocalPrefs {
     /// Custom root keywords for first-class views, keyed by `Scope::key()`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub view_keywords: BTreeMap<String, String>,
+    /// User overrides for plugin view-command keywords, keyed by `<plugin_id>:<command_id>`.
+    #[serde(default)]
+    pub plugin_keywords: BTreeMap<String, String>,
+    /// Plugin IDs hidden from search, Tools & Views, indexing, and hotkeys.
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
+    /// Global shortcut overrides for plugin commands, keyed by `<plugin_id>:<command_id>`.
+    /// A present empty value explicitly clears a manifest `default_hotkey`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_hotkeys: BTreeMap<String, String>,
+    /// Global shortcut overrides for built-in Tools & Views, keyed by scope key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_hotkeys: BTreeMap<String, String>,
 }
 
 impl LocalPrefs {
@@ -2749,7 +2889,13 @@ mod tests {
         assert_eq!(exact_view_keyword("emojis", &none), Some(Scope::Emoji));
         assert_eq!(route_view_prefix("apple", &none), None);
         assert_eq!(exact_view_keyword("app", &none), Some(Scope::Applications));
-        for keyword in ["app", "cb", "win", "note", "em", "sys", "cmd"] {
+        assert_eq!(route_view_prefix("f ", &none), Some((Scope::Files, "")));
+        assert_eq!(
+            route_view_prefix("f report", &none),
+            Some((Scope::Files, "report"))
+        );
+        assert_eq!(exact_view_keyword("f", &none), Some(Scope::Files));
+        for keyword in ["app", "cb", "f", "win", "note", "em", "sys", "cmd"] {
             assert!(
                 VIEW_KEYWORDS.iter().any(|&(k, _)| k == keyword),
                 "primary keyword {keyword} missing"
@@ -2802,8 +2948,9 @@ mod tests {
         assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
         assert_eq!(Scope::Emoji.next(), Scope::Notes);
-        assert_eq!(Scope::Notes.next(), Scope::All);
-        assert_eq!(Scope::All.previous(), Scope::Notes);
+        assert_eq!(Scope::Notes.next(), Scope::Files);
+        assert_eq!(Scope::Files.next(), Scope::All);
+        assert_eq!(Scope::All.previous(), Scope::Files);
         for scope in Scope::ALL {
             assert_eq!(Scope::from_index(scope.index()), scope);
         }

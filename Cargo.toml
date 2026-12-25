@@ -1,14 +1,19 @@
 [package]
 name = "runecall"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 description = "A fast, keyboard-first command overlay for Windows and Linux, built with Rune."
 license = "MIT"
+
+[workspace]
+members = [".", "crates/runecall-plugin-proto", "crates/runecall-plugin-sdk"]
+resolver = "3"
 
 [features]
 hot = ["rune/hot"]
 
 [dependencies]
+runecall-plugin-proto = { path = "crates/runecall-plugin-proto" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", default-features = true, features = ["windows-system-material"] }
 directories = "6"
 nucleo-matcher = "0.3"
@@ -80,6 +85,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+runecall-plugin-sdk = { path = "crates/runecall-plugin-sdk" }
 tempfile = "3"
 
 [profile.dev]

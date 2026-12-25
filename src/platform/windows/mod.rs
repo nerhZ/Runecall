@@ -14,6 +14,7 @@ pub mod policy_config;
 pub mod private_fs;
 pub mod random;
 pub mod region_select;
+pub mod registry;
 pub mod reparse;
 pub mod shell;
 pub mod shortcut;

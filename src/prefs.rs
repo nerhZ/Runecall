@@ -3,6 +3,7 @@
 //! Kept in `%LOCALAPPDATA%\runecall\state.json` so config edits and pin changes never
 //! overwrite each other.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::model::LocalPrefs;
@@ -41,8 +42,48 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     prefs.emoji_skin_tone = prefs.emoji_skin_tone.min(5);
     prefs.emoji_category = prefs.emoji_category.min(8);
     normalize_view_keywords(&mut prefs.view_keywords);
+    normalize_disabled_plugins(&mut prefs.disabled_plugins);
+    normalize_plugin_hotkeys(&mut prefs.plugin_hotkeys);
+    normalize_tool_hotkeys(&mut prefs.tool_hotkeys);
     normalize_paste_stack(&mut prefs.paste_stack);
     Ok(prefs)
+}
+
+fn normalize_disabled_plugins(disabled: &mut Vec<String>) {
+    for id in disabled.iter_mut() {
+        *id = id.trim().to_owned();
+    }
+    disabled.retain(|id| !id.is_empty());
+    disabled.sort();
+    disabled.dedup();
+}
+
+fn normalize_plugin_hotkeys(hotkeys: &mut BTreeMap<String, String>) {
+    let input = std::mem::take(hotkeys);
+    let mut clean = BTreeMap::new();
+    for (key, value) in input {
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        clean.insert(key.to_owned(), value.trim().to_owned());
+    }
+    *hotkeys = clean;
+}
+
+fn normalize_tool_hotkeys(hotkeys: &mut BTreeMap<String, String>) {
+    let input = std::mem::take(hotkeys);
+    let mut clean = BTreeMap::new();
+    for scope in crate::model::TOOL_HOTKEY_SCOPES {
+        let Some(raw) = input.get(scope.key()) else {
+            continue;
+        };
+        let chord = raw.trim();
+        if !chord.is_empty() {
+            clean.insert(scope.key().to_owned(), chord.to_owned());
+        }
+    }
+    *hotkeys = clean;
 }
 
 fn normalize_view_keywords(keywords: &mut std::collections::BTreeMap<String, String>) {
@@ -89,6 +130,9 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     clean.emoji_skin_tone = clean.emoji_skin_tone.min(5);
     clean.emoji_category = clean.emoji_category.min(8);
     normalize_view_keywords(&mut clean.view_keywords);
+    normalize_disabled_plugins(&mut clean.disabled_plugins);
+    normalize_plugin_hotkeys(&mut clean.plugin_hotkeys);
+    normalize_tool_hotkeys(&mut clean.tool_hotkeys);
     clean.pinned.retain(|id| !clean.hidden.contains(id));
     clean.app_hotkeys.retain(|id, chord| {
         let chord = chord.trim();
@@ -103,19 +147,21 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     crate::secure_store::write_encrypted(path, json.as_bytes())
 }
 
-/// Existing installs from before onboarding (`None`) are marked complete silently. Fresh installs
-/// persist an explicit `Some(false)` marker so a restart before dismissal keeps onboarding pending
-/// instead of treating the newly created config/state files as a legacy install.
+/// Ensure every user (new, legacy, or upgrading from an older onboarding version) sees the
+/// current onboarding tour once until dismissed. Once dismissed, both `onboarding_complete`
+/// and `onboarding_version` are stored so subsequent launches skip it.
 pub fn initialize_onboarding_seen(
     local: &mut LocalPrefs,
-    fresh_install: bool,
+    _fresh_install: bool,
     path: Option<&Path>,
     writable: bool,
 ) -> Result<(), String> {
-    if local.onboarding_complete.is_some() {
+    if local.onboarding_version >= crate::onboarding::CURRENT_ONBOARDING_VERSION
+        && local.onboarding_complete.is_some()
+    {
         return Ok(());
     }
-    local.onboarding_complete = Some(!fresh_install);
+    local.onboarding_complete = Some(false);
     if writable && let Some(path) = path {
         save_file(path, local)?;
     }
@@ -191,6 +237,48 @@ mod tests {
     }
 
     #[test]
+    fn plugin_disable_and_hotkey_maps_normalize_on_load_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut prefs = LocalPrefs {
+            disabled_plugins: vec![" b ".into(), "a".into(), "a".into(), " ".into()],
+            ..LocalPrefs::default()
+        };
+        prefs
+            .plugin_hotkeys
+            .insert("spotify:search".into(), " Alt+S ".into());
+        prefs
+            .plugin_hotkeys
+            .insert("spotify:clear".into(), "   ".into());
+        prefs.tool_hotkeys.insert("files".into(), " Ctrl+F ".into());
+        prefs.tool_hotkeys.insert("windows".into(), "  ".into());
+        prefs.tool_hotkeys.insert("unknown".into(), "Alt+X".into());
+        save_file(&path, &prefs).unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert_eq!(loaded.disabled_plugins, vec!["a", "b"]);
+        assert_eq!(
+            loaded
+                .plugin_hotkeys
+                .get("spotify:search")
+                .map(String::as_str),
+            Some("Alt+S")
+        );
+        assert_eq!(
+            loaded
+                .plugin_hotkeys
+                .get("spotify:clear")
+                .map(String::as_str),
+            Some(""),
+            "explicit clears survive restart"
+        );
+        assert_eq!(
+            loaded.tool_hotkeys.get("files").map(String::as_str),
+            Some("Ctrl+F")
+        );
+        assert_eq!(loaded.tool_hotkeys.len(), 1);
+    }
+
+    #[test]
     fn hidden_wins_over_pin_and_corrupt_json_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
@@ -203,10 +291,15 @@ mod tests {
             patch_notes_seen_version: "0.4.0".into(),
             paste_stack: Vec::new(),
             onboarding_complete: None,
+            onboarding_version: 0,
             settings_window_placement: None,
             emoji_skin_tone: 0,
             emoji_category: 0,
             view_keywords: Default::default(),
+            plugin_keywords: Default::default(),
+            disabled_plugins: Vec::new(),
+            plugin_hotkeys: Default::default(),
+            tool_hotkeys: Default::default(),
         };
         save_file(&path, &prefs).unwrap();
         let loaded = load_file(&path).unwrap();
@@ -322,16 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn onboarding_seen_migrates_existing_installs_but_not_fresh_installs() {
+    fn onboarding_seen_requires_current_version_for_all_users() {
         let dir = tempfile::tempdir().unwrap();
         let existing_path = dir.path().join("existing.json");
         let mut existing = LocalPrefs::default();
         assert_eq!(existing.onboarding_complete, None);
         initialize_onboarding_seen(&mut existing, false, Some(&existing_path), true).unwrap();
-        assert_eq!(existing.onboarding_complete, Some(true));
+        assert_eq!(existing.onboarding_complete, Some(false));
         assert_eq!(
             load_file(&existing_path).unwrap().onboarding_complete,
-            Some(true)
+            Some(false)
         );
 
         let fresh_path = dir.path().join("fresh.json");
@@ -343,8 +436,7 @@ mod tests {
             Some(false)
         );
 
-        // Restarting before dismissal must keep onboarding pending even though the config and
-        // state files now exist, so the next launch looks like an existing install.
+        // Restarting before dismissal keeps onboarding pending.
         let mut restarted = load_file(&fresh_path).unwrap();
         initialize_onboarding_seen(&mut restarted, false, Some(&fresh_path), true).unwrap();
         assert_eq!(restarted.onboarding_complete, Some(false));
@@ -353,7 +445,31 @@ mod tests {
             Some(false)
         );
 
-        // Legacy state without the field reads as None and migrates for existing installs.
+        // Users who completed an older onboarding version must see the new tour once.
+        let old_ver_path = dir.path().join("old-ver.json");
+        let mut old_ver = LocalPrefs {
+            onboarding_complete: Some(true),
+            onboarding_version: 0,
+            ..LocalPrefs::default()
+        };
+        initialize_onboarding_seen(&mut old_ver, false, Some(&old_ver_path), true).unwrap();
+        assert_eq!(old_ver.onboarding_complete, Some(false));
+        assert_eq!(
+            load_file(&old_ver_path).unwrap().onboarding_complete,
+            Some(false)
+        );
+
+        // Once dismissed at the current version, subsequent launches keep it complete.
+        let done_path = dir.path().join("done.json");
+        let mut done = LocalPrefs {
+            onboarding_complete: Some(true),
+            onboarding_version: crate::onboarding::CURRENT_ONBOARDING_VERSION,
+            ..LocalPrefs::default()
+        };
+        initialize_onboarding_seen(&mut done, false, Some(&done_path), true).unwrap();
+        assert_eq!(done.onboarding_complete, Some(true));
+
+        // Legacy state without the field reads as None / version 0 and shows onboarding once.
         let legacy_path = dir.path().join("legacy.json");
         crate::secure_store::write_encrypted(
             &legacy_path,
@@ -362,10 +478,11 @@ mod tests {
         .unwrap();
         let mut legacy = load_file(&legacy_path).unwrap();
         assert_eq!(legacy.onboarding_complete, None);
+        assert_eq!(legacy.onboarding_version, 0);
         initialize_onboarding_seen(&mut legacy, false, Some(&legacy_path), true).unwrap();
         assert_eq!(
             load_file(&legacy_path).unwrap().onboarding_complete,
-            Some(true)
+            Some(false)
         );
     }
 

@@ -1,6 +1,7 @@
 //! In-memory host for deterministic state and Rune runtime tests.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -13,6 +14,8 @@ use crate::platform::{
     AppUninstallRequest, ClipImageRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest,
     LauncherMonitor, OcrRequest, PrivilegedScanRequest, ScriptRunRequest, UiHost, UninstallOutcome,
 };
+
+type PluginPreferenceWrite = (String, BTreeMap<String, serde_json::Value>, Vec<String>);
 
 #[derive(Clone, Debug)]
 struct FakeAudioState {
@@ -180,6 +183,28 @@ struct FakeHostInner {
     startup: Cell<bool>,
     defer_entrance: Cell<bool>,
     launcher_monitor: RefCell<Option<LauncherMonitor>>,
+    plugin_discovery: RefCell<(
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    )>,
+    plugin_requests: RefCell<Vec<crate::plugins::PluginHostRequest>>,
+    plugin_shutdown_calls: Cell<u32>,
+    plugin_preferences: RefCell<BTreeMap<String, BTreeMap<String, serde_json::Value>>>,
+    plugin_preference_writes: RefCell<Vec<PluginPreferenceWrite>>,
+    uninstalled_plugins: RefCell<Vec<String>>,
+    plugin_dev_paths: RefCell<Vec<String>>,
+    plugin_registry_json: RefCell<Option<String>>,
+    plugin_registry_error: RefCell<Option<String>>,
+    plugin_archive_bytes: RefCell<Option<Vec<u8>>>,
+    plugin_archive_error: RefCell<Option<String>>,
+    plugin_registry_cache: RefCell<Option<String>>,
+    plugin_registry_fetches: RefCell<Vec<String>>,
+    plugin_archive_fetches: RefCell<Vec<String>>,
+    marketplace_registry_requests: RefCell<Vec<String>>,
+    marketplace_install_requests:
+        RefCell<Vec<crate::plugins::marketplace::MarketplaceInstallRequest>>,
+    clipboard_text: RefCell<Option<String>>,
+    plugin_artwork_requests: RefCell<Vec<crate::plugins::artwork::PluginArtworkRequest>>,
 }
 
 /// Shared handle around recorded host calls. Cloning keeps pointing at the same log.
@@ -371,6 +396,93 @@ impl FakeHost {
 
     pub fn compressed_zips(&self) -> Vec<(Vec<PathBuf>, PathBuf)> {
         self.inner.compressed_zips.borrow().clone()
+    }
+
+    pub fn plugin_requests(&self) -> Vec<crate::plugins::PluginHostRequest> {
+        self.inner.plugin_requests.borrow().clone()
+    }
+
+    pub fn plugin_shutdown_calls(&self) -> u32 {
+        self.inner.plugin_shutdown_calls.get()
+    }
+
+    pub fn set_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: BTreeMap<String, serde_json::Value>,
+    ) {
+        self.inner
+            .plugin_preferences
+            .borrow_mut()
+            .insert(plugin_id.to_owned(), values);
+    }
+
+    pub fn plugin_preference_writes(&self) -> Vec<PluginPreferenceWrite> {
+        self.inner.plugin_preference_writes.borrow().clone()
+    }
+
+    pub fn uninstalled_plugins(&self) -> Vec<String> {
+        self.inner.uninstalled_plugins.borrow().clone()
+    }
+
+    pub fn plugin_dev_paths(&self) -> Vec<String> {
+        self.inner.plugin_dev_paths.borrow().clone()
+    }
+
+    pub fn set_plugin_registry_json(&self, json: &str) {
+        *self.inner.plugin_registry_json.borrow_mut() = Some(json.to_owned());
+        *self.inner.plugin_registry_error.borrow_mut() = None;
+    }
+
+    pub fn set_plugin_registry_error(&self, message: Option<&str>) {
+        *self.inner.plugin_registry_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn set_plugin_archive_bytes(&self, bytes: &[u8]) {
+        *self.inner.plugin_archive_bytes.borrow_mut() = Some(bytes.to_vec());
+        *self.inner.plugin_archive_error.borrow_mut() = None;
+    }
+
+    pub fn set_plugin_archive_error(&self, message: Option<&str>) {
+        *self.inner.plugin_archive_error.borrow_mut() = message.map(str::to_owned);
+    }
+
+    pub fn plugin_registry_fetches(&self) -> Vec<String> {
+        self.inner.plugin_registry_fetches.borrow().clone()
+    }
+
+    pub fn plugin_archive_fetches(&self) -> Vec<String> {
+        self.inner.plugin_archive_fetches.borrow().clone()
+    }
+
+    pub fn marketplace_registry_requests(&self) -> Vec<String> {
+        self.inner.marketplace_registry_requests.borrow().clone()
+    }
+
+    pub fn marketplace_install_requests(
+        &self,
+    ) -> Vec<crate::plugins::marketplace::MarketplaceInstallRequest> {
+        self.inner.marketplace_install_requests.borrow().clone()
+    }
+
+    pub fn set_plugin_registry_cache(&self, json: Option<&str>) {
+        *self.inner.plugin_registry_cache.borrow_mut() = json.map(str::to_owned);
+    }
+
+    pub fn plugin_artwork_requests(&self) -> Vec<crate::plugins::artwork::PluginArtworkRequest> {
+        self.inner.plugin_artwork_requests.borrow().clone()
+    }
+
+    pub fn set_discovered_plugins(
+        &self,
+        plugins: Vec<crate::plugins::DiscoveredPlugin>,
+        issues: Vec<crate::plugins::PluginIssue>,
+    ) {
+        *self.inner.plugin_discovery.borrow_mut() = (plugins, issues);
+    }
+
+    pub fn set_clipboard_text(&self, text: Option<&str>) {
+        *self.inner.clipboard_text.borrow_mut() = text.map(str::to_owned);
     }
 
     pub fn huds(&self) -> Vec<(String, String)> {
@@ -644,6 +756,171 @@ impl UiHost for FakeHost {
 
     fn quit(&self) {
         self.inner.quit_requested.set(true);
+    }
+
+    fn discover_plugins(
+        &self,
+    ) -> (
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    ) {
+        self.inner.plugin_discovery.borrow().clone()
+    }
+
+    fn plugin_request(&self, request: crate::plugins::PluginHostRequest) {
+        self.inner.plugin_requests.borrow_mut().push(request);
+    }
+
+    fn plugin_shutdown_all(&self) {
+        self.inner
+            .plugin_shutdown_calls
+            .set(self.inner.plugin_shutdown_calls.get() + 1);
+    }
+
+    fn set_plugin_dev_paths(&self, paths: &[String]) {
+        *self.inner.plugin_dev_paths.borrow_mut() = paths.to_vec();
+    }
+
+    fn read_plugin_preferences(
+        &self,
+        plugin_id: &str,
+    ) -> Result<BTreeMap<String, serde_json::Value>, String> {
+        Ok(self
+            .inner
+            .plugin_preferences
+            .borrow()
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn write_plugin_preferences(
+        &self,
+        plugin_id: &str,
+        values: &BTreeMap<String, serde_json::Value>,
+        secret_keys: &[String],
+    ) -> Result<(), String> {
+        self.inner.plugin_preference_writes.borrow_mut().push((
+            plugin_id.to_owned(),
+            values.clone(),
+            secret_keys.to_vec(),
+        ));
+        let mut stored = self.inner.plugin_preferences.borrow_mut();
+        let entry = stored.entry(plugin_id.to_owned()).or_default();
+        for (key, value) in values {
+            let is_secret = secret_keys.iter().any(|secret| secret == key);
+            if is_secret
+                && value
+                    .as_str()
+                    .is_some_and(|text| text == crate::plugins::SECRET_PREF_MASK)
+            {
+                continue;
+            }
+            if is_secret && value.as_str().is_some_and(str::is_empty) {
+                entry.remove(key);
+            } else {
+                entry.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        self.inner
+            .uninstalled_plugins
+            .borrow_mut()
+            .push(plugin_id.to_owned());
+        self.inner.plugin_preferences.borrow_mut().remove(plugin_id);
+        self.inner
+            .plugin_discovery
+            .borrow_mut()
+            .0
+            .retain(|plugin| plugin.manifest.id != plugin_id);
+        Ok(())
+    }
+
+    fn stop_plugin_worker(&self, plugin_id: &str) {
+        self.inner.plugin_requests.borrow_mut().push(
+            crate::plugins::PluginHostRequest::StopPlugin {
+                plugin_id: plugin_id.to_owned(),
+            },
+        );
+    }
+
+    fn fetch_plugin_registry(&self, url: &str) -> Result<String, String> {
+        crate::plugins::marketplace::validate_marketplace_url(url)?;
+        self.inner
+            .plugin_registry_fetches
+            .borrow_mut()
+            .push(url.to_owned());
+        if let Some(message) = self.inner.plugin_registry_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let Some(json) = self.inner.plugin_registry_json.borrow().clone() else {
+            return Err("No mock plugin registry configured".to_owned());
+        };
+        if json.len() > crate::plugins::marketplace::MAX_REGISTRY_BYTES {
+            return Err("Plugin registry response exceeds the 2 MiB limit".to_owned());
+        }
+        Ok(json)
+    }
+
+    fn download_plugin_archive(&self, url: &str) -> Result<Vec<u8>, String> {
+        crate::plugins::marketplace::validate_marketplace_url(url)?;
+        self.inner
+            .plugin_archive_fetches
+            .borrow_mut()
+            .push(url.to_owned());
+        if let Some(message) = self.inner.plugin_archive_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        let Some(bytes) = self.inner.plugin_archive_bytes.borrow().clone() else {
+            return Err("No mock plugin archive configured".to_owned());
+        };
+        if bytes.len() > crate::plugins::marketplace::MAX_ARCHIVE_BYTES {
+            return Err("Plugin archive exceeds the 64 MiB limit".to_owned());
+        }
+        Ok(bytes)
+    }
+
+    fn read_plugin_registry_cache(&self) -> Result<Option<String>, String> {
+        Ok(self.inner.plugin_registry_cache.borrow().clone())
+    }
+
+    fn write_plugin_registry_cache(&self, json: &str) -> Result<(), String> {
+        *self.inner.plugin_registry_cache.borrow_mut() = Some(json.to_owned());
+        Ok(())
+    }
+
+    fn spawn_plugin_registry_fetch(&self, url: &str) {
+        self.inner
+            .marketplace_registry_requests
+            .borrow_mut()
+            .push(url.to_owned());
+    }
+
+    fn spawn_plugin_install(
+        &self,
+        request: crate::plugins::marketplace::MarketplaceInstallRequest,
+    ) {
+        self.inner
+            .marketplace_install_requests
+            .borrow_mut()
+            .push(request);
+    }
+
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        Ok(self.inner.clipboard_text.borrow().clone())
+    }
+
+    fn load_plugin_artwork(&self, request: crate::plugins::artwork::PluginArtworkRequest) {
+        self.inner
+            .plugin_artwork_requests
+            .borrow_mut()
+            .push(request);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {

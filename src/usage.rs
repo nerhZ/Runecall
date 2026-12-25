@@ -54,6 +54,14 @@ impl Usage {
         0.5f64.powf(age_days / RECENCY_HALF_LIFE_DAYS)
     }
 
+    /// Unix timestamp when `id` was last used (0 if never recorded).
+    pub fn last_used(&self, id: &str) -> u64 {
+        self.entries
+            .get(id)
+            .filter(|entry| entry.count > 0)
+            .map_or(0, |entry| entry.last_used)
+    }
+
     /// Normalised 0..1 frecency factor. Multiplied by `MAX_MULTIPLIER_BOOST` in search.
     pub fn factor(&self, id: &str, now: u64) -> f32 {
         let Some(entry) = self.entries.get(id) else {

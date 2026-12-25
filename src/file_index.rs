@@ -25,17 +25,23 @@ pub struct DefaultRoot {
 
 static DEFAULT_ROOTS: OnceLock<Vec<DefaultRoot>> = OnceLock::new();
 
-/// Built-in folders indexed by default (Desktop, Documents, Downloads), when they exist.
+/// Built-in user folders indexed by default (Desktop, Documents, Downloads, Pictures, Videos,
+/// Music, and OneDrive), when they exist.
 pub fn default_root_entries() -> &'static [DefaultRoot] {
     DEFAULT_ROOTS
         .get_or_init(|| {
             let Some(dirs) = directories::UserDirs::new() else {
                 return Vec::new();
             };
+            let onedrive = dirs.home_dir().join("OneDrive");
             let candidates = [
                 ("Desktop", dirs.desktop_dir().map(|p| p.to_path_buf())),
                 ("Documents", dirs.document_dir().map(|p| p.to_path_buf())),
                 ("Downloads", dirs.download_dir().map(|p| p.to_path_buf())),
+                ("Pictures", dirs.picture_dir().map(|p| p.to_path_buf())),
+                ("Videos", dirs.video_dir().map(|p| p.to_path_buf())),
+                ("Music", dirs.audio_dir().map(|p| p.to_path_buf())),
+                ("OneDrive", Some(onedrive)),
             ];
             let mut seen = Vec::new();
             let mut roots = Vec::new();
@@ -58,10 +64,10 @@ pub fn default_root_entries() -> &'static [DefaultRoot] {
 
 /// Whether a fixed drive root is enabled in Settings -> Files.
 pub fn drive_enabled(settings: &Settings, root: &Path) -> bool {
-    !settings
-        .file_search_disabled_drives
-        .iter()
-        .any(|disabled| !disabled.trim().is_empty() && same_root(Path::new(disabled.trim()), root))
+    settings.file_search_index_drives
+        && !settings.file_search_disabled_drives.iter().any(|disabled| {
+            !disabled.trim().is_empty() && same_root(Path::new(disabled.trim()), root)
+        })
 }
 
 fn enabled_drive_roots_from(settings: &Settings, system_roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -416,28 +422,132 @@ fn removal_prefixes_match(file_key: &str, remove_prefixes: &[String]) -> bool {
     false
 }
 
-fn skipped_dir_path(path: &Path, name: &str) -> bool {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileScanOptions {
+    pub include_system: bool,
+    pub excludes: Vec<PathBuf>,
+}
+
+impl FileScanOptions {
+    pub fn from_settings(settings: &Settings) -> Self {
+        let excludes = settings
+            .file_search_excludes
+            .iter()
+            .map(|raw| raw.trim())
+            .filter(|trimmed| !trimmed.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        Self {
+            include_system: settings.file_search_include_system,
+            excludes,
+        }
+    }
+
+    /// Options for elevated user-approved privileged-route scans.
+    pub fn privileged() -> Self {
+        Self {
+            include_system: true,
+            excludes: Vec::new(),
+        }
+    }
+}
+
+fn path_is_excluded(path: &Path, exclude_keys: &[String]) -> bool {
+    if exclude_keys.is_empty() {
+        return false;
+    }
+    let key = normalized_path_key(path);
+    removal_prefixes_match(&key, exclude_keys)
+}
+
+fn is_filesystem_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    raw == "/"
+        || raw == "\\"
+        || (bytes.len() == 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
+fn skipped_dir_path(path: &Path, name: &str, include_system: bool) -> bool {
     let lower = name.to_ascii_lowercase();
-    let common = name.starts_with('.')
-        || lower == "$recycle.bin"
-        || lower == "system volume information"
-        || lower == "windowsapps"
-        || lower == "winsxs";
+    let always_skip = name.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "$recycle.bin" | "system volume information" | "windowsapps" | "winsxs"
+        );
     #[cfg(not(windows))]
-    {
-        let root_mount = path.parent().is_some_and(|parent| parent == Path::new("/"));
-        common
-            || (root_mount
-                && matches!(
-                    lower.as_str(),
-                    "proc" | "sys" | "dev" | "run" | "snap" | "tmp" | "lost+found"
-                ))
+    let root_mount = path.parent().is_some_and(|parent| parent == Path::new("/"));
+    #[cfg(not(windows))]
+    let always_skip = always_skip
+        || (root_mount
+            && matches!(
+                lower.as_str(),
+                "proc" | "sys" | "dev" | "run" | "snap" | "tmp" | "lost+found"
+            ));
+    if always_skip {
+        return true;
     }
-    #[cfg(windows)]
-    {
-        let _ = path;
-        common
+    if include_system {
+        return false;
     }
+    let at_root = path.parent().is_some_and(is_filesystem_root);
+    if at_root
+        && matches!(
+            lower.as_str(),
+            "windows"
+                | "program files"
+                | "program files (x86)"
+                | "programdata"
+                | "perflogs"
+                | "recovery"
+                | "msocache"
+                | "intel"
+                | "amd"
+                | "nvidia"
+                | "steamlibrary"
+        )
+    {
+        return true;
+    }
+    #[cfg(not(windows))]
+    if root_mount
+        && matches!(
+            lower.as_str(),
+            "usr" | "lib" | "lib64" | "var" | "etc" | "opt" | "boot" | "sbin" | "bin"
+        )
+    {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "node_modules"
+            | "__pycache__"
+            | "venv"
+            | "site-packages"
+            | "dist-packages"
+            | "steamapps"
+            | "curseforge"
+            | "dart-sdk"
+            | "gpucache"
+            | "code cache"
+            | "shadercache"
+            | "cacheddata"
+            | "appdata"
+            | "my games"
+            | "saved games"
+            | "electronic arts"
+            | "rockstar games"
+            | "paradox interactive"
+            | "wargaming.net"
+            | "ubisoft"
+            | "blizzard"
+    )
 }
 
 fn sort_and_dedup(files: &mut Vec<FileEntry>) {
@@ -445,7 +555,7 @@ fn sort_and_dedup(files: &mut Vec<FileEntry>) {
     files.dedup_by(|a, b| normalized_path_key(&a.path) == normalized_path_key(&b.path));
 }
 
-const CACHE_MAGIC: &[u8; 8] = b"RNCIDX3\0";
+const CACHE_MAGIC: &[u8; 8] = b"RNCIDX6\0";
 const LEGACY_CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
@@ -461,6 +571,31 @@ fn push_varint(out: &mut Vec<u8>, mut value: u32) {
         value >>= 7;
     }
     out.push(value as u8);
+}
+
+fn push_varint_u64(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push((value as u8) | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn take_varint_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    loop {
+        let byte = *bytes.get(*pos)?;
+        *pos += 1;
+        if shift >= 64 {
+            return None;
+        }
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+    }
 }
 
 fn take_varint(bytes: &[u8], pos: &mut usize) -> Option<u32> {
@@ -480,12 +615,23 @@ fn take_varint(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     }
 }
 
-fn encode_binary_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>, String> {
+fn encode_binary_cache(
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+    files: &[FileEntry],
+) -> Result<Vec<u8>, String> {
     let root_strings: Vec<String> = roots
         .iter()
         .map(|root| root.to_string_lossy().into_owned())
         .collect();
     let root_keys = sorted_root_keys(roots);
+    let mut exclude_strings: Vec<String> = options
+        .excludes
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    exclude_strings.sort();
+    exclude_strings.dedup();
     let mut key_buf = String::new();
     let mut selected: Vec<&FileEntry> = Vec::with_capacity(files.len());
     for file in files {
@@ -508,6 +654,14 @@ fn encode_binary_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>
         push_varint(&mut out, len);
         out.extend_from_slice(root.as_bytes());
     }
+    out.push(u8::from(options.include_system));
+    push_varint(&mut out, exclude_strings.len() as u32);
+    for exclude in &exclude_strings {
+        let len = u32::try_from(exclude.len())
+            .map_err(|_| "Excluded folder path is too long to cache".to_owned())?;
+        push_varint(&mut out, len);
+        out.extend_from_slice(exclude.as_bytes());
+    }
     push_varint(&mut out, file_count);
     let mut previous: Vec<u8> = Vec::new();
     for file in selected {
@@ -523,13 +677,18 @@ fn encode_binary_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>
         push_varint(&mut out, suffix.len() as u32);
         out.extend_from_slice(suffix);
         out.push(file.rank);
+        push_varint_u64(&mut out, file.modified);
         previous.clear();
         previous.extend_from_slice(bytes);
     }
     Ok(out)
 }
 
-fn decode_binary_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
+fn decode_binary_cache(
+    bytes: &[u8],
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Option<Vec<FileEntry>> {
     if !bytes.starts_with(CACHE_MAGIC) {
         return None;
     }
@@ -551,6 +710,30 @@ fn decode_binary_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>
     {
         return None;
     }
+    let include_system = match *bytes.get(pos)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    pos += 1;
+    if include_system != options.include_system {
+        return None;
+    }
+    let exclude_count = take_varint(bytes, &mut pos)? as usize;
+    if exclude_count > 1024 {
+        return None;
+    }
+    let mut cached_excludes = Vec::with_capacity(exclude_count);
+    for _ in 0..exclude_count {
+        let len = take_varint(bytes, &mut pos)? as usize;
+        let end = pos.checked_add(len)?;
+        let raw = bytes.get(pos..end)?;
+        pos = end;
+        cached_excludes.push(PathBuf::from(String::from_utf8(raw.to_vec()).ok()?));
+    }
+    if sorted_root_keys(&cached_excludes) != sorted_root_keys(&options.excludes) {
+        return None;
+    }
     let file_count = take_varint(bytes, &mut pos)? as usize;
     if file_count > bytes.len().saturating_sub(pos) {
         return None;
@@ -568,13 +751,18 @@ fn decode_binary_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>
         pos = end;
         let rank = *bytes.get(pos)?;
         pos += 1;
+        let modified = take_varint_u64(bytes, &mut pos)?;
         let mut raw = Vec::with_capacity(prefix + suffix_len);
         raw.extend_from_slice(&previous[..prefix]);
         raw.extend_from_slice(suffix);
         let text = String::from_utf8(raw).ok()?;
         previous.clear();
         previous.extend_from_slice(text.as_bytes());
-        files.push(FileEntry::from_path_with_rank(PathBuf::from(text), rank));
+        files.push(FileEntry::from_path_with_meta(
+            PathBuf::from(text),
+            Some(rank),
+            modified,
+        ));
     }
     if pos != bytes.len() {
         return None;
@@ -609,21 +797,29 @@ fn decode_legacy_json_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileE
 }
 
 /// Load a cached index plus whether it came from the legacy JSON format.
-pub fn load_cache_with_legacy(path: &Path, roots: &[PathBuf]) -> Option<(Vec<FileEntry>, bool)> {
+pub fn load_cache_with_legacy(
+    path: &Path,
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Option<(Vec<FileEntry>, bool)> {
     if roots.is_empty() {
         return None;
     }
     let bytes = crate::secure_store::read_bytes(path).ok()??;
     if bytes.starts_with(CACHE_MAGIC) {
-        decode_binary_cache(&bytes, roots).map(|files| (files, false))
+        decode_binary_cache(&bytes, roots, options).map(|files| (files, false))
     } else {
         decode_legacy_json_cache(&bytes, roots).map(|files| (files, true))
     }
 }
 
 /// Load a cached index when the version and effective root set match.
-pub fn load_cache(path: &Path, roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
-    load_cache_with_legacy(path, roots).map(|(files, _)| files)
+pub fn load_cache(
+    path: &Path,
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Option<Vec<FileEntry>> {
+    load_cache_with_legacy(path, roots, options).map(|(files, _)| files)
 }
 
 /// Cache file holding files found by an elevated privileged-route scan.
@@ -640,14 +836,23 @@ pub fn privileged_cache_path(index_cache: &Path) -> PathBuf {
 }
 
 /// Serialize and encrypt a file index cache without touching the disk.
-pub fn encode_cache(roots: &[PathBuf], files: &[FileEntry]) -> Result<Vec<u8>, String> {
-    let bytes = encode_binary_cache(roots, files)?;
+pub fn encode_cache(
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+    files: &[FileEntry],
+) -> Result<Vec<u8>, String> {
+    let bytes = encode_binary_cache(roots, options, files)?;
     crate::secure_store::encrypt_bytes(&bytes)
 }
 
 /// Persist the index with its root set so stale roots are ignored on the next startup.
-pub fn save_cache(path: &Path, roots: &[PathBuf], files: &[FileEntry]) -> Result<(), String> {
-    let encrypted = encode_cache(roots, files)?;
+pub fn save_cache(
+    path: &Path,
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+    files: &[FileEntry],
+) -> Result<(), String> {
+    let encrypted = encode_cache(roots, options, files)?;
     crate::config::write_atomic_bytes(path, &encrypted)
 }
 
@@ -661,13 +866,289 @@ pub struct FileScanProgress {
 /// normalized path so cache front-coding and incremental merges stay linear.
 #[cfg(test)]
 fn scan_file_roots(roots: &[PathBuf]) -> FileScan {
-    scan_file_roots_with_progress(roots, None, &mut |_| {})
+    scan_file_roots_with_progress(roots, &FileScanOptions::default(), None, &mut |_| {})
+}
+
+fn metadata_modified_secs(metadata: &fs::Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_secs())
+}
+
+fn dir_has_cachedir_tag(entries: &[fs::DirEntry]) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.file_name().eq_ignore_ascii_case("CACHEDIR.TAG"))
+}
+
+const MAX_GITIGNORE_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Debug)]
+struct GitIgnoreRule {
+    pattern: String,
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+}
+
+#[derive(Clone, Debug)]
+struct IgnoreStack {
+    base_dir: String,
+    rules: Vec<GitIgnoreRule>,
+    parent: Option<Arc<IgnoreStack>>,
+}
+
+fn normalize_ignore_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let ch = if ch == '\\' {
+            '/'
+        } else if cfg!(windows) {
+            ch.to_ascii_lowercase()
+        } else {
+            ch
+        };
+        out.push(ch);
+    }
+    while out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    out
+}
+
+fn normalize_ignore_pattern(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let ch = if ch == '\\' {
+            '/'
+        } else if cfg!(windows) {
+            ch.to_ascii_lowercase()
+        } else {
+            ch
+        };
+        out.push(ch);
+    }
+    out
+}
+
+fn parse_gitignore(contents: &str) -> Vec<GitIgnoreRule> {
+    let mut rules = Vec::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut s = trimmed;
+        let mut negated = false;
+        if let Some(rest) = s.strip_prefix('!') {
+            negated = true;
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix(r"\#").or_else(|| s.strip_prefix(r"\!")) {
+            s = rest;
+        }
+        if s.is_empty() {
+            continue;
+        }
+        let dir_only = s.ends_with('/');
+        if dir_only {
+            s = s.trim_end_matches('/');
+        }
+        if s.is_empty() {
+            continue;
+        }
+        let norm = normalize_ignore_pattern(s);
+        let anchored = norm.contains('/');
+        let pattern = norm.strip_prefix('/').unwrap_or(&norm).to_owned();
+        if pattern.is_empty() {
+            continue;
+        }
+        rules.push(GitIgnoreRule {
+            pattern,
+            negated,
+            dir_only,
+            anchored,
+        });
+    }
+    rules
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let mut pi = 0usize;
+    let mut ti = 0usize;
+    let mut stars: Vec<(usize, usize, bool)> = Vec::new();
+    let mut steps = 0usize;
+    const MAX_STEPS: usize = 8192;
+    loop {
+        steps += 1;
+        if steps > MAX_STEPS {
+            return false;
+        }
+        if ti < t.len() && pi < p.len() && p[pi] == b'*' {
+            if pi + 1 < p.len() && p[pi + 1] == b'*' {
+                let mut next = pi + 2;
+                if next < p.len() && p[next] == b'/' {
+                    next += 1;
+                }
+                stars.push((next, ti, true));
+                pi = next;
+            } else {
+                stars.push((pi + 1, ti, false));
+                pi += 1;
+            }
+            continue;
+        }
+        if ti < t.len() && pi < p.len() && (p[pi] == t[ti] || (p[pi] == b'?' && t[ti] != b'/')) {
+            pi += 1;
+            ti += 1;
+            continue;
+        }
+        if ti == t.len() {
+            while pi < p.len() && p[pi] == b'*' {
+                if pi + 1 < p.len() && p[pi + 1] == b'*' {
+                    pi += 2;
+                    if pi < p.len() && p[pi] == b'/' {
+                        pi += 1;
+                    }
+                } else {
+                    pi += 1;
+                }
+            }
+            if pi == p.len() {
+                return true;
+            }
+        }
+        let mut backtracked = false;
+        while let Some((sp, mut st, any)) = stars.pop() {
+            if st < t.len() && (any || t[st] != b'/') {
+                st += 1;
+                stars.push((sp, st, any));
+                pi = sp;
+                ti = st;
+                backtracked = true;
+                break;
+            }
+        }
+        if !backtracked {
+            return false;
+        }
+    }
+}
+
+impl IgnoreStack {
+    fn from_dir(dir: &Path, parent: Option<Arc<IgnoreStack>>) -> Option<Arc<IgnoreStack>> {
+        let ignore_path = dir.join(".gitignore");
+        let Ok(meta) = fs::symlink_metadata(&ignore_path) else {
+            return parent;
+        };
+        if !meta.is_file() || meta.len() > MAX_GITIGNORE_BYTES {
+            return parent;
+        }
+        let Ok(contents) = fs::read_to_string(&ignore_path) else {
+            return parent;
+        };
+        let rules = parse_gitignore(&contents);
+        if rules.is_empty() {
+            return parent;
+        }
+        Some(Arc::new(Self {
+            base_dir: normalize_ignore_path(dir),
+            rules,
+            parent,
+        }))
+    }
+
+    fn from_entries(
+        dir: &Path,
+        entries: &[fs::DirEntry],
+        parent: Option<Arc<IgnoreStack>>,
+    ) -> Option<Arc<IgnoreStack>> {
+        if !entries
+            .iter()
+            .any(|entry| entry.file_name().eq_ignore_ascii_case(".gitignore"))
+        {
+            return parent;
+        }
+        Self::from_dir(dir, parent)
+    }
+
+    fn for_ancestor_chain(dir: &Path, root_keys: &[String]) -> Option<Arc<IgnoreStack>> {
+        let mut best_chain: Option<Vec<PathBuf>> = None;
+        for root_key in root_keys {
+            let mut chain = Vec::new();
+            let mut current = Some(dir);
+            while let Some(part) = current {
+                chain.push(part.to_path_buf());
+                if normalized_path_key(part) == *root_key {
+                    best_chain = Some(chain);
+                    break;
+                }
+                current = part.parent();
+            }
+            if best_chain.is_some() {
+                break;
+            }
+        }
+        let chain = best_chain?;
+        let mut stack: Option<Arc<IgnoreStack>> = None;
+        for ancestor in chain.into_iter().rev() {
+            stack = Self::from_dir(&ancestor, stack);
+        }
+        stack
+    }
+
+    fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        let mut layers: Vec<&IgnoreStack> = Vec::new();
+        let mut cur = Some(self);
+        while let Some(layer) = cur {
+            layers.push(layer);
+            cur = layer.parent.as_deref();
+        }
+        layers.reverse();
+
+        let norm_path = normalize_ignore_path(path);
+        let basename = norm_path.rsplit('/').next().unwrap_or(norm_path.as_str());
+        let mut ignored = false;
+        for layer in layers {
+            let rel = if layer.base_dir == "/" {
+                norm_path.strip_prefix('/').unwrap_or(&norm_path)
+            } else {
+                let Some(rest) = norm_path
+                    .strip_prefix(layer.base_dir.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                else {
+                    continue;
+                };
+                rest
+            };
+            for rule in &layer.rules {
+                if rule.dir_only && !is_dir {
+                    continue;
+                }
+                let matched = if rule.anchored {
+                    glob_match(&rule.pattern, rel)
+                } else {
+                    glob_match(&rule.pattern, basename)
+                };
+                if matched {
+                    ignored = !rule.negated;
+                }
+            }
+        }
+        ignored
+    }
 }
 
 /// Uncapped cancellable scan that reports directory/file counts at most every few hundred
 /// entries so the UI can display live indexing progress.
 pub fn scan_file_roots_with_progress(
     roots: &[PathBuf],
+    options: &FileScanOptions,
     cancel: Option<&AtomicBool>,
     progress: &mut dyn FnMut(FileScanProgress),
 ) -> FileScan {
@@ -678,13 +1159,17 @@ pub fn scan_file_roots_with_progress(
         }
     };
 
+    let exclude_keys = sorted_root_keys(&options.excludes);
     let mut dirs_scanned = 0usize;
     let mut last_reported_dirs = 0usize;
     let mut last_reported_files = 0usize;
     let mut seen_dirs = HashSet::new();
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    let mut queue: VecDeque<(PathBuf, Option<Arc<IgnoreStack>>)> = VecDeque::new();
     let mut privileged_routes = PrivilegedRouteSet::default();
     for root in roots {
+        if path_is_excluded(root, &exclude_keys) {
+            continue;
+        }
         let metadata = match fs::symlink_metadata(root) {
             Ok(metadata) => metadata,
             Err(err) => {
@@ -706,11 +1191,11 @@ pub fn scan_file_roots_with_progress(
             );
             continue;
         }
-        queue.push_back(root.clone());
+        queue.push_back((root.clone(), None));
     }
     // Breadth-first traversal prioritizes shallow files across all roots; overlapping roots
     // (for example Desktop plus its parent drive) are scanned once via `seen_dirs`.
-    'queue: while let Some(dir) = queue.pop_front() {
+    'queue: while let Some((dir, parent_ignore)) = queue.pop_front() {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             break;
         }
@@ -733,6 +1218,14 @@ pub fn scan_file_roots_with_progress(
             }
         };
         let entries: Vec<_> = read.filter_map(Result::ok).collect();
+        if !options.include_system && dir_has_cachedir_tag(&entries) {
+            continue;
+        }
+        let ignore = if !options.include_system {
+            IgnoreStack::from_entries(&dir, &entries, parent_ignore)
+        } else {
+            None
+        };
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -748,7 +1241,7 @@ pub fn scan_file_roots_with_progress(
             };
             let path = entry.path();
             #[cfg(windows)]
-            {
+            let modified = {
                 let Ok(metadata) = entry.metadata() else {
                     continue;
                 };
@@ -757,13 +1250,25 @@ pub fn scan_file_roots_with_progress(
                 {
                     continue;
                 }
-            }
+                metadata_modified_secs(&metadata)
+            };
             #[cfg(not(windows))]
-            if file_type.is_symlink() {
-                continue;
-            }
+            let modified = {
+                if file_type.is_symlink() {
+                    continue;
+                }
+                entry
+                    .metadata()
+                    .ok()
+                    .map_or(0, |meta| metadata_modified_secs(&meta))
+            };
             if file_type.is_dir() {
-                if !skipped_dir_path(&path, &name) {
+                if !path_is_excluded(&path, &exclude_keys)
+                    && !skipped_dir_path(&path, &name, options.include_system)
+                    && !ignore
+                        .as_deref()
+                        .is_some_and(|stack| stack.is_ignored(&path, true))
+                {
                     child_dirs.push(path);
                 }
                 continue;
@@ -771,10 +1276,18 @@ pub fn scan_file_roots_with_progress(
             if !file_type.is_file() {
                 continue;
             }
-            scan.files.push(FileEntry::from_path(path));
+            if path_is_excluded(&path, &exclude_keys)
+                || ignore
+                    .as_deref()
+                    .is_some_and(|stack| stack.is_ignored(&path, false))
+            {
+                continue;
+            }
+            scan.files
+                .push(FileEntry::from_path_with_meta(path, None, modified));
         }
         for child in child_dirs {
-            queue.push_back(child);
+            queue.push_back((child, ignore.clone()));
         }
         if dirs_scanned.saturating_sub(last_reported_dirs) >= 128
             || scan.files.len().saturating_sub(last_reported_files) >= 2048
@@ -811,7 +1324,15 @@ fn chain_from_root<'a>(path: &'a Path, root_key: &str) -> Option<Vec<&'a Path>> 
 }
 
 /// Returns the directory flag when `path` is eligible relative to at least one root.
-fn classify_existing(path: &Path, root_keys: &[String]) -> Option<bool> {
+fn classify_existing(
+    path: &Path,
+    root_keys: &[String],
+    options: &FileScanOptions,
+    exclude_keys: &[String],
+) -> Option<bool> {
+    if path_is_excluded(path, exclude_keys) {
+        return None;
+    }
     let metadata = fs::symlink_metadata(path).ok()?;
     for root_key in root_keys {
         let Some(chain) = chain_from_root(path, root_key) else {
@@ -839,7 +1360,7 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<bool> {
                 .unwrap_or_default();
             if idx == 0 {
                 if meta.is_dir() {
-                    if skipped_dir_path(part, &name) {
+                    if skipped_dir_path(part, &name, options.include_system) {
                         eligible = false;
                         break;
                     }
@@ -852,9 +1373,57 @@ fn classify_existing(path: &Path, root_keys: &[String]) -> Option<bool> {
                     eligible = false;
                     break;
                 }
-            } else if !meta.is_dir() || skipped_dir_path(part, &name) {
+            } else if !meta.is_dir() || skipped_dir_path(part, &name, options.include_system) {
                 eligible = false;
                 break;
+            }
+        }
+        if !eligible {
+            continue;
+        }
+        if !options.include_system {
+            let mut dir_check = if metadata.is_dir() {
+                Some(path)
+            } else {
+                path.parent()
+            };
+            while let Some(dir) = dir_check {
+                if dir.join("CACHEDIR.TAG").exists() {
+                    eligible = false;
+                    break;
+                }
+                if normalized_path_key(dir) == *root_key {
+                    break;
+                }
+                dir_check = dir.parent();
+            }
+            if eligible {
+                let check_dir = if metadata.is_dir() {
+                    path
+                } else {
+                    path.parent().unwrap_or(path)
+                };
+                if let Some(ignore) =
+                    IgnoreStack::for_ancestor_chain(check_dir, std::slice::from_ref(root_key))
+                {
+                    if ignore.is_ignored(path, metadata.is_dir()) {
+                        eligible = false;
+                    } else {
+                        // Directory-only and descendant rules in an ancestor .gitignore hide
+                        // files below an ignored directory, so check each ancestor directory too.
+                        let mut ancestor = Some(check_dir);
+                        while let Some(dir) = ancestor {
+                            if ignore.is_ignored(dir, true) {
+                                eligible = false;
+                                break;
+                            }
+                            if normalized_path_key(dir) == *root_key {
+                                break;
+                            }
+                            ancestor = dir.parent();
+                        }
+                    }
+                }
             }
         }
         if !eligible {
@@ -913,14 +1482,28 @@ fn scan_subtree_into(
     files: &mut Vec<FileEntry>,
     keys: &mut impl FileKeySink,
     start: &Path,
+    root_keys: &[String],
+    options: &FileScanOptions,
+    exclude_keys: &[String],
     cancel: Option<&AtomicBool>,
 ) -> bool {
     let mut added = false;
-    let mut stack: Vec<PathBuf> = vec![start.to_path_buf()];
+    let initial_ignore = if !options.include_system {
+        start
+            .parent()
+            .and_then(|parent| IgnoreStack::for_ancestor_chain(parent, root_keys))
+    } else {
+        None
+    };
+    let mut stack: Vec<(PathBuf, Option<Arc<IgnoreStack>>)> =
+        vec![(start.to_path_buf(), initial_ignore)];
     let mut seen_dirs = HashSet::new();
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, parent_ignore)) = stack.pop() {
         if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             break;
+        }
+        if path_is_excluded(&dir, exclude_keys) {
+            continue;
         }
         if !seen_dirs.insert(normalized_path_key(&dir)) {
             continue;
@@ -929,6 +1512,14 @@ fn scan_subtree_into(
             continue;
         };
         let entries: Vec<_> = read.filter_map(Result::ok).collect();
+        if !options.include_system && dir_has_cachedir_tag(&entries) {
+            continue;
+        }
+        let ignore = if !options.include_system {
+            IgnoreStack::from_entries(&dir, &entries, parent_ignore)
+        } else {
+            None
+        };
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
             if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
@@ -944,7 +1535,7 @@ fn scan_subtree_into(
             };
             let path = entry.path();
             #[cfg(windows)]
-            {
+            let modified = {
                 let Ok(metadata) = entry.metadata() else {
                     continue;
                 };
@@ -953,13 +1544,25 @@ fn scan_subtree_into(
                 {
                     continue;
                 }
-            }
+                metadata_modified_secs(&metadata)
+            };
             #[cfg(not(windows))]
-            if file_type.is_symlink() {
-                continue;
-            }
+            let modified = {
+                if file_type.is_symlink() {
+                    continue;
+                }
+                entry
+                    .metadata()
+                    .ok()
+                    .map_or(0, |meta| metadata_modified_secs(&meta))
+            };
             if file_type.is_dir() {
-                if !skipped_dir_path(&path, &name) {
+                if !path_is_excluded(&path, exclude_keys)
+                    && !skipped_dir_path(&path, &name, options.include_system)
+                    && !ignore
+                        .as_deref()
+                        .is_some_and(|stack| stack.is_ignored(&path, true))
+                {
                     child_dirs.push(path);
                 }
                 continue;
@@ -967,14 +1570,21 @@ fn scan_subtree_into(
             if !file_type.is_file() {
                 continue;
             }
+            if path_is_excluded(&path, exclude_keys)
+                || ignore
+                    .as_deref()
+                    .is_some_and(|stack| stack.is_ignored(&path, false))
+            {
+                continue;
+            }
             let key = normalized_path_key(&path);
             if keys.insert_key(key) {
-                files.push(FileEntry::from_path(path));
+                files.push(FileEntry::from_path_with_meta(path, None, modified));
                 added = true;
             }
         }
         for child in child_dirs.into_iter().rev() {
-            stack.push(child);
+            stack.push((child, ignore.clone()));
         }
     }
     added
@@ -1006,6 +1616,7 @@ fn key_set_has_prefix_or_child(keys: &BTreeSet<Box<str>>, prefix: &str) -> bool 
 
 #[derive(Default)]
 pub struct PathChangePlan {
+    root_keys: Vec<String>,
     remove_prefixes: Vec<String>,
     add_files: Vec<PathBuf>,
     scan_dirs: Vec<PathBuf>,
@@ -1018,7 +1629,12 @@ impl PathChangePlan {
             .any(|prefix| key_set_has_prefix_or_child(keys, prefix))
     }
 
-    fn collect_additions(&self, keys: &BTreeSet<Box<str>>) -> CollectedAdditions {
+    fn collect_additions(
+        &self,
+        keys: &BTreeSet<Box<str>>,
+        options: &FileScanOptions,
+    ) -> CollectedAdditions {
+        let exclude_keys = sorted_root_keys(&options.excludes);
         let mut entries = Vec::new();
         let mut overlay = NewKeyOverlay {
             base: keys,
@@ -1027,13 +1643,27 @@ impl PathChangePlan {
             keys: Vec::new(),
         };
         for path in &self.add_files {
+            if path_is_excluded(path, &exclude_keys) {
+                continue;
+            }
             let key = normalized_path_key(path);
             if overlay.insert_key(key) {
-                entries.push(FileEntry::from_path(path.clone()));
+                let modified = fs::symlink_metadata(path)
+                    .ok()
+                    .map_or(0, |meta| metadata_modified_secs(&meta));
+                entries.push(FileEntry::from_path_with_meta(path.clone(), None, modified));
             }
         }
         for dir in &self.scan_dirs {
-            scan_subtree_into(&mut entries, &mut overlay, dir, None);
+            scan_subtree_into(
+                &mut entries,
+                &mut overlay,
+                dir,
+                &self.root_keys,
+                options,
+                &exclude_keys,
+                None,
+            );
         }
         CollectedAdditions {
             entries,
@@ -1075,13 +1705,18 @@ impl PathChangePlan {
         modified
     }
 
-    fn apply(self, files: &mut Vec<FileEntry>, keys: &mut BTreeSet<Box<str>>) -> bool {
+    fn apply(
+        self,
+        files: &mut Vec<FileEntry>,
+        keys: &mut BTreeSet<Box<str>>,
+        options: &FileScanOptions,
+    ) -> bool {
         if self.remove_prefixes.is_empty() && self.add_files.is_empty() && self.scan_dirs.is_empty()
         {
             return false;
         }
         let removal = self.removal_affects(keys);
-        let additions = self.collect_additions(keys);
+        let additions = self.collect_additions(keys, options);
         if !removal && additions.entries.is_empty() {
             return false;
         }
@@ -1090,11 +1725,16 @@ impl PathChangePlan {
 }
 
 /// Classify watcher paths without mutating or cloning the index.
-pub fn plan_path_changes(roots: &[PathBuf], changed: &[PathBuf]) -> PathChangePlan {
+pub fn plan_path_changes(
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+    changed: &[PathBuf],
+) -> PathChangePlan {
     if changed.is_empty() || roots.is_empty() {
         return PathChangePlan::default();
     }
     let root_keys = sorted_root_keys(roots);
+    let exclude_keys = sorted_root_keys(&options.excludes);
     let mut remove_prefixes: Vec<String> = Vec::new();
     let mut add_files: Vec<PathBuf> = Vec::new();
     let mut scan_dirs: Vec<PathBuf> = Vec::new();
@@ -1110,15 +1750,41 @@ pub fn plan_path_changes(roots: &[PathBuf], changed: &[PathBuf]) -> PathChangePl
         {
             continue;
         }
+        if removal_prefixes_match(&key, &exclude_keys) {
+            remove_prefixes.push(key);
+            continue;
+        }
+        if !options.include_system
+            && path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+        {
+            // A created or edited .gitignore changes which descendants belong in the index;
+            // rescan its parent directory so newly ignored files are dropped and unignored
+            // files are picked up.
+            if let Some(parent) = path.parent()
+                && let Some(true) = classify_existing(parent, &root_keys, options, &exclude_keys)
+            {
+                remove_prefixes.push(normalized_path_key(parent));
+                if !scan_dirs.iter().any(|dir| same_root(dir, parent)) {
+                    scan_dirs.push(parent.to_path_buf());
+                }
+            } else {
+                remove_prefixes.push(key);
+            }
+            continue;
+        }
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.is_dir() => {
                 remove_prefixes.push(key);
-                if let Some(true) = classify_existing(path, &root_keys) {
+                if let Some(true) = classify_existing(path, &root_keys, options, &exclude_keys) {
                     scan_dirs.push(path.clone());
                 }
             }
             Ok(metadata) if metadata.is_file() => {
-                if let Some(false) = classify_existing(path, &root_keys) {
+                if let Some(false) = classify_existing(path, &root_keys, options, &exclude_keys) {
+                    // Replace any existing entry so the refreshed mtime and rank are applied.
+                    remove_prefixes.push(key);
                     add_files.push(path.clone());
                 } else {
                     remove_prefixes.push(key);
@@ -1130,6 +1796,7 @@ pub fn plan_path_changes(roots: &[PathBuf], changed: &[PathBuf]) -> PathChangePl
     remove_prefixes.sort();
     remove_prefixes.dedup();
     PathChangePlan {
+        root_keys,
         remove_prefixes,
         add_files,
         scan_dirs,
@@ -1141,11 +1808,12 @@ pub fn plan_path_changes(roots: &[PathBuf], changed: &[PathBuf]) -> PathChangePl
 pub fn apply_path_changes(
     files: &mut Vec<FileEntry>,
     roots: &[PathBuf],
+    options: &FileScanOptions,
     changed: &[PathBuf],
 ) -> bool {
     let mut keys = file_index_keys(files);
-    let plan = plan_path_changes(roots, changed);
-    plan.apply(files, &mut keys)
+    let plan = plan_path_changes(roots, options, changed);
+    plan.apply(files, &mut keys, options)
 }
 
 /// Shared-`Arc` variant that clones the index only when the prepared additions or removals
@@ -1154,11 +1822,12 @@ pub fn apply_path_changes_to_arc(
     files: &mut Arc<Vec<FileEntry>>,
     keys: &mut BTreeSet<Box<str>>,
     roots: &[PathBuf],
+    options: &FileScanOptions,
     changed: &[PathBuf],
 ) -> bool {
-    let plan = plan_path_changes(roots, changed);
+    let plan = plan_path_changes(roots, options, changed);
     let removal = plan.removal_affects(keys);
-    let additions = plan.collect_additions(keys);
+    let additions = plan.collect_additions(keys, options);
     if !removal && additions.entries.is_empty() {
         return false;
     }
@@ -1166,6 +1835,42 @@ pub fn apply_path_changes_to_arc(
 }
 
 /// Drop indexed files that live under any of `roots`.
+/// Pure-path check used to drop stale in-memory entries right after scan options change.
+/// The full rescan remains authoritative for filesystem-dependent rules such as CACHEDIR.TAG
+/// and `.gitignore`.
+pub fn file_path_matches_options(
+    path: &Path,
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> bool {
+    let exclude_keys = sorted_root_keys(&options.excludes);
+    if path_is_excluded(path, &exclude_keys) {
+        return false;
+    }
+    let root_keys = sorted_root_keys(roots);
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        let key = normalized_path_key(dir);
+        if root_keys.contains(&key) {
+            break;
+        }
+        if !root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key, root))
+        {
+            break;
+        }
+        let Some(name) = dir.file_name().map(|name| name.to_string_lossy()) else {
+            break;
+        };
+        if skipped_dir_path(dir, &name, options.include_system) {
+            return false;
+        }
+        ancestor = dir.parent();
+    }
+    true
+}
+
 pub fn remove_files_under_roots(files: &mut Vec<FileEntry>, roots: &[PathBuf]) -> bool {
     if roots.is_empty() {
         return false;
@@ -1204,6 +1909,7 @@ fn starts_with_ascii_case_insensitive(text: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
+#[cfg(test)]
 fn file_extension_rank(name: &str) -> Option<u8> {
     let dot = name.rfind('.')?;
     if dot == 0 || dot + 1 >= name.len() {
@@ -1222,6 +1928,7 @@ fn file_extension_rank(name: &str) -> Option<u8> {
     }
 }
 
+#[cfg(test)]
 fn extension_rank(ext: &str) -> u8 {
     match ext {
         // Pictures first: screenshots, photos, design exports.
@@ -1327,17 +2034,271 @@ fn looks_generated_stem(name: &str) -> bool {
     digits * 10 >= alnum * 6 && len >= 6
 }
 
+static USER_CONTENT_PREFIXES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Directory prefix formatted exactly like [`FileEntry::search`] so it can be matched with
+/// `starts_with` on every platform.
+fn rank_dir_prefix(path: &Path) -> String {
+    let mut key = crate::model::normalized_lower_path_text(path);
+    let separator = if cfg!(windows) { '\\' } else { '/' };
+    if !key.ends_with('\\') && !key.ends_with('/') {
+        key.push(separator);
+    }
+    key
+}
+
+fn user_content_prefixes() -> &'static [String] {
+    USER_CONTENT_PREFIXES
+        .get_or_init(|| {
+            let mut prefixes = Vec::new();
+            let push_prefix = |prefixes: &mut Vec<String>, path: &Path| {
+                let key = rank_dir_prefix(path);
+                if !prefixes.contains(&key) {
+                    prefixes.push(key);
+                }
+            };
+            if let Some(dirs) = directories::UserDirs::new() {
+                for dir in [
+                    dirs.desktop_dir(),
+                    dirs.document_dir(),
+                    dirs.download_dir(),
+                    dirs.picture_dir(),
+                    dirs.video_dir(),
+                    dirs.audio_dir(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    push_prefix(&mut prefixes, dir);
+                }
+                let onedrive = dirs.home_dir().join("OneDrive");
+                if onedrive.is_dir() {
+                    push_prefix(&mut prefixes, &onedrive);
+                }
+            }
+            prefixes
+        })
+        .as_slice()
+}
+
+fn dir_slice_lower(path_lower: &str) -> &str {
+    match (path_lower.rfind('/'), path_lower.rfind('\\')) {
+        (Some(slash), Some(backslash)) => &path_lower[..=slash.max(backslash)],
+        (Some(index), None) | (None, Some(index)) => &path_lower[..=index],
+        (None, None) => "",
+    }
+}
+
+fn is_user_content_path(dir_lower: &str) -> bool {
+    if dir_lower.is_empty() {
+        return false;
+    }
+    if user_content_prefixes()
+        .iter()
+        .any(|prefix| dir_lower.starts_with(prefix.as_str()))
+    {
+        return true;
+    }
+    dir_lower
+        .split(['\\', '/'])
+        .filter(|seg| !seg.is_empty())
+        .any(|seg| {
+            matches!(
+                seg,
+                "desktop"
+                    | "documents"
+                    | "downloads"
+                    | "pictures"
+                    | "videos"
+                    | "music"
+                    | "onedrive"
+            )
+        })
+}
+
+fn is_noise_path(dir_lower: &str) -> bool {
+    if dir_lower.is_empty() {
+        return false;
+    }
+    #[cfg(not(windows))]
+    if ["/usr/", "/lib/", "/lib64/", "/var/", "/etc/", "/opt/"]
+        .iter()
+        .any(|prefix| dir_lower.starts_with(prefix))
+    {
+        return true;
+    }
+    let mut prev: Option<&str> = None;
+    for seg in dir_lower.split(['\\', '/']).filter(|seg| !seg.is_empty()) {
+        if matches!(
+            seg,
+            "windows"
+                | "program files"
+                | "program files (x86)"
+                | "programdata"
+                | "appdata"
+                | "perflogs"
+                | "recovery"
+                | "msocache"
+                | "windowsapps"
+                | "winsxs"
+                | "steamlibrary"
+                | "steamapps"
+                | "curseforge"
+                | "epic games"
+                | "riot games"
+                | "node_modules"
+                | "__pycache__"
+                | "site-packages"
+                | "dist-packages"
+                | "dart-sdk"
+                | "rustup"
+                | "nuget"
+                | "gradle"
+                | "gpucache"
+                | "code cache"
+                | "shadercache"
+                | "cacheddata"
+                | "cache"
+                | "caches"
+                | "temp"
+                | "tmp"
+                | "textures"
+                | "shaders"
+                | "locales"
+                | "my games"
+                | "saved games"
+                | "electronic arts"
+                | "rockstar games"
+                | "paradox interactive"
+                | "wargaming.net"
+                | "ubisoft"
+                | "blizzard"
+        ) {
+            return true;
+        }
+        if let Some(p) = prev
+            && matches!(
+                (p, seg),
+                ("android", "sdk")
+                    | ("cargo", "registry")
+                    | ("obs-studio", "data")
+                    | ("resources", "app")
+                    | ("target", "debug")
+                    | ("target", "release")
+            )
+        {
+            return true;
+        }
+        prev = Some(seg);
+    }
+    false
+}
+
+fn path_extension_lower(name: &str) -> Option<String> {
+    let dot = name.rfind('.')?;
+    if dot == 0 || dot + 1 >= name.len() {
+        return None;
+    }
+    Some(name[dot + 1..].to_ascii_lowercase())
+}
+
+fn is_camera_named(name: &str) -> bool {
+    ["img_", "dsc_", "pxl_", "vid_", "screenshot"]
+        .iter()
+        .any(|prefix| starts_with_ascii_case_insensitive(name, prefix))
+}
+
+/// Path-aware relevance ranking for indexed files: lower is more useful (`0..=15`).
+/// Documents, user images, and source code in user folders rank highest; OS, app, game,
+/// SDK, cache, and asset directories are heavily demoted but remain searchable.
+pub fn file_search_rank_for_path(path_lower: &str, name: &str) -> u8 {
+    let dir_lower = dir_slice_lower(path_lower);
+    let in_user_content = is_user_content_path(dir_lower);
+    let is_noise = is_noise_path(dir_lower);
+    let camera_named = is_camera_named(name);
+
+    let base: u8 = match path_extension_lower(name).as_deref() {
+        Some(
+            "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "markdown"
+            | "csv" | "tsv" | "rtf" | "odt" | "ods" | "odp" | "epub" | "mobi" | "tex",
+        ) => 0,
+        Some(
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "heic"
+            | "avif" | "psd",
+        ) => {
+            if (in_user_content && !is_noise) || camera_named {
+                0
+            } else {
+                2
+            }
+        }
+        Some("ico") => 3,
+        Some(
+            "rs" | "py" | "pyw" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json" | "toml"
+            | "yaml" | "yml" | "xml" | "html" | "htm" | "css" | "scss" | "sass" | "less" | "c"
+            | "h" | "cc" | "cpp" | "cxx" | "hpp" | "cs" | "java" | "kt" | "kts" | "go" | "rb"
+            | "php" | "swift" | "m" | "mm" | "lua" | "sh" | "bash" | "zsh" | "fish" | "ps1"
+            | "psm1" | "bat" | "cmd" | "sql" | "r" | "dart" | "vue" | "svelte" | "ini" | "cfg"
+            | "conf" | "env" | "gradle" | "cmake",
+        ) => 1,
+        Some(
+            "mp3" | "wav" | "flac" | "m4a" | "ogg" | "opus" | "mp4" | "mkv" | "mov" | "avi"
+            | "webm" | "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz",
+        ) => 2,
+        Some(
+            "bin" | "dat" | "pak" | "dll" | "exe" | "sys" | "msi" | "cab" | "dmp" | "pdb" | "obj"
+            | "lib" | "a" | "o" | "class" | "pyc" | "pyo" | "so" | "db" | "sqlite" | "sqlite3"
+            | "cache" | "idx" | "bak" | "tmp" | "old" | "lock",
+        ) => 6,
+        Some(_) => 3,
+        None => match extensionless_rank(name) {
+            Some(1) => 0,
+            Some(2) => 1,
+            _ => 4,
+        },
+    };
+
+    let path_mod: u8 = if is_noise {
+        6
+    } else if in_user_content {
+        0
+    } else {
+        1
+    };
+
+    let depth = dir_lower
+        .bytes()
+        .filter(|byte| matches!(byte, b'\\' | b'/'))
+        .count();
+    let depth_mod: u8 = if depth > 9 {
+        2
+    } else if depth > 6 {
+        1
+    } else {
+        0
+    };
+
+    let gen_mod: u8 = if !camera_named && looks_generated_stem(name) {
+        3
+    } else {
+        0
+    };
+
+    base.saturating_add(path_mod)
+        .saturating_add(depth_mod)
+        .saturating_add(gen_mod)
+        .min(15)
+}
+
 /// Relevance ranking for indexed files: lower is more useful. Images, documents, and source
 /// files rank above generated/game blobs, but every indexed file remains searchable.
+#[cfg(test)]
 pub fn file_search_rank(name: &str) -> u8 {
     let base = match file_extension_rank(name) {
         Some(ext) => ext,
         None => extensionless_rank(name).unwrap_or(5),
     };
-    let camera_named = ["img_", "dsc_", "pxl_", "vid_", "screenshot"]
-        .iter()
-        .any(|prefix| starts_with_ascii_case_insensitive(name, prefix));
-    if !camera_named && looks_generated_stem(name) {
+    if !is_camera_named(name) && looks_generated_stem(name) {
         (base + 3).min(9)
     } else {
         base
@@ -1350,19 +2311,22 @@ pub fn file_search_weight(name: &str) -> f32 {
     file_search_weight_for_rank(file_search_rank(name))
 }
 
-/// Weight for a precomputed [`file_search_rank`], avoiding a second rank calculation.
+/// Weight for a precomputed [`file_search_rank_for_path`], avoiding a second rank calculation.
 pub fn file_search_weight_for_rank(rank: u8) -> f32 {
     match rank {
-        0 => 3.2,
-        1 => 2.6,
-        2 => 2.2,
-        3 => 1.8,
-        4 => 1.4,
-        5 => 1.0,
-        6 => 0.7,
-        7 => 0.55,
-        8 => 0.45,
-        _ => 0.35,
+        0 => 3.4,
+        1 => 3.0,
+        2 => 2.6,
+        3 => 2.2,
+        4 => 1.8,
+        5 => 1.4,
+        6 => 0.9,
+        7 => 0.45,
+        8 => 0.38,
+        9 => 0.30,
+        10 => 0.24,
+        11 => 0.18,
+        _ => 0.12,
     }
 }
 
@@ -1498,9 +2462,11 @@ mod tests {
     #[test]
     fn configured_roots_cover_enabled_drives_and_specific_folders() {
         let custom = PathBuf::from("C:/definitely/custom-root");
-        let defaults = configured_roots(&Settings::default());
-        assert!(Settings::default().file_search_disabled_drives.is_empty());
-        assert!(!Settings::default().file_search_specific_folders);
+        let default_settings = Settings::default();
+        let defaults = configured_roots(&default_settings);
+        assert!(!default_settings.file_search_index_drives);
+        assert!(default_settings.file_search_disabled_drives.is_empty());
+        assert!(default_settings.file_search_specific_folders);
         for default in default_root_entries() {
             assert!(
                 defaults.iter().any(|root| same_root(root, &default.path)),
@@ -1509,18 +2475,15 @@ mod tests {
             );
         }
         for system in crate::platform::system_index_roots() {
-            if !system.is_dir() {
-                continue;
-            }
             assert!(
-                defaults.iter().any(|root| same_root(root, &system)),
-                "missing system root {}",
+                !defaults.iter().any(|root| same_root(root, &system)),
+                "whole-drive indexing is off by default: {}",
                 system.display()
             );
         }
         assert!(
             !defaults.iter().any(|root| same_root(root, &custom)),
-            "specific folders are off by default"
+            "custom folders are empty by default"
         );
         if !default_root_entries().is_empty() {
             assert!(
@@ -1529,11 +2492,29 @@ mod tests {
             );
         }
 
+        let all_drives_on = Settings {
+            file_search_index_drives: true,
+            file_search_specific_folders: false,
+            ..Settings::default()
+        };
+        let drive_roots = configured_roots(&all_drives_on);
+        for system in crate::platform::system_index_roots() {
+            if !system.is_dir() {
+                continue;
+            }
+            assert!(
+                drive_roots.iter().any(|root| same_root(root, &system)),
+                "missing system root {}",
+                system.display()
+            );
+        }
+
         let all_drives: Vec<String> = crate::platform::system_index_roots()
             .into_iter()
             .map(|root| root.to_string_lossy().into_owned())
             .collect();
         let specific = Settings {
+            file_search_index_drives: false,
             file_search_disabled_drives: all_drives.clone(),
             file_search_specific_folders: true,
             file_search_roots: vec![
@@ -1564,6 +2545,7 @@ mod tests {
         }
 
         let none = Settings {
+            file_search_index_drives: false,
             file_search_disabled_drives: all_drives.clone(),
             file_search_specific_folders: false,
             ..Settings::default()
@@ -1572,6 +2554,8 @@ mod tests {
 
         if let Some(first) = crate::platform::system_index_roots().first() {
             let one_enabled = Settings {
+                file_search_index_drives: true,
+                file_search_specific_folders: false,
                 file_search_disabled_drives: all_drives
                     .iter()
                     .filter(|root| !same_root(Path::new(root), first))
@@ -1610,6 +2594,8 @@ mod tests {
         };
         let other = tempfile::tempdir().unwrap();
         let settings = Settings {
+            file_search_index_drives: true,
+            file_search_specific_folders: false,
             file_search_disabled_drives: vec![owner_drive.to_string_lossy().into_owned()],
             ..Settings::default()
         };
@@ -1649,20 +2635,90 @@ mod tests {
     }
 
     #[test]
+    fn path_aware_ranking_demotes_app_game_and_cache_assets() {
+        let user_doc = file_search_rank_for_path(r"c:\users\me\documents\text.md", "text.md");
+        let user_img = file_search_rank_for_path(r"c:\users\me\pictures\text.png", "text.png");
+        let cache_named_doc =
+            file_search_rank_for_path(r"c:\users\me\documents\cache-design.md", "cache-design.md");
+        let mc_tex = file_search_rank_for_path(
+            r"c:\users\me\curseforge\minecraft\instances\aof7\kubejs\assets\heracles\textures\gui\text.png",
+            "text.png",
+        );
+        let obs_asset = file_search_rank_for_path(
+            r"c:\program files\obs-studio\data\obs-studio\themes\text.png",
+            "text.png",
+        );
+        let flutter_sdk = file_search_rank_for_path(
+            r"c:\flutter\bin\cache\dart-sdk\bin\resources\text.png",
+            "text.png",
+        );
+        let tabletop_sim = file_search_rank_for_path(
+            r"c:\users\me\documents\my games\tabletop simulator\mods\images\card.png",
+            "card.png",
+        );
+        assert_eq!(user_doc, 0);
+        assert_eq!(user_img, 0);
+        assert_eq!(
+            cache_named_doc, 0,
+            "filename containing 'cache' must not trigger noise path penalty"
+        );
+        assert!(mc_tex >= 8, "mc_tex rank {mc_tex}");
+        assert!(obs_asset >= 8, "obs_asset rank {obs_asset}");
+        assert!(flutter_sdk >= 8, "flutter_sdk rank {flutter_sdk}");
+        assert!(tabletop_sim >= 8, "tabletop_sim rank {tabletop_sim}");
+        assert!(file_search_weight_for_rank(user_doc) > file_search_weight_for_rank(mc_tex) * 5.0);
+    }
+
+    #[test]
     fn virtual_mount_names_only_skip_at_filesystem_root() {
         assert!(skipped_dir_path(
             Path::new("C:/root/WindowsApps"),
-            "WindowsApps"
+            "WindowsApps",
+            false
+        ));
+        assert!(skipped_dir_path(
+            Path::new("C:/root/WindowsApps"),
+            "WindowsApps",
+            true
+        ));
+        assert!(skipped_dir_path(Path::new("C:/Windows"), "Windows", false));
+        assert!(!skipped_dir_path(Path::new("C:/Windows"), "Windows", true));
+        assert!(skipped_dir_path(
+            Path::new("C:/Program Files"),
+            "Program Files",
+            false
+        ));
+        assert!(!skipped_dir_path(
+            Path::new("C:/Users/me/Projects/windows"),
+            "windows",
+            false
+        ));
+        assert!(skipped_dir_path(
+            Path::new("C:/Users/me/app/node_modules"),
+            "node_modules",
+            false
+        ));
+        assert!(!skipped_dir_path(
+            Path::new("C:/Users/me/app/node_modules"),
+            "node_modules",
+            true
         ));
         #[cfg(not(windows))]
         {
-            assert!(skipped_dir_path(Path::new("/proc"), "proc"));
-            assert!(skipped_dir_path(Path::new("/dev"), "dev"));
-            assert!(!skipped_dir_path(Path::new("/home/alice/dev"), "dev"));
+            assert!(skipped_dir_path(Path::new("/proc"), "proc", false));
+            assert!(skipped_dir_path(Path::new("/dev"), "dev", false));
+            assert!(!skipped_dir_path(
+                Path::new("/home/alice/dev"),
+                "dev",
+                false
+            ));
             assert!(!skipped_dir_path(
                 Path::new("/home/alice/Projects/run"),
-                "run"
+                "run",
+                false
             ));
+            assert!(skipped_dir_path(Path::new("/usr"), "usr", false));
+            assert!(!skipped_dir_path(Path::new("/usr"), "usr", true));
 
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("root");
@@ -1673,6 +2729,78 @@ mod tests {
             assert!(names.contains(&"main.rs"), "{names:?}");
             assert!(names.contains(&"app.py"), "{names:?}");
         }
+    }
+
+    #[test]
+    fn scan_respects_include_system_and_excludes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        touch(&root.join("keep.txt"));
+        touch(&root.join("node_modules/pkg/index.js"));
+        touch(&root.join("Documents/My Games/Tabletop Simulator/Mods/Images/card.png"));
+        touch(&root.join("ignored/secret.txt"));
+
+        let opts = FileScanOptions {
+            include_system: false,
+            excludes: vec![root.join("ignored")],
+        };
+        let scan =
+            scan_file_roots_with_progress(std::slice::from_ref(&root), &opts, None, &mut |_| {});
+        let names: Vec<&str> = scan.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["keep.txt"]);
+
+        let opts_sys = FileScanOptions {
+            include_system: true,
+            excludes: vec![root.join("ignored")],
+        };
+        let scan_sys = scan_file_roots_with_progress(
+            std::slice::from_ref(&root),
+            &opts_sys,
+            None,
+            &mut |_| {},
+        );
+        let names_sys: Vec<&str> = scan_sys.files.iter().map(|f| f.name.as_str()).collect();
+        assert!(names_sys.contains(&"keep.txt"));
+        assert!(names_sys.contains(&"index.js"));
+        assert!(names_sys.contains(&"card.png"));
+        assert!(!names_sys.contains(&"secret.txt"));
+
+        let roots = [root.clone()];
+        assert!(!file_path_matches_options(
+            &root.join("ignored/secret.txt"),
+            &roots,
+            &opts
+        ));
+        assert!(file_path_matches_options(
+            &root.join("keep.txt"),
+            &roots,
+            &opts
+        ));
+        assert!(!file_path_matches_options(
+            &root.join("node_modules/pkg/index.js"),
+            &roots,
+            &opts
+        ));
+        assert!(file_path_matches_options(
+            &root.join("node_modules/pkg/index.js"),
+            &roots,
+            &opts_sys
+        ));
+    }
+
+    #[test]
+    fn user_content_prefix_matches_indexed_path_separators() {
+        let path = if cfg!(windows) {
+            Path::new("C:/Users/Me/Documents")
+        } else {
+            Path::new("/home/Me/Documents")
+        };
+        let prefix = rank_dir_prefix(path);
+        let indexed = crate::model::normalized_lower_path_text(&path.join("reports/quarterly.pdf"));
+        assert!(
+            indexed.starts_with(&prefix),
+            "prefix {prefix:?} should match {indexed:?}"
+        );
     }
 
     #[test]
@@ -1756,12 +2884,34 @@ mod tests {
         let roots = vec![dir.path().to_path_buf()];
         let file = dir.path().join("notes.txt");
         touch(&file);
-        let files = vec![FileEntry::from_path(file.clone())];
-        save_cache(&path, &roots, &files).unwrap();
+        let files = vec![FileEntry::from_path_with_meta(
+            file.clone(),
+            None,
+            1_700_000_123,
+        )];
+        let options = FileScanOptions::default();
+        save_cache(&path, &roots, &options, &files).unwrap();
 
-        let loaded = load_cache(&path, &roots).expect("matching cache");
+        let loaded = load_cache(&path, &roots, &options).expect("matching cache");
         assert_eq!(loaded, files);
-        assert!(load_cache(&path, &[dir.path().join("other")]).is_none());
+        assert_eq!(loaded[0].modified, 1_700_000_123);
+        assert!(load_cache(&path, &[dir.path().join("other")], &options).is_none());
+        let with_sys = FileScanOptions {
+            include_system: true,
+            excludes: Vec::new(),
+        };
+        assert!(
+            load_cache(&path, &roots, &with_sys).is_none(),
+            "include_system mismatch invalidates cache"
+        );
+        let with_excl = FileScanOptions {
+            include_system: false,
+            excludes: vec![dir.path().join("skip")],
+        };
+        assert!(
+            load_cache(&path, &roots, &with_excl).is_none(),
+            "excludes mismatch invalidates cache"
+        );
         let encrypted = fs::read(&path).unwrap();
         assert!(crate::secure_store::is_encrypted(&encrypted));
 
@@ -1773,10 +2923,16 @@ mod tests {
         let mut future = plain.clone();
         future[CACHE_MAGIC.len() - 1] = b'9';
         crate::secure_store::write_encrypted(&path, &future).unwrap();
-        assert!(load_cache(&path, &roots).is_none(), "future version");
+        assert!(
+            load_cache(&path, &roots, &options).is_none(),
+            "future version"
+        );
 
         crate::secure_store::write_encrypted(&path, b"not a cache").unwrap();
-        assert!(load_cache(&path, &roots).is_none(), "corrupt cache");
+        assert!(
+            load_cache(&path, &roots, &options).is_none(),
+            "corrupt cache"
+        );
 
         // Legacy JSON caches still load once and are upgraded on the next write.
         let legacy_path = dir.path().join("legacy-index.json");
@@ -1791,16 +2947,16 @@ mod tests {
         let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
         crate::secure_store::write_encrypted(&legacy_path, &legacy_bytes).unwrap();
         let (migrated, was_legacy) =
-            load_cache_with_legacy(&legacy_path, &roots).expect("legacy cache loads");
+            load_cache_with_legacy(&legacy_path, &roots, &options).expect("legacy cache loads");
         assert!(was_legacy);
-        assert_eq!(migrated, files);
+        assert_eq!(migrated, vec![FileEntry::from_path(file.clone())]);
         let future_legacy = serde_json::json!({"version": 9, "roots": [], "files": []});
         crate::secure_store::write_encrypted(
             &legacy_path,
             &serde_json::to_vec(&future_legacy).unwrap(),
         )
         .unwrap();
-        assert!(load_cache(&legacy_path, &roots).is_none());
+        assert!(load_cache(&legacy_path, &roots, &options).is_none());
     }
 
     #[test]
@@ -1826,12 +2982,139 @@ mod tests {
     }
 
     #[test]
+    fn scan_respects_gitignore_and_cachedir_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "# comment\ntarget/\n*.log\n!important.log\n",
+        )
+        .unwrap();
+        touch(&root.join("src/main.rs"));
+        touch(&root.join("target/debug/app.exe"));
+        touch(&root.join("debug.log"));
+        touch(&root.join("important.log"));
+        touch(&root.join("sdk-cache/CACHEDIR.TAG"));
+        touch(&root.join("sdk-cache/blob.dat"));
+
+        let opts = FileScanOptions::default();
+        let scan =
+            scan_file_roots_with_progress(std::slice::from_ref(&root), &opts, None, &mut |_| {});
+        let names: Vec<&str> = scan.files.iter().map(|f| f.name.as_str()).collect();
+        assert!(names.contains(&"main.rs"), "{names:?}");
+        assert!(names.contains(&"important.log"), "{names:?}");
+        assert!(!names.contains(&"app.exe"), "{names:?}");
+        assert!(!names.contains(&"debug.log"), "{names:?}");
+        assert!(!names.contains(&"blob.dat"), "{names:?}");
+        assert!(scan.files.iter().all(|f| f.modified > 0));
+
+        let opts_sys = FileScanOptions {
+            include_system: true,
+            excludes: Vec::new(),
+        };
+        let scan_sys = scan_file_roots_with_progress(
+            std::slice::from_ref(&root),
+            &opts_sys,
+            None,
+            &mut |_| {},
+        );
+        let names_sys: Vec<&str> = scan_sys.files.iter().map(|f| f.name.as_str()).collect();
+        assert!(names_sys.contains(&"app.exe"), "{names_sys:?}");
+        assert!(names_sys.contains(&"debug.log"), "{names_sys:?}");
+        assert!(names_sys.contains(&"blob.dat"), "{names_sys:?}");
+    }
+
+    #[test]
+    fn watcher_respects_gitignored_ancestors_and_gitignore_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        touch(&root.join("keep.txt"));
+        let roots = std::slice::from_ref(&root);
+        let options = FileScanOptions::default();
+        let mut files = scan_file_roots(roots).files;
+        assert_eq!(files.len(), 1);
+
+        // A created file below an already ignored directory is not added by the watcher.
+        let ignored = root.join("target/debug/app.exe");
+        touch(&ignored);
+        assert!(!apply_path_changes(&mut files, roots, &options, &[ignored]));
+        assert!(!files.iter().any(|f| f.name == "app.exe"));
+
+        // Editing .gitignore to ignore an existing directory rescans it and drops its files.
+        touch(&root.join("build/out.txt"));
+        assert!(apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            &[root.join("build")]
+        ));
+        assert!(files.iter().any(|f| f.name == "out.txt"));
+        let gitignore = root.join(".gitignore");
+        fs::write(&gitignore, "target/\nbuild/\n").unwrap();
+        assert!(apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            std::slice::from_ref(&gitignore)
+        ));
+        assert!(!files.iter().any(|f| f.name == "out.txt"));
+        assert!(files.iter().any(|f| f.name == "keep.txt"));
+
+        // Removing the ignore rule brings the file back on the next .gitignore event.
+        fs::write(&gitignore, "target/\n").unwrap();
+        assert!(apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            &[gitignore]
+        ));
+        assert!(files.iter().any(|f| f.name == "out.txt"));
+    }
+
+    #[test]
+    fn apply_path_changes_refreshes_existing_file_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let file = root.join("notes.txt");
+        touch(&file);
+        let roots = std::slice::from_ref(&root);
+        let options = FileScanOptions::default();
+        let mut files = vec![FileEntry::from_path_with_meta(file.clone(), None, 123)];
+        assert!(apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            std::slice::from_ref(&file)
+        ));
+        assert_eq!(files.len(), 1);
+        assert!(
+            files[0].modified > 123,
+            "modified was {}",
+            files[0].modified
+        );
+    }
+
+    #[test]
+    fn glob_matcher_handles_wildcards() {
+        assert!(glob_match("*.log", "app.log"));
+        assert!(!glob_match("*.log", "dir/app.log"));
+        assert!(glob_match("src/**/*.rs", "src/main.rs"));
+        assert!(glob_match("src/**/*.rs", "src/a/b/mod.rs"));
+        assert!(glob_match("build?", "build1"));
+        assert!(!glob_match("build?", "build/"));
+    }
+
+    #[test]
     fn apply_path_changes_handles_create_delete_and_rename_incrementally() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         touch(&root.join("keep.txt"));
         touch(&root.join("old.txt"));
         let roots = std::slice::from_ref(&root);
+        let options = FileScanOptions::default();
         let mut files = scan_file_roots(roots).files;
         assert_eq!(files.len(), 2);
 
@@ -1841,6 +3124,7 @@ mod tests {
         assert!(apply_path_changes(
             &mut files,
             roots,
+            &options,
             std::slice::from_ref(&created)
         ));
         assert!(files.iter().any(|f| f.name == "new.txt"));
@@ -1852,6 +3136,7 @@ mod tests {
         assert!(apply_path_changes(
             &mut files,
             roots,
+            &options,
             &[old, renamed.clone()]
         ));
         assert!(!files.iter().any(|f| f.name == "old.txt"));
@@ -1859,7 +3144,7 @@ mod tests {
 
         // Delete the renamed file.
         fs::remove_file(&renamed).unwrap();
-        assert!(apply_path_changes(&mut files, roots, &[renamed]));
+        assert!(apply_path_changes(&mut files, roots, &options, &[renamed]));
         assert!(!files.iter().any(|f| f.name == "renamed.txt"));
         assert!(files.iter().any(|f| f.name == "keep.txt"));
     }
@@ -1870,6 +3155,7 @@ mod tests {
         let root = dir.path().join("root");
         touch(&root.join("keep.txt"));
         let roots = std::slice::from_ref(&root);
+        let options = FileScanOptions::default();
         let mut files = scan_file_roots(roots).files;
 
         let folder = root.join("project");
@@ -1880,13 +3166,14 @@ mod tests {
         assert!(apply_path_changes(
             &mut files,
             roots,
+            &options,
             std::slice::from_ref(&folder)
         ));
         assert!(files.iter().any(|f| f.name == "main.rs"));
         assert!(!files.iter().any(|f| f.name == ".hidden.txt"));
 
         fs::remove_dir_all(&folder).unwrap();
-        assert!(apply_path_changes(&mut files, roots, &[folder]));
+        assert!(apply_path_changes(&mut files, roots, &options, &[folder]));
         assert!(!files.iter().any(|f| f.name == "main.rs"));
         assert!(files.iter().any(|f| f.name == "keep.txt"));
     }
@@ -1897,18 +3184,37 @@ mod tests {
         let root = dir.path().join("root");
         touch(&root.join("keep.txt"));
         let roots = std::slice::from_ref(&root);
+        let options = FileScanOptions {
+            include_system: false,
+            excludes: vec![root.join("excluded")],
+        };
         let mut files = scan_file_roots(roots).files;
 
         // Hidden directories and skipped system folder names stay excluded.
         let dot_dir = root.join(".secret");
         touch(&dot_dir.join("hidden.txt"));
-        assert!(!apply_path_changes(&mut files, roots, &[dot_dir]));
+        assert!(!apply_path_changes(&mut files, roots, &options, &[dot_dir]));
         assert!(!files.iter().any(|f| f.name == "hidden.txt"));
 
         let system_dir = root.join("WindowsApps");
         touch(&system_dir.join("app.exe"));
-        assert!(!apply_path_changes(&mut files, roots, &[system_dir]));
+        assert!(!apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            &[system_dir]
+        ));
         assert!(!files.iter().any(|f| f.name == "app.exe"));
+
+        let excluded_dir = root.join("excluded");
+        touch(&excluded_dir.join("skip.txt"));
+        assert!(!apply_path_changes(
+            &mut files,
+            roots,
+            &options,
+            &[excluded_dir]
+        ));
+        assert!(!files.iter().any(|f| f.name == "skip.txt"));
 
         // Older entries under a now-excluded folder are dropped.
         assert!(files.iter().any(|f| f.name == "keep.txt"));
@@ -1916,12 +3222,12 @@ mod tests {
         // Outside the roots is ignored.
         let outside = dir.path().join("outside.txt");
         touch(&outside);
-        assert!(!apply_path_changes(&mut files, roots, &[outside]));
+        assert!(!apply_path_changes(&mut files, roots, &options, &[outside]));
 
         // Deeply nested folders are still indexed; there is no depth limit.
         let deep_dir = root.join("a/b/c/d/e/f/g/h/i");
         touch(&deep_dir.join("too-deep.txt"));
-        assert!(apply_path_changes(&mut files, roots, &[deep_dir]));
+        assert!(apply_path_changes(&mut files, roots, &options, &[deep_dir]));
         assert!(files.iter().any(|f| f.name == "too-deep.txt"));
 
         // Dropping a root removes entries that lived under it.
