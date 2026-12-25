@@ -56,23 +56,29 @@ fn svg_source(key: &'static str) -> Option<String> {
             r##"<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/>"##
         }
         "notes" => r##"<path d="M8.5 17V7l7 10V7"/>"##,
-        "play" => r##"<polygon points="7 5 19 12 7 19 7 5"/>"##,
+        "play" => {
+            r##"<polygon points="6 4 20 12 6 20 6 4" fill="#fff" stroke="#fff" stroke-width="1.5"/>"##
+        }
         "pause" => {
-            r##"<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>"##
+            r##"<rect x="6" y="4.5" width="4.5" height="15" rx="1.2" fill="#fff" stroke="none"/><rect x="13.5" y="4.5" width="4.5" height="15" rx="1.2" fill="#fff" stroke="none"/>"##
         }
         "skip-back" => {
-            r##"<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/>"##
+            r##"<polygon points="19 19 9.5 12 19 5 19 19" fill="#fff" stroke="#fff" stroke-width="1.5"/><rect x="5" y="5" width="2.5" height="14" rx="1" fill="#fff" stroke="none"/>"##
         }
         "skip-forward" => {
-            r##"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>"##
+            r##"<polygon points="5 5 14.5 12 5 19 5 5" fill="#fff" stroke="#fff" stroke-width="1.5"/><rect x="16.5" y="5" width="2.5" height="14" rx="1" fill="#fff" stroke="none"/>"##
         }
-        "rewind-15" => r##"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"##,
-        "forward-15" => r##"<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>"##,
+        "rewind-15" => {
+            r##"<path d="M3 12a9 9 0 1 0 3-6.7L3 8" stroke-width="2.1"/><path d="M3 3v5h5" stroke-width="2.1"/>"##
+        }
+        "forward-15" => {
+            r##"<path d="M21 12a9 9 0 1 1-3-6.7L21 8" stroke-width="2.1"/><path d="M21 3v5h-5" stroke-width="2.1"/>"##
+        }
         "volume-down" => {
-            r##"<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/>"##
+            r##"<polygon points="11 5 6 9 2.5 9 2.5 15 6 15 11 19 11 5" fill="#fff" stroke="#fff" stroke-width="1.4"/><path d="M15.5 8.5a5 5 0 0 1 0 7" stroke-width="2.1"/>"##
         }
         "volume-up" => {
-            r##"<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/>"##
+            r##"<polygon points="11 5 6 9 2.5 9 2.5 15 6 15 11 19 11 5" fill="#fff" stroke="#fff" stroke-width="1.4"/><path d="M15.5 8.5a5 5 0 0 1 0 7" stroke-width="2.1"/><path d="M19 5.5a9 9 0 0 1 0 13" stroke-width="2.1"/>"##
         }
         "settings" => {
             r##"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"##

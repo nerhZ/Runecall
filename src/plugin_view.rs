@@ -617,7 +617,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             });
         if shared_alt_prefix {
             let mut tray = row()
-                .h(30.0)
+                .h(32.0)
                 .px(4.0)
                 .gap(3.0)
                 .center_y()
@@ -632,7 +632,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                             .color(theme::muted()),
                     ),
                 )
-                .child(el().w(1.0).h(16.0).fill(theme::border_faint()));
+                .child(el().w(1.0).h(18.0).fill(theme::border_faint()));
             let mut prev_group: Option<u8> = None;
             for (index, action) in actions.iter().enumerate() {
                 let group = status_bar_action_group(action);
@@ -642,7 +642,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     && group < 3
                     && prev != group
                 {
-                    tray = tray.child(el().w(1.0).h(16.0).fill(theme::border_faint()));
+                    tray = tray.child(el().w(1.0).h(18.0).fill(theme::border_faint()));
                 }
                 prev_group = Some(group);
                 let action_clone = (*action).clone();
@@ -652,7 +652,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
-                    .h(24.0)
+                    .h(26.0)
                     .px(6.0)
                     .gap(4.0)
                     .center_y()
@@ -668,7 +668,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 14.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 16.0, theme::ink()));
                 } else {
                     button = button.child(
                         text(action.title.clone())
@@ -700,7 +700,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 });
                 let mut button = row()
                     .key(format!("plugin-status-action-{index}"))
-                    .h(30.0)
+                    .h(32.0)
                     .px(6.0)
                     .gap(4.0)
                     .center_y()
@@ -718,7 +718,7 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                         s.execute_plugin_action(action_clone.clone(), &item_id, tx);
                     });
                 if let Some(key) = icon_key {
-                    button = button.child(crate::ui_icons::icon(key, 14.0, theme::ink()));
+                    button = button.child(crate::ui_icons::icon(key, 16.0, theme::ink()));
                 } else {
                     button = button.child(
                         text(action.title.clone())
