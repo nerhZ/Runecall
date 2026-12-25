@@ -14,6 +14,43 @@ use super::permissions::{check_fs_read_path, check_network_url};
 pub const MAX_ARTWORK_DOWNLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTWORK_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PLUGIN_ICON_SVG_BYTES: usize = 256 * 1024;
+const CACHED_IMAGE_EXTENSIONS: &[&str] = &["jpg", "png", "webp", "gif", "bmp", "svg"];
+
+pub(crate) fn sniff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1A\n") {
+        return Some("png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.starts_with(b"BM") {
+        return Some("bmp");
+    }
+    let head = &bytes[..bytes.len().min(512)];
+    let lower = String::from_utf8_lossy(head).to_ascii_lowercase();
+    let trimmed = lower.trim_start_matches('\u{feff}').trim_start();
+    if trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg")) {
+        return Some("svg");
+    }
+    None
+}
+
+fn decode_cached_artwork(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if let Some(decoded) = decode_svg_file(path, max_width.max(max_height)) {
+        return Some(decoded);
+    }
+    crate::platform::load_image_thumbnail(path, max_width, max_height)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginArtworkRequest {
@@ -270,20 +307,28 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
         IconSource::Url(url) => {
             check_network_url(&request.permissions, url).ok()?;
             let artwork_dir = request.cache_dir.join("artwork");
-            let cache_path = artwork_dir.join(format!("{}.bin", url_cache_digest(url)));
-            if cache_path.is_file() {
-                if let Some(decoded) =
-                    crate::platform::load_image_thumbnail(&cache_path, max_width, max_height)
-                {
-                    return Some(decoded);
+            let digest = url_cache_digest(url);
+            let legacy = artwork_dir.join(format!("{digest}.bin"));
+            if legacy.is_file() {
+                let _ = fs::remove_file(&legacy);
+            }
+            for ext in CACHED_IMAGE_EXTENSIONS {
+                let cache_path = artwork_dir.join(format!("{digest}.{ext}"));
+                if cache_path.is_file() {
+                    if let Some(decoded) = decode_cached_artwork(&cache_path, max_width, max_height)
+                    {
+                        return Some(decoded);
+                    }
+                    let _ = fs::remove_file(&cache_path);
                 }
-                let _ = fs::remove_file(&cache_path);
             }
             let bytes = fetch_artwork_bytes(url)?;
+            let ext = sniff_image_extension(&bytes)?;
+            let cache_path = artwork_dir.join(format!("{digest}.{ext}"));
             fs::create_dir_all(&artwork_dir).ok()?;
             crate::config::write_atomic_bytes(&cache_path, &bytes).ok()?;
             let _ = prune_artwork_cache(&artwork_dir, MAX_ARTWORK_CACHE_BYTES);
-            let decoded = crate::platform::load_image_thumbnail(&cache_path, max_width, max_height);
+            let decoded = decode_cached_artwork(&cache_path, max_width, max_height);
             if decoded.is_none() {
                 let _ = fs::remove_file(&cache_path);
             }
@@ -465,7 +510,10 @@ mod tests {
         let url = "https://api.example.com/missing.png";
         let artwork_dir = dir.path().join("artwork");
         fs::create_dir_all(&artwork_dir).unwrap();
-        let cache_path = artwork_dir.join(format!("{}.bin", url_cache_digest(url)));
+        let digest = url_cache_digest(url);
+        let legacy_path = artwork_dir.join(format!("{digest}.bin"));
+        let cache_path = artwork_dir.join(format!("{digest}.png"));
+        fs::write(&legacy_path, b"legacy").unwrap();
         fs::write(&cache_path, b"<html>404 Not Found</html>").unwrap();
         let request = PluginArtworkRequest {
             generation: 1,
@@ -482,10 +530,60 @@ mod tests {
         };
         let _ = load_artwork(&request);
         assert!(
+            !legacy_path.exists(),
+            "legacy .bin cache file should be cleaned up"
+        );
+        assert!(
             !cache_path.exists()
                 || crate::platform::load_image_thumbnail(&cache_path, 64, 64).is_some(),
             "corrupt cached artwork file should be removed"
         );
+    }
+
+    #[test]
+    fn sniff_image_extension_detects_supported_formats_and_rejects_html() {
+        assert_eq!(
+            sniff_image_extension(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("jpg")
+        );
+        assert_eq!(sniff_image_extension(b"\x89PNG\r\n\x1A\nrest"), Some("png"));
+        assert_eq!(
+            sniff_image_extension(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("webp")
+        );
+        assert_eq!(sniff_image_extension(b"GIF89a..."), Some("gif"));
+        assert_eq!(sniff_image_extension(b"BM...."), Some("bmp"));
+        assert_eq!(
+            sniff_image_extension(b"  <?xml version=\"1.0\"?><svg xmlns=\"...\"></svg>"),
+            Some("svg")
+        );
+        assert_eq!(sniff_image_extension(b"<html>404 Not Found</html>"), None);
+    }
+
+    #[test]
+    fn cached_url_artwork_decodes_from_sniffed_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://api.example.com/album-cover";
+        let artwork_dir = dir.path().join("artwork");
+        fs::create_dir_all(&artwork_dir).unwrap();
+        let png = crate::platform::png_util::encode_png(2, 2, &[255; 16]).unwrap();
+        let cache_path = artwork_dir.join(format!("{}.png", url_cache_digest(url)));
+        fs::write(&cache_path, &png).unwrap();
+        let request = PluginArtworkRequest {
+            generation: 1,
+            plugin_id: "art-plugin".into(),
+            key: "cover".into(),
+            source: IconSource::Url(url.into()),
+            max_width: 64,
+            max_height: 64,
+            permissions: permissions(),
+            cache_dir: dir.path().to_path_buf(),
+            plugin_dir: dir.path().join("plugin"),
+            fs_vars: HashMap::new(),
+            priority: false,
+        };
+        let decoded = load_artwork(&request).expect("cached png should decode");
+        assert!(decoded.0 > 0 && decoded.1 > 0);
     }
 
     #[test]

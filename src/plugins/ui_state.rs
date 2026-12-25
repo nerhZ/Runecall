@@ -347,7 +347,12 @@ impl PluginViewState {
         self.error = None;
         let search_text = frame.search_text.clone();
         match frame.nav {
-            NavDirective::Noop => {}
+            NavDirective::Noop => {
+                self.loading = self
+                    .stack
+                    .last()
+                    .is_some_and(|entry| view_is_loading(&entry.view));
+            }
             NavDirective::Replace => {
                 let Some(view) = frame.view else {
                     self.loading = false;
@@ -1335,6 +1340,40 @@ mod tests {
         let done = list_view("root", "Root", &[("a", "Alpha")]);
         state.apply_frame(frame_with_view(View::List(done)));
         assert!(!state.loading);
+    }
+
+    #[test]
+    fn noop_clears_transient_loading_when_top_view_is_not_loading() {
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        let loaded = list_view("root", "Root", &[("a", "Alpha")]);
+        state.apply_frame(frame_with_view(View::List(loaded)));
+        assert!(!state.loading);
+        state.loading = true;
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            view: None,
+            toast: Some(Toast {
+                title: "Done".into(),
+                ..Toast::default()
+            }),
+            search_text: None,
+        });
+        assert!(!state.loading);
+
+        let mut still_loading = list_view("root", "Root", &[("a", "Alpha")]);
+        still_loading.is_loading = true;
+        state.apply_frame(frame_with_view(View::List(still_loading)));
+        assert!(state.loading);
+        state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            view: None,
+            toast: Some(Toast {
+                title: "Working".into(),
+                ..Toast::default()
+            }),
+            search_text: None,
+        });
+        assert!(state.loading);
     }
 
     #[test]

@@ -1363,13 +1363,8 @@ fn split_detail_pane(
         .pb(SCROLL_END_PAD);
     let mut has_content = false;
     if let Some(image) = &detail.image {
-        content = content.child(detail_hero(
-            s,
-            &plugin.plugin_id,
-            image,
-            152.0,
-            "Detail artwork",
-        ));
+        let hero_label = plugin_selected_title(plugin, entry);
+        content = content.child(detail_hero(s, &plugin.plugin_id, image, 152.0, &hero_label));
         has_content = true;
     }
     if !detail.metadata.is_empty() {
