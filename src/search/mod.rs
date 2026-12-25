@@ -11,6 +11,9 @@ use std::sync::{Arc, OnceLock};
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
 use unicode_segmentation::UnicodeSegmentation;
 
+use runecall_plugin_proto::manifest::CommandMode;
+use runecall_plugin_proto::rpc::IndexEntry;
+
 use crate::audio::{AudioAction, AudioDevice, AudioFlow, AudioInfo, AudioQuery, AudioState};
 use crate::brightness::{BrightnessAction, BrightnessQuery, BrightnessState};
 use crate::clipboard::MAX_SEARCH_CHARS;
@@ -21,6 +24,7 @@ use crate::model::{
     CommandEntry, FileEntry, LaunchTarget, ResultRow, RowKind, Scope, Section, SystemAction,
     WindowEntry,
 };
+use crate::plugins::DiscoveredPlugin;
 use crate::system_status::SystemStatusInfo;
 use crate::timers::{TimerAction, TimerQuery, TimerState};
 use crate::usage::Usage;
@@ -180,6 +184,8 @@ pub struct SearchInput<'a> {
     pub emoji_category: crate::emoji::EmojiCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: &'a BTreeMap<String, String>,
+    pub plugins: &'a [DiscoveredPlugin],
+    pub plugin_indices: &'a HashMap<String, Vec<IndexEntry>>,
 }
 
 /// Owned snapshot handed to the background search worker.
@@ -213,6 +219,8 @@ pub struct SearchSnapshot {
     pub emoji_category: crate::emoji::EmojiCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: BTreeMap<String, String>,
+    pub plugins: Vec<DiscoveredPlugin>,
+    pub plugin_indices: HashMap<String, Vec<IndexEntry>>,
 }
 
 impl SearchSnapshot {
@@ -258,6 +266,8 @@ impl SearchSnapshot {
             emoji_category: self.emoji_category,
             emoji_skin_tone: self.emoji_skin_tone,
             view_keywords: &self.view_keywords,
+            plugins: &self.plugins,
+            plugin_indices: &self.plugin_indices,
         }
     }
 }
@@ -1113,6 +1123,109 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     rank: RowKind::Action.rank(),
                     order,
                     id: builtin.id.clone(),
+                });
+                order += 1;
+            }
+        }
+    }
+
+    if input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty() {
+        for plugin in input.plugins {
+            let plugin_id = plugin.manifest.id.as_str();
+            let plugin_name = plugin.manifest.name.as_str();
+            for command in &plugin.manifest.commands {
+                if matches!(command.mode, CommandMode::Index) {
+                    continue;
+                }
+                let id = format!("plugin:{plugin_id}:{}", command.id);
+                if input.hidden.iter().any(|hidden| hidden == &id) {
+                    continue;
+                }
+                let mut fields = vec![
+                    plugin_name,
+                    command.title.as_str(),
+                    command.keyword.as_deref().unwrap_or(""),
+                ];
+                if let Some(subtitle) = &command.subtitle {
+                    fields.push(subtitle.as_str());
+                }
+                fields.extend(command.keywords.iter().map(String::as_str));
+                let mut matcher = Matcher::new(Config::DEFAULT);
+                let matched = fields
+                    .iter()
+                    .filter_map(|field| matcher.fuzzy_match(field, needle))
+                    .max();
+                let Some(score) = matched else {
+                    continue;
+                };
+                let subtitle = command
+                    .subtitle
+                    .clone()
+                    .unwrap_or_else(|| format!("{plugin_name} plugin"));
+                let row = ResultRow::new(
+                    id.clone(),
+                    RowKind::Plugin,
+                    command.title.clone(),
+                    subtitle,
+                    Action::PluginCommand {
+                        plugin_id: plugin_id.to_owned(),
+                        command_id: command.id.clone(),
+                        mode: command.mode,
+                        title: command.title.clone(),
+                    },
+                )
+                .in_section(Section::Commands)
+                .with_alias(alias_for(input, &id));
+                candidates.push(Candidate {
+                    row,
+                    score: score as f32 + 40.0,
+                    rank: RowKind::Plugin.rank(),
+                    order,
+                    id,
+                });
+                order += 1;
+            }
+        }
+        for (plugin_id, entries) in input.plugin_indices {
+            for entry in entries {
+                let id = format!("plugin-index:{plugin_id}:{}", entry.id);
+                if input.hidden.iter().any(|hidden| hidden == &id) {
+                    continue;
+                }
+                let mut fields = vec![entry.title.as_str()];
+                if let Some(subtitle) = &entry.subtitle {
+                    fields.push(subtitle.as_str());
+                }
+                fields.extend(entry.keywords.iter().map(String::as_str));
+                let mut matcher = Matcher::new(Config::DEFAULT);
+                let Some(score) = fields
+                    .iter()
+                    .filter_map(|field| matcher.fuzzy_match(field, needle))
+                    .max()
+                else {
+                    continue;
+                };
+                let row = ResultRow::new(
+                    id.clone(),
+                    RowKind::Plugin,
+                    entry.title.clone(),
+                    entry
+                        .subtitle
+                        .clone()
+                        .unwrap_or_else(|| "Plugin result".into()),
+                    Action::PluginIndexEntry {
+                        plugin_id: plugin_id.clone(),
+                        entry: entry.clone(),
+                    },
+                )
+                .in_section(Section::Commands)
+                .with_alias(alias_for(input, &id));
+                candidates.push(Candidate {
+                    row,
+                    score: score as f32 + 38.0,
+                    rank: RowKind::Plugin.rank(),
+                    order,
+                    id,
                 });
                 order += 1;
             }
@@ -5054,6 +5167,8 @@ mod tests {
         emoji_category: crate::emoji::EmojiCategory,
         emoji_skin_tone: u8,
         view_keywords: BTreeMap<String, String>,
+        plugins: Vec<DiscoveredPlugin>,
+        plugin_indices: HashMap<String, Vec<IndexEntry>>,
     }
 
     impl Default for Fixture {
@@ -5113,6 +5228,8 @@ mod tests {
                 emoji_category: crate::emoji::EmojiCategory::All,
                 emoji_skin_tone: 0,
                 view_keywords: BTreeMap::new(),
+                plugins: Vec::new(),
+                plugin_indices: HashMap::new(),
             }
         }
     }
@@ -5155,6 +5272,8 @@ mod tests {
                 emoji_category: self.emoji_category,
                 emoji_skin_tone: self.emoji_skin_tone,
                 view_keywords: &self.view_keywords,
+                plugins: &self.plugins,
+                plugin_indices: &self.plugin_indices,
             }
         }
 
@@ -6288,6 +6407,8 @@ mod tests {
             emoji_category: crate::emoji::EmojiCategory::All,
             emoji_skin_tone: 0,
             view_keywords: &f.view_keywords,
+            plugins: &f.plugins,
+            plugin_indices: &f.plugin_indices,
         });
         assert_eq!(out.rows.len(), 12);
     }
@@ -6460,6 +6581,8 @@ mod tests {
             emoji_category: f.emoji_category,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
+            plugins: f.plugins.clone(),
+            plugin_indices: f.plugin_indices.clone(),
         };
         let a = search_snapshot(&snapshot, "code", Scope::All);
         let b = f.run("code", Scope::All);
@@ -6670,6 +6793,8 @@ mod tests {
             emoji_category: f.emoji_category,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
+            plugins: f.plugins.clone(),
+            plugin_indices: f.plugin_indices.clone(),
         };
         let latest = std::sync::atomic::AtomicU64::new(2);
         let cancelled =

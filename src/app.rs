@@ -3,13 +3,19 @@
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
 //! and headless runs use the exact same logic against recorded fakes.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{Key, KeyEvent, Live, Pixels, TextEdit, Tx};
+use runecall_plugin_proto::manifest::CommandMode;
+use runecall_plugin_proto::rpc::{
+    ActionInvokedParams, CommandIndexSyncParams, CommandNoViewParams, CommandOpenParams,
+    FormSubmittedParams, LoadMoreParams, SearchChangedParams, SelectionChangedParams,
+};
+use runecall_plugin_proto::ui::{ActionKind as PluginActionKind, IconSource, Toast, ToastStyle};
 
 use crate::clipboard::ClipboardStore;
 use crate::model::{
@@ -21,6 +27,12 @@ use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
     FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, PrivilegedScanRequest,
     ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
+};
+use crate::plugins::artwork::{PluginArtworkRequest, PluginArtworkResult, artwork_cache_key};
+use crate::plugins::store::PluginStore;
+use crate::plugins::ui_state::PluginViewState;
+use crate::plugins::{
+    DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginIssue, PluginPaths,
 };
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
@@ -126,6 +138,11 @@ pub struct StatePaths {
     pub notes: Option<PathBuf>,
     pub notes_dir: Option<PathBuf>,
     pub pending_update: Option<PathBuf>,
+    pub plugins_dir: Option<PathBuf>,
+    pub plugin_cache_dir: Option<PathBuf>,
+    pub plugin_secrets_dir: Option<PathBuf>,
+    pub plugin_index_dir: Option<PathBuf>,
+    pub plugin_prefs_dir: Option<PathBuf>,
 }
 
 pub struct StateInit {
@@ -202,6 +219,11 @@ enum EntryHotkeyOwner {
 pub enum EscLayer {
     Modal,
     ActionPanel,
+    PluginConfirm,
+    PluginActionPanel,
+    PluginQuery,
+    PluginPop,
+    PluginExit,
     EmojiMenu,
     SubView,
     ClipFilter,
@@ -487,6 +509,14 @@ pub struct AppState {
     pub paused: bool,
     pub usage: Usage,
     pub paths: StatePaths,
+    pub plugins: Vec<DiscoveredPlugin>,
+    pub plugin_issues: Vec<PluginIssue>,
+    pub plugin_indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
+    pub plugin_view: Option<PluginViewState>,
+    pub plugin_form_edits: BTreeMap<String, TextEdit>,
+    pub plugin_artwork: HashMap<String, Pixels>,
+    plugin_artwork_pending: HashSet<String>,
+    pub plugin_artwork_generation: u64,
     pub hotkey: String,
     pub settings: Settings,
     pub local: LocalPrefs,
@@ -653,7 +683,7 @@ impl AppState {
         let eval_location_draft = TextEdit::new(settings.evaluation.default_location.clone());
         let panel_opacity_draft = TextEdit::new(settings.panel_opacity.to_string());
         let font_scale_draft = TextEdit::new(settings.font_scale.to_string());
-        let state = Self {
+        let mut state = Self {
             host,
             clipboard,
             paused_signal,
@@ -815,6 +845,14 @@ impl AppState {
             paused,
             usage,
             paths,
+            plugins: Vec::new(),
+            plugin_issues: Vec::new(),
+            plugin_indices: HashMap::new(),
+            plugin_view: None,
+            plugin_form_edits: BTreeMap::new(),
+            plugin_artwork: HashMap::new(),
+            plugin_artwork_pending: HashSet::new(),
+            plugin_artwork_generation: 0,
             hotkey,
             settings,
             local,
@@ -886,8 +924,85 @@ impl AppState {
             freeze_clock: false,
             now: now_unix(),
         };
+        state.reload_plugins();
         state.sync_timer_worker();
         state
+    }
+
+    /// Rediscover installed/dev plugins and reload their cached root-search indices.
+    pub fn reload_plugins(&mut self) {
+        let (plugins, issues) = self.host.discover_plugins();
+        self.plugins = plugins;
+        self.plugin_issues = issues;
+        let ids: Vec<String> = self
+            .plugins
+            .iter()
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect();
+        let store = PluginStore::new(PluginPaths::from_state_paths(&self.paths));
+        self.plugin_indices = store.load_all_indices(&ids).into_iter().collect();
+        self.invalidate_snapshot();
+    }
+
+    fn plugin_permissions(
+        &self,
+        plugin_id: &str,
+    ) -> Option<runecall_plugin_proto::manifest::PermissionsSpec> {
+        self.plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .map(|plugin| plugin.manifest.permissions.clone())
+    }
+
+    /// Keep the text-field edit models in sync with the active FormView entry.
+    pub(crate) fn sync_plugin_form_edits(&mut self) {
+        use runecall_plugin_proto::ui::{FormFieldKind, View};
+
+        let mut next = BTreeMap::new();
+        if let Some(entry) = self.plugin_view.as_ref().and_then(|view| view.top())
+            && let View::Form(form) = &entry.view
+        {
+            for field in &form.fields {
+                let value = match &field.kind {
+                    FormFieldKind::Text { value, .. }
+                    | FormFieldKind::Password { value, .. }
+                    | FormFieldKind::TextArea { value, .. } => entry
+                        .form_values
+                        .get(&field.id)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.clone()),
+                    FormFieldKind::Checkbox { .. } | FormFieldKind::Dropdown { .. } => continue,
+                };
+                let mut edit = TextEdit::new(value);
+                if let Some(old) = self.plugin_form_edits.get(&field.id)
+                    && old.text == edit.text
+                {
+                    edit.focused = old.focused;
+                    edit.anchor = old.anchor.min(edit.text.len());
+                    edit.focus = old.focus.min(edit.text.len());
+                }
+                if matches!(&field.kind, FormFieldKind::Password { .. }) {
+                    edit = edit.secure();
+                }
+                next.insert(field.id.clone(), edit);
+            }
+        }
+        self.plugin_form_edits = next;
+    }
+
+    pub fn on_plugin_form_field_changed(&mut self, field_id: &str, tx: &mut Tx) {
+        let Some(text) = self
+            .plugin_form_edits
+            .get(field_id)
+            .map(|edit| edit.text.clone())
+        else {
+            return;
+        };
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.set_form_value(field_id, serde_json::Value::String(text));
+        }
+        self.animate_if_enabled(tx);
     }
 
     /// Keep the timer worker parked while the overlay is hidden and no timer is running.
@@ -1197,6 +1312,8 @@ impl AppState {
             emoji_category: self.emoji_category,
             emoji_skin_tone: self.local.emoji_skin_tone,
             view_keywords: self.local.view_keywords.clone(),
+            plugins: self.plugins.clone(),
+            plugin_indices: self.plugin_indices.clone(),
         });
         self.search_snapshot = Some(Arc::clone(&snapshot));
         self.snapshot_dirty = false;
@@ -1312,6 +1429,7 @@ impl AppState {
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.reload_commands_if_changed();
+        self.reload_plugins();
         if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
             let cache = dir.join("currency.json");
             if self.currency.is_stale(self.now) {
@@ -1545,7 +1663,13 @@ impl AppState {
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
+        self.plugin_view = None;
+        self.plugin_form_edits.clear();
         self.subview = None;
+        self.plugin_artwork.clear();
+        self.plugin_artwork_pending.clear();
+        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.host.plugin_request(PluginHostRequest::ReapIdle);
         self.tab_switch_anim = false;
         self.multi_selected.clear();
         self.path_back.clear();
@@ -1631,7 +1755,12 @@ impl AppState {
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
+        self.plugin_view = None;
+        self.plugin_form_edits.clear();
         self.subview = None;
+        self.plugin_artwork.clear();
+        self.plugin_artwork_pending.clear();
+        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
         self.tab_switch_anim = false;
         self.multi_selected.clear();
         self.path_back.clear();
@@ -1976,6 +2105,10 @@ impl AppState {
 
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
         self.animate_if_enabled(tx);
+        if self.subview == Some(SubView::Plugin) && !self.modal.is_open() {
+            self.on_plugin_query_changed(tx);
+            return;
+        }
         if self.scope == Scope::All
             && self.subview.is_none()
             && !self.modal.is_open()
@@ -2683,6 +2816,1220 @@ impl AppState {
         self.clip_image_failed.retain(|key| id_live(key));
     }
 
+    // ---- Plugin views ------------------------------------------------------------------------
+
+    fn queue_plugin_artwork(
+        &mut self,
+        plugin_id: &str,
+        source: &IconSource,
+        max_width: u32,
+        max_height: u32,
+    ) {
+        if matches!(source, IconSource::Named(_) | IconSource::Emoji(_)) {
+            return;
+        }
+        let Some((permissions, plugin_dir)) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .map(|plugin| {
+                (
+                    plugin.manifest.permissions.clone(),
+                    plugin.plugin_dir.clone(),
+                )
+            })
+        else {
+            return;
+        };
+        let key = artwork_cache_key(plugin_id, source);
+        if self.plugin_artwork.contains_key(&key) || self.plugin_artwork_pending.contains(&key) {
+            return;
+        }
+        let cache_dir = self
+            .paths
+            .plugin_cache_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("runecall-plugin-cache"))
+            .join(plugin_id);
+        let fs_vars = plugin_fs_vars(&plugin_dir);
+        self.plugin_artwork_pending.insert(key.clone());
+        self.host.load_plugin_artwork(PluginArtworkRequest {
+            generation: self.plugin_artwork_generation,
+            plugin_id: plugin_id.to_owned(),
+            key,
+            source: source.clone(),
+            max_width,
+            max_height,
+            permissions,
+            cache_dir,
+            plugin_dir,
+            fs_vars,
+        });
+    }
+
+    /// Request bounded artwork for the icons visible in the active plugin view.
+    pub(crate) fn queue_plugin_view_artwork(&mut self) {
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        let plugin_id = view.plugin_id.clone();
+        let mut requests: Vec<(IconSource, u32, u32)> = Vec::new();
+        let push_icon = |requests: &mut Vec<(IconSource, u32, u32)>,
+                         icon: &Option<runecall_plugin_proto::ui::IconRef>,
+                         width: u32,
+                         height: u32| {
+            if let Some(icon) = icon
+                && matches!(icon.source, IconSource::File(_) | IconSource::Url(_))
+            {
+                requests.push((icon.source.clone(), width, height));
+            }
+        };
+        if let Some(entry) = view.top() {
+            match &entry.view {
+                runecall_plugin_proto::ui::View::List(_) => {
+                    let sections = view.filtered_list_items();
+                    let mut visible = 0usize;
+                    for section in &sections {
+                        for item in &section.items {
+                            if visible >= 32 {
+                                break;
+                            }
+                            push_icon(
+                                &mut requests,
+                                &item.icon.as_ref().map(|icon| {
+                                    runecall_plugin_proto::ui::IconRef {
+                                        source: icon.source.clone(),
+                                        ..icon.clone()
+                                    }
+                                }),
+                                64,
+                                64,
+                            );
+                            visible += 1;
+                        }
+                    }
+                    if let Some(item) = view.selected_list_item()
+                        && let Some(detail) = item.detail
+                    {
+                        if let Some(image) = &detail.image {
+                            push_icon(&mut requests, &Some(image.clone()), 480, 360);
+                        }
+                        for meta in detail.metadata {
+                            if let runecall_plugin_proto::ui::MetadataItem::TagList {
+                                tags, ..
+                            } = meta
+                            {
+                                for tag in tags {
+                                    push_icon(&mut requests, &tag.icon, 64, 64);
+                                }
+                            }
+                        }
+                    }
+                }
+                runecall_plugin_proto::ui::View::Grid(grid) => {
+                    let (width, height) = match grid.aspect {
+                        runecall_plugin_proto::ui::GridAspect::Square => (240, 240),
+                        runecall_plugin_proto::ui::GridAspect::Portrait2x3 => (240, 360),
+                        runecall_plugin_proto::ui::GridAspect::Landscape16x9 => (360, 203),
+                    };
+                    let mut visible = 0usize;
+                    for section in view.filtered_grid_items() {
+                        for item in section.items {
+                            if visible >= 24 {
+                                break;
+                            }
+                            push_icon(&mut requests, &Some(item.image.clone()), width, height);
+                            if let Some(badge) = &item.badge {
+                                push_icon(&mut requests, &badge.icon, 64, 64);
+                            }
+                            visible += 1;
+                        }
+                    }
+                    if let Some(item) = view.selected_grid_item()
+                        && let Some(detail) = item.detail
+                        && let Some(image) = &detail.image
+                    {
+                        push_icon(&mut requests, &Some(image.clone()), 480, 360);
+                    }
+                }
+                runecall_plugin_proto::ui::View::Detail(detail) => {
+                    push_icon(&mut requests, &detail.content.image, 480, 360);
+                    for meta in &detail.content.metadata {
+                        if let runecall_plugin_proto::ui::MetadataItem::TagList { tags, .. } = meta
+                        {
+                            for tag in tags {
+                                push_icon(&mut requests, &tag.icon, 64, 64);
+                            }
+                        }
+                    }
+                }
+                runecall_plugin_proto::ui::View::Form(_) => {}
+            }
+        }
+        for (source, width, height) in requests {
+            self.queue_plugin_artwork(&plugin_id, &source, width, height);
+        }
+    }
+
+    pub fn finish_plugin_artwork(&mut self, result: PluginArtworkResult, tx: &mut Tx) {
+        if result.generation != self.plugin_artwork_generation {
+            return;
+        }
+        self.plugin_artwork_pending.remove(&result.key);
+        let Some((width, height, rgba)) = result.pixels else {
+            return;
+        };
+        const MAX_CACHED_ARTWORK: usize = 192;
+        if self.plugin_artwork.len() >= MAX_CACHED_ARTWORK
+            && let Some(oldest) = self.plugin_artwork.keys().next().cloned()
+        {
+            self.plugin_artwork.remove(&oldest);
+        }
+        self.plugin_artwork
+            .insert(result.key, Pixels::from_rgba(width, height, rgba));
+        self.animate_if_enabled(tx);
+    }
+
+    fn set_plugin_query_text(&mut self, text: &str) {
+        let focused = self.query.focused;
+        let mut edit = TextEdit::new(text);
+        edit.focused = focused;
+        self.query = edit;
+    }
+
+    fn plugin_toast_error(&mut self, message: impl Into<String>, tx: &mut Tx) {
+        let toast = Toast {
+            title: message.into(),
+            message: None,
+            style: ToastStyle::Error,
+        };
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.toast = Some(toast);
+        } else {
+            self.notice = Some(Notice::error(toast.title));
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    fn plugin_toast_success(
+        &mut self,
+        title: impl Into<String>,
+        message: Option<String>,
+        tx: &mut Tx,
+    ) {
+        let toast = Toast {
+            title: title.into(),
+            message,
+            style: ToastStyle::Success,
+        };
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.toast = Some(toast);
+        } else {
+            self.notice = Some(Notice::success(toast.title));
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn open_plugin_command(
+        &mut self,
+        plugin_id: String,
+        command_id: String,
+        _title: String,
+        tx: &mut Tx,
+    ) {
+        let plugin_name = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .map(|plugin| plugin.manifest.name.clone())
+            .unwrap_or_else(|| plugin_id.clone());
+        let mut view = PluginViewState::new(plugin_id.clone(), plugin_name, command_id.clone());
+        view.loading = true;
+        self.plugin_view = Some(view);
+        self.plugin_form_edits.clear();
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.open_subview(SubView::Plugin, tx);
+        self.host.plugin_request(PluginHostRequest::CommandOpen {
+            plugin_id,
+            generation: 0,
+            params: CommandOpenParams {
+                command_id,
+                query: String::new(),
+                arguments: serde_json::Value::Null,
+            },
+        });
+    }
+
+    pub fn run_plugin_no_view(&mut self, plugin_id: String, command_id: String) {
+        self.host.plugin_request(PluginHostRequest::CommandNoView {
+            plugin_id,
+            params: CommandNoViewParams {
+                command_id,
+                arguments: serde_json::Value::Null,
+            },
+        });
+    }
+
+    fn open_plugin_uri_for(&mut self, plugin_id: &str, uri: &str, tx: &mut Tx) {
+        let Some(permissions) = self.plugin_permissions(plugin_id) else {
+            self.plugin_toast_error("Plugin is no longer available", tx);
+            return;
+        };
+        if let Err(error) = crate::plugins::permissions::check_open_uri(&permissions, uri) {
+            self.plugin_toast_error(format!("Could not open link: {error}"), tx);
+            return;
+        }
+        let restore_previous = self.visible;
+        self.hide(tx);
+        if let Err(error) = self
+            .host
+            .launch(&LaunchTarget::Url(uri.to_owned()), restore_previous)
+        {
+            self.reopen_with_error(format!("Could not open link: {error}"), tx);
+        }
+    }
+
+    fn paste_external_text(&mut self, text: &str, tx: &mut Tx) {
+        match self.host.copy_text(text) {
+            Ok(()) => {
+                let restore_previous = self.visible;
+                self.hide(tx);
+                if let Err(error) = self.host.paste_text(text, 0, restore_previous) {
+                    self.host.show_hud("Copied - couldn't paste here", &error);
+                }
+            }
+            Err(error) => self.plugin_toast_error(format!("Could not copy: {error}"), tx),
+        }
+    }
+
+    pub fn execute_plugin_index_entry(
+        &mut self,
+        plugin_id: String,
+        entry: runecall_plugin_proto::rpc::IndexEntry,
+        tx: &mut Tx,
+    ) {
+        match entry.action {
+            PluginActionKind::OpenUri { uri } => {
+                self.open_plugin_uri_for(&plugin_id, &uri, tx);
+            }
+            PluginActionKind::CopyText { text, conceal } => {
+                let title = if conceal {
+                    "Copied privately"
+                } else {
+                    "Copied"
+                };
+                self.copy_with_hud(&text, title, tx);
+            }
+            PluginActionKind::PasteText { text } => {
+                self.paste_external_text(&text, tx);
+            }
+            PluginActionKind::Callback { payload } => {
+                let Some(command_id) = payload
+                    .get("command_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return;
+                };
+                let Some(plugin) = self
+                    .plugins
+                    .iter()
+                    .find(|plugin| plugin.manifest.id == plugin_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let Some(command) = plugin
+                    .manifest
+                    .commands
+                    .iter()
+                    .find(|command| command.id == command_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                let arguments = payload
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                match command.mode {
+                    CommandMode::View => {
+                        let query = payload
+                            .get("query")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let mut view = PluginViewState::new(
+                            plugin_id.clone(),
+                            plugin.manifest.name.clone(),
+                            command_id.clone(),
+                        );
+                        view.loading = true;
+                        self.plugin_view = Some(view);
+                        self.plugin_form_edits.clear();
+                        self.query = TextEdit::new(query.clone());
+                        self.query.focused = true;
+                        self.open_subview(SubView::Plugin, tx);
+                        self.host.plugin_request(PluginHostRequest::CommandOpen {
+                            plugin_id,
+                            generation: 0,
+                            params: CommandOpenParams {
+                                command_id,
+                                query,
+                                arguments,
+                            },
+                        });
+                    }
+                    CommandMode::NoView => {
+                        self.host.plugin_request(PluginHostRequest::CommandNoView {
+                            plugin_id,
+                            params: CommandNoViewParams {
+                                command_id,
+                                arguments,
+                            },
+                        });
+                    }
+                    CommandMode::Index => {
+                        self.host
+                            .plugin_request(PluginHostRequest::CommandIndexSync {
+                                plugin_id,
+                                params: CommandIndexSyncParams { command_id },
+                            });
+                    }
+                }
+            }
+            PluginActionKind::Pop
+            | PluginActionKind::PopToRoot
+            | PluginActionKind::ToggleDetail
+            | PluginActionKind::SubmitForm => {}
+        }
+    }
+
+    /// Apply an async result delivered by the plugin worker.
+    pub fn finish_plugin_event(&mut self, event: PluginHostEvent, tx: &mut Tx) {
+        match event {
+            PluginHostEvent::Frame {
+                plugin_id,
+                command_id,
+                generation,
+                frame,
+            } => {
+                let matches = self.plugin_view.as_ref().is_some_and(|view| {
+                    view.plugin_id == plugin_id
+                        && view.command_id == command_id
+                        && view.generation == generation
+                });
+                if !matches {
+                    return;
+                }
+                let effect = self
+                    .plugin_view
+                    .as_mut()
+                    .expect("checked above")
+                    .apply_frame(*frame);
+                self.animate_if_enabled(tx);
+                if let Some(text) = effect.search_text {
+                    self.set_plugin_query_text(&text);
+                }
+                if effect.exit_plugin_view {
+                    self.exit_plugin_view(tx);
+                    return;
+                }
+                if effect.close_overlay {
+                    self.hide(tx);
+                    return;
+                }
+                self.sync_plugin_form_edits();
+                self.queue_plugin_view_artwork();
+            }
+            PluginHostEvent::NoViewOutcome {
+                plugin_id,
+                command_id,
+                outcome,
+            } => {
+                let mut shown_in_view = false;
+                if let Some(view) = self.plugin_view.as_mut()
+                    && view.plugin_id == plugin_id
+                    && view.command_id == command_id
+                    && let Some(toast) = &outcome.toast
+                {
+                    view.toast = Some(toast.clone());
+                    shown_in_view = true;
+                }
+                if let Some(toast) = &outcome.toast
+                    && !shown_in_view
+                {
+                    self.notice = Some(plugin_notice_from_toast(toast));
+                    self.host
+                        .show_hud(&toast.title, toast.message.as_deref().unwrap_or(""));
+                }
+                self.animate_if_enabled(tx);
+                if outcome.close_overlay {
+                    if self.subview == Some(SubView::Plugin) {
+                        self.exit_plugin_view(tx);
+                    }
+                    if self.visible {
+                        self.hide(tx);
+                    }
+                }
+            }
+            PluginHostEvent::IndexReplaced { plugin_id, entries } => {
+                self.plugin_indices.insert(plugin_id, entries);
+                self.invalidate_snapshot();
+                if self.visible && self.subview.is_none() {
+                    self.recompute(false);
+                }
+            }
+            PluginHostEvent::Error {
+                plugin_id,
+                generation,
+                message,
+            } => {
+                if let Some(view) = self.plugin_view.as_mut() {
+                    if view.plugin_id == plugin_id && view.generation == generation {
+                        view.loading = false;
+                        view.error = Some(message);
+                        self.animate_if_enabled(tx);
+                    }
+                } else if self.visible {
+                    self.notice = Some(Notice::error(message));
+                    self.animate_if_enabled(tx);
+                }
+            }
+        }
+    }
+
+    fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
+        let _ = tx;
+        let query = self.query.text.clone();
+        let mut client_filtered = false;
+        let request = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            entry.query = query.clone();
+            entry.selected_index = 0;
+            entry.scroll_offset = 0.0;
+            entry.scroll_measured = false;
+            if entry.client_filtering() {
+                client_filtered = true;
+                None
+            } else {
+                let view_id = entry.view_id().to_owned();
+                let filter_id = entry.filter_id();
+                view.generation = view.generation.wrapping_add(1);
+                Some((
+                    view.plugin_id.clone(),
+                    view.command_id.clone(),
+                    view_id,
+                    filter_id,
+                    view.generation,
+                ))
+            }
+        };
+        if client_filtered {
+            self.queue_plugin_view_artwork();
+            return;
+        }
+        if let Some((plugin_id, command_id, view_id, filter_id, generation)) = request {
+            self.host
+                .plugin_request(PluginHostRequest::EventSearchChanged {
+                    plugin_id,
+                    generation,
+                    params: SearchChangedParams {
+                        command_id,
+                        view_id,
+                        query,
+                        filter_id,
+                    },
+                });
+        }
+    }
+
+    fn bump_plugin_generation(&mut self) -> Option<(String, String, String, u64)> {
+        let view = self.plugin_view.as_mut()?;
+        let view_id = view.active_view_id().unwrap_or_default().to_owned();
+        view.generation = view.generation.wrapping_add(1);
+        Some((
+            view.plugin_id.clone(),
+            view.command_id.clone(),
+            view_id,
+            view.generation,
+        ))
+    }
+
+    fn send_plugin_selection_changed(&mut self) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let item_id = view.selected_item_id();
+        let Some(view_id) = view.active_view_id().map(str::to_owned) else {
+            return;
+        };
+        if item_id.is_empty() {
+            return;
+        }
+        view.generation = view.generation.wrapping_add(1);
+        let generation = view.generation;
+        let plugin_id = view.plugin_id.clone();
+        let command_id = view.command_id.clone();
+        self.host
+            .plugin_request(PluginHostRequest::EventSelectionChanged {
+                plugin_id,
+                generation,
+                params: SelectionChangedParams {
+                    command_id,
+                    view_id,
+                    item_id,
+                },
+            });
+    }
+
+    fn move_plugin_selection(&mut self, delta_row: isize, delta_col: isize, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let before = view.top().map(|entry| entry.selected_index);
+        let grid = view.top().is_some_and(|entry| entry.is_grid());
+        if grid {
+            view.move_grid_selection(delta_row, delta_col);
+        } else {
+            view.move_vertical_selection(delta_row);
+        }
+        let after = view.top().map(|entry| entry.selected_index);
+        if before != after {
+            self.send_plugin_selection_changed();
+            self.queue_plugin_view_artwork();
+            self.animate_if_enabled(tx);
+        }
+    }
+
+    fn request_plugin_load_more(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let Some(entry) = view.top() else {
+            return;
+        };
+        if !entry.has_more() {
+            return;
+        }
+        let cursor = entry.next_cursor();
+        let view_id = entry.view_id().to_owned();
+        view.generation = view.generation.wrapping_add(1);
+        view.loading = true;
+        let generation = view.generation;
+        let plugin_id = view.plugin_id.clone();
+        let command_id = view.command_id.clone();
+        self.animate_if_enabled(tx);
+        self.host.plugin_request(PluginHostRequest::EventLoadMore {
+            plugin_id,
+            generation,
+            params: LoadMoreParams {
+                command_id,
+                view_id,
+                cursor,
+            },
+        });
+    }
+
+    fn activate_plugin_primary(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        if view.selected_is_load_more() {
+            self.request_plugin_load_more(tx);
+            return;
+        }
+        let Some(action) = view.primary_action() else {
+            return;
+        };
+        let item_id = view.selected_item_id();
+        self.execute_plugin_action(action, &item_id, tx);
+    }
+
+    fn submit_plugin_form(&mut self, tx: &mut Tx) {
+        let values = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            match view.validate_form() {
+                Ok(values) => values,
+                Err(_) => {
+                    self.animate_if_enabled(tx);
+                    return;
+                }
+            }
+        };
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let view_id = view.active_view_id().unwrap_or_default().to_owned();
+        view.generation = view.generation.wrapping_add(1);
+        view.loading = true;
+        let generation = view.generation;
+        let plugin_id = view.plugin_id.clone();
+        let command_id = view.command_id.clone();
+        self.animate_if_enabled(tx);
+        self.host
+            .plugin_request(PluginHostRequest::EventFormSubmitted {
+                plugin_id,
+                generation,
+                params: FormSubmittedParams {
+                    command_id,
+                    view_id,
+                    values,
+                },
+            });
+    }
+
+    fn activate_plugin_secondary(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        let is_form = matches!(
+            view.top().map(|entry| &entry.view),
+            Some(runecall_plugin_proto::ui::View::Form(_))
+        );
+        if is_form {
+            self.submit_plugin_form(tx);
+            return;
+        }
+        let Some(action) = view.secondary_action() else {
+            return;
+        };
+        let item_id = view.selected_item_id();
+        self.execute_plugin_action(action, &item_id, tx);
+    }
+
+    fn execute_plugin_action(
+        &mut self,
+        action: runecall_plugin_proto::ui::Action,
+        item_id: &str,
+        tx: &mut Tx,
+    ) {
+        let gated = self
+            .plugin_view
+            .as_mut()
+            .is_some_and(|view| view.gate_action(item_id, &action));
+        if gated {
+            return;
+        }
+        self.perform_plugin_action(action, item_id, tx);
+    }
+
+    fn perform_plugin_action(
+        &mut self,
+        action: runecall_plugin_proto::ui::Action,
+        item_id: &str,
+        tx: &mut Tx,
+    ) {
+        match action.kind {
+            PluginActionKind::Callback { payload } => {
+                let Some((plugin_id, command_id, view_id, generation)) =
+                    self.bump_plugin_generation()
+                else {
+                    return;
+                };
+                self.host
+                    .plugin_request(PluginHostRequest::EventActionInvoked {
+                        plugin_id,
+                        generation,
+                        params: ActionInvokedParams {
+                            command_id,
+                            view_id,
+                            item_id: item_id.to_owned(),
+                            action_id: action.id,
+                            payload,
+                        },
+                    });
+            }
+            PluginActionKind::OpenUri { uri } => {
+                let plugin_id = self
+                    .plugin_view
+                    .as_ref()
+                    .map(|view| view.plugin_id.clone())
+                    .unwrap_or_default();
+                self.open_plugin_uri_for(&plugin_id, &uri, tx);
+            }
+            PluginActionKind::CopyText { text, conceal } => match self.host.copy_text(&text) {
+                Ok(()) => {
+                    let title = if conceal {
+                        "Copied privately"
+                    } else {
+                        "Copied"
+                    };
+                    self.plugin_toast_success(title, Some(preview_line(&text, 48)), tx);
+                }
+                Err(error) => {
+                    self.plugin_toast_error(format!("Could not copy: {error}"), tx);
+                }
+            },
+            PluginActionKind::PasteText { text } => {
+                self.paste_external_text(&text, tx);
+            }
+            PluginActionKind::Pop => self.pop_plugin_level(tx),
+            PluginActionKind::PopToRoot => self.pop_plugin_to_root(tx),
+            PluginActionKind::ToggleDetail => {
+                if let Some(view) = self.plugin_view.as_mut()
+                    && let Some(entry) = view.top_mut()
+                {
+                    entry.showing_detail = !entry.showing_detail;
+                }
+                self.animate_if_enabled(tx);
+                self.queue_plugin_view_artwork();
+            }
+            PluginActionKind::SubmitForm => self.submit_plugin_form(tx),
+        }
+    }
+
+    fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        if view.action_panel_open {
+            view.action_panel_open = false;
+            view.action_panel_index = 0;
+        } else if !view.flattened_actions().is_empty() {
+            view.action_panel_open = true;
+            view.action_panel_index = 0;
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    fn close_plugin_action_panel(&mut self, tx: &mut Tx) {
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.action_panel_open = false;
+            view.action_panel_index = 0;
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    fn move_plugin_action_panel(&mut self, delta: isize) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let count = view.flattened_actions().len();
+        if count == 0 {
+            view.action_panel_index = 0;
+            return;
+        }
+        let next = (view.action_panel_index as isize + delta).clamp(0, count as isize - 1);
+        view.action_panel_index = next as usize;
+    }
+
+    fn activate_plugin_drawer(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        let rows = view.flattened_actions();
+        let Some(row) = rows.get(view.action_panel_index.min(rows.len().saturating_sub(1))) else {
+            return;
+        };
+        let action = row.action.clone();
+        let item_id = view.selected_item_id();
+        self.execute_plugin_action(action, &item_id, tx);
+    }
+
+    pub(crate) fn cancel_plugin_confirm(&mut self, tx: &mut Tx) {
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.pending_confirm = None;
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub(crate) fn confirm_plugin_confirm(&mut self, tx: &mut Tx) {
+        let Some(pending) = self
+            .plugin_view
+            .as_mut()
+            .and_then(|view| view.pending_confirm.take())
+        else {
+            return;
+        };
+        self.perform_plugin_action(pending.action, &pending.item_id, tx);
+    }
+
+    fn clear_plugin_query(&mut self, tx: &mut Tx) {
+        let query = String::new();
+        let request = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            entry.query.clear();
+            entry.selected_index = 0;
+            entry.scroll_offset = 0.0;
+            entry.scroll_measured = false;
+            if entry.client_filtering() {
+                None
+            } else {
+                let view_id = entry.view_id().to_owned();
+                let filter_id = entry.filter_id();
+                view.generation = view.generation.wrapping_add(1);
+                Some((
+                    view.plugin_id.clone(),
+                    view.command_id.clone(),
+                    view_id,
+                    filter_id,
+                    view.generation,
+                ))
+            }
+        };
+        let focused = self.query.focused;
+        let mut edit = TextEdit::new("");
+        edit.focused = focused;
+        self.query = edit;
+        if let Some((plugin_id, command_id, view_id, filter_id, generation)) = request {
+            self.host
+                .plugin_request(PluginHostRequest::EventSearchChanged {
+                    plugin_id,
+                    generation,
+                    params: SearchChangedParams {
+                        command_id,
+                        view_id,
+                        query,
+                        filter_id,
+                    },
+                });
+        } else {
+            self.queue_plugin_view_artwork();
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    fn pop_plugin_level(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        if view.stack.len() <= 1 {
+            self.exit_plugin_view(tx);
+            return;
+        }
+        let popped_view_id = view.active_view_id().unwrap_or_default().to_owned();
+        view.stack.pop();
+        let active_view_id = view.active_view_id().unwrap_or_default().to_owned();
+        let query = view
+            .top()
+            .map(|entry| entry.query.clone())
+            .unwrap_or_default();
+        view.action_panel_open = false;
+        view.action_panel_index = 0;
+        view.pending_confirm = None;
+        view.generation = view.generation.wrapping_add(1);
+        let generation = view.generation;
+        let plugin_id = view.plugin_id.clone();
+        let command_id = view.command_id.clone();
+        self.set_plugin_query_text(&query);
+        self.sync_plugin_form_edits();
+        self.host.plugin_request(PluginHostRequest::EventNavPopped {
+            plugin_id,
+            generation,
+            params: runecall_plugin_proto::rpc::NavPoppedParams {
+                command_id,
+                popped_view_id,
+                active_view_id,
+            },
+        });
+        self.animate_if_enabled(tx);
+        self.queue_plugin_view_artwork();
+    }
+
+    fn pop_plugin_to_root(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        if view.stack.len() <= 1 {
+            self.exit_plugin_view(tx);
+            return;
+        }
+        let popped_view_id = view.active_view_id().unwrap_or_default().to_owned();
+        view.stack.truncate(1);
+        let active_view_id = view.active_view_id().unwrap_or_default().to_owned();
+        let query = view
+            .top()
+            .map(|entry| entry.query.clone())
+            .unwrap_or_default();
+        view.action_panel_open = false;
+        view.action_panel_index = 0;
+        view.pending_confirm = None;
+        view.generation = view.generation.wrapping_add(1);
+        let generation = view.generation;
+        let plugin_id = view.plugin_id.clone();
+        let command_id = view.command_id.clone();
+        self.set_plugin_query_text(&query);
+        self.sync_plugin_form_edits();
+        self.host.plugin_request(PluginHostRequest::EventNavPopped {
+            plugin_id,
+            generation,
+            params: runecall_plugin_proto::rpc::NavPoppedParams {
+                command_id,
+                popped_view_id,
+                active_view_id,
+            },
+        });
+        self.animate_if_enabled(tx);
+        self.queue_plugin_view_artwork();
+    }
+
+    pub fn exit_plugin_view(&mut self, tx: &mut Tx) {
+        if self.plugin_view.is_none() && self.subview != Some(SubView::Plugin) {
+            return;
+        }
+        self.plugin_view = None;
+        self.plugin_form_edits.clear();
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.invalidate_snapshot();
+        if self.subview == Some(SubView::Plugin) {
+            self.close_subview(tx);
+        } else {
+            tx.focus("query", false);
+        }
+    }
+
+    // ---- Plugin UI helpers used by the native Rune view --------------------------------
+
+    pub fn set_plugin_filter(&mut self, filter_id: String, tx: &mut Tx) {
+        let query = self.query.text.clone();
+        let request = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            if entry.filter_id.as_deref() == Some(filter_id.as_str()) {
+                return;
+            }
+            entry.filter_id = Some(filter_id.clone());
+            entry.selected_index = 0;
+            entry.scroll_offset = 0.0;
+            entry.scroll_measured = false;
+            let view_id = entry.view_id().to_owned();
+            view.generation = view.generation.wrapping_add(1);
+            Some((
+                view.plugin_id.clone(),
+                view.command_id.clone(),
+                view_id,
+                view.generation,
+            ))
+        };
+        if let Some((plugin_id, command_id, view_id, generation)) = request {
+            self.host
+                .plugin_request(PluginHostRequest::EventSearchChanged {
+                    plugin_id,
+                    generation,
+                    params: SearchChangedParams {
+                        command_id,
+                        view_id,
+                        query,
+                        filter_id: Some(filter_id),
+                    },
+                });
+            self.animate_if_enabled(tx);
+        }
+    }
+
+    pub fn activate_plugin_list_index(&mut self, index: usize, tx: &mut Tx) {
+        let total = self
+            .plugin_view
+            .as_ref()
+            .map(PluginViewState::current_item_count)
+            .unwrap_or(0);
+        if total == 0 {
+            return;
+        }
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        let target = index.min(total - 1);
+        if let Some(entry) = view.top_mut() {
+            if entry.selected_index != target {
+                entry.selected_index = target;
+            }
+            if view.selected_is_load_more() {
+                self.request_plugin_load_more(tx);
+                return;
+            }
+        }
+        let Some(view) = self.plugin_view.as_ref() else {
+            return;
+        };
+        let Some(action) = view.primary_action() else {
+            self.animate_if_enabled(tx);
+            return;
+        };
+        let item_id = view.selected_item_id();
+        self.execute_plugin_action(action, &item_id, tx);
+    }
+
+    pub fn activate_plugin_grid_index(&mut self, index: usize, tx: &mut Tx) {
+        self.activate_plugin_list_index(index, tx);
+    }
+
+    pub fn activate_plugin_load_more_ui(&mut self, tx: &mut Tx) {
+        self.request_plugin_load_more(tx);
+    }
+
+    pub fn activate_plugin_drawer_index(&mut self, index: usize, tx: &mut Tx) {
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.action_panel_index = index;
+        }
+        self.activate_plugin_drawer(tx);
+    }
+
+    pub fn toggle_plugin_form_checkbox(&mut self, field_id: &str, tx: &mut Tx) {
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.toggle_form_checkbox(field_id);
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn cycle_plugin_form_dropdown(&mut self, field_id: &str, delta: isize, tx: &mut Tx) {
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.cycle_form_dropdown(field_id, delta);
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn submit_plugin_form_ui(&mut self, tx: &mut Tx) {
+        self.submit_plugin_form(tx);
+    }
+
+    pub fn open_plugin_uri(&mut self, plugin_id: &str, uri: &str, tx: &mut Tx) {
+        self.open_plugin_uri_for(plugin_id, uri, tx);
+    }
+
+    /// Record the plugin viewport's scroll range on the active nav entry.
+    pub fn update_plugin_scroll(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let Some(view) = self.plugin_view.as_mut() else {
+            return false;
+        };
+        let Some(entry) = view.top_mut() else {
+            return false;
+        };
+        let old_measured = entry.scroll_measured;
+        let old_max = entry.scroll_max;
+        let old_offset = entry.scroll_offset;
+        let old_top = entry.scroll_fades.top;
+        let old_bottom = entry.scroll_fades.bottom;
+        entry.scroll_offset = offset;
+        entry.scroll_max = max;
+        entry.scroll_measured = true;
+        entry.scroll_fades = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        !old_measured
+            || (old_max - max).abs() > 0.25
+            || (old_offset - offset).abs() > 0.25
+            || old_top != entry.scroll_fades.top
+            || old_bottom != entry.scroll_fades.bottom
+    }
+
+    fn handle_plugin_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.subview != Some(SubView::Plugin) {
+            return false;
+        }
+        let Some(view) = self.plugin_view.as_ref() else {
+            return false;
+        };
+        if view.pending_confirm.is_some() {
+            if ev.key == Key::Escape {
+                self.cancel_plugin_confirm(tx);
+            } else if ev.key == Key::Enter && !ev.mods.shift {
+                self.confirm_plugin_confirm(tx);
+            }
+            return true;
+        }
+        let ctrl = ev.mods.ctrl || ev.mods.cmd;
+        if ctrl && !ev.mods.shift && ctrl_char(ev) == Some('k') {
+            self.toggle_plugin_action_panel(tx);
+            return true;
+        }
+        if view.action_panel_open {
+            if ev.key == Key::Escape {
+                self.close_plugin_action_panel(tx);
+                return true;
+            }
+            if !ev.mods.alt {
+                match ev.key {
+                    Key::Up => {
+                        self.move_plugin_action_panel(-1);
+                        return true;
+                    }
+                    Key::Down => {
+                        self.move_plugin_action_panel(1);
+                        return true;
+                    }
+                    Key::Enter if !ev.mods.shift => {
+                        self.activate_plugin_drawer(tx);
+                        return true;
+                    }
+                    _ => {}
+                }
+                if ctrl && !ev.mods.shift {
+                    match ctrl_char(ev) {
+                        Some('n') => {
+                            self.move_plugin_action_panel(1);
+                            return true;
+                        }
+                        Some('p') => {
+                            self.move_plugin_action_panel(-1);
+                            return true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if ev.key == Key::Escape {
+            self.handle_escape(tx);
+            return true;
+        }
+        if ctrl && !ev.mods.shift && ev.key == Key::Enter {
+            self.activate_plugin_secondary(tx);
+            return true;
+        }
+        if ctrl && ev.key == Key::Enter {
+            return true;
+        }
+        if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
+            match ev.key {
+                Key::Up => {
+                    self.move_plugin_selection(-1, 0, tx);
+                    return true;
+                }
+                Key::Down => {
+                    self.move_plugin_selection(1, 0, tx);
+                    return true;
+                }
+                Key::Left if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
+                    self.move_plugin_selection(0, -1, tx);
+                    return true;
+                }
+                Key::Right if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
+                    self.move_plugin_selection(0, 1, tx);
+                    return true;
+                }
+                Key::Enter if !ev.mods.shift => {
+                    self.activate_plugin_primary(tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     // ---- Escape unwind chain -----------------------------------------------------------------
 
     /// One layer of the Escape unwind chain, in priority order.
@@ -2691,6 +4038,24 @@ impl AppState {
             EscLayer::Modal
         } else if self.panel_open {
             EscLayer::ActionPanel
+        } else if self.subview == Some(SubView::Plugin)
+            && let Some(view) = &self.plugin_view
+        {
+            if view.pending_confirm.is_some() {
+                EscLayer::PluginConfirm
+            } else if view.action_panel_open {
+                EscLayer::PluginActionPanel
+            } else if view
+                .top()
+                .is_some_and(|entry| !entry.query.trim().is_empty())
+                || !self.query.text.trim().is_empty()
+            {
+                EscLayer::PluginQuery
+            } else if view.stack.len() > 1 {
+                EscLayer::PluginPop
+            } else {
+                EscLayer::PluginExit
+            }
         } else if self.emoji_menu.is_some() {
             EscLayer::EmojiMenu
         } else if self.subview.is_some() {
@@ -2714,6 +4079,11 @@ impl AppState {
         match layer {
             EscLayer::Modal => self.cancel_modal(tx),
             EscLayer::ActionPanel => self.close_panel(tx),
+            EscLayer::PluginConfirm => self.cancel_plugin_confirm(tx),
+            EscLayer::PluginActionPanel => self.close_plugin_action_panel(tx),
+            EscLayer::PluginQuery => self.clear_plugin_query(tx),
+            EscLayer::PluginPop => self.pop_plugin_level(tx),
+            EscLayer::PluginExit => self.exit_plugin_view(tx),
             EscLayer::EmojiMenu => self.close_emoji_dropdown(tx),
             EscLayer::SubView => self.close_subview(tx),
             EscLayer::ClipFilter => self.set_clip_filter(ClipFilter::All, tx),
@@ -3174,6 +4544,10 @@ impl AppState {
                 if !row.id.starts_with("view:") && !row.id.starts_with("view-prompt:") {
                     out.push(PanelAction::SetAlias);
                 }
+            }
+            Action::PluginCommand { .. } | Action::PluginIndexEntry { .. } => {
+                out.push(PanelAction::TogglePin);
+                out.push(PanelAction::ToggleHidden);
             }
             Action::SearchWeb { .. } | Action::RunCommand { .. } | Action::CompleteQuery { .. } => {
             }
@@ -4969,6 +6343,29 @@ impl AppState {
             Action::OpenNote { id } => {
                 self.notes.set_active(&id);
                 self.open_subview(SubView::Notes, tx);
+            }
+            Action::PluginCommand {
+                plugin_id,
+                command_id,
+                mode,
+                title,
+            } => match mode {
+                CommandMode::View => {
+                    self.open_plugin_command(plugin_id, command_id, title, tx);
+                }
+                CommandMode::NoView => {
+                    self.run_plugin_no_view(plugin_id, command_id);
+                }
+                CommandMode::Index => {
+                    self.host
+                        .plugin_request(PluginHostRequest::CommandIndexSync {
+                            plugin_id,
+                            params: CommandIndexSyncParams { command_id },
+                        });
+                }
+            },
+            Action::PluginIndexEntry { plugin_id, entry } => {
+                self.execute_plugin_index_entry(plugin_id, entry, tx);
             }
             Action::OpenFile { path } => {
                 self.record_usage(&row_id);
@@ -9271,14 +10668,20 @@ impl AppState {
                     tx.focus("query", false);
                 }
             }
-            // These two keep the query focused so their existing Enter shortcuts stay unchanged.
-            SubView::ScreenOcr | SubView::ColorPalette => tx.focus("query", false),
+            // These keep the query focused so their existing Enter shortcuts stay unchanged.
+            SubView::ScreenOcr | SubView::ColorPalette | SubView::Plugin => {
+                tx.focus("query", false)
+            }
             SubView::Notes => unreachable!("Notes returns above"),
         }
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
         let was_notes = self.subview == Some(SubView::Notes);
+        if self.subview == Some(SubView::Plugin) {
+            self.plugin_view = None;
+            self.plugin_form_edits.clear();
+        }
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
@@ -12279,6 +13682,9 @@ impl AppState {
             self.copy_screen_ocr_text(tx);
             return true;
         }
+        if self.subview == Some(SubView::Plugin) && self.handle_plugin_key(ev, tx) {
+            return true;
+        }
         if self.subview.is_some() {
             if ev.key == Key::Escape {
                 self.handle_escape(tx);
@@ -12576,6 +13982,36 @@ impl AppState {
             return true;
         }
         false
+    }
+}
+
+fn plugin_fs_vars(plugin_dir: &Path) -> HashMap<String, PathBuf> {
+    let mut vars = HashMap::new();
+    vars.insert("PLUGIN_DIR".to_owned(), plugin_dir.to_path_buf());
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "STEAM_DIR",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            vars.insert(key.to_owned(), PathBuf::from(value));
+        }
+    }
+    if !vars.contains_key("HOME")
+        && let Some(profile) = vars.get("USERPROFILE").cloned()
+    {
+        vars.insert("HOME".to_owned(), profile);
+    }
+    vars
+}
+
+fn plugin_notice_from_toast(toast: &Toast) -> Notice {
+    match toast.style {
+        ToastStyle::Info | ToastStyle::Loading => Notice::info(toast.title.clone()),
+        ToastStyle::Success => Notice::success(toast.title.clone()),
+        ToastStyle::Error => Notice::error(toast.title.clone()),
     }
 }
 
@@ -13045,6 +14481,9 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.handle_note_zoom_key(ev, tx) {
         return true;
     }
+    if s.subview == Some(SubView::Plugin) && s.handle_plugin_key(ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape {
         s.handle_escape(tx);
         return true;
@@ -13060,6 +14499,22 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         s.copy_screen_ocr_text(tx);
         return true;
+    }
+    if s.modal == Modal::None && !s.panel_open && s.subview == Some(SubView::Plugin) {
+        if let Some(text) = plain_text_key(ev) {
+            s.query.focused = true;
+            s.query.insert(&text);
+            s.on_query_changed(tx);
+            tx.focus("query", false);
+            return true;
+        }
+        if plain_edit_key(ev) {
+            s.query.focused = true;
+            let _ = s.query.key(ev, None);
+            s.on_query_changed(tx);
+            tx.focus("query", false);
+            return true;
+        }
     }
     if s.modal == Modal::None && !s.panel_open && s.subview.is_some() {
         if let Some(text) = plain_text_key(ev) {

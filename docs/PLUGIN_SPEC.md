@@ -1,0 +1,503 @@
+# Runecall Plugin Architecture & Wire Protocol Spec (v1)
+
+Status: **Draft (Step 0)**
+Protocol version: `1`
+Applies to: `runecall` host, `crates/runecall-plugin-proto`, `crates/runecall-plugin-sdk`, and all v1 plugins.
+
+This specification is the contract between the Runecall launcher host and external compiled plugins. Keep all changes additive within `protocol = 1` so existing plugins continue to work across UI redesigns, theme changes, and Rune upgrades.
+
+---
+
+## 1. Goals & Core Principles
+
+1. **Native speed and minimal idle footprint**
+   - Plugins are standalone compiled Rust executables (or any binary speaking this protocol) communicating with Runecall via newline-delimited **JSON-RPC 2.0 over stdin/stdout**.
+   - No bundled Node.js runtime, no embedded browser/WebView, and no dynamic `.dll`/`.so` ABI coupling to `rustc` or Rune internals.
+   - Zero idle plugin processes while Runecall is hidden: `view` plugins spawn on demand and exit cleanly after an idle grace period.
+
+2. **Semantic UI coupling only (never pixels)**
+   - Plugins describe *meaning* (`List`, `Grid`, `Detail`, `Form`, `ActionPanel`), never Rune widgets, hex layout colors, font sizes, padding, corner radii, or scrollbars.
+   - Color accents use semantic tones (`neutral`, `muted`, `accent`, `success`, `warning`, `danger`).
+   - Runecall owns layout, typography, active theme palettes (Warm Carbon, Paper, Blush, Frutiger Aero, Ocean, Violet, Rose, Forest, OLED), springs, `reduced_motion`, focus, and the `Esc` unwind chain. Future UI overhauls automatically apply to all existing plugins.
+
+3. **Additive-only v1 wire evolution**
+   - Manifests declare `protocol = 1`. Startup performs an `initialize` handshake carrying `protocol_version` and `capabilities`.
+   - All wire structs use `#[serde(default)]` on optional/new fields and **never** use `#[serde(deny_unknown_fields)]`.
+   - Old plugins omit newly added fields; old hosts ignore unknown fields; newer plugins inspect host `capabilities` and degrade cleanly.
+   - If a breaking `protocol = 2` is ever introduced, Runecall can retain a thin `v1` translation layer inside the host so v1 plugins continue running.
+
+4. **Host-provided network, OAuth, and storage RPCs**
+   - Exposing `host.http_fetch`, `host.oauth_authorize`, `host.oauth_token`, `host.secrets_*`, and `host.cache_*` over JSON-RPC means Rust plugins do **not** need `reqwest`, `tokio`, or `rustls`.
+   - Plugins compile in ~2 seconds into ~300 KB - 1 MB stripped binaries instead of 10 - 15 MB each.
+   - Runecall centrally enforces declared manifest permissions (`network`, `open_uri`, `fs_read`, `clipboard`) at the host boundary.
+
+5. **Runecall architecture & safety boundaries**
+   - `#![deny(unsafe_code)]` outside `src/platform/windows/*` (including all new workspace crates).
+   - Every OS, process, network, and filesystem side effect goes behind `UiHost` (`src/platform/mod.rs`) so `FakeHost` drives deterministic tests and Rune `--scene` snapshots.
+   - Secrets and OAuth tokens are encrypted at rest via `src/secure_store.rs` (DPAPI on Windows, Secret Service / ChaCha20-Poly1305 on Linux).
+
+---
+
+## 2. Repository & Workspace Layout
+
+The root `Cargo.toml` becomes a Cargo workspace keeping the host app at the repository root:
+
+```text
+rune-command/
+├── Cargo.toml                         # root package ("runecall") + [workspace]
+├── src/                               # Runecall host app (depends on runecall-plugin-proto)
+├── crates/
+│   ├── runecall-plugin-proto/         # Pure wire types: manifest, UI, JSON-RPC, framing
+│   └── runecall-plugin-sdk/           # Author SDK: re-exports proto + Plugin trait, HostClient, builders, run_stdio/run_io
+├── plugins/                           # Prototype/reference plugins (e.g. steam, spotify) for local E2E testing
+└── docs/
+    └── PLUGIN_SPEC.md                 # This specification
+```
+
+Crate dependency rules:
+- `crates/runecall-plugin-proto`: `serde` (with `derive`) and `serde_json` **only**. `edition = "2024"`, `#![deny(unsafe_code)]`.
+- `crates/runecall-plugin-sdk`: `runecall-plugin-proto`, `serde`, and `serde_json` **only**. `edition = "2024"`, `#![deny(unsafe_code)]`.
+- Root `runecall`: depends on `runecall-plugin-proto` via path (`{ path = "crates/runecall-plugin-proto" }`).
+- External plugins later depend on `runecall-plugin-sdk` via git tag (during prototyping) or crates.io (after v1 stabilizes).
+- The community **Marketplace catalog** lives in a separate repository (`runecall-plugins`) so PR review, cross-compilation CI (`windows-x86_64`, `windows-aarch64`, `linux-x86_64`, `linux-aarch64`), and Minisign signing stay decoupled from Runecall core releases. Never accept pre-compiled binary PRs in the Marketplace.
+
+---
+
+## 3. Data & Storage Paths
+
+Debug builds use `runecall-dev` via `config::app_dir_name()` so local development never clobbers an installed release build.
+
+| Purpose | Windows | Linux |
+|---|---|---|
+| Installed plugins | `%LOCALAPPDATA%\runecall\plugins\<plugin-id>\` | `$XDG_DATA_HOME/runecall/plugins/<plugin-id>/` |
+| Artwork / KV cache | `%LOCALAPPDATA%\runecall\plugin-cache\<plugin-id>\` | `$XDG_DATA_HOME/runecall/plugin-cache/<plugin-id>/` |
+| Encrypted secrets & OAuth tokens | `%LOCALAPPDATA%\runecall\plugin-secrets\<plugin-id>.json` | `$XDG_DATA_HOME/runecall/plugin-secrets/<plugin-id>.json` |
+| Root-search index cache | `%LOCALAPPDATA%\runecall\plugin-index\<plugin-id>.json` | `$XDG_DATA_HOME/runecall/plugin-index/<plugin-id>.json` |
+
+Each installed plugin directory contains:
+- `plugin.toml` (manifest)
+- Platform executable declared by `executable`
+- Optional local assets (such as `icon.png`)
+
+**Dev sideloading:** `config.toml` supports an optional list of local plugin directories:
+
+```toml
+plugin_dev_paths = ["C:/dev/my-plugin"]
+```
+
+Loaded with `#[serde(default)]` so existing configs remain compatible.
+
+**Memory bounds:** Remote artwork URLs are downloaded into `plugin-cache/<plugin-id>/` under a size cap, decoded through Runecall's streaming downscaler for visible rows/tiles only, and dropped from memory on hide (matching the existing clipboard image and app icon caches).
+
+---
+
+## 4. Manifest Schema (`plugin.toml`)
+
+Every plugin ships a `plugin.toml` in its directory root. Unlike wire types, manifest parsing should be strict enough to catch typos during validation and Marketplace CI.
+
+### Example
+
+```toml
+id = "spotify"
+name = "Spotify"
+version = "0.1.0"
+protocol = 1
+description = "Search tracks, browse albums, and control Spotify playback."
+author = "Runecall"
+homepage = "https://github.com/example/runecall-spotify"
+icon = "assets/icon.png"
+
+[executable]
+windows = "bin/spotify.exe"
+linux = "bin/spotify"
+
+[[commands]]
+id = "search"
+title = "Spotify"
+subtitle = "Search tracks, albums, artists, and playlists"
+mode = "view"
+keyword = "sp"
+keywords = ["music", "audio", "songs", "albums"]
+placeholder = "Search Spotify..."
+
+[[commands]]
+id = "play-pause"
+title = "Spotify: Play / Pause"
+subtitle = "Toggle current Spotify playback"
+mode = "no-view"
+keywords = ["music", "pause", "resume"]
+
+[[commands]]
+id = "sync-library"
+title = "Sync Spotify Playlists"
+mode = "index"
+
+[[preferences]]
+key = "client_id"
+title = "Spotify Client ID"
+description = "Optional custom Spotify app client ID"
+kind = "text"
+required = false
+secret = false
+default = ""
+
+[[preferences]]
+key = "default_market"
+title = "Default Market"
+kind = "dropdown"
+default = "US"
+options = [
+  { value = "US", label = "United States" },
+  { value = "GB", label = "United Kingdom" },
+]
+
+[permissions]
+network = ["api.spotify.com", "accounts.spotify.com"]
+oauth = ["spotify"]
+fs_read = []
+open_uri = ["spotify", "https"]
+clipboard = true
+registry_read = []
+```
+
+### Fields & Validation Rules
+
+**Top-level (`PluginManifest`)**
+- `id`: required string. Must be a valid lowercase ASCII slug (`2..=64` chars, `[a-z0-9-]` only, cannot start or end with `-`).
+- `name`: required non-empty string.
+- `version`: required non-empty semver-like string (at minimum `major.minor.patch` with ASCII digits and optional `-pre`/`+build` suffix).
+- `protocol`: required `u32`. Must equal `PROTOCOL_VERSION` (`1`).
+- `description`: required non-empty string.
+- `author`: required non-empty string.
+- `homepage`: optional string. If present, must be `http://` or `https://`.
+- `icon`: optional relative path. Must not be absolute, contain `..` path traversal segments, end with a trailing `/` or `\`, or lack a normal filename segment (reject `"."`, `"./"`, `".\\"`).
+- `executable`: `ExecutableSpec` accepting either:
+  - A single relative path string (`executable = "my-plugin.exe"`), or
+  - A platform table (`windows`, `linux`, optional strings).
+  - At least one executable path must be specified; every path must be non-empty, relative, and free of `..` traversal.
+- `commands`: non-empty `Vec<CommandSpec>`.
+- `preferences`: optional `Vec<PreferenceSpec>` (default empty).
+- `permissions`: optional `PermissionsSpec` (default all empty / `false`).
+
+**Command (`CommandSpec`)**
+- `id`: required valid slug, unique within the plugin.
+- `title`: required non-empty string.
+- `subtitle`: optional string.
+- `mode`: `CommandMode` serialized as lowercase/kebab-case:
+  - `"view"`: interactive command that opens a plugin view on the navigation stack.
+  - `"no-view"`: headless action (usable in root search and assignable to a global hotkey in Settings -> Hotkeys).
+  - `"index"`: background sync command that calls `host.index_replace` to populate 0 ms root-search entries (no plugin process runs on keystrokes in root search).
+- `keyword`: optional short default alias (if present, lowercase ASCII slug `1..=16` chars).
+- `keywords`: optional `Vec<String>`.
+- `placeholder`: optional string (used by `view` commands).
+- `icon`: optional relative path (no absolute paths or `..`).
+
+**Preference (`PreferenceSpec`)**
+- `key`: required slug (allows `[a-z0-9_-]`, `1..=64` chars, starts with alphanumeric), unique within the plugin.
+- `title`: required non-empty string.
+- `description`: optional string.
+- `kind`: `PreferenceKind`: `"text"` | `"password"` | `"checkbox"` | `"dropdown"` | `"file"` | `"directory"`.
+- `required`: `bool` (default `false`).
+- `secret`: `bool` (default `false`). Automatically treated as secret when `kind == Password` (validation rejects `kind = "password"` with explicit `secret = false`? Better: validate and note effective secrecy, or reject inconsistent manifest if helpful - keep rule explicit: `effective_secret()` returns `self.secret || self.kind == PreferenceKind::Password`; validation checks `dropdown` has non-empty `options` with unique `value`s and no empty labels/values).
+- `default`: optional `serde_json::Value`.
+- `options`: `Vec<PreferenceOption>` (`{ value: String, label: String }`). Required non-empty for `kind = "dropdown"`; must be empty or omitted for other kinds (or non-empty only allowed for dropdown).
+
+**Permissions (`PermissionsSpec`)**
+- `network`: `Vec<String>` allowed hostnames (lowercase ASCII hostnames or `*.domain.com` wildcards; no schemes, paths, whitespace, or ports).
+- `oauth`: `Vec<String>` declared OAuth provider identifiers (non-empty strings).
+- `fs_read`: `Vec<String>` declared read-only path/variable roots (e.g. `"$STEAM_DIR"`, `"$HOME"`).
+- `open_uri`: `Vec<String>` allowed URI schemes (lowercase ASCII scheme chars `[a-z0-9+.-]`, starting with `[a-z]`, no trailing `:` or `://`).
+- `clipboard`: `bool` (default `false`).
+- `registry_read`: `Vec<String>` Windows registry key prefixes (e.g. `"HKCU\\Software\\Valve\\Steam"`).
+
+---
+
+## 5. Wire Protocol & Lifecycle (JSON-RPC 2.0 over stdio)
+
+### Transport & Framing
+- UTF-8 **newline-delimited JSON** (`\n` terminated, `\r\n` tolerated on decode by trimming trailing `\r`).
+- Maximum single encoded message size: **`4 * 1024 * 1024` bytes (4 MiB)** (`MAX_MESSAGE_BYTES`).
+- Reading lines from stdin/stdout **must** bound allocation to `MAX_MESSAGE_BYTES + 2` bytes before decoding (via shared `read_framed_line` in `runecall-plugin-proto::rpc`) so an unbounded stream without `\n` cannot OOM the host or plugin.
+- Encoded lines must not contain embedded `\n` or `\r` characters.
+- `stderr` is reserved exclusively for human/diagnostic logging and is never parsed as RPC.
+- `stdout` must carry only framed JSON-RPC messages (plugins must never `println!` debug logs to stdout).
+
+### Bidirectional JSON-RPC 2.0 Envelope
+Both Host and Plugin may initiate Requests, respond with Responses, or emit Notifications.
+
+```rust
+pub enum RpcId {
+    Int(i64),
+    Str(String),
+}
+```
+- Host-initiated request IDs use integers (`1, 2, 3, ...`).
+- Plugin-initiated request IDs use prefixed strings (`"p-1", "p-2", ...`) so ID spaces never collide.
+- Every message has `"jsonrpc": "2.0"`:
+  - Request: `{ "jsonrpc": "2.0", "id": ..., "method": "...", "params": ... }`
+  - Response: `{ "jsonrpc": "2.0", "id": ..., "result": ... }` OR `{ "jsonrpc": "2.0", "id": ..., "error": { "code": ..., "message": "...", "data": ... } }`
+  - Notification: `{ "jsonrpc": "2.0", "method": "...", "params": ... }`
+
+Standard JSON-RPC error codes:
+- `-32700` Parse error
+- `-32600` Invalid request
+- `-32601` Method not found
+- `-32602` Invalid params
+- `-32603` Internal error
+
+Runecall plugin error codes (application range):
+- `-32001` Permission denied
+- `-32002` Protocol version mismatch
+- `-32003` Cancelled / shutting down
+- `-32004` Host service error (HTTP/OAuth/IO failure)
+
+### Lifecycle
+1. **Spawn**: Host starts the plugin executable with no console window (`CREATE_NO_WINDOW` + Job Object kill-on-close on Windows), `cwd` set to the plugin directory, and piped stdin/stdout/stderr.
+2. **Handshake (`initialize` request, Host -> Plugin)**:
+   ```json
+   {
+     "protocol_version": 1,
+     "host_version": "0.12.0",
+     "platform": "windows",
+     "capabilities": ["list", "grid", "detail", "form", "action_panel", "http_fetch", "oauth_pkce", "secrets", "cache", "index_sync", "hud", "clipboard", "open_uri", "fs_read", "client_filtering", "load_more", "confirm_action", "clipboard_read", "registry_read"],
+     "preferences": { "default_market": "US" },
+     "plugin_dir": "C:\\Users\\you\\AppData\\Local\\runecall\\plugins\\spotify",
+     "cache_dir": "C:\\Users\\you\\AppData\\Local\\runecall\\plugin-cache\\spotify"
+   }
+   ```
+   Plugin replies with `{ "protocol_version": 1, "capabilities": [...] }`.
+   If `protocol_version` is incompatible, the host closes the process and surfaces a clear error.
+3. **Command invocation (Host -> Plugin requests)**:
+   - `command.open`: `{ command_id, query, arguments }` -> `RenderFrame` (for `view` commands)
+   - `command.no_view`: `{ command_id, arguments }` -> `CommandOutcome` (`{ toast, close_overlay }`)
+   - `command.index_sync`: `{ command_id }` -> `IndexSyncResult` (`{ count }`, plugin typically calls `host.index_replace` during sync)
+4. **Interactive events (Host -> Plugin requests while a `view` is active)**:
+   - `event.search_changed`: `{ command_id, view_id, query, filter_id }` -> `RenderFrame`
+   - `event.load_more`: `{ command_id, view_id, cursor }` -> `RenderFrame`
+   - `event.selection_changed`: `{ command_id, view_id, item_id }` -> `Option<RenderFrame>` (or `RenderFrame` with `nav: "noop"` if unchanged)
+   - `event.action_invoked`: `{ command_id, view_id, item_id, action_id, payload }` -> `RenderFrame`
+   - `event.form_submitted`: `{ command_id, view_id, values }` -> `RenderFrame`
+   - `event.nav_popped`: `{ command_id, popped_view_id, active_view_id }` -> `Option<RenderFrame>`
+5. **Streaming / async UI updates (Plugin -> Host notification)**:
+   - `ui.render`: `RenderFrame` (allows a plugin to emit an immediate `is_loading: true` frame, run `host.http_fetch`, and then return or emit the populated frame).
+6. **Shutdown**:
+   - After overlay hide + idle grace period (default 30s) or plugin disable/uninstall, Host sends `shutdown` request, waits briefly (default 500 ms), and terminates the process tree if still alive.
+
+---
+
+## 6. UI Primitives (5 Semantic Views + Navigation)
+
+All UI wire structs derive `Serialize`, `Deserialize`, `Clone`, `Debug`, `PartialEq` (where applicable), use `#[serde(default)]`, and **must not** use `deny_unknown_fields`.
+
+### `RenderFrame` & `NavDirective`
+```rust
+pub struct RenderFrame {
+    pub nav: NavDirective,          // default: Replace
+    pub view: Option<View>,         // None valid for Pop, PopToRoot, CloseOverlay, Noop
+    pub toast: Option<Toast>,
+    pub search_text: Option<String>, // When Some, updates or clears the search input text
+}
+```
+`NavDirective` (`#[serde(rename_all = "snake_case")]`):
+- `noop` - do not alter the view stack (e.g. only show a toast)
+- `replace` - replace the current top view on the stack
+- `push` - push a new view onto the navigation stack
+- `pop` - pop the top view (if already at root, returns to launcher root search)
+- `pop_to_root` - pop back to the command's root view
+- `close_overlay` - hide the Runecall overlay
+
+### `View` (`#[serde(tag = "kind", rename_all = "snake_case")]`)
+1. **`list` (`ListView`)**
+   - `id: String` (optional default `""`; identifies view for events/navigation)
+   - `title: String`
+   - `search_placeholder: Option<String>`
+   - `is_loading: bool`
+   - `client_filtering: bool` (default `false`; when `true`, Runecall filters items locally at 0 ms with `nucleo-matcher` instead of round-tripping `event.search_changed` on every keystroke)
+   - `has_more: bool` (default `false`)
+   - `next_cursor: Option<String>` (default `None`)
+   - `filter_dropdown: Option<FilterDropdown>`
+   - `showing_detail: bool`
+   - `sections: Vec<ListSection>`
+     - `ListSection`: `title: Option<String>`, `subtitle: Option<String>`, `items: Vec<ListItem>`
+     - `ListItem`: `id: String`, `title: String`, `subtitle: Option<String>`, `icon: Option<IconRef>`, `accessories: Vec<Accessory>`, `detail: Option<DetailContent>`, `actions: Option<ActionPanel>`, `keywords: Vec<String>`
+   - `empty_state: Option<EmptyState>`
+   - `root_actions: Option<ActionPanel>`
+
+2. **`grid` (`GridView`)**
+   - `id: String`
+   - `title: String`
+   - `search_placeholder: Option<String>`
+   - `is_loading: bool`
+   - `client_filtering: bool` (default `false`; when `true`, Runecall filters items locally at 0 ms with `nucleo-matcher` instead of round-tripping `event.search_changed` on every keystroke)
+   - `has_more: bool` (default `false`)
+   - `next_cursor: Option<String>` (default `None`)
+   - `columns: u8` (default `4`; host clamps to `2..=6`)
+   - `aspect: GridAspect` (`square` [default], `portrait_2x3`, `landscape_16x9`)
+   - `fit: ImageFit` (`cover` [default], `contain`)
+   - `showing_detail: bool`
+   - `filter_dropdown: Option<FilterDropdown>`
+   - `sections: Vec<GridSection>`
+     - `GridSection`: `title: Option<String>`, `subtitle: Option<String>`, `items: Vec<GridItem>`
+     - `GridItem`: `id: String`, `title: String`, `subtitle: Option<String>`, `image: IconRef`, `badge: Option<Accessory>`, `detail: Option<DetailContent>`, `actions: Option<ActionPanel>`, `keywords: Vec<String>`
+   - `empty_state: Option<EmptyState>`
+   - `root_actions: Option<ActionPanel>`
+
+3. **`detail` (`DetailView`)**
+   - `id: String`
+   - `title: String`
+   - `is_loading: bool`
+   - `content: DetailContent`
+   - `actions: Option<ActionPanel>`
+
+4. **`form` (`FormView`)**
+   - `id: String`
+   - `title: String`
+   - `is_loading: bool`
+   - `submit_label: String` (default `"Submit"`)
+   - `fields: Vec<FormField>`
+     - `FormField`: `id: String`, `label: String`, `description: Option<String>`, `required: bool`, `error: Option<String>`, `kind: FormFieldKind`
+     - `FormFieldKind` (`#[serde(tag = "type", rename_all = "snake_case")]`):
+       - `text { value: String, placeholder: Option<String> }`
+       - `password { value: String, placeholder: Option<String> }`
+       - `text_area { value: String, placeholder: Option<String> }`
+       - `checkbox { value: bool, checkbox_label: Option<String> }`
+       - `dropdown { value: Option<String>, options: Vec<FilterOption> }`
+   - `actions: Option<ActionPanel>`
+
+### Shared Supporting UI Types
+- **`DetailContent`**: `markdown: Option<String>`, `image: Option<IconRef>`, `metadata: Vec<MetadataItem>`
+- **`MetadataItem`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
+  - `label { title: String, value: String, tone: Tone }`
+  - `tag_list { title: String, tags: Vec<Accessory> }`
+  - `link { title: String, text: String, url: String }`
+  - `separator`
+- **`FilterDropdown`**: `id: String`, `placeholder: Option<String>`, `value: Option<String>`, `options: Vec<FilterOption>` (`{ id: String, label: String }`)
+- **`EmptyState`**: `title: String`, `description: Option<String>`, `icon: Option<IconRef>`
+- **`ActionPanel`**: `sections: Vec<ActionSection>` (`{ title: Option<String>, actions: Vec<Action> }`)
+- **`Action`**: `id: String`, `title: String`, `icon: Option<IconRef>`, `shortcut: Option<String>`, `tone: Tone`, `confirm: Option<ConfirmDialog>`, `kind: ActionKind`
+- **`ConfirmDialog`**: `title: String`, `message: Option<String>`, `confirm_label: String` (default `"Confirm"`), `cancel_label: String` (default `"Cancel"`), `destructive: bool` (default `false`)
+- **`ActionKind`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
+  - `callback { payload: serde_json::Value }` (default null)
+  - `open_uri { uri: String }`
+  - `copy_text { text: String, conceal: bool }`
+  - `paste_text { text: String }`
+  - `pop`
+  - `pop_to_root`
+  - `toggle_detail`
+  - `submit_form`
+- **`Accessory`**: `text: Option<String>`, `tag: Option<String>`, `icon: Option<IconRef>`, `tone: Tone`, `tooltip: Option<String>`
+- **`IconRef`**: `source: IconSource`, `tint: Option<Tone>`, `rounded: bool`
+- **`IconSource`** (`#[serde(tag = "type", content = "value", rename_all = "snake_case")]`):
+  - `named(String)` (host built-in vector icon name)
+  - `file(String)` (local image path)
+  - `url(String)` (`https://` URL fetched and cached by Runecall)
+  - `emoji(String)`
+- **`Tone`** (`#[serde(rename_all = "snake_case")]`): `neutral` (default), `muted`, `accent`, `success`, `warning`, `danger`
+- **`Toast`**: `title: String`, `message: Option<String>`, `style: ToastStyle` (`info` [default], `success`, `error`, `loading`)
+
+Note: Primary (`Enter`) action on a list/grid item is the first action in its `ActionPanel`; secondary (`Ctrl+Enter`) is the second action when present; `Ctrl+K` opens the full `ActionPanel`.
+
+---
+
+## 7. Host RPCs (Plugin -> Host)
+
+Every `host.*` call is a JSON-RPC request initiated by the plugin. Runecall checks the plugin's manifest `[permissions]` before executing.
+
+| Method | Permission | Params | Result | Notes |
+|---|---|---|---|---|
+| `host.http_fetch` | `permissions.network` | `{ method, url, headers, body, timeout_ms }` | `{ status, headers, body }` | HTTPS-only (except explicit loopback when needed), response capped at 4 MiB, host allowlist enforced. |
+| `host.oauth_authorize` | `permissions.oauth` | `{ provider, auth_url, token_url, client_id, scopes, extra_params }` | `{ access_token, expires_at_unix, scope, token_type }` | Ephemeral `http://127.0.0.1:<port>/callback`, PKCE S256 using `platform::secure_random`, opens system browser, stores tokens encrypted via `secure_store`. |
+| `host.oauth_token` | `permissions.oauth` | `{ provider, force_refresh }` | `Option<OAuthTokenResult>` | Returns cached token, auto-refreshing via refresh token if expired. |
+| `host.secrets_get` | (always allowed, scoped) | `{ key }` | `{ value: Option<String> }` | Scoped strictly to calling plugin ID in `secure_store`. |
+| `host.secrets_set` | (always allowed, scoped) | `{ key, value }` | `{ ok: bool }` | Atomic encrypted write. |
+| `host.secrets_delete` | (always allowed, scoped) | `{ key }` | `{ ok: bool }` | Removes key if present. |
+| `host.cache_get` | (always allowed, scoped) | `{ key }` | `{ value: Option<String> }` | Returns `None` if missing or expired. |
+| `host.cache_set` | (always allowed, scoped) | `{ key, value, ttl_secs }` | `{ ok: bool }` | Non-secret persistent cache scoped to plugin ID. |
+| `host.cache_delete` | (always allowed, scoped) | `{ key }` | `{ ok: bool }` | Removes key if present. |
+| `host.open_uri` | `permissions.open_uri` | `{ uri }` | `{ ok: bool }` | Validates URI scheme against `permissions.open_uri`. |
+| `host.clipboard_copy` | `permissions.clipboard` | `{ text, conceal }` | `{ ok: bool }` | Copies text via `UiHost::copy_text`. |
+| `host.clipboard_paste` | `permissions.clipboard` | `{ text }` | `{ ok: bool }` | Pastes text via `UiHost::paste_text`. |
+| `host.clipboard_read` | `permissions.clipboard` | `{}` | `{ value: Option<String> }` | Reads current clipboard text via `UiHost`. |
+| `host.hud_show` | (always allowed) | `{ title, body }` | `{ ok: bool }` | Non-activating Runecall HUD toast. |
+| `host.index_replace` | (always allowed, scoped) | `{ entries: Vec<IndexEntry> }` | `{ count: usize }` | Atomically replaces plugin's 0 ms root-search cache entries. |
+| `host.fs_read_text` | `permissions.fs_read` | `{ path, max_bytes }` | `{ content: String }` | Bounded read-only UTF-8 text; path must resolve inside a declared `fs_read` root (no traversal escapes). |
+| `host.fs_list_dir` | `permissions.fs_read` | `{ path }` | `{ entries: Vec<FsDirEntry> }` | Bounded directory listing; path must resolve inside a declared `fs_read` root. |
+| `host.registry_read` | `permissions.registry_read` | `{ key, value_name }` | `{ value: Option<String> }` | Windows-only read of a string or DWORD registry value (as string) under a declared prefix (e.g. `key = "HKCU\\Software\\Valve\\Steam"`, `value_name = "SteamPath"`); returns `None` on non-Windows platforms. |
+
+**`IndexEntry`**:
+```rust
+pub struct IndexEntry {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub keywords: Vec<String>,
+    pub icon: Option<IconRef>,
+    pub action: ActionKind,
+}
+```
+
+---
+
+## 8. Marketplace & Registry Schema (Phase 6 Preview)
+
+The community catalog repo (`runecall-plugins`) publishes:
+- `registry.json`
+- `registry.json.minisig` (verified with `minisign-verify`, reusing `src/updater.rs`'s trust model)
+
+```json
+{
+  "schema_version": 1,
+  "generated_at_unix": 1766620800,
+  "plugins": [
+    {
+      "id": "steam",
+      "name": "Steam Library",
+      "description": "Browse and launch installed Steam games.",
+      "author": "Runecall",
+      "version": "0.1.0",
+      "protocol": 1,
+      "categories": ["gaming", "launchers"],
+      "permissions": { "open_uri": ["steam"], "fs_read": ["$STEAM_DIR"] },
+      "icon_url": "https://example.invalid/steam/icon.png",
+      "screenshots": [],
+      "artifacts": {
+        "windows-x86_64": { "url": "https://...", "sha256": "...", "size": 524288 }
+      }
+    }
+  ]
+}
+```
+
+Security invariants:
+- Verify `registry.json.minisig` **before** parsing `registry.json`.
+- Verify each downloaded bundle's SHA-256 against the signed registry before extraction.
+- Display declared `permissions` badges before the user clicks Install.
+- Validate `plugin.toml` inside the extracted bundle and confirm `id`, `version`, and `protocol` match the registry entry.
+
+---
+
+## 9. Acceptance Benchmarks (Steam & Spotify)
+
+| Integration | Exercised Primitives & RPCs |
+|---|---|
+| **Steam (Phase 4)** | Offline local VDF/ACF parsing, `Grid` (`portrait_2x3`, `cover`) using local `appcache/librarycache/` art, `showing_detail` pane (install size, last played, AppID), `index` command calling `host.index_replace` (0 ms root search for `elden ring`), `ActionPanel` (`steam://run/<AppID>`, store page, install folder, uninstall). |
+| **Spotify (Phase 5)** | `host.oauth_authorize` / `host.oauth_token` loopback PKCE flow, `host.http_fetch` against `api.spotify.com`, remote HTTPS album art caching, `List` + `Grid` with `filter_dropdown` (All / Tracks / Albums / Playlists), `NavDirective::Push` from Album/Playlist to Tracks view, `Esc` popping cleanly, `no-view` hotkeyable Play/Pause/Next/Like commands. |
+
+---
+
+## 10. Phased Delivery Roadmap
+
+1. **Phase 1 - Protocol & SDK Crates (`crates/runecall-plugin-proto`, `crates/runecall-plugin-sdk`)**
+   - Cargo workspace wiring, pure wire types, manifest validation, JSON-RPC framing, `HostClient`, `Plugin` trait, UI builders, and unit tests.
+1.1. **Phase 1.1 - Additive v1.1 Protocol & SDK Refinements**
+   - `client_filtering`, `has_more`/`next_cursor` + `event.load_more`, `confirm` dialog on `Action`, `search_text` override on `RenderFrame`, `PreferenceKind::File`/`Directory`, `host.clipboard_read`, `host.registry_read`, tightened `is_safe_relative_path`, and bounded `read_framed_line`.
+2. **Phase 2 - Host Process Manager & `UiHost` Bridge**
+   - Subprocess lifecycle (Job Object on Windows, idle shutdown), JSON-RPC host transport, `plugin.toml` discovery, encrypted plugin secrets/OAuth store, permission checks, and `FakeHost` test driver.
+3. **Phase 3 - Rune Plugin UI Renderer & Navigation Stack**
+   - Native Rune rendering for `List`, `Grid`, `Detail`, `Form`, and `ActionPanel`, bounded artwork cache, `Esc` navigation stack unwind, and deterministic `--scene` snapshots.
+4. **Phase 4 - Reference Plugin: Steam**
+   - Offline local library plugin proving `Grid`, `Detail`, `index_replace`, and `steam://` URI actions.
+5. **Phase 5 - Reference Plugin: Spotify**
+   - OAuth PKCE plugin proving `host.http_fetch`, remote artwork caching, `Push`/`Pop` views, and `no-view` hotkeyable actions.
+6. **Phase 6 - Marketplace & Settings -> Plugins UI**
+   - Signed `registry.json` fetching/verification, in-app Marketplace browse/install/update view, permission badges, and per-plugin Preferences/Aliases/Hotkeys in the standalone Settings window.

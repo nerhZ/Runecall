@@ -248,6 +248,24 @@ pub fn copy_files(paths: &[PathBuf]) -> Result<(), String> {
     Err("Copying files requires wl-clipboard or xclip".to_owned())
 }
 
+/// Read the current clipboard text. Returns `Ok(None)` when no text format is present.
+pub fn read_text() -> Result<Option<String>, String> {
+    let types = read_clipboard_types();
+    let Some(mime) = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+        .into_iter()
+        .find(|mime| types.iter().any(|kind| kind == mime))
+    else {
+        return Ok(None);
+    };
+    let Some(raw) = read_clipboard_mime_limited(mime, MAX_CLIP_TEXT_BYTES) else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
+}
+
 fn read_clipboard_types() -> Vec<String> {
     if super::is_wayland() && super::command_exists("wl-paste") {
         if let Ok(out) = super::run_output("wl-paste", &["--list-types"])

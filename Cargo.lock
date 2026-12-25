@@ -1687,6 +1687,8 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "rune",
+ "runecall-plugin-proto",
+ "runecall-plugin-sdk",
  "serde",
  "serde_json",
  "sha2",
@@ -1697,6 +1699,23 @@ dependencies = [
  "url",
  "windows",
  "windows-sys",
+]
+
+[[package]]
+name = "runecall-plugin-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "runecall-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "runecall-plugin-proto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

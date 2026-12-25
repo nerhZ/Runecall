@@ -180,6 +180,14 @@ struct FakeHostInner {
     startup: Cell<bool>,
     defer_entrance: Cell<bool>,
     launcher_monitor: RefCell<Option<LauncherMonitor>>,
+    plugin_discovery: RefCell<(
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    )>,
+    plugin_requests: RefCell<Vec<crate::plugins::PluginHostRequest>>,
+    plugin_shutdown_calls: Cell<u32>,
+    clipboard_text: RefCell<Option<String>>,
+    plugin_artwork_requests: RefCell<Vec<crate::plugins::artwork::PluginArtworkRequest>>,
 }
 
 /// Shared handle around recorded host calls. Cloning keeps pointing at the same log.
@@ -371,6 +379,30 @@ impl FakeHost {
 
     pub fn compressed_zips(&self) -> Vec<(Vec<PathBuf>, PathBuf)> {
         self.inner.compressed_zips.borrow().clone()
+    }
+
+    pub fn plugin_requests(&self) -> Vec<crate::plugins::PluginHostRequest> {
+        self.inner.plugin_requests.borrow().clone()
+    }
+
+    pub fn plugin_shutdown_calls(&self) -> u32 {
+        self.inner.plugin_shutdown_calls.get()
+    }
+
+    pub fn plugin_artwork_requests(&self) -> Vec<crate::plugins::artwork::PluginArtworkRequest> {
+        self.inner.plugin_artwork_requests.borrow().clone()
+    }
+
+    pub fn set_discovered_plugins(
+        &self,
+        plugins: Vec<crate::plugins::DiscoveredPlugin>,
+        issues: Vec<crate::plugins::PluginIssue>,
+    ) {
+        *self.inner.plugin_discovery.borrow_mut() = (plugins, issues);
+    }
+
+    pub fn set_clipboard_text(&self, text: Option<&str>) {
+        *self.inner.clipboard_text.borrow_mut() = text.map(str::to_owned);
     }
 
     pub fn huds(&self) -> Vec<(String, String)> {
@@ -644,6 +676,36 @@ impl UiHost for FakeHost {
 
     fn quit(&self) {
         self.inner.quit_requested.set(true);
+    }
+
+    fn discover_plugins(
+        &self,
+    ) -> (
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    ) {
+        self.inner.plugin_discovery.borrow().clone()
+    }
+
+    fn plugin_request(&self, request: crate::plugins::PluginHostRequest) {
+        self.inner.plugin_requests.borrow_mut().push(request);
+    }
+
+    fn plugin_shutdown_all(&self) {
+        self.inner
+            .plugin_shutdown_calls
+            .set(self.inner.plugin_shutdown_calls.get() + 1);
+    }
+
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        Ok(self.inner.clipboard_text.borrow().clone())
+    }
+
+    fn load_plugin_artwork(&self, request: crate::plugins::artwork::PluginArtworkRequest) {
+        self.inner
+            .plugin_artwork_requests
+            .borrow_mut()
+            .push(request);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {

@@ -79,6 +79,25 @@ pub fn spawn_script_captured(
     })
 }
 
+/// Start a plugin executable in its own process group with piped stdin/stdout/stderr.
+pub fn spawn_plugin_process(program: &Path, cwd: &Path) -> Result<CapturedScript, String> {
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .current_dir(cwd)
+        .process_group(0);
+    let child = command
+        .spawn()
+        .map_err(|err| format!("could not start {}: {err}", program.display()))?;
+    let pgid = child.id();
+    Ok(CapturedScript {
+        child,
+        job: ScriptJob::new(pgid),
+    })
+}
+
 fn program_available(cmd: &Command) -> bool {
     let program = cmd.get_program();
     let path = Path::new(program);

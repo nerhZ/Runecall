@@ -176,6 +176,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if let Some(dropdown) = emoji_dropdown_overlay(s) {
         root = root.child(dropdown);
     }
+    if let Some(modal) = crate::plugin_view::plugin_confirm_overlay(s) {
+        root = root.child(modal);
+    }
     root
 }
 
@@ -244,7 +247,7 @@ fn estimate_query_width_pt(s: &str) -> f32 {
 
 /// Wrap a scroll viewport in a non-scrolling container whose vertical edge mask tracks the
 /// viewport's real measured scroll range.
-fn scroll_fade_wrap(
+pub(crate) fn scroll_fade_wrap(
     key: &'static str,
     scroll: El,
     fades: crate::app::ScrollFades,
@@ -351,7 +354,29 @@ fn text_glow(el: El) -> El {
     el.text_shadow(0.0, 0.0, radius, color)
 }
 
+fn plugin_query_placeholder(s: &AppState) -> Option<String> {
+    if s.subview != Some(SubView::Plugin) {
+        return None;
+    }
+    let plugin = s.plugin_view.as_ref()?;
+    let entry = plugin.top()?;
+    let explicit = match &entry.view {
+        runecall_plugin_proto::ui::View::List(view) => view.search_placeholder.clone(),
+        runecall_plugin_proto::ui::View::Grid(view) => view.search_placeholder.clone(),
+        runecall_plugin_proto::ui::View::Detail(_) | runecall_plugin_proto::ui::View::Form(_) => {
+            None
+        }
+    };
+    Some(
+        explicit
+            .filter(|placeholder| !placeholder.trim().is_empty())
+            .unwrap_or_else(|| format!("Search {}...", plugin.plugin_name)),
+    )
+}
+
 fn header(s: &AppState) -> El {
+    let placeholder =
+        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.scope).to_owned());
     let active_key = if s.modal != Modal::None || s.subview.is_some() {
         None
     } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
@@ -372,7 +397,7 @@ fn header(s: &AppState) -> El {
 
     let mut input = text_input(&s.query, theme::style(19.0, 450.0))
         .key(QUERY_KEY)
-        .label(placeholder_for(s.scope))
+        .label(placeholder.clone())
         .single_line()
         .grow(1.0)
         .min_w(0.0)
@@ -381,7 +406,7 @@ fn header(s: &AppState) -> El {
         } else {
             theme::ink()
         })
-        .placeholder(placeholder_for(s.scope), theme::muted())
+        .placeholder(placeholder, theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| &mut s.query)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
@@ -2740,6 +2765,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Action::PasteEmoji { ch, .. } => (ch.clone(), theme::ink()),
             _ => ("☺".into(), theme::ink()),
         },
+        RowKind::Plugin => (theme::monogram(&row_data.title), theme::accent()),
         RowKind::File => ("▤".into(), theme::cyan()),
         RowKind::Timer => ("T".into(), theme::amber()),
         RowKind::Brightness => ("BR".into(), theme::amber()),
@@ -3594,6 +3620,7 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::ScreenOcr => screen_ocr_view(s),
         SubView::Notes => notes_view(s),
         SubView::ColorPalette => color_palette_view(s),
+        SubView::Plugin => crate::plugin_view::plugin_view(s),
     }
 }
 
@@ -4081,7 +4108,7 @@ fn markdown_table_row(cells: &[Vec<crate::markdown::Inline>], header: bool, mute
     row_el
 }
 
-fn markdown_view(body: &str) -> El {
+pub(crate) fn markdown_view(body: &str) -> El {
     let doc = crate::markdown::parse(body);
     markdown_blocks_el(&doc.blocks, 0.0, false)
 }
@@ -9037,6 +9064,11 @@ fn esc_label(s: &AppState) -> &'static str {
     match s.esc_layer() {
         crate::app::EscLayer::Modal => "Cancel",
         crate::app::EscLayer::ActionPanel => "Close panel",
+        crate::app::EscLayer::PluginConfirm => "Cancel",
+        crate::app::EscLayer::PluginActionPanel => "Close panel",
+        crate::app::EscLayer::PluginQuery => "Clear",
+        crate::app::EscLayer::PluginPop => "Back",
+        crate::app::EscLayer::PluginExit => "Back",
         crate::app::EscLayer::EmojiMenu => "Close menu",
         crate::app::EscLayer::SubView => "Back",
         crate::app::EscLayer::ClipFilter => "All types",
@@ -9159,6 +9191,21 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓←→", "Select"))
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
+        } else if s.subview == Some(SubView::Plugin) {
+            let grid = s
+                .plugin_view
+                .as_ref()
+                .and_then(|view| view.top())
+                .is_some_and(|entry| entry.is_grid());
+            hints = hints
+                .child(footer_hint("Esc", "Back"))
+                .child(footer_hint(
+                    if grid { "Arrows" } else { "Up/Down" },
+                    "Select",
+                ))
+                .child(footer_hint("Enter", "Open"))
+                .child(footer_hint("Ctrl+Enter", "Action"))
+                .child(footer_hint("Ctrl+K", "Actions"));
         } else {
             hints = hints
                 .child(footer_hint("Esc", "Back"))

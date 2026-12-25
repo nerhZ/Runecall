@@ -364,6 +364,7 @@ pub enum RowKind {
     Note,
     Generator,
     Fallback,
+    Plugin,
 }
 
 impl RowKind {
@@ -388,6 +389,7 @@ impl RowKind {
             RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
+            RowKind::Plugin => "Plugin",
         }
     }
 
@@ -412,6 +414,7 @@ impl RowKind {
             RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
+            RowKind::Plugin => 5,
         }
     }
 }
@@ -1036,7 +1039,7 @@ impl BuiltinAction {
 }
 
 /// What pressing Enter on a row does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Launch {
         name: String,
@@ -1090,6 +1093,16 @@ pub enum Action {
     CompleteQuery {
         query: String,
     },
+    PluginCommand {
+        plugin_id: String,
+        command_id: String,
+        mode: runecall_plugin_proto::manifest::CommandMode,
+        title: String,
+    },
+    PluginIndexEntry {
+        plugin_id: String,
+        entry: runecall_plugin_proto::rpc::IndexEntry,
+    },
     Builtin(BuiltinAction),
 }
 
@@ -1123,6 +1136,12 @@ impl Action {
             Action::SearchWeb { .. } => "Search web",
             Action::RunCommand { .. } => "Run",
             Action::CompleteQuery { .. } => "Fill",
+            Action::PluginCommand { mode, .. } => match mode {
+                runecall_plugin_proto::manifest::CommandMode::View => "Open",
+                runecall_plugin_proto::manifest::CommandMode::NoView => "Run",
+                runecall_plugin_proto::manifest::CommandMode::Index => "Sync",
+            },
+            Action::PluginIndexEntry { .. } => "Open",
             Action::Builtin(BuiltinAction::ClearClipboard) => "Clear",
             Action::Builtin(BuiltinAction::PasteStackNext) => "Paste",
             Action::Builtin(BuiltinAction::OpenGuide) => "Read",
@@ -1344,6 +1363,8 @@ pub struct Settings {
     pub acrylic_material: bool,
     /// Unified evaluation engine settings (`[evaluation]`).
     pub evaluation: crate::eval::EngineConfig,
+    /// Optional local plugin directories sideloaded for development.
+    pub plugin_dev_paths: Vec<String>,
 }
 
 impl Default for Settings {
@@ -1372,6 +1393,7 @@ impl Default for Settings {
             font_scale: crate::theme::DEFAULT_FONT_SCALE,
             acrylic_material: true,
             evaluation: crate::eval::EngineConfig::default(),
+            plugin_dev_paths: Vec::new(),
         }
     }
 }
@@ -2336,6 +2358,8 @@ pub enum SubView {
     Notes,
     /// Scrollable swatch grid of all CSS named colours.
     ColorPalette,
+    /// Native rendered plugin view and navigation stack.
+    Plugin,
 }
 
 impl SubView {
@@ -2347,6 +2371,7 @@ impl SubView {
             SubView::ScreenOcr => "Text from Screen",
             SubView::Notes => "Notes",
             SubView::ColorPalette => "Colours",
+            SubView::Plugin => "Plugin",
         }
     }
 }

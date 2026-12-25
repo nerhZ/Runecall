@@ -29,6 +29,8 @@ mod paste_stack;
 mod patch_notes;
 mod path_browse;
 mod platform;
+mod plugin_view;
+mod plugins;
 mod prefs;
 mod privileged_scan;
 mod quicklink;
@@ -425,6 +427,8 @@ fn main() {
                 init_settings.clipboard_denylist.clone(),
                 hud_handle,
                 Arc::clone(&tray_slot),
+                crate::plugins::PluginPaths::from_state_paths(&paths),
+                init_settings.plugin_dev_paths.clone(),
             ))
         };
         let mut state = AppState::new(StateInit {

@@ -281,6 +281,12 @@ fn owner_app_display_for_pid(pid: u32) -> Option<String> {
     (!label.trim().is_empty()).then_some(label)
 }
 
+/// Read the current clipboard Unicode text. Returns `Ok(None)` when no text format is present.
+pub fn read_text() -> Result<Option<String>, String> {
+    let _guard = open_clipboard()?;
+    read_unicode_text_open()
+}
+
 fn read_unicode_text_open() -> Result<Option<String>, String> {
     // SAFETY: clipboard is open; query only.
     if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_U32) } == 0 {

@@ -489,6 +489,32 @@ pub fn spawn_script_captured(
     Ok(CapturedScript { child, job })
 }
 
+/// Start a plugin executable with piped stdin/stdout/stderr inside a kill-on-close Job Object.
+pub fn spawn_plugin_process(program: &Path, cwd: &Path) -> Result<CapturedScript, String> {
+    let job = ScriptJob::create()?;
+    let mut command = Command::new(program);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED)
+        .current_dir(cwd);
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not start {}: {err}", program.display()))?;
+    if let Err(err) = job.assign(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    if let Err(err) = resume_suspended_child(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    Ok(CapturedScript { child, job })
+}
+
 /// Execute a configured launch target.
 pub fn launch_target(target: &LaunchTarget) -> Result<(), String> {
     match target {

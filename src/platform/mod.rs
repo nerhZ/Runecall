@@ -428,6 +428,109 @@ pub enum ClipboardCommand {
     Wake,
 }
 
+/// Owned child process handle for a spawned plugin executable.
+pub struct PluginProcessHandle {
+    pub child: std::process::Child,
+    #[cfg(windows)]
+    job: windows::shell::ScriptJob,
+    #[cfg(target_os = "linux")]
+    job: linux::shell::ScriptJob,
+    #[cfg(not(any(windows, target_os = "linux")))]
+    _private: (),
+}
+
+impl PluginProcessHandle {
+    pub fn terminate(&self) {
+        #[cfg(windows)]
+        {
+            self.job.terminate();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.job.terminate();
+        }
+    }
+}
+
+impl Drop for PluginProcessHandle {
+    fn drop(&mut self) {
+        self.terminate();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Spawn a plugin executable with piped stdin/stdout/stderr and automatic cleanup.
+pub fn spawn_plugin_process(program: &Path, cwd: &Path) -> Result<PluginProcessHandle, String> {
+    #[cfg(windows)]
+    {
+        let captured = windows::shell::spawn_plugin_process(program, cwd)?;
+        Ok(PluginProcessHandle {
+            child: captured.child,
+            job: captured.job,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let captured = linux::shell::spawn_plugin_process(program, cwd)?;
+        Ok(PluginProcessHandle {
+            child: captured.child,
+            job: captured.job,
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (program, cwd);
+        Err("Plugins are not supported on this platform".to_owned())
+    }
+}
+
+/// Read a string or DWORD registry value. Non-Windows platforms return `Ok(None)`.
+pub fn read_registry_value(key: &str, value_name: &str) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        windows::registry::read_value(key, value_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value_name);
+        Ok(None)
+    }
+}
+
+/// Read current clipboard text, returning `Ok(None)` when no text format is available.
+pub fn read_clipboard_text() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        windows::clipboard::read_text()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::clipboard::read_text()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        Ok(None)
+    }
+}
+
+/// Open a plugin-provided URI with the native shell handler.
+pub fn open_plugin_uri(uri: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::shell::open_url(uri)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::shell::open_url(uri)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = uri;
+        Err("Opening URIs is not supported on this platform".to_owned())
+    }
+}
+
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
@@ -618,6 +721,29 @@ pub trait UiHost {
     fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
     /// Check GitHub Releases for a newer version (`manual` reports up-to-date/errors to the UI).
     fn check_for_updates(&self, manual: bool);
+    /// Discover plugin manifests and executable paths for the current platform.
+    #[allow(dead_code)]
+    fn discover_plugins(
+        &self,
+    ) -> (
+        Vec<crate::plugins::DiscoveredPlugin>,
+        Vec<crate::plugins::PluginIssue>,
+    ) {
+        (Vec::new(), Vec::new())
+    }
+    /// Queue one plugin host request for the background plugin manager worker.
+    #[allow(dead_code)]
+    fn plugin_request(&self, _request: crate::plugins::PluginHostRequest) {}
+    /// Shut down all active plugin sessions.
+    fn plugin_shutdown_all(&self) {}
+    /// Read current clipboard text through the host boundary.
+    #[allow(dead_code)]
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Load and decode one bounded plugin artwork image off-thread.
+    #[allow(dead_code)]
+    fn load_plugin_artwork(&self, _request: crate::plugins::artwork::PluginArtworkRequest) {}
 }
 
 #[cfg(test)]

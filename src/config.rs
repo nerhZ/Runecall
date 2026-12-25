@@ -295,6 +295,11 @@ pub struct AppPaths {
     pub notes: PathBuf,
     pub notes_dir: PathBuf,
     pub pending_update: PathBuf,
+    pub plugins_dir: PathBuf,
+    pub plugin_cache_dir: PathBuf,
+    pub plugin_secrets_dir: PathBuf,
+    pub plugin_index_dir: PathBuf,
+    pub plugin_prefs_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -340,6 +345,11 @@ impl AppPaths {
             notes: data_dir.join("notes.json"),
             notes_dir: data_dir.join("notes"),
             pending_update: data_dir.join("pending-update.txt"),
+            plugins_dir: data_dir.join("plugins"),
+            plugin_cache_dir: data_dir.join("plugin-cache"),
+            plugin_secrets_dir: data_dir.join("plugin-secrets"),
+            plugin_index_dir: data_dir.join("plugin-index"),
+            plugin_prefs_dir: data_dir.join("plugin-prefs"),
             config_dir,
             data_dir,
         }
@@ -360,6 +370,11 @@ impl AppPaths {
             notes: Some(self.notes.clone()),
             notes_dir: Some(self.notes_dir.clone()),
             pending_update: Some(self.pending_update.clone()),
+            plugins_dir: Some(self.plugins_dir.clone()),
+            plugin_cache_dir: Some(self.plugin_cache_dir.clone()),
+            plugin_secrets_dir: Some(self.plugin_secrets_dir.clone()),
+            plugin_index_dir: Some(self.plugin_index_dir.clone()),
+            plugin_prefs_dir: Some(self.plugin_prefs_dir.clone()),
         }
     }
 }
@@ -652,7 +667,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -675,6 +690,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.panel_opacity,
         settings.font_scale,
         settings.acrylic_material,
+        list(&settings.plugin_dev_paths),
         eval.syntax_highlighting,
         eval.enable_color_conversion,
         eval.enable_weather,
@@ -2235,6 +2251,7 @@ mod tests {
             font_scale: 120,
             acrylic_material: false,
             evaluation: crate::eval::EngineConfig::default(),
+            plugin_dev_paths: vec!["C:/dev/my-plugin".into()],
         };
         save_settings(&paths.settings, &changed).unwrap();
         let mut issues = Vec::new();
@@ -3065,16 +3082,35 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
                 enable_dns: false,
                 ..Default::default()
             },
+            plugin_dev_paths: vec!["C:/dev/plugins/one".into(), "C:/dev/plugins/two".into()],
         };
         save_settings(&path, &settings).unwrap();
         let mut issues = Vec::new();
         let loaded = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(loaded, settings);
+        assert_eq!(
+            loaded.plugin_dev_paths,
+            vec![
+                "C:/dev/plugins/one".to_string(),
+                "C:/dev/plugins/two".to_string()
+            ]
+        );
         assert!(!loaded.evaluation.enable_sun);
         assert!(!loaded.evaluation.enable_air_quality);
         assert!(!loaded.evaluation.enable_holidays);
         assert!(!loaded.evaluation.enable_dns);
+    }
+
+    #[test]
+    fn legacy_config_without_plugin_dev_paths_uses_empty_vec() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "hotkey = \"alt+space\"\n").unwrap();
+        let mut issues = Vec::new();
+        let settings = load_settings(&path, &mut issues);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(settings.plugin_dev_paths.is_empty());
     }
 
     #[test]

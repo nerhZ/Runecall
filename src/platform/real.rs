@@ -17,6 +17,12 @@ use rune::{
     ShortcutId, Tx,
 };
 
+use runecall_plugin_proto::rpc::{
+    HttpFetchParams, HttpFetchResult, OAuthAuthorizeParams, OAuthTokenParams, OAuthTokenResult,
+    RpcError,
+};
+use runecall_plugin_proto::ui::RenderFrame;
+
 use crate::app::AppState;
 use crate::catalog;
 use crate::clipboard::ClipboardStore;
@@ -27,6 +33,16 @@ use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
 use crate::platform::linux as native;
 #[cfg(windows)]
 use crate::platform::windows as native;
+use crate::plugins::artwork::{PluginArtworkRequest, PluginArtworkResult, load_artwork};
+use crate::plugins::host::{PluginHostServices, PluginManager, PluginSession};
+use crate::plugins::http::{CurlHttpFetcher, HttpFetcher};
+use crate::plugins::oauth::{
+    DEFAULT_TIMEOUT, OAuthTokenLookup, PkceAuthorizeInput, authorize_pkce, get_or_refresh_token,
+};
+use crate::plugins::store::PluginStore;
+use crate::plugins::{
+    DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginIssue, PluginPaths,
+};
 
 use crate::platform::{
     AppUninstallRequest, CaptureCancel, ClipImageKind, ClipImageRequest, ClipboardCommand,
@@ -695,6 +711,399 @@ impl Drop for FileScanGuard {
     }
 }
 
+enum PluginWorkerMessage {
+    #[allow(dead_code)]
+    Request(PluginHostRequest),
+    Shutdown,
+}
+
+struct RealPluginServices {
+    handle: AppHandle<AppState>,
+    store: PluginStore,
+    fetcher: Arc<dyn HttpFetcher>,
+    context: Mutex<Option<(String, u64)>>,
+}
+
+impl RealPluginServices {
+    fn post_event(&self, event: PluginHostEvent) {
+        let handle = self.handle.clone();
+        handle.update(move |state, tx| {
+            state.finish_plugin_event(event, tx);
+        });
+    }
+
+    fn set_context(&self, command_id: Option<String>, generation: u64) {
+        *self.context.lock().unwrap_or_else(|err| err.into_inner()) =
+            command_id.map(|command_id| (command_id, generation));
+    }
+
+    fn on_ui_result<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut AppState) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (sender, receiver) = mpsc::channel();
+        self.handle.update(move |state, _tx| {
+            let _ = sender.send(work(state));
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "UI host operation timed out".to_owned())
+    }
+}
+
+impl PluginHostServices for RealPluginServices {
+    fn http_fetch(&self, params: &HttpFetchParams) -> Result<HttpFetchResult, String> {
+        self.fetcher.fetch(params)
+    }
+
+    fn oauth_authorize(
+        &self,
+        plugin_id: &str,
+        params: &OAuthAuthorizeParams,
+    ) -> Result<OAuthTokenResult, String> {
+        let input = PkceAuthorizeInput {
+            store: &self.store,
+            plugin_id,
+            provider: &params.provider,
+            auth_url: &params.auth_url,
+            token_url: &params.token_url,
+            client_id: &params.client_id,
+            scopes: &params.scopes,
+            extra_params: &params.extra_params,
+            now_unix: self.now_unix() as i64,
+        };
+        authorize_pkce(
+            &input,
+            self.fetcher.as_ref(),
+            &|url| crate::platform::open_plugin_uri(url),
+            DEFAULT_TIMEOUT,
+        )
+    }
+
+    fn oauth_token(
+        &self,
+        plugin_id: &str,
+        params: &OAuthTokenParams,
+    ) -> Result<Option<OAuthTokenResult>, String> {
+        get_or_refresh_token(
+            &OAuthTokenLookup {
+                store: &self.store,
+                plugin_id,
+                provider: &params.provider,
+                force_refresh: params.force_refresh,
+                now_unix: self.now_unix() as i64,
+            },
+            self.fetcher.as_ref(),
+        )
+    }
+
+    fn open_uri(&self, uri: &str) -> Result<(), String> {
+        crate::platform::open_plugin_uri(uri)
+    }
+
+    fn clipboard_copy(&self, text: &str, _conceal: bool) -> Result<(), String> {
+        let text = text.to_owned();
+        self.on_ui_result(move |state| state.host.copy_text(&text))?
+    }
+
+    fn clipboard_paste(&self, text: &str) -> Result<(), String> {
+        let text = text.to_owned();
+        self.on_ui_result(move |state| state.host.paste_text(&text, 0, false))?
+    }
+
+    fn clipboard_read(&self) -> Result<Option<String>, String> {
+        crate::platform::read_clipboard_text()
+    }
+
+    fn hud_show(&self, title: &str, body: &str) -> Result<(), String> {
+        let title = title.to_owned();
+        let body = body.to_owned();
+        self.handle.update(move |state, _tx| {
+            state.host.show_hud(&title, &body);
+        });
+        Ok(())
+    }
+
+    fn registry_read(&self, key: &str, value_name: &str) -> Result<Option<String>, String> {
+        crate::platform::read_registry_value(key, value_name)
+    }
+
+    fn on_ui_render(&self, plugin_id: &str, frame: RenderFrame) {
+        let context = self
+            .context
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        let (command_id, generation) = context.unwrap_or_default();
+        self.post_event(PluginHostEvent::Frame {
+            plugin_id: plugin_id.to_owned(),
+            command_id,
+            generation,
+            frame: Box::new(frame),
+        });
+    }
+
+    fn on_index_replaced(&self, plugin_id: &str, _count: usize) {
+        let entries = self.store.load_index(plugin_id).unwrap_or_default();
+        self.post_event(PluginHostEvent::IndexReplaced {
+            plugin_id: plugin_id.to_owned(),
+            entries,
+        });
+    }
+
+    fn fs_vars(&self) -> HashMap<String, PathBuf> {
+        let keys = [
+            "HOME",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "STEAM_DIR",
+        ];
+        let mut vars = HashMap::new();
+        for key in keys {
+            if let Some(value) = std::env::var_os(key) {
+                vars.insert(key.to_owned(), PathBuf::from(value));
+            }
+        }
+        if !vars.contains_key("HOME")
+            && let Some(profile) = vars.get("USERPROFILE").cloned()
+        {
+            vars.insert("HOME".to_owned(), profile);
+        }
+        vars
+    }
+
+    fn now_unix(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0)
+    }
+}
+
+fn post_plugin_frame_result(
+    services: &RealPluginServices,
+    plugin_id: String,
+    command_id: String,
+    generation: u64,
+    result: Result<Option<RenderFrame>, String>,
+) {
+    match result {
+        Ok(Some(frame)) => {
+            services.post_event(PluginHostEvent::Frame {
+                plugin_id,
+                command_id,
+                generation,
+                frame: Box::new(frame),
+            });
+        }
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+            services.post_event(PluginHostEvent::Error {
+                plugin_id,
+                generation,
+                message,
+            });
+        }
+    }
+}
+
+fn run_plugin_frame_request<T>(
+    manager: &mut PluginManager,
+    services: &RealPluginServices,
+    plugin_id: String,
+    command_id: String,
+    generation: u64,
+    call: impl FnOnce(&mut PluginSession, &dyn PluginHostServices) -> Result<T, RpcError>,
+    to_frame: impl FnOnce(T) -> Option<RenderFrame>,
+) {
+    services.set_context(Some(command_id.clone()), generation);
+    let result = manager
+        .call_session(&plugin_id, services, call)
+        .map(to_frame);
+    services.set_context(None, generation);
+    post_plugin_frame_result(services, plugin_id, command_id, generation, result);
+}
+
+fn dispatch_plugin_request(
+    manager: &mut PluginManager,
+    request: PluginHostRequest,
+    services: &RealPluginServices,
+) {
+    match request {
+        PluginHostRequest::CommandOpen {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.open_command(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::CommandNoView { plugin_id, params } => {
+            let command_id = params.command_id.clone();
+            let result = manager.call_session(&plugin_id, services, |session, services| {
+                session.run_no_view(params, services)
+            });
+            match result {
+                Ok(outcome) => services.post_event(PluginHostEvent::NoViewOutcome {
+                    plugin_id,
+                    command_id,
+                    outcome,
+                }),
+                Err(message) => {
+                    eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+                    services.post_event(PluginHostEvent::Error {
+                        plugin_id,
+                        generation: 0,
+                        message,
+                    });
+                }
+            }
+        }
+        PluginHostRequest::CommandIndexSync { plugin_id, params } => {
+            let result = manager.call_session(&plugin_id, services, |session, services| {
+                session.sync_index(params, services)
+            });
+            if let Err(message) = result {
+                eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+                services.post_event(PluginHostEvent::Error {
+                    plugin_id,
+                    generation: 0,
+                    message,
+                });
+            }
+        }
+        PluginHostRequest::EventSearchChanged {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.search_changed(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventLoadMore {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.load_more(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventSelectionChanged {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.selection_changed(params, services),
+                |frame| frame,
+            );
+        }
+        PluginHostRequest::EventActionInvoked {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.action_invoked(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventFormSubmitted {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.form_submitted(params, services),
+                Some,
+            );
+        }
+        PluginHostRequest::EventNavPopped {
+            plugin_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                generation,
+                |session, services| session.nav_popped(params, services),
+                |frame| frame,
+            );
+        }
+        PluginHostRequest::Reload
+        | PluginHostRequest::ReapIdle
+        | PluginHostRequest::ShutdownAll => {}
+    }
+}
+
+fn spawn_plugin_artwork_worker(handle: AppHandle<AppState>) -> mpsc::Sender<PluginArtworkRequest> {
+    let (sender, receiver) = mpsc::channel::<PluginArtworkRequest>();
+    let spawned = std::thread::Builder::new()
+        .name("runecall-plugin-artwork".to_owned())
+        .spawn(move || {
+            while let Ok(request) = receiver.recv() {
+                let result = PluginArtworkResult {
+                    generation: request.generation,
+                    key: request.key.clone(),
+                    pixels: load_artwork(&request),
+                };
+                handle.update(move |state, tx| state.finish_plugin_artwork(result, tx));
+            }
+        });
+    if let Err(err) = spawned {
+        eprintln!("runecall: could not start plugin artwork worker: {err}");
+    }
+    sender
+}
+
 pub struct RealHost {
     handle: AppHandle<AppState>,
     scan_in_flight: Arc<AtomicBool>,
@@ -742,6 +1151,15 @@ pub struct RealHost {
     /// Monitor last used to place the launcher, reused when Settings opens while the launcher is
     /// hidden.
     launcher_monitor: Mutex<Option<LauncherMonitor>>,
+    #[allow(dead_code)]
+    plugin_paths: PluginPaths,
+    #[allow(dead_code)]
+    plugin_dev_paths: Vec<String>,
+    #[allow(dead_code)]
+    plugin_platform: String,
+    plugin_sender: mpsc::Sender<PluginWorkerMessage>,
+    artwork_sender: mpsc::Sender<PluginArtworkRequest>,
+    _plugin_worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RealHost {
@@ -756,7 +1174,98 @@ impl RealHost {
         clipboard_denylist: Vec<String>,
         hud: Option<OverlayHandle<crate::hud::HudState>>,
         tray_slot: TraySlot,
+        plugin_paths: PluginPaths,
+        plugin_dev_paths: Vec<String>,
     ) -> Self {
+        let plugin_platform = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "linux") {
+            "linux"
+        } else {
+            std::env::consts::OS
+        }
+        .to_owned();
+        let dev_paths: Vec<PathBuf> = plugin_dev_paths.iter().map(PathBuf::from).collect();
+        let (initial_plugins, initial_issues) = crate::plugins::discovery::discover_plugins(
+            &plugin_paths.plugins_dir,
+            &dev_paths,
+            &plugin_platform,
+        );
+        let (plugin_sender, plugin_rx) = mpsc::channel::<PluginWorkerMessage>();
+        let worker_services = RealPluginServices {
+            handle: handle.clone(),
+            store: PluginStore::new(plugin_paths.clone()),
+            fetcher: Arc::new(CurlHttpFetcher),
+            context: Mutex::new(None),
+        };
+        let artwork_sender = spawn_plugin_artwork_worker(handle.clone());
+        let worker_paths = plugin_paths.clone();
+        let worker_dev_paths = plugin_dev_paths.clone();
+        let worker_platform = plugin_platform.clone();
+        let plugin_worker = std::thread::Builder::new()
+            .name("runecall-plugins".to_owned())
+            .spawn(move || {
+                let mut manager =
+                    PluginManager::new(initial_plugins, initial_issues, worker_paths.clone());
+                for issue in manager.issues() {
+                    eprintln!(
+                        "runecall: plugin issue at {}: {}",
+                        issue.path.display(),
+                        issue.message
+                    );
+                }
+                loop {
+                    let message = match manager.next_idle_deadline() {
+                        None => match plugin_rx.recv() {
+                            Ok(message) => message,
+                            Err(_) => break,
+                        },
+                        Some(wait) => match plugin_rx.recv_timeout(wait) {
+                            Ok(message) => message,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                manager.reap_idle_gracefully(&worker_services);
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                    };
+                    match message {
+                        PluginWorkerMessage::Shutdown => {
+                            manager.shutdown_all_gracefully(&worker_services);
+                            break;
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::Reload) => {
+                            let dev: Vec<PathBuf> =
+                                worker_dev_paths.iter().map(PathBuf::from).collect();
+                            let (plugins, issues) = crate::plugins::discovery::discover_plugins(
+                                &worker_paths.plugins_dir,
+                                &dev,
+                                &worker_platform,
+                            );
+                            manager.shutdown_all_gracefully(&worker_services);
+                            manager = PluginManager::new(plugins, issues, worker_paths.clone());
+                            for issue in manager.issues() {
+                                eprintln!(
+                                    "runecall: plugin issue at {}: {}",
+                                    issue.path.display(),
+                                    issue.message
+                                );
+                            }
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
+                            let _ = manager.reap_idle_gracefully(&worker_services);
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ShutdownAll) => {
+                            manager.shutdown_all_gracefully(&worker_services);
+                        }
+                        PluginWorkerMessage::Request(request) => {
+                            dispatch_plugin_request(&mut manager, request, &worker_services);
+                        }
+                    }
+                }
+                manager.shutdown_all_gracefully(&worker_services);
+            })
+            .ok();
         let icon_cache_dir = clipboard_path
             .as_ref()
             .and_then(|p| p.parent().map(|dir| dir.join("icon-cache")))
@@ -851,6 +1360,12 @@ impl RealHost {
             media_worker,
             reduced_motion: Arc::new(AtomicBool::new(false)),
             launcher_monitor: Mutex::new(None),
+            plugin_paths,
+            plugin_dev_paths,
+            plugin_platform,
+            plugin_sender,
+            artwork_sender,
+            _plugin_worker: plugin_worker,
         }
     }
 
@@ -1284,8 +1799,36 @@ impl UiHost for RealHost {
     }
 
     fn quit(&self) {
+        self.plugin_shutdown_all();
         self.flush_file_index_cache_blocking(Duration::from_millis(750));
         self.handle.quit();
+    }
+
+    fn discover_plugins(&self) -> (Vec<DiscoveredPlugin>, Vec<PluginIssue>) {
+        let dev_paths: Vec<PathBuf> = self.plugin_dev_paths.iter().map(PathBuf::from).collect();
+        crate::plugins::discovery::discover_plugins(
+            &self.plugin_paths.plugins_dir,
+            &dev_paths,
+            &self.plugin_platform,
+        )
+    }
+
+    fn plugin_request(&self, request: PluginHostRequest) {
+        let _ = self
+            .plugin_sender
+            .send(PluginWorkerMessage::Request(request));
+    }
+
+    fn plugin_shutdown_all(&self) {
+        let _ = self.plugin_sender.send(PluginWorkerMessage::Shutdown);
+    }
+
+    fn read_clipboard_text(&self) -> Result<Option<String>, String> {
+        crate::platform::read_clipboard_text()
+    }
+
+    fn load_plugin_artwork(&self, request: PluginArtworkRequest) {
+        let _ = self.artwork_sender.send(request);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
