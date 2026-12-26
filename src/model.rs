@@ -2027,10 +2027,13 @@ pub fn classify_text(text: &str) -> ClipKind {
 }
 
 pub fn is_http_url(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://"))
-        && !lower.chars().any(char::is_whitespace)
-        && lower.len() > "https://".len()
+    let trimmed = text.trim();
+    if trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    url::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
 /// Compact age label for clipboard split-view rows: `now`, `5m`, `1h`, `2d`, `3w`, `4mo`, `1y`.

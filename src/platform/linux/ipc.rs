@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -83,20 +83,59 @@ impl IpcCommand {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IpcSendError {
+    /// No listener was available, so the caller may start a daemon.
+    Unavailable(String),
+    /// A listener accepted the connection but the exchange failed.
+    Exchange(String),
+}
+
+impl std::fmt::Display for IpcSendError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable(message) | Self::Exchange(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for IpcSendError {}
+
 /// Send a command to an already-running daemon. Returns `Ok(response)` if a server answered.
-pub fn send_command(cmd: &IpcCommand) -> Result<String, String> {
-    let path = socket_path()
-        .ok_or_else(|| "XDG_RUNTIME_DIR is not set; Runecall IPC is unavailable".to_owned())?;
-    let mut stream =
-        UnixStream::connect(path).map_err(|err| format!("No running Runecall instance: {err}"))?;
-    writeln!(stream, "{}", cmd.as_str()).map_err(|err| format!("IPC write failed: {err}"))?;
+pub fn send_command(cmd: &IpcCommand) -> Result<String, IpcSendError> {
+    let path = socket_path().ok_or_else(|| {
+        IpcSendError::Unavailable(
+            "XDG_RUNTIME_DIR is not set; Runecall IPC is unavailable".to_owned(),
+        )
+    })?;
+    send_command_at(&path, cmd)
+}
+
+fn send_command_at(path: &Path, cmd: &IpcCommand) -> Result<String, IpcSendError> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|err| IpcSendError::Unavailable(format!("No running Runecall instance: {err}")))?;
+    writeln!(stream, "{}", cmd.as_str())
+        .map_err(|err| IpcSendError::Exchange(format!("IPC write failed: {err}")))?;
     stream
         .flush()
-        .map_err(|err| format!("IPC flush failed: {err}"))?;
+        .map_err(|err| IpcSendError::Exchange(format!("IPC flush failed: {err}")))?;
     let mut reader = BufReader::new(stream);
     let mut response = String::new();
-    let _ = reader.read_line(&mut response);
-    Ok(response.trim().to_owned())
+    let read = reader
+        .read_line(&mut response)
+        .map_err(|err| IpcSendError::Exchange(format!("IPC read failed: {err}")))?;
+    if read == 0 {
+        return Err(IpcSendError::Exchange(
+            "IPC server closed without a response".to_owned(),
+        ));
+    }
+    let response = response.trim();
+    if response.is_empty() {
+        return Err(IpcSendError::Exchange(
+            "IPC server returned an empty response".to_owned(),
+        ));
+    }
+    Ok(response.to_owned())
 }
 
 /// Start the Unix socket IPC listener thread for the running Runecall instance.
@@ -218,6 +257,31 @@ fn spawn_server_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_send_command_reports_missing_response() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+        });
+        let result = send_command_at(&path, &IpcCommand::Toggle);
+        server.join().unwrap();
+        assert!(
+            matches!(&result, Err(IpcSendError::Exchange(_))),
+            "expected an exchange error, got {result:?}"
+        );
+        let missing = send_command_at(&dir.path().join("missing.sock"), &IpcCommand::Toggle);
+        assert!(matches!(&missing, Err(IpcSendError::Unavailable(_))));
+    }
 
     #[test]
     fn parses_vicinae_style_ipc_commands() {

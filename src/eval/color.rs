@@ -267,20 +267,35 @@ pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
 fn split_color_args(inner: &str) -> Option<(&str, &str, &str, Option<&str>)> {
     let s = inner.trim();
     if let Some((rgb_part, alpha_part)) = s.split_once('/') {
-        let comps: Vec<&str> = rgb_part
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|t| !t.is_empty())
-            .collect();
-        if comps.len() != 3 {
+        let alpha_part = alpha_part.trim();
+        if alpha_part.is_empty() || alpha_part.contains('/') {
             return None;
         }
-        return Some((comps[0], comps[1], comps[2], Some(alpha_part.trim())));
+        let comps: Vec<&str> = if rgb_part.contains(',') {
+            let comps: Vec<&str> = rgb_part.split(',').map(str::trim).collect();
+            if comps.len() != 3
+                || comps
+                    .iter()
+                    .any(|part| part.is_empty() || part.split_whitespace().count() != 1)
+            {
+                return None;
+            }
+            comps
+        } else {
+            let comps: Vec<&str> = rgb_part.split_whitespace().collect();
+            if comps.len() != 3 {
+                return None;
+            }
+            comps
+        };
+        return Some((comps[0], comps[1], comps[2], Some(alpha_part)));
     }
     let comps: Vec<&str> = if s.contains(',') {
-        s.split(',')
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .collect()
+        let comps: Vec<&str> = s.split(',').map(str::trim).collect();
+        if comps.iter().any(|part| part.is_empty()) {
+            return None;
+        }
+        comps
     } else {
         s.split_whitespace().collect()
     };
@@ -310,10 +325,10 @@ fn parse_angle_deg(raw: &str) -> Option<f64> {
     let s = raw.trim().to_ascii_lowercase();
     let deg = if let Some(v) = s.strip_suffix("deg") {
         v.trim().parse::<f64>().ok()?
-    } else if let Some(v) = s.strip_suffix("rad") {
-        v.trim().parse::<f64>().ok()?.to_degrees()
     } else if let Some(v) = s.strip_suffix("grad") {
         v.trim().parse::<f64>().ok()? * 0.9
+    } else if let Some(v) = s.strip_suffix("rad") {
+        v.trim().parse::<f64>().ok()?.to_degrees()
     } else if let Some(v) = s.strip_suffix("turn") {
         v.trim().parse::<f64>().ok()? * 360.0
     } else {
@@ -589,9 +604,20 @@ fn rgb_to_hsl(rgb: [u8; 3]) -> (f64, f64, f64) {
 
 const COLOR_FORMATS: &str = "hex|rgb|rgba|hsl|hsla|hwb|oklab|oklch|lab|lch";
 
+fn format_alpha_component(alpha: u8) -> String {
+    let mut out = format!("{:.4}", f64::from(alpha) / 255.0);
+    while out.ends_with('0') {
+        out.pop();
+    }
+    if out.ends_with('.') {
+        out.push('0');
+    }
+    out
+}
+
 fn format_color(rgba: [u8; 4], target: &str) -> Option<String> {
     let has_alpha = rgba[3] < 255;
-    let a = f64::from(rgba[3]) / 255.0;
+    let a = format_alpha_component(rgba[3]);
     Some(match target {
         "hex" => {
             if has_alpha {
@@ -605,7 +631,7 @@ fn format_color(rgba: [u8; 4], target: &str) -> Option<String> {
         }
         "rgb" | "rgba" => {
             if has_alpha {
-                format!("rgba({}, {}, {}, {:.2})", rgba[0], rgba[1], rgba[2], a)
+                format!("rgba({}, {}, {}, {a})", rgba[0], rgba[1], rgba[2])
             } else {
                 format!("rgb({}, {}, {})", rgba[0], rgba[1], rgba[2])
             }
@@ -613,9 +639,9 @@ fn format_color(rgba: [u8; 4], target: &str) -> Option<String> {
         "hsl" | "hsla" => {
             let (h, s, l) = rgb_to_hsl([rgba[0], rgba[1], rgba[2]]);
             if has_alpha {
-                format!("hsl({:.0} {:.0}% {:.0}% / {:.0}%)", h, s, l, a * 100.0)
+                format!("hsl({h:.0} {s:.0}% {l:.0}% / {a})")
             } else {
-                format!("hsl({:.0} {:.0}% {:.0}%)", h, s, l)
+                format!("hsl({h:.0} {s:.0}% {l:.0}%)")
             }
         }
         "hwb" => {
@@ -625,27 +651,47 @@ fn format_color(rgba: [u8; 4], target: &str) -> Option<String> {
             let b = f64::from(rgba[2]) / 255.0;
             let w = r.min(g).min(b) * 100.0;
             let bl = (1.0 - r.max(g).max(b)) * 100.0;
-            format!("hwb({h:.0} {w:.0}% {bl:.0}%)")
+            if has_alpha {
+                format!("hwb({h:.0} {w:.0}% {bl:.0}% / {a})")
+            } else {
+                format!("hwb({h:.0} {w:.0}% {bl:.0}%)")
+            }
         }
         "oklab" => {
             let (l, av, bv) = rgba_to_oklab(rgba);
-            format!("oklab({l:.3} {av:.3} {bv:.3})")
+            if has_alpha {
+                format!("oklab({l:.3} {av:.3} {bv:.3} / {a})")
+            } else {
+                format!("oklab({l:.3} {av:.3} {bv:.3})")
+            }
         }
         "oklch" => {
             let (l, av, bv) = rgba_to_oklab(rgba);
             let c = (av * av + bv * bv).sqrt();
             let h = bv.atan2(av).to_degrees().rem_euclid(360.0);
-            format!("oklch({l:.3} {c:.3} {h:.1})")
+            if has_alpha {
+                format!("oklch({l:.3} {c:.3} {h:.1} / {a})")
+            } else {
+                format!("oklch({l:.3} {c:.3} {h:.1})")
+            }
         }
         "lab" => {
             let (l, av, bv) = rgba_to_lab(rgba);
-            format!("lab({l:.1}% {av:.1} {bv:.1})")
+            if has_alpha {
+                format!("lab({l:.1}% {av:.1} {bv:.1} / {a})")
+            } else {
+                format!("lab({l:.1}% {av:.1} {bv:.1})")
+            }
         }
         "lch" => {
             let (l, av, bv) = rgba_to_lab(rgba);
             let c = (av * av + bv * bv).sqrt();
             let h = bv.atan2(av).to_degrees().rem_euclid(360.0);
-            format!("lch({l:.1}% {c:.1} {h:.1})")
+            if has_alpha {
+                format!("lch({l:.1}% {c:.1} {h:.1} / {a})")
+            } else {
+                format!("lch({l:.1}% {c:.1} {h:.1})")
+            }
         }
         _ => return None,
     })
@@ -824,6 +870,13 @@ mod tests {
     }
 
     #[test]
+    fn regression_linux_rejects_empty_rgb_components() {
+        assert_eq!(parse_rgb_literal("rgb(255,,0,0)"), None);
+        assert_eq!(parse_rgb_literal("rgb(255,0,0,)"), None);
+        assert_eq!(parse_rgb_literal("rgb(255,,0,0 / 50%)"), None);
+    }
+
+    #[test]
     fn parses_all_css4_formats_and_wcag_contrast() {
         assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255, 255]));
         assert_eq!(parse_hex_color("#ff08"), Some([255, 255, 0, 136]));
@@ -998,5 +1051,17 @@ mod tests {
         ] {
             assert!(incomplete(query, &ctx).is_none(), "{query}");
         }
+    }
+
+    #[test]
+    fn regression_grad_angles_and_alpha_roundtrip() {
+        assert_eq!(
+            parse_any_color("hsl(0grad 100% 50%)"),
+            Some([255, 0, 0, 255])
+        );
+        let hwb = format_color([255, 0, 0, 128], "hwb").unwrap();
+        assert_eq!(parse_any_color(&hwb), Some([255, 0, 0, 128]));
+        let rgb = format_color([255, 0, 0, 1], "rgb").unwrap();
+        assert_eq!(parse_any_color(&rgb), Some([255, 0, 0, 1]));
     }
 }

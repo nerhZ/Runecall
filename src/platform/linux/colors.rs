@@ -11,18 +11,37 @@ pub fn rgb_to_hex(red: u8, green: u8, blue: u8) -> String {
 }
 
 /// Normalise `slurp -p` output (`"x,y"` or `"x,y wxh"`) into valid `grim -g` geometry.
-pub fn normalize_slurp_point(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+fn parse_slurp_point(raw: &str) -> Option<(i32, i32)> {
+    let (x, y) = raw.split_once(',')?;
+    if y.contains(',') {
         return None;
     }
-    if trimmed.contains(char::is_whitespace) {
-        return Some(trimmed.to_owned());
+    Some((x.parse().ok()?, y.parse().ok()?))
+}
+
+fn parse_slurp_size(raw: &str) -> Option<(u32, u32)> {
+    let (width, height) = raw.split_once('x')?;
+    if height.contains('x') {
+        return None;
     }
-    let (x, y) = trimmed.split_once(',')?;
-    let _x: i32 = x.trim().parse().ok()?;
-    let _y: i32 = y.trim().parse().ok()?;
-    Some(format!("{trimmed} 1x1"))
+    let width: u32 = width.parse().ok()?;
+    let height: u32 = height.parse().ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+pub fn normalize_slurp_point(raw: &str) -> Option<String> {
+    let mut parts = raw.split_whitespace();
+    let (x, y) = parse_slurp_point(parts.next()?)?;
+    let size = parts.next();
+    if parts.next().is_some() {
+        return None;
+    }
+    if let Some(size) = size {
+        let (width, height) = parse_slurp_size(size)?;
+        Some(format!("{x},{y} {width}x{height}"))
+    } else {
+        Some(format!("{x},{y} 1x1"))
+    }
 }
 
 pub fn pick_color(cancel: &CaptureCancel, epoch: u64) -> Result<Option<String>, String> {
@@ -114,6 +133,13 @@ pub fn pick_color(cancel: &CaptureCancel, epoch: u64) -> Result<Option<String>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_linux_rejects_malformed_slurp_geometry() {
+        assert_eq!(normalize_slurp_point("not a point"), None);
+        assert_eq!(normalize_slurp_point("420,180 garbage"), None);
+        assert_eq!(normalize_slurp_point("420,180 0x2"), None);
+    }
 
     #[test]
     fn formats_rgb_as_lowercase_hex() {

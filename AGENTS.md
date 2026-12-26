@@ -7,6 +7,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo test --quiet`
+  - Run tests on Linux if WSL is available.
 - On Windows, stop any running `runecall.exe` before running `cargo build --release` (executable file lock).
 - Never commit temporary scratch outputs in `target/`.
 

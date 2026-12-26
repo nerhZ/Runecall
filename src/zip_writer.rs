@@ -78,6 +78,8 @@ pub fn compress_paths(paths: &[PathBuf], dest: &Path) -> Result<(), String> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut total_bytes = 0u64;
     let result = (|| -> Result<(), String> {
+        let dest_canonical = fs::canonicalize(dest)
+            .map_err(|err| format!("Could not resolve {}: {err}", dest.display()))?;
         for root in &roots {
             write_path(
                 &mut writer,
@@ -87,6 +89,7 @@ pub fn compress_paths(paths: &[PathBuf], dest: &Path) -> Result<(), String> {
                 &root.metadata,
                 0,
                 &mut total_bytes,
+                &dest_canonical,
             )?;
         }
         let central_offset = writer
@@ -178,6 +181,7 @@ fn check_size(total: &mut u64, len: u64) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_path(
     writer: &mut BufWriter<File>,
     entries: &mut Vec<Entry>,
@@ -186,6 +190,7 @@ fn write_path(
     metadata: &fs::Metadata,
     depth: usize,
     total_bytes: &mut u64,
+    skip_path: &Path,
 ) -> Result<(), String> {
     ensure_capacity(entries)?;
     let (dos_time, dos_date) = dos_datetime(metadata.modified().ok());
@@ -212,6 +217,9 @@ fn write_path(
         for child in read_dir {
             let child = child.map_err(|err| format!("Could not read {}: {err}", path.display()))?;
             let child_path = child.path();
+            if fs::canonicalize(&child_path).ok().as_deref() == Some(skip_path) {
+                continue;
+            }
             let child_meta = fs::symlink_metadata(&child_path)
                 .map_err(|err| format!("Could not read {}: {err}", child_path.display()))?;
             if child_meta.file_type().is_symlink() {
@@ -240,6 +248,7 @@ fn write_path(
                 &child_meta,
                 depth + 1,
                 total_bytes,
+                skip_path,
             )?;
         }
         Ok(())
@@ -534,5 +543,18 @@ mod tests {
         let err = compress_paths(&[one, duplicate], &dup_zip).unwrap_err();
         assert!(err.contains("Duplicate archive entry name"));
         assert!(!dup_zip.exists());
+    }
+
+    #[test]
+    fn regression_destination_inside_source_is_not_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        let zip = src.join("out.zip");
+        compress_paths(&[src], &zip).unwrap();
+        let entries = read_local_entries(&fs::read(&zip).unwrap());
+        assert_eq!(entries.len(), 2);
+        assert!(!entries.iter().any(|(name, _, _)| name.ends_with("out.zip")));
     }
 }

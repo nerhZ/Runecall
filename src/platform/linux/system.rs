@@ -189,14 +189,32 @@ fn battery_minutes(
             .ok()
             .filter(|v| v.is_finite() && *v > 0.0)
     };
-    let (now, rate) = if let (Some(now), Some(rate)) = (read("energy_now"), read("power_now")) {
-        (now, rate)
+    let (now, rate, full) = if let (Some(now), Some(rate)) = (read("energy_now"), read("power_now"))
+    {
+        let full = read("energy_full");
+        if state == BatteryState::Charging
+            && full.is_none()
+            && let (Some(charge_now), Some(charge_rate)) = (read("charge_now"), read("current_now"))
+        {
+            (charge_now, charge_rate, read("charge_full"))
+        } else {
+            (now, rate, full)
+        }
     } else if let (Some(now), Some(rate)) = (read("charge_now"), read("current_now")) {
-        (now, rate)
+        (now, rate, read("charge_full"))
     } else {
         return None;
     };
-    let minutes = ((now / rate) * 60.0).round();
+    let minutes = if state == BatteryState::Charging {
+        let full = full?;
+        if full <= now {
+            return None;
+        }
+        ((full - now) / rate) * 60.0
+    } else {
+        (now / rate) * 60.0
+    };
+    let minutes = minutes.round();
     (minutes > 0.0).then_some((minutes as u32).min(60 * 24 * 30))
 }
 
@@ -651,6 +669,32 @@ pub fn user_locale() -> (String, String, String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_charging_battery_uses_time_until_full() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("energy_now"), "40").unwrap();
+        std::fs::write(dir.path().join("energy_full"), "50").unwrap();
+        std::fs::write(dir.path().join("power_now"), "10").unwrap();
+        assert_eq!(
+            battery_minutes(dir.path(), crate::system_status::BatteryState::Charging),
+            Some(60)
+        );
+        assert_eq!(
+            battery_minutes(dir.path(), crate::system_status::BatteryState::Discharging),
+            Some(240)
+        );
+
+        std::fs::remove_file(dir.path().join("energy_full")).unwrap();
+        std::fs::write(dir.path().join("charge_now"), "40").unwrap();
+        std::fs::write(dir.path().join("charge_full"), "50").unwrap();
+        std::fs::write(dir.path().join("current_now"), "10").unwrap();
+        assert_eq!(
+            battery_minutes(dir.path(), crate::system_status::BatteryState::Charging),
+            Some(60)
+        );
+    }
 
     #[test]
     fn rejects_equals_in_desktop_exec_paths() {

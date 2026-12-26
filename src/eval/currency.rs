@@ -113,7 +113,7 @@ impl CurrencyRates {
     pub fn convert(&self, amount: f64, from: &str, to: &str) -> Option<f64> {
         let from_rate = *self.rates.get(from)?;
         let to_rate = *self.rates.get(to)?;
-        if from_rate <= 0.0 || !from_rate.is_finite() || !to_rate.is_finite() {
+        if from_rate <= 0.0 || to_rate <= 0.0 || !from_rate.is_finite() || !to_rate.is_finite() {
             return None;
         }
         let value = amount / from_rate * to_rate;
@@ -430,12 +430,14 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         return None;
     }
 
-    let (to, implicit) = if let Some(rhs) = rhs_opt {
+    let (to, implicit, target_mult, target_label) = if let Some(rhs) = rhs_opt {
         let (code, mult) = currency_unit(rhs)?;
-        if mult != 1.0 {
-            return None; // e.g. `100 usd in cents` handled below if needed
-        }
-        (code, false)
+        let label = if mult == 1.0 {
+            code.to_owned()
+        } else {
+            rhs.trim().to_owned()
+        };
+        (code, false, mult, label)
     } else {
         // Implicit conversion to local/default currency (`40 usd` -> GBP on en-GB).
         let local = ctx.default_currency().to_ascii_uppercase();
@@ -447,10 +449,14 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             return None;
         }
         let target: &'static str = static_currency_code(&local)?;
-        (target, true)
+        (target, true, 1.0, target.to_owned())
     };
 
-    let converted = ctx.currency.convert(amount, from, to)?;
+    let major = ctx.currency.convert(amount, from, to)?;
+    let converted = major / target_mult;
+    if !converted.is_finite() {
+        return None;
+    }
     let decimals = if is_crypto(to) {
         if converted < 0.01 { 8 } else { 6 }
     } else if matches!(to, "JPY" | "KRW") {
@@ -466,17 +472,15 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     let est = if is_live { "" } else { " (est.)" };
     let suffix = compound.as_deref().unwrap_or("");
     let formatted_num = ctx.locale.format_fixed(converted, decimals);
-    let formatted = format!("{formatted_num} {to}{suffix}{est}");
-    let copy = format!(
-        "{} {to}{suffix}",
-        ctx.locale.format_plain(converted, decimals)
-    );
+    let formatted = format!("{formatted_num} {target_label}{suffix}{est}");
+    let plain = ctx.locale.format_plain(converted, decimals);
+    let copy = format!("{plain} {target_label}{suffix}");
     let norm = if implicit {
         format!("{lhs} → {to}")
     } else {
         input.to_owned()
     };
-    let swap = format!("{amount} {to}{suffix} in {from}");
+    let swap = format!("{plain} {target_label}{suffix} in {from}");
 
     Some(EvaluationResult::new(
         EvalModule::Currency,
@@ -653,5 +657,14 @@ mod tests {
             r#"{"bitcoin":{"usd":100000}}"#
         ));
         assert!((parsed.convert(1.0, "BTC", "USD").unwrap() - 100_000.0).abs() < 1e-6);
+        let mut zero = CurrencyRates::default();
+        zero.rates.insert("GBP".into(), 0.0);
+        assert!(zero.convert(100.0, "USD", "GBP").is_none());
+    }
+
+    #[test]
+    fn regression_minor_unit_target() {
+        let out = run("100 usd in cents", "en-US");
+        assert!(out.starts_with("10,000.00 cents"));
     }
 }

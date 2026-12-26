@@ -3105,6 +3105,10 @@ fn notes_scope_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput 
         rows.push(notes_row());
     }
     for note in &input.notes.notes {
+        let id = format!("note:{}", note.id);
+        if input.hidden.iter().any(|hidden| hidden == &id) {
+            continue;
+        }
         if input.tokens_match_note(note, &tokens) {
             let snippet = note_snippet(&note.body, 72);
             let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
@@ -4033,6 +4037,8 @@ fn quicklink_match(
         && (trimmed.len() == keyword.len()
             || trimmed[keyword.len()..].starts_with(char::is_whitespace));
     if prefix_matches {
+        let pattern = crate::quicklink::parse_pattern(&link.pattern).ok()?;
+        crate::quicklink::parse_input_with(&pattern, raw_query)?;
         let rest = &trimmed[keyword.len()..];
         let weight = if rest.trim().is_empty() { 0.92 } else { 1.0 };
         return Some(1_200.0 * weight * input.usage.boost(&command.id, input.now));
@@ -8418,5 +8424,35 @@ mod tests {
         }
         assert!(idle.rows.iter().any(|r| r.id == "tool:settings"));
         assert!(idle.rows.iter().any(|r| r.id == "tool:guide"));
+    }
+
+    #[test]
+    fn regression_hidden_notes_and_bare_quicklink_arguments() {
+        let mut f = Fixture::default();
+        f.notes.notes.push(crate::notes::NoteEntry {
+            id: "secret.md".into(),
+            title: "Secret".into(),
+            body: "hidden body".into(),
+            created_at: NOW,
+            updated_at: NOW,
+            truncated: false,
+        });
+        f.hidden.push("note:secret.md".into());
+        let notes = f.run("Secret", Scope::Notes);
+        assert!(!notes.rows.iter().any(|row| row.id == "note:secret.md"));
+
+        f.catalog.commands.push(
+            command(
+                "ZZ Fixed",
+                "",
+                &[],
+                LaunchTarget::Url("https://example.com".into()),
+            )
+            .with_quicklink("zzfixed", "https://example.com"),
+        );
+        let rejected = f.run("zzfixed unrelated", Scope::All);
+        assert!(!rejected.rows.iter().any(|row| row.id == "cmd:zz-fixed"));
+        let exact = f.run("zzfixed", Scope::All);
+        assert!(exact.rows.iter().any(|row| row.id == "cmd:zz-fixed"));
     }
 }

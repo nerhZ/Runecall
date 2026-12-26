@@ -128,18 +128,24 @@ impl RpcNotification {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RpcResponse {
     pub jsonrpc: String,
     pub id: RpcId,
-    #[serde(
-        default,
-        deserialize_with = "deserialize_some_value",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<RpcError>,
+}
+
+#[derive(Deserialize)]
+struct RawRpcResponse {
+    jsonrpc: String,
+    id: RpcId,
+    #[serde(default, deserialize_with = "deserialize_some_value")]
+    result: Option<Value>,
+    #[serde(default, deserialize_with = "deserialize_some_value")]
+    error: Option<Value>,
 }
 
 fn deserialize_some_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
@@ -147,6 +153,32 @@ where
     D: serde::Deserializer<'de>,
 {
     Value::deserialize(deserializer).map(Some)
+}
+
+impl<'de> Deserialize<'de> for RpcResponse {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawRpcResponse::deserialize(deserializer)?;
+        if raw.result.is_some() == raw.error.is_some() {
+            return Err(serde::de::Error::custom(
+                "JSON-RPC response must contain exactly one of result or error",
+            ));
+        }
+        let error = match raw.error {
+            Some(value) => {
+                Some(serde_json::from_value::<RpcError>(value).map_err(serde::de::Error::custom)?)
+            }
+            None => None,
+        };
+        Ok(Self {
+            jsonrpc: raw.jsonrpc,
+            id: raw.id,
+            result: raw.result,
+            error,
+        })
+    }
 }
 
 impl RpcResponse {
@@ -1003,5 +1035,19 @@ mod tests {
         let del_decoded: OAuthDeleteParams =
             serde_json::from_str(&serde_json::to_string(&del).unwrap()).unwrap();
         assert_eq!(del_decoded, del);
+    }
+
+    #[test]
+    fn regression_responses_require_exactly_one_result_or_error() {
+        assert!(serde_json::from_str::<RpcResponse>(r#"{"jsonrpc":"2.0","id":1}"#).is_err());
+        assert!(
+            serde_json::from_str::<RpcResponse>(
+                r#"{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-1,"message":"x"}}"#
+            )
+            .is_err()
+        );
+        let null_result: RpcResponse =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"result":null}"#).unwrap();
+        assert_eq!(null_result.result, Some(Value::Null));
     }
 }

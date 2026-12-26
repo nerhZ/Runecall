@@ -341,7 +341,7 @@ fn is_temp_or_runtime_path(path: &Path, temp: &Path, runtime: Option<&Path>) -> 
     }
     runtime.is_some_and(|dir| {
         // Keep files exposed through the Documents portal (`$XDG_RUNTIME_DIR/doc`).
-        path.starts_with(dir) && !path.starts_with(dir.join("doc"))
+        !dir.as_os_str().is_empty() && path.starts_with(dir) && !path.starts_with(dir.join("doc"))
     })
 }
 
@@ -356,7 +356,9 @@ fn is_recent_regular_file(path: &Path) -> bool {
 
 fn cleanup_portal_screenshot(path: &Path) {
     let temp = std::env::temp_dir();
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let in_desktop_pictures = home.as_deref().is_some_and(|home| {
         let pictures = configured_pictures_dir(home);
@@ -426,6 +428,15 @@ pub fn pick_color(cancel: &CaptureCancel, epoch: u64) -> Result<Option<(u8, u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_linux_empty_runtime_dir_does_not_match_every_path() {
+        assert!(!is_temp_or_runtime_path(
+            Path::new("/home/alice/important.png"),
+            Path::new("/tmp"),
+            Some(Path::new(""))
+        ));
+    }
 
     #[test]
     fn converts_unique_names_to_request_paths() {

@@ -241,6 +241,12 @@ fn parse_version(raw: &str) -> Result<ParsedVersion, String> {
     })
 }
 
+fn compare_numeric_identifiers(a: &str, b: &str) -> std::cmp::Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
 fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
@@ -256,11 +262,13 @@ fn cmp_prerelease(a: &Option<String>, b: &Option<String>) -> std::cmp::Ordering 
                     (None, Some(_)) => return Ordering::Less,
                     (Some(_), None) => return Ordering::Greater,
                     (Some(sa), Some(sb)) => {
-                        let ord = match (sa.parse::<u64>(), sb.parse::<u64>()) {
-                            (Ok(na), Ok(nb)) => na.cmp(&nb),
-                            (Ok(_), Err(_)) => Ordering::Less,
-                            (Err(_), Ok(_)) => Ordering::Greater,
-                            (Err(_), Err(_)) => sa.cmp(sb),
+                        let a_numeric = !sa.is_empty() && sa.bytes().all(|b| b.is_ascii_digit());
+                        let b_numeric = !sb.is_empty() && sb.bytes().all(|b| b.is_ascii_digit());
+                        let ord = match (a_numeric, b_numeric) {
+                            (true, true) => compare_numeric_identifiers(sa, sb),
+                            (true, false) => Ordering::Less,
+                            (false, true) => Ordering::Greater,
+                            (false, false) => sa.cmp(sb),
                         };
                         if ord != Ordering::Equal {
                             return ord;
@@ -1175,5 +1183,16 @@ mod tests {
         assert!(staging.join("runecall.desktop").is_file());
         assert!(staging.join("runecall.svg").is_file());
         assert!(!staging.join("install.sh").exists());
+    }
+
+    #[test]
+    fn regression_large_prerelease_numbers_compare_numerically() {
+        assert!(
+            is_newer_version(
+                "1.0.0-alpha.99999999999999999999",
+                "1.0.0-alpha.100000000000000000000"
+            )
+            .unwrap()
+        );
     }
 }

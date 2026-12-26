@@ -112,11 +112,18 @@ fn main() {
         && let Some(arg) = cli_arg
         && let Some(cmd) = platform::linux::ipc::IpcCommand::parse(&arg)
     {
-        if let Ok(reply) = platform::linux::ipc::send_command(&cmd) {
-            if cmd == platform::linux::ipc::IpcCommand::State {
-                println!("{reply}");
+        match platform::linux::ipc::send_command(&cmd) {
+            Ok(reply) => {
+                if cmd == platform::linux::ipc::IpcCommand::State {
+                    println!("{reply}");
+                }
+                return;
             }
-            return;
+            Err(platform::linux::ipc::IpcSendError::Unavailable(_)) => {}
+            Err(err) => {
+                eprintln!("runecall: IPC command failed: {err}");
+                std::process::exit(1);
+            }
         }
         // No running daemon: exit cleanly for close/quit/state, otherwise boot with that action.
         if matches!(

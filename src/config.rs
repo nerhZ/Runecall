@@ -819,15 +819,24 @@ pub fn save_commands_file(
                 }
                 LaunchTarget::Shortcut(path) => {
                     out.push_str(&format!(
-                        "action = {{ type = \"app\", path = {} }}\n",
+                        "action = {{ type = \"shortcut\", path = {} }}\n",
                         ts(&path.to_string_lossy())
                     ));
                 }
-                LaunchTarget::PackagedApp { app_id, .. } => {
-                    out.push_str(&format!(
-                        "action = {{ type = \"app\", path = {} }}\n",
-                        ts(&format!("shell:AppsFolder\\{app_id}"))
-                    ));
+                LaunchTarget::PackagedApp {
+                    app_id,
+                    name,
+                    icon_key,
+                } => {
+                    let mut fields = vec![
+                        "type = \"packaged_app\"".to_owned(),
+                        format!("app_id = {}", ts(app_id)),
+                        format!("name = {}", ts(name)),
+                    ];
+                    if let Some(icon_key) = icon_key {
+                        fields.push(format!("icon_key = {}", ts(icon_key)));
+                    }
+                    out.push_str(&format!("action = {{ {} }}\n", fields.join(", ")));
                 }
             }
         }
@@ -865,6 +874,10 @@ pub fn prepare_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf, String
             .write(true)
             .create_new(true)
             .open(&tmp)?;
+        #[cfg(unix)]
+        if let Ok(metadata) = fs::metadata(path) {
+            fs::set_permissions(&tmp, metadata.permissions())?;
+        }
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
@@ -1271,6 +1284,12 @@ struct RawAction {
     steps: Option<Vec<RawWorkflowStep>>,
     #[serde(default)]
     on_error: Option<String>,
+    #[serde(default)]
+    app_id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    icon_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1744,6 +1763,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         output,
         steps,
         on_error,
+        app_id,
+        name: action_name,
+        icon_key,
     } = action;
     let name = raw_name.trim().to_owned();
     if name.is_empty() {
@@ -1785,6 +1807,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         output: output.as_deref(),
                         has_steps: steps.is_some(),
                         on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
                     },
                     &["url", "pattern"],
                 ),
@@ -1818,6 +1843,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         output: output.as_deref(),
                         has_steps: steps.is_some(),
                         on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
                     },
                     &["url"],
                 ),
@@ -1840,6 +1868,71 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             }
             LaunchTarget::Url(parsed.to_string())
         }
+        "shortcut" => {
+            reject_extra(
+                extra_action_fields(
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
+                    },
+                    &["path"],
+                ),
+                "shortcut",
+            )?;
+            let raw_path = path.unwrap_or_default().trim().to_owned();
+            if raw_path.is_empty() {
+                return Err("path is required".to_owned());
+            }
+            LaunchTarget::Shortcut(PathBuf::from(raw_path))
+        }
+        "packaged_app" => {
+            reject_extra(
+                extra_action_fields(
+                    ActionFieldValues {
+                        url: url.as_deref(),
+                        path: path.as_deref(),
+                        program: program.as_deref(),
+                        args: &args,
+                        cwd: cwd.as_deref(),
+                        pattern: pattern.as_deref(),
+                        output: output.as_deref(),
+                        has_steps: steps.is_some(),
+                        on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
+                    },
+                    &["app_id", "name", "icon_key"],
+                ),
+                "packaged_app",
+            )?;
+            let app_id = app_id.unwrap_or_default().trim().to_owned();
+            if app_id.is_empty() {
+                return Err("app_id is required".to_owned());
+            }
+            let name = action_name
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| app_id.clone());
+            let icon_key = icon_key
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty());
+            LaunchTarget::PackagedApp {
+                app_id,
+                name,
+                icon_key,
+            }
+        }
         "app" => {
             reject_extra(
                 extra_action_fields(
@@ -1853,6 +1946,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         output: output.as_deref(),
                         has_steps: steps.is_some(),
                         on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
                     },
                     &["path", "args"],
                 ),
@@ -1862,12 +1958,29 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
             if raw_path.is_empty() {
                 return Err("path is required".to_owned());
             }
-            let path = PathBuf::from(&raw_path);
-            let has_separator = raw_path.contains(['/', '\\']);
-            if has_separator && !path.exists() {
-                return Err(format!("app path does not exist: {raw_path}"));
+            if let Some(app_id) = raw_path.strip_prefix("shell:AppsFolder\\") {
+                if app_id.is_empty() {
+                    return Err("app path is missing an AppsFolder app id".to_owned());
+                }
+                if !args.is_empty() {
+                    return Err(
+                        "AppsFolder app actions do not accept args; use type = \"packaged_app\""
+                            .to_owned(),
+                    );
+                }
+                LaunchTarget::PackagedApp {
+                    app_id: app_id.to_owned(),
+                    name: raw_path.clone(),
+                    icon_key: None,
+                }
+            } else {
+                let path = PathBuf::from(&raw_path);
+                let has_separator = raw_path.contains(['/', '\\']);
+                if has_separator && !path.exists() {
+                    return Err(format!("app path does not exist: {raw_path}"));
+                }
+                LaunchTarget::App { path, args }
             }
-            LaunchTarget::App { path, args }
         }
         "script" => {
             reject_extra(
@@ -1882,6 +1995,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         output: output.as_deref(),
                         has_steps: steps.is_some(),
                         on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
                     },
                     &["program", "args", "cwd", "pattern", "output"],
                 ),
@@ -1976,6 +2092,9 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
                         output: output.as_deref(),
                         has_steps: steps.is_some(),
                         on_error: on_error.as_deref(),
+                        app_id: app_id.as_deref(),
+                        name: action_name.as_deref(),
+                        icon_key: icon_key.as_deref(),
                     },
                     &["steps", "on_error"],
                 ),
@@ -1986,7 +2105,7 @@ fn validate_command(raw: RawCommand) -> Result<CommandEntry, String> {
         }
         other => {
             return Err(format!(
-                "unknown action.type `{other}` (expected `app`, `url`, `script`, `quicklink`, or `workflow`)"
+                "unknown action.type `{other}` (expected `app`, `shortcut`, `packaged_app`, `url`, `script`, `quicklink`, or `workflow`)"
             ));
         }
     };
@@ -2014,6 +2133,9 @@ struct ActionFieldValues<'a> {
     output: Option<&'a str>,
     has_steps: bool,
     on_error: Option<&'a str>,
+    app_id: Option<&'a str>,
+    name: Option<&'a str>,
+    icon_key: Option<&'a str>,
 }
 
 fn extra_action_fields(fields: ActionFieldValues<'_>, allowed: &[&str]) -> Vec<&'static str> {
@@ -2044,6 +2166,15 @@ fn extra_action_fields(fields: ActionFieldValues<'_>, allowed: &[&str]) -> Vec<&
     }
     if fields.on_error.is_some() && !allowed.contains(&"on_error") {
         extra.push("on_error");
+    }
+    if fields.app_id.is_some() && !allowed.contains(&"app_id") {
+        extra.push("app_id");
+    }
+    if fields.name.is_some() && !allowed.contains(&"name") {
+        extra.push("name");
+    }
+    if fields.icon_key.is_some() && !allowed.contains(&"icon_key") {
+        extra.push("icon_key");
     }
     extra
 }
@@ -2102,6 +2233,20 @@ mod tests {
 
     fn paths(dir: &tempfile::TempDir) -> AppPaths {
         AppPaths::from_roots(dir.path().join("config"), dir.path().join("data"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_atomic_write_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_atomic_bytes(&path, b"new").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]
@@ -3353,5 +3498,40 @@ text = "nope"
         assert_eq!(reloaded.commands[0].hotkey, "ctrl+alt+d");
         assert_eq!(reloaded.snippets[0].hotkey, "ctrl+alt+s");
         assert!(reloaded.issues.is_empty(), "{:?}", reloaded.issues);
+    }
+
+    #[test]
+    fn regression_shortcut_and_packaged_targets_roundtrip() {
+        let raw = r#"
+[[commands]]
+name = "Shortcut"
+action = { type = "shortcut", path = "C:/not/required/to/exist.lnk" }
+
+[[commands]]
+name = "Packaged"
+action = { type = "packaged_app", app_id = "Vendor.App_123!App", name = "Packaged App", icon_key = "icon-key" }
+"#;
+        let parsed = parse_commands(raw);
+        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.toml");
+        save_commands_file(&path, &parsed.commands, &parsed.snippets).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let reloaded = parse_commands(&saved);
+        assert!(reloaded.issues.is_empty(), "{:?}", reloaded.issues);
+        assert_eq!(reloaded.commands[0].target, parsed.commands[0].target);
+        assert_eq!(reloaded.commands[1].target, parsed.commands[1].target);
+        assert_eq!(
+            reloaded.commands[0].target,
+            LaunchTarget::Shortcut(PathBuf::from("C:/not/required/to/exist.lnk"))
+        );
+        assert_eq!(
+            reloaded.commands[1].target,
+            LaunchTarget::PackagedApp {
+                app_id: "Vendor.App_123!App".into(),
+                name: "Packaged App".into(),
+                icon_key: Some("icon-key".into()),
+            }
+        );
     }
 }

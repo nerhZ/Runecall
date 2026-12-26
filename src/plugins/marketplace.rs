@@ -95,7 +95,8 @@ pub struct PendingPluginPermissionUpdate {
 }
 
 /// Returns human-readable labels for permissions requested by `candidate` that are not
-/// already granted by `installed` (case-insensitive, trimmed comparison).
+/// already granted by `installed`. Filesystem paths use the host platform's case and
+/// whitespace semantics; other permission values retain trimmed, case-insensitive comparison.
 pub fn newly_added_permissions(
     installed: &ManifestPermissions,
     candidate: &ManifestPermissions,
@@ -105,6 +106,13 @@ pub fn newly_added_permissions(
         haystack
             .iter()
             .any(|item| item.trim().eq_ignore_ascii_case(needle))
+    };
+    let contains_path = |haystack: &[String], needle: &str| {
+        if cfg!(windows) {
+            contains_ci(haystack, needle)
+        } else {
+            haystack.iter().any(|item| item == needle)
+        }
     };
     let mut added = Vec::new();
     if candidate.clipboard && !installed.clipboard {
@@ -121,7 +129,7 @@ pub fn newly_added_permissions(
         }
     }
     for path in &candidate.fs_read {
-        if !contains_ci(&installed.fs_read, path) {
+        if !contains_path(&installed.fs_read, path) {
             added.push(format!("Files read ({})", path.trim()));
         }
     }
@@ -952,6 +960,25 @@ mod tests {
                 }
             ]
         }"#
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_fs_read_permission_review_is_case_sensitive() {
+        let installed = ManifestPermissions {
+            fs_read: vec!["/home/alice/Private".to_owned()],
+            ..Default::default()
+        };
+        let case_changed = ManifestPermissions {
+            fs_read: vec!["/home/alice/private".to_owned()],
+            ..Default::default()
+        };
+        assert!(!newly_added_permissions(&installed, &case_changed).is_empty());
+        let whitespace_changed = ManifestPermissions {
+            fs_read: vec!["/home/alice/Private ".to_owned()],
+            ..Default::default()
+        };
+        assert!(!newly_added_permissions(&installed, &whitespace_changed).is_empty());
     }
 
     #[test]

@@ -618,10 +618,16 @@ pub fn open_in_editor(path: &Path) -> Result<(), String> {
     open_path(path)
 }
 
-pub fn rename_path(from: &Path, to: &Path) -> Result<(), String> {
-    if to.exists() {
-        return Err(format!("{} already exists", to.display()));
+fn ensure_destination_absent(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(format!("{} already exists", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("Could not inspect {}: {err}", path.display())),
     }
+}
+
+pub fn rename_path(from: &Path, to: &Path) -> Result<(), String> {
+    ensure_destination_absent(to)?;
     fs::rename(from, to).map_err(|err| format!("Could not rename: {err}"))
 }
 
@@ -663,9 +669,7 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 pub fn copy_path(from: &Path, to: &Path) -> Result<(), String> {
-    if to.exists() {
-        return Err(format!("{} already exists", to.display()));
-    }
+    ensure_destination_absent(to)?;
     let meta = fs::symlink_metadata(from)
         .map_err(|err| format!("Could not inspect {}: {err}", from.display()))?;
     if meta.is_dir() {
@@ -678,9 +682,7 @@ pub fn copy_path(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 pub fn move_path(from: &Path, to: &Path) -> Result<(), String> {
-    if to.exists() {
-        return Err(format!("{} already exists", to.display()));
-    }
+    ensure_destination_absent(to)?;
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
@@ -724,7 +726,9 @@ fn trash_pure_rust(path: &Path) -> Result<(), String> {
         .unwrap_or_else(|| "item".to_owned());
     let mut name = base.clone();
     let mut counter = 1u32;
-    while files_dir.join(&name).exists() || info_dir.join(format!("{name}.trashinfo")).exists() {
+    while fs::symlink_metadata(files_dir.join(&name)).is_ok()
+        || fs::symlink_metadata(info_dir.join(format!("{name}.trashinfo"))).is_ok()
+    {
         name = format!("{base}.{counter}");
         counter += 1;
     }
@@ -779,6 +783,21 @@ pub fn recycle_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_move_refuses_dangling_symlink_destination() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::write(&src, "x").unwrap();
+        let dst = dir.path().join("dst");
+        symlink("missing-target", &dst).unwrap();
+        assert!(move_path(&src, &dst).is_err());
+        assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
+        assert!(src.is_file());
+    }
 
     #[test]
     fn parses_desktop_exec_and_strips_field_codes() {

@@ -236,6 +236,7 @@ fn is_file_list_sorted(files: &[FileEntry]) -> bool {
 /// Already-sorted inputs are merged linearly so large whole-drive indexes stay cheap.
 pub fn merge_file_lists(mut base: Vec<FileEntry>, extra: &[FileEntry]) -> Vec<FileEntry> {
     if extra.is_empty() {
+        dedup_normalized(&mut base);
         return base;
     }
     if base.is_empty() {
@@ -243,6 +244,7 @@ pub fn merge_file_lists(mut base: Vec<FileEntry>, extra: &[FileEntry]) -> Vec<Fi
         if !is_file_list_sorted(&extra) {
             sort_and_dedup(&mut extra);
         }
+        dedup_normalized(&mut extra);
         return extra;
     }
     if is_file_list_sorted(&base) && is_file_list_sorted(extra) {
@@ -271,6 +273,7 @@ pub fn merge_file_lists(mut base: Vec<FileEntry>, extra: &[FileEntry]) -> Vec<Fi
         if extra_index < extra.len() {
             merged.extend(extra[extra_index..].iter().cloned());
         }
+        dedup_normalized(&mut merged);
         return merged;
     }
     let mut keys: HashSet<String> = base
@@ -357,18 +360,82 @@ fn is_hidden_or_system(metadata: &fs::Metadata) -> bool {
     false
 }
 
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(Component::ParentDir.as_os_str()),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn push_unix_path_key_byte(byte: u8, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    match byte {
+        b'/' => out.push('\\'),
+        b'\\' => out.push_str("%5C"),
+        b'%' => out.push_str("%25"),
+        0x80..=0xFF => {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+        _ => out.push(char::from(byte)),
+    }
+}
+
+/// Build a reversible Unix path key. Unix `/` maps to the canonical key separator, while
+/// literal backslashes, percent signs, and invalid UTF-8 bytes are escaped so distinct
+/// files cannot collapse to the same lossy string.
+#[cfg(not(windows))]
+fn push_unix_path_key(path: &Path, out: &mut String) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        for ch in text.chars() {
+            match ch {
+                '/' => out.push('\\'),
+                '\\' => out.push_str("%5C"),
+                '%' => out.push_str("%25"),
+                _ => out.push(ch),
+            }
+        }
+    } else {
+        for &byte in bytes {
+            push_unix_path_key_byte(byte, out);
+        }
+    }
+}
+
 fn normalized_path_key_into(path: &Path, out: &mut String) {
     out.clear();
-    for ch in path.to_string_lossy().chars() {
+    let normalized = lexical_normalize(path);
+    #[cfg(windows)]
+    for ch in normalized.to_string_lossy().chars() {
         let ch = if ch == '/' {
             '\\'
-        } else if cfg!(windows) {
-            ch.to_ascii_lowercase()
         } else {
-            ch
+            ch.to_ascii_lowercase()
         };
         out.push(ch);
     }
+    #[cfg(not(windows))]
+    push_unix_path_key(&normalized, out);
     let root_len = if cfg!(windows) { 3 } else { 1 };
     while out.len() > root_len && out.ends_with('\\') {
         out.pop();
@@ -384,6 +451,12 @@ fn normalized_path_key(path: &Path) -> String {
 fn key_is_same_or_child(key: &str, base: &str) -> bool {
     if key == base {
         return true;
+    }
+    if base == "." {
+        let absolute =
+            key.starts_with('\\') || (cfg!(windows) && key.as_bytes().get(1) == Some(&b':'));
+        let parent = key == ".." || key.starts_with("..\\");
+        return !absolute && !parent;
     }
     if !key.starts_with(base) {
         return false;
@@ -557,9 +630,15 @@ fn skipped_dir_path(path: &Path, name: &str, include_system: bool) -> bool {
     )
 }
 
+fn dedup_normalized(files: &mut Vec<FileEntry>) {
+    let mut seen = HashSet::with_capacity(files.len());
+    files.retain(|file| seen.insert(normalized_path_key(&file.path)));
+}
+
 fn sort_and_dedup(files: &mut Vec<FileEntry>) {
     files.sort_unstable_by(cmp_file_order);
-    files.dedup_by(|a, b| normalized_path_key(&a.path) == normalized_path_key(&b.path));
+    // `cmp_file_order` is not necessarily adjacent for lexically equivalent paths.
+    dedup_normalized(files);
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"RNCIDX6\0";
@@ -622,23 +701,42 @@ fn take_varint(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     }
 }
 
+#[cfg(unix)]
+fn cache_path_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+#[cfg(windows)]
+fn cache_path_bytes(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
+}
+
+#[cfg(unix)]
+fn cache_path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+}
+
+#[cfg(windows)]
+fn cache_path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    String::from_utf8(bytes.to_vec()).ok().map(PathBuf::from)
+}
+
 fn encode_binary_cache(
     roots: &[PathBuf],
     options: &FileScanOptions,
     files: &[FileEntry],
 ) -> Result<Vec<u8>, String> {
-    let root_strings: Vec<String> = roots
-        .iter()
-        .map(|root| root.to_string_lossy().into_owned())
-        .collect();
+    let root_bytes: Vec<Vec<u8>> = roots.iter().map(|root| cache_path_bytes(root)).collect();
     let root_keys = sorted_root_keys(roots);
-    let mut exclude_strings: Vec<String> = options
+    let mut exclude_bytes: Vec<Vec<u8>> = options
         .excludes
         .iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| cache_path_bytes(path))
         .collect();
-    exclude_strings.sort();
-    exclude_strings.dedup();
+    exclude_bytes.sort();
+    exclude_bytes.dedup();
     let mut key_buf = String::new();
     let mut selected: Vec<&FileEntry> = Vec::with_capacity(files.len());
     for file in files {
@@ -654,26 +752,26 @@ fn encode_binary_cache(
         u32::try_from(selected.len()).map_err(|_| "File index is too large to cache".to_owned())?;
     let mut out = Vec::with_capacity(selected.len().saturating_mul(21) + 64);
     out.extend_from_slice(CACHE_MAGIC);
-    push_varint(&mut out, root_strings.len() as u32);
-    for root in &root_strings {
+    push_varint(&mut out, root_bytes.len() as u32);
+    for root in &root_bytes {
         let len = u32::try_from(root.len())
             .map_err(|_| "File search root is too long to cache".to_owned())?;
         push_varint(&mut out, len);
-        out.extend_from_slice(root.as_bytes());
+        out.extend_from_slice(root);
     }
     out.push(u8::from(options.include_system));
-    push_varint(&mut out, exclude_strings.len() as u32);
-    for exclude in &exclude_strings {
+    push_varint(&mut out, exclude_bytes.len() as u32);
+    for exclude in &exclude_bytes {
         let len = u32::try_from(exclude.len())
             .map_err(|_| "Excluded folder path is too long to cache".to_owned())?;
         push_varint(&mut out, len);
-        out.extend_from_slice(exclude.as_bytes());
+        out.extend_from_slice(exclude);
     }
     push_varint(&mut out, file_count);
     let mut previous: Vec<u8> = Vec::new();
     for file in selected {
-        let raw = file.path.to_string_lossy();
-        let bytes = raw.as_bytes();
+        let raw = cache_path_bytes(&file.path);
+        let bytes = raw.as_slice();
         let mut prefix = 0usize;
         let max_prefix = previous.len().min(bytes.len());
         while prefix < max_prefix && previous[prefix] == bytes[prefix] {
@@ -710,11 +808,9 @@ fn decode_binary_cache(
         let end = pos.checked_add(len)?;
         let raw = bytes.get(pos..end)?;
         pos = end;
-        cached_roots.push(String::from_utf8(raw.to_vec()).ok()?);
+        cached_roots.push(cache_path_from_bytes(raw)?);
     }
-    if sorted_root_keys(&cached_roots.iter().map(PathBuf::from).collect::<Vec<_>>())
-        != sorted_root_keys(roots)
-    {
+    if sorted_root_keys(&cached_roots) != sorted_root_keys(roots) {
         return None;
     }
     let include_system = match *bytes.get(pos)? {
@@ -736,7 +832,7 @@ fn decode_binary_cache(
         let end = pos.checked_add(len)?;
         let raw = bytes.get(pos..end)?;
         pos = end;
-        cached_excludes.push(PathBuf::from(String::from_utf8(raw.to_vec()).ok()?));
+        cached_excludes.push(cache_path_from_bytes(raw)?);
     }
     if sorted_root_keys(&cached_excludes) != sorted_root_keys(&options.excludes) {
         return None;
@@ -762,22 +858,24 @@ fn decode_binary_cache(
         let mut raw = Vec::with_capacity(prefix + suffix_len);
         raw.extend_from_slice(&previous[..prefix]);
         raw.extend_from_slice(suffix);
-        let text = String::from_utf8(raw).ok()?;
+        let path = cache_path_from_bytes(&raw)?;
         previous.clear();
-        previous.extend_from_slice(text.as_bytes());
-        files.push(FileEntry::from_path_with_meta(
-            PathBuf::from(text),
-            Some(rank),
-            modified,
-        ));
+        previous.extend_from_slice(&raw);
+        files.push(FileEntry::from_path_with_meta(path, Some(rank), modified));
     }
     if pos != bytes.len() {
         return None;
     }
+    let exclude_keys = sorted_root_keys(&options.excludes);
+    files.retain(|file| !path_is_excluded(&file.path, &exclude_keys));
     Some(files)
 }
 
-fn decode_legacy_json_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileEntry>> {
+fn decode_legacy_json_cache(
+    bytes: &[u8],
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Option<Vec<FileEntry>> {
     let cache: LegacyFileIndexCache = serde_json::from_slice(bytes).ok()?;
     if cache.version != LEGACY_CACHE_VERSION {
         return None;
@@ -787,6 +885,7 @@ fn decode_legacy_json_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileE
         return None;
     }
     let root_keys = sorted_root_keys(roots);
+    let exclude_keys = sorted_root_keys(&options.excludes);
     let mut files: Vec<FileEntry> = cache
         .files
         .into_iter()
@@ -796,6 +895,7 @@ fn decode_legacy_json_cache(bytes: &[u8], roots: &[PathBuf]) -> Option<Vec<FileE
             root_keys
                 .iter()
                 .any(|root| key_is_same_or_child(&key, root))
+                && !path_is_excluded(path, &exclude_keys)
         })
         .map(FileEntry::from_path)
         .collect();
@@ -816,7 +916,7 @@ pub fn load_cache_with_legacy(
     if bytes.starts_with(CACHE_MAGIC) {
         decode_binary_cache(&bytes, roots, options).map(|files| (files, false))
     } else {
-        decode_legacy_json_cache(&bytes, roots).map(|files| (files, true))
+        decode_legacy_json_cache(&bytes, roots, options).map(|files| (files, true))
     }
 }
 
@@ -2382,6 +2482,104 @@ mod tests {
         fs::write(path, "x").unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn regression_linux_non_utf8_filenames_are_not_collapsed() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let a = root.join(OsString::from_vec(b"a\xff".to_vec()));
+        let b = root.join(OsString::from_vec(b"a\xfe".to_vec()));
+        touch(&a);
+        touch(&b);
+        let scan = scan_file_roots(std::slice::from_ref(&root));
+        assert_eq!(scan.files.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regression_linux_binary_cache_preserves_non_utf8_roots_and_excludes() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(OsString::from_vec(b"root-\xff".to_vec()));
+        let alias = dir.path().join("root-\u{fffd}");
+        let excluded = root.join(OsString::from_vec(b"skip-\xfe".to_vec()));
+        let keep = root.join("keep.txt");
+        let secret = excluded.join("secret.txt");
+        touch(&keep);
+        touch(&secret);
+        let options = FileScanOptions {
+            include_system: false,
+            excludes: vec![excluded],
+        };
+        let files = vec![
+            FileEntry::from_path(keep.clone()),
+            FileEntry::from_path(secret),
+        ];
+        let bytes = encode_binary_cache(std::slice::from_ref(&root), &options, &files).unwrap();
+        let loaded = decode_binary_cache(&bytes, std::slice::from_ref(&root), &options).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].path, keep);
+        assert!(decode_binary_cache(&bytes, std::slice::from_ref(&alias), &options).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regression_linux_binary_cache_preserves_non_utf8_paths() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let path = root.join(OsString::from_vec(b"a\xff".to_vec()));
+        touch(&path);
+        let options = FileScanOptions::default();
+        let entry = FileEntry::from_path(path.clone());
+        let bytes = encode_binary_cache(std::slice::from_ref(&root), &options, &[entry]).unwrap();
+        let loaded = decode_binary_cache(&bytes, &[root], &options).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].path, path);
+    }
+
+    #[test]
+    fn regression_linux_binary_cache_applies_excludes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let excluded = root.join("skip");
+        let keep = root.join("keep.txt");
+        let secret = excluded.join("secret.txt");
+        let options = FileScanOptions {
+            include_system: false,
+            excludes: vec![excluded],
+        };
+        let files = vec![FileEntry::from_path(keep), FileEntry::from_path(secret)];
+        let bytes = encode_binary_cache(std::slice::from_ref(&root), &options, &files).unwrap();
+        let loaded = decode_binary_cache(&bytes, &[root], &options).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded.iter().all(|entry| entry.name != "secret.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regression_linux_colon_relative_path_is_contained_by_dot_root() {
+        assert!(path_within_roots(
+            Path::new("a:b/file"),
+            &[PathBuf::from(".")]
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regression_linux_merge_deduplicates_normalized_paths() {
+        let a = FileEntry::from_path(PathBuf::from("/tmp/root/./a.txt"));
+        let b = FileEntry::from_path(PathBuf::from("/tmp/root/a.txt"));
+        assert_eq!(merge_file_lists(vec![a], &[b]).len(), 1);
+    }
+
     #[test]
     fn scans_nested_files_and_skips_hidden_and_system_folders() {
         let dir = tempfile::tempdir().unwrap();
@@ -3243,5 +3441,35 @@ mod tests {
             &[dir.path().join("other")]
         ));
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn regression_legacy_cache_excludes_and_dotdot_containment() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let excluded = root.join("skip");
+        let skip_file = excluded.join("skip.txt");
+        let keep_file = root.join("keep.txt");
+        let cache = LegacyFileIndexCache {
+            version: LEGACY_CACHE_VERSION,
+            roots: vec![root.to_string_lossy().into_owned()],
+            files: vec![
+                skip_file.to_string_lossy().into_owned(),
+                keep_file.to_string_lossy().into_owned(),
+            ],
+        };
+        let cache_path = dir.path().join("legacy.json");
+        fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+        let options = FileScanOptions {
+            include_system: false,
+            excludes: vec![excluded],
+        };
+        let loaded = load_cache(&cache_path, std::slice::from_ref(&root), &options).unwrap();
+        assert!(loaded.iter().all(|entry| entry.name != "skip.txt"));
+        assert!(loaded.iter().any(|entry| entry.name == "keep.txt"));
+        assert!(!path_within_roots(
+            &root.join("..").join("outside.txt"),
+            std::slice::from_ref(&root)
+        ));
     }
 }

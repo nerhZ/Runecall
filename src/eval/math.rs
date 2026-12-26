@@ -980,11 +980,22 @@ fn try_base_conversion(input: &str) -> Option<EvaluationResult> {
                 alias_matches(group, &target).then_some((*radix, *prefix, *label))
             })?
     };
-    let val = evaluate_expr(lhs).ok()?;
-    if val.fract() != 0.0 || val.abs() > (i64::MAX as f64) {
-        return None;
-    }
-    let n = val as i128;
+    let n = if let Some(exact) = parse_exact_integer(lhs) {
+        exact
+    } else {
+        let val = evaluate_expr(lhs).ok()?;
+        if val.fract() != 0.0 {
+            return None;
+        }
+        let candidate = val as i128;
+        if candidate as f64 != val
+            || candidate < i128::from(i64::MIN)
+            || candidate > i128::from(i64::MAX)
+        {
+            return None;
+        }
+        candidate
+    };
     let abs_digits = format_radix(n.unsigned_abs(), radix);
     let formatted = if n < 0 {
         format!("-{prefix}{abs_digits}")
@@ -1005,6 +1016,37 @@ fn try_base_conversion(input: &str) -> Option<EvaluationResult> {
         None,
         Vec::new(),
     ))
+}
+
+fn parse_exact_integer(input: &str) -> Option<i128> {
+    let trimmed = input.trim();
+    let (neg, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut previous_was_separator = false;
+    for (index, ch) in digits.chars().enumerate() {
+        if ch.is_ascii_digit() {
+            previous_was_separator = false;
+        } else if (ch == ',' || ch == '_') && index > 0 && !previous_was_separator {
+            previous_was_separator = true;
+        } else {
+            return None;
+        }
+    }
+    if previous_was_separator {
+        return None;
+    }
+    let cleaned: String = digits
+        .chars()
+        .filter(|ch| *ch != ',' && *ch != '_')
+        .collect();
+    let value: i128 = cleaned.parse().ok()?;
+    let signed = if neg { value.checked_neg()? } else { value };
+    (signed >= i128::from(i64::MIN) && signed <= i128::from(i64::MAX)).then_some(signed)
 }
 
 fn format_radix(mut n: u128, radix: u32) -> String {
@@ -1400,5 +1442,22 @@ mod tests {
         assert!(incomplete("52% of a", &ctx).is_none());
         assert!(incomplete("20% off a", &ctx).is_none());
         assert!(incomplete("2 power x", &ctx).is_none());
+    }
+
+    #[test]
+    fn regression_large_integer_base_conversion_is_exact() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        let out = evaluate_auto("9223372036854775807 to hex", &ctx)
+            .unwrap()
+            .formatted_output;
+        assert_eq!(out, "0x7fffffffffffffff");
     }
 }

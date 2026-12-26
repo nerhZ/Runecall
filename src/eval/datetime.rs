@@ -539,12 +539,18 @@ fn parse_duration_secs(s: &str) -> Option<(i64, String)> {
         "wk" | "week" | "weeks" => 604_800.0,
         _ => return None,
     };
-    Some(((val * factor).round() as i64, format!("{num_s} {unit_s}")))
+    let scaled = (val * factor).round();
+    if !scaled.is_finite() || scaled < i64::MIN as f64 || scaled >= 9_223_372_036_854_775_808.0 {
+        return None;
+    }
+    let secs = scaled as i64;
+    Duration::try_seconds(secs)?;
+    Some((secs, format!("{num_s} {unit_s}")))
 }
 
-fn format_timespan(mut secs: i64) -> String {
+fn format_timespan(secs: i64) -> String {
     let neg = secs < 0;
-    secs = secs.abs();
+    let mut secs = secs.unsigned_abs();
     let days = secs / 86_400;
     secs %= 86_400;
     let hours = secs / 3600;
@@ -687,7 +693,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     }
 
     // 2. ISO 8601 timestamp (`2024-03-15T14:30:00Z` or with offset).
-    if input.contains('T')
+    if (input.contains('T') || input.contains('t'))
         && input.len() >= 19
         && input.as_bytes()[4] == b'-'
         && let Ok(parsed) = DateTime::parse_from_rfc3339(input)
@@ -706,7 +712,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     }
 
     // 3. Epoch timestamps (`1700000000 to utc|iso|local|date`, `now to unix|iso|utc`).
-    if let Some(res) = try_epoch(input, now_utc, ctx.now_unix) {
+    if let Some(res) = try_epoch(input, now_utc, ctx.now_unix, ctx) {
         return Some(res);
     }
 
@@ -754,10 +760,11 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 secs,
                 plus,
             }) => {
+                let delta = Duration::try_seconds(secs)?;
                 let target_utc = if plus {
-                    now_utc + Duration::seconds(secs)
+                    now_utc.checked_add_signed(delta)?
                 } else {
-                    now_utc - Duration::seconds(secs)
+                    now_utc.checked_sub_signed(delta)?
                 };
                 let target = zone_now(target_utc, zone);
                 let label = zone_label(&target, zone, city);
@@ -779,7 +786,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 zone,
                 secs,
             }) => {
-                let target_utc = now_utc + Duration::seconds(secs);
+                let target_utc = now_utc.checked_add_signed(Duration::try_seconds(secs)?)?;
                 let target = zone_now(target_utc, zone);
                 let label = zone_label(&target, zone, city);
                 let fmt = target.format("%H:%M %a %d %b").to_string();
@@ -794,7 +801,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 ));
             }
             Some(TimeTarget::Offset { duration, secs }) => {
-                let target_utc = now_utc + Duration::seconds(secs);
+                let target_utc = now_utc.checked_add_signed(Duration::try_seconds(secs)?)?;
                 let target = match ctx.default_tz() {
                     Some(tz) => target_utc.with_timezone(&tz).fixed_offset(),
                     None => target_utc.with_timezone(&Local).fixed_offset(),
@@ -835,12 +842,23 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         .or_else(|| lower.strip_prefix("days to "))
     {
         let today = local_now.date_naive();
-        let mut date = parse_month_day(target_s, today.year())?;
-        if date < today && !target_s.chars().any(|c| c.is_ascii_digit()) {
-            date = date.with_year(today.year() + 1).unwrap_or(date);
-        } else if date < today && !target_s.contains("20") && !target_s.contains("19") {
-            date = parse_month_day(target_s, today.year() + 1).unwrap_or(date);
-        }
+        let date = if let Some(explicit) = parse_full_date(target_s) {
+            explicit
+        } else {
+            // Month/day countdowns always select the next occurrence. February 29
+            // can be eight years away across a non-leap century.
+            let mut next = None;
+            for offset in 0..=8 {
+                let year = today.year().checked_add(offset)?;
+                if let Some(candidate) = parse_month_day(target_s, year)
+                    && candidate >= today
+                {
+                    next = Some(candidate);
+                    break;
+                }
+            }
+            next?
+        };
         let days = (date - today).num_days();
         let label = format!("{days} {}", if days.abs() == 1 { "day" } else { "days" });
         return Some(EvaluationResult::new(
@@ -864,7 +882,9 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         && let Some(target_wd) = parse_weekday(wd_s)
         && let Some((secs, _)) = parse_duration_secs(dur_s)
     {
-        let base_date = (local_now + Duration::seconds(secs)).date_naive();
+        let base_date = local_now
+            .checked_add_signed(Duration::try_seconds(secs)?)?
+            .date_naive();
         let cur = base_date.weekday().num_days_from_monday() as i64;
         let want = target_wd.num_days_from_monday() as i64;
         let delta = (want - cur).rem_euclid(7);
@@ -896,8 +916,8 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 .trim()
                 .parse()
                 .ok()?;
-            let dt =
-                NaiveDateTime::new(local_now.date_naive(), clock) + Duration::hours(hours * sign);
+            let delta = Duration::try_hours(hours.checked_mul(sign)?)?;
+            let dt = NaiveDateTime::new(local_now.date_naive(), clock).checked_add_signed(delta)?;
             let fmt = dt.format("%H:%M · %a %d %b").to_string();
             return Some(EvaluationResult::new(
                 EvalModule::DateTime,
@@ -918,7 +938,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 .trim()
                 .parse()
                 .ok()?;
-            let res = date + Duration::days(days * sign);
+            let res = date.checked_add_signed(Duration::try_days(days.checked_mul(sign)?)?)?;
             let fmt = res.format("%A, %d %B %Y").to_string();
             return Some(EvaluationResult::new(
                 EvalModule::DateTime,
@@ -936,7 +956,12 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     try_tz_convert(input, now_utc, ctx)
 }
 
-fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<EvaluationResult> {
+fn try_epoch(
+    input: &str,
+    now_utc: DateTime<Utc>,
+    now_unix: u64,
+    ctx: &EngineContext<'_>,
+) -> Option<EvaluationResult> {
     let (left, right) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
     let target = right.to_ascii_lowercase();
     if !EPOCH_TARGETS.contains(&target.as_str()) {
@@ -944,10 +969,12 @@ fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<Evalu
     }
     if left.eq_ignore_ascii_case("now") {
         let out = match target.as_str() {
-            "date" | "local" | "time" => now_utc
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S %Z")
-                .to_string(),
+            "date" | "local" | "time" => match ctx.default_tz() {
+                Some(tz) => now_utc.with_timezone(&tz).fixed_offset(),
+                None => now_utc.with_timezone(&Local).fixed_offset(),
+            }
+            .format("%Y-%m-%d %H:%M:%S %Z")
+            .to_string(),
             "utc" => now_utc.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
             "iso" => now_utc.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             _ => now_unix.to_string(),
@@ -972,10 +999,12 @@ fn try_epoch(input: &str, now_utc: DateTime<Utc>, now_unix: u64) -> Option<Evalu
         };
         let dt = DateTime::<Utc>::from_timestamp(secs, 0)?;
         let out = match target.as_str() {
-            "date" | "local" | "time" => dt
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M:%S %Z")
-                .to_string(),
+            "date" | "local" | "time" => match ctx.default_tz() {
+                Some(tz) => dt.with_timezone(&tz).fixed_offset(),
+                None => dt.with_timezone(&Local).fixed_offset(),
+            }
+            .format("%Y-%m-%d %H:%M:%S %Z")
+            .to_string(),
             "utc" => dt.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
             "iso" => dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             _ => secs.to_string(),
@@ -1538,6 +1567,44 @@ mod tests {
             .formatted_output
     }
 
+    fn regression_linux_eval(q: &str, now_unix: u64) -> Option<EvaluationResult> {
+        let cfg = EngineConfig {
+            default_time_zone: "UTC".to_owned(),
+            ..Default::default()
+        };
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix,
+            currency: &rates,
+            locale: &locale,
+        };
+        evaluate(q, &ctx)
+    }
+
+    #[test]
+    fn regression_linux_lowercase_rfc3339_is_accepted() {
+        assert!(regression_linux_eval("2024-03-15t14:30:00z", 1_767_268_800).is_some());
+    }
+
+    #[test]
+    fn regression_linux_countdown_finds_next_leap_day() {
+        let next = regression_linux_eval("days until 29 Feb", 1_767_268_800);
+        assert!(
+            next.as_ref()
+                .is_some_and(|result| { result.formatted_output.contains("789 days") }),
+            "got {next:?}"
+        );
+        let after_leap_day = regression_linux_eval("days until 29 Feb", 1_709_251_200);
+        assert!(
+            after_leap_day
+                .as_ref()
+                .is_some_and(|result| { result.formatted_output.contains("1460 days") }),
+            "got {after_leap_day:?}"
+        );
+    }
+
     #[test]
     fn keywords_airports_iso_offsets_durations_and_work() {
         assert!(!run("now").is_empty());
@@ -1833,5 +1900,46 @@ mod tests {
         ] {
             assert!(incomplete(query, &ctx).is_none(), "{query}");
         }
+    }
+
+    #[test]
+    fn regression_extreme_arithmetic_rollover_and_epoch_zone() {
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-GB");
+        let utc_cfg = EngineConfig {
+            default_time_zone: "UTC".into(),
+            ..EngineConfig::default()
+        };
+        let utc_ctx = EngineContext {
+            config: &utc_cfg,
+            now_unix: 1_805_587_200,
+            currency: &rates,
+            locale: &locale,
+        };
+        assert!(evaluate("-1e30 seconds to timespan", &utc_ctx).is_none());
+        assert!(evaluate("3:45pm - -9223372036854775808", &utc_ctx).is_none());
+        assert_eq!(
+            evaluate("days until 20 Mar", &utc_ctx)
+                .unwrap()
+                .formatted_output,
+            "365 days"
+        );
+        let kiritimati_cfg = EngineConfig {
+            default_time_zone: "Pacific/Kiritimati".into(),
+            ..EngineConfig::default()
+        };
+        let kiritimati_ctx = EngineContext {
+            config: &kiritimati_cfg,
+            now_unix: 1_700_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        let utc_epoch = evaluate("1700000000 to local", &utc_ctx)
+            .unwrap()
+            .formatted_output;
+        let kiritimati_epoch = evaluate("1700000000 to local", &kiritimati_ctx)
+            .unwrap()
+            .formatted_output;
+        assert_ne!(utc_epoch, kiritimati_epoch);
     }
 }

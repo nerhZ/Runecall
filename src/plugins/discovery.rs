@@ -102,6 +102,29 @@ fn parse_plugin_dir(
             ),
         ));
     }
+    #[cfg(target_os = "linux")]
+    if platform == "linux" {
+        use std::process::{Command, Stdio};
+        let executable = Command::new("test")
+            .arg("-x")
+            .arg(&canonical_exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false);
+        if !executable {
+            return Err(issue(
+                &manifest_path,
+                plugin_id,
+                format!(
+                    "executable lacks execute permission: {}",
+                    canonical_exe.display()
+                ),
+            ));
+        }
+    }
     Ok(DiscoveredPlugin {
         manifest,
         plugin_dir: crate::plugins::clean_display_path(&canonical_dir),
@@ -223,6 +246,48 @@ mod tests {
 
     fn write_plugin(root: &Path, id: &str, exe: &str, manifest_extra: &str) -> PathBuf {
         write_plugin_at(&root.join(id), id, exe, manifest_extra)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_rejects_nonexecutable_plugin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let manifest_text = r#"id = "demo"
+name = "Demo"
+version = "0.1.0"
+protocol = 1
+description = "test"
+author = "tester"
+[executable]
+linux = "demo"
+[[commands]]
+id = "run"
+title = "Run"
+mode = "view"
+"#;
+        let manifest: PluginManifest = toml::from_str(manifest_text).unwrap();
+        assert!(manifest.validate().is_ok());
+        fs::write(plugin_dir.join("plugin.toml"), manifest_text).unwrap();
+        fs::write(plugin_dir.join("demo"), b"fake executable").unwrap();
+        fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_err());
+        let is_root = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+            .unwrap_or(false);
+        if !is_root {
+            // Owner permissions take precedence over group/other bits on Unix.
+            fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o001))
+                .unwrap();
+            assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_err());
+        }
+        fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_ok());
     }
 
     #[test]

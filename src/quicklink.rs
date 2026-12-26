@@ -171,9 +171,12 @@ pub fn query_rest<'a>(keyword: &str, query: &'a str) -> Option<&'a str> {
 /// Parse query arguments for an already-parsed pattern. Returns `None` when the query does
 /// not begin with the pattern's keyword.
 pub fn parse_input_with(pattern: &Pattern, query: &str) -> Option<ParsedInput> {
-    let (rest_start, _) = remainder_span(&pattern.keyword, query)?;
+    let (rest_start, rest) = remainder_span(&pattern.keyword, query)?;
     let count = pattern.placeholders.len();
     if count == 0 {
+        if !rest.trim().is_empty() {
+            return None;
+        }
         return Some(ParsedInput {
             values: Vec::new(),
             ranges: Vec::new(),
