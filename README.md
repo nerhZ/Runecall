@@ -25,7 +25,7 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 
 Runecall is built to be extended. **Settings -> Plugins** is the home for installed plugins, with compact collapsible cards that expand to show enable/disable, restart, uninstall, keyword aliases, global summon hotkeys, preferences, permissions, and developer folders. The built-in **Marketplace** tab browses the community registry, shows requested permissions before install, verifies every download with SHA-256, and installs or updates plugins in place.
 
-Want to build or submit your own plugin? Start from the **[Runecall Plugin Template](https://github.com/nerhZ/Runecall-Plugin-Template)** (pre-wired with a 4-platform GitHub Actions release workflow), or head to **[Runecall Plugins](https://github.com/nerhZ/Runecall-Plugins)** for the developer and AI-agent guide, manifest reference, icon list, and Marketplace submission steps.
+Want to build or submit your own plugin? Start from the **[Runecall Plugin Template](https://github.com/nerhZ/Runecall-Plugin-Template)** [![Use this template](https://raw.githubusercontent.com/nerhZ/Runecall-Plugin-Template/main/.github/assets/use-this-template.svg)](https://github.com/nerhZ/Runecall-Plugin-Template/generate) (pre-wired with a 4-platform GitHub Actions release workflow), or head to **[Runecall Plugins](https://github.com/nerhZ/Runecall-Plugins)** for the developer and AI-agent guide, manifest reference, icon list, and Marketplace submission steps.
 
 Plugins bring rich, native-feeling experiences right into the launcher:
 
