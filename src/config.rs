@@ -94,6 +94,8 @@ reduced_motion = false
 
 # Check GitHub Releases on startup and install newer releases automatically.
 auto_update = true
+# Automatically update verified Marketplace plugins on launch unless new permissions are requested.
+# auto_update_plugins = true
 
 # Theme: "warm" (Warm Carbon default), "paper" (light), "blush" (light pink), "aero" (Frutiger Aero animated water), "ocean", "violet", "rose", "forest", or "oled".
 # theme = "warm"
@@ -685,7 +687,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\nplugin_registry_url = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\nauto_update_plugins = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\nplugin_registry_url = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -704,6 +706,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         settings.close_on_focus_loss,
         settings.reduced_motion,
         settings.auto_update,
+        settings.auto_update_plugins,
         toml_string(&settings.theme),
         settings.panel_opacity,
         settings.font_scale,
@@ -2265,6 +2268,7 @@ mod tests {
             close_on_focus_loss: true,
             reduced_motion: true,
             auto_update: false,
+            auto_update_plugins: false,
             theme: "ocean".into(),
             panel_opacity: 80,
             font_scale: 120,
@@ -3091,6 +3095,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
             close_on_focus_loss: false,
             reduced_motion: true,
             auto_update: false,
+            auto_update_plugins: true,
             theme: "violet".into(),
             panel_opacity: 88,
             font_scale: 110,
@@ -3131,6 +3136,7 @@ action = {{ type = "url", url = "https://example.com", output = "toast" }}
         let mut issues = Vec::new();
         let settings = load_settings(&path, &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
+        assert!(settings.auto_update_plugins);
         assert!(settings.plugin_dev_paths.is_empty());
         assert_eq!(
             settings.plugin_registry_url,

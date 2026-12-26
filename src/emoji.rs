@@ -12,10 +12,21 @@ pub use data::EMOJIS;
 pub const GRID_COLUMNS: usize = 9;
 /// One picker tile row height.
 pub const GRID_TILE_HEIGHT: f32 = 64.0;
+/// Emoticon / kaomoji grid column count (wider pills for multi-character faces).
+pub const EMOTICON_GRID_COLUMNS: usize = 3;
+/// One emoticon pill row height.
+pub const EMOTICON_TILE_HEIGHT: f32 = 48.0;
 /// Pinned/search section heading height.
 pub const GRID_HEADER_HEIGHT: f32 = 28.0;
 /// Rows moved by PageUp / PageDown.
 pub const GRID_PAGE_ROWS: usize = 5;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmojiTab {
+    #[default]
+    Emoji,
+    Emoticons,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmojiGridHeader {

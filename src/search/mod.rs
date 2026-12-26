@@ -181,7 +181,9 @@ pub struct SearchInput<'a> {
     pub audio: &'a AudioState,
     pub media: &'a MediaState,
     pub paste_stack: &'a [String],
+    pub emoji_tab: crate::emoji::EmojiTab,
     pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoticon_category: crate::kaomoji::EmoticonCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: &'a BTreeMap<String, String>,
     pub plugin_keywords: &'a BTreeMap<String, String>,
@@ -217,7 +219,9 @@ pub struct SearchSnapshot {
     pub audio: AudioState,
     pub media: MediaState,
     pub paste_stack: Vec<String>,
+    pub emoji_tab: crate::emoji::EmojiTab,
     pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoticon_category: crate::kaomoji::EmoticonCategory,
     pub emoji_skin_tone: u8,
     pub view_keywords: BTreeMap<String, String>,
     pub plugin_keywords: BTreeMap<String, String>,
@@ -265,7 +269,9 @@ impl SearchSnapshot {
             audio: &self.audio,
             media: &self.media,
             paste_stack: &self.paste_stack,
+            emoji_tab: self.emoji_tab,
             emoji_category: self.emoji_category,
+            emoticon_category: self.emoticon_category,
             emoji_skin_tone: self.emoji_skin_tone,
             view_keywords: &self.view_keywords,
             plugin_keywords: &self.plugin_keywords,
@@ -2380,6 +2386,48 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
 
 fn emoji_search_output(input: &SearchInput<'_>, query: &str) -> SearchOutput {
     let picker = input.scope == Scope::Emoji;
+    if picker && input.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+        let items = crate::kaomoji::query(input.emoticon_category, query);
+        let hidden = &input.hidden;
+        let pinned_list = &input.pinned;
+        let mut candidates: Vec<(String, &crate::kaomoji::EmoticonItem, bool, usize)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for item in items {
+            let row_id = format!("emoticon:{}", item.id);
+            if hidden.iter().any(|h| h == &row_id) || !seen.insert(row_id.clone()) {
+                continue;
+            }
+            let pin_pos = pinned_list.iter().position(|p| p == &row_id);
+            candidates.push((
+                row_id,
+                item,
+                pin_pos.is_some(),
+                pin_pos.unwrap_or(usize::MAX),
+            ));
+        }
+        candidates.sort_by_key(|(_, _, pinned, pin_pos)| (!*pinned, *pin_pos));
+        let rows = candidates
+            .into_iter()
+            .map(|(row_id, item, pinned, _)| {
+                ResultRow::new(
+                    row_id,
+                    RowKind::Emoji,
+                    format!("{}  {}", item.ch, item.name),
+                    item.keywords,
+                    Action::PasteEmoji {
+                        ch: item.ch.to_owned(),
+                        name: item.name.to_owned(),
+                    },
+                )
+                .pinned(pinned)
+                .in_section(Section::Top)
+            })
+            .collect();
+        return SearchOutput {
+            rows,
+            calc_error: None,
+        };
+    }
     let category = if picker {
         input.emoji_category
     } else {
@@ -5689,7 +5737,9 @@ mod tests {
         system_status: SystemStatusInfo,
         audio: AudioState,
         media: MediaState,
+        emoji_tab: crate::emoji::EmojiTab,
         emoji_category: crate::emoji::EmojiCategory,
+        emoticon_category: crate::kaomoji::EmoticonCategory,
         emoji_skin_tone: u8,
         view_keywords: BTreeMap<String, String>,
         plugin_keywords: BTreeMap<String, String>,
@@ -5751,7 +5801,9 @@ mod tests {
                     app: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into(),
                     playback: crate::media::MediaPlayback::Playing,
                 }),
+                emoji_tab: crate::emoji::EmojiTab::Emoji,
                 emoji_category: crate::emoji::EmojiCategory::All,
+                emoticon_category: crate::kaomoji::EmoticonCategory::All,
                 emoji_skin_tone: 0,
                 view_keywords: BTreeMap::new(),
                 plugin_keywords: BTreeMap::new(),
@@ -5796,7 +5848,9 @@ mod tests {
                 audio: &self.audio,
                 media: &self.media,
                 paste_stack: &[],
+                emoji_tab: self.emoji_tab,
                 emoji_category: self.emoji_category,
+                emoticon_category: self.emoticon_category,
                 emoji_skin_tone: self.emoji_skin_tone,
                 view_keywords: &self.view_keywords,
                 plugin_keywords: &self.plugin_keywords,
@@ -6932,7 +6986,9 @@ mod tests {
             audio: &f.audio,
             media: &f.media,
             paste_stack: &[],
+            emoji_tab: crate::emoji::EmojiTab::Emoji,
             emoji_category: crate::emoji::EmojiCategory::All,
+            emoticon_category: crate::kaomoji::EmoticonCategory::All,
             emoji_skin_tone: 0,
             view_keywords: &f.view_keywords,
             plugin_keywords: &f.plugin_keywords,
@@ -7107,7 +7163,9 @@ mod tests {
             audio: f.audio.clone(),
             media: f.media.clone(),
             paste_stack: Vec::new(),
+            emoji_tab: crate::emoji::EmojiTab::Emoji,
             emoji_category: f.emoji_category,
+            emoticon_category: crate::kaomoji::EmoticonCategory::All,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
             plugin_keywords: f.plugin_keywords.clone(),
@@ -7320,7 +7378,9 @@ mod tests {
             audio: f.audio.clone(),
             media: f.media.clone(),
             paste_stack: Vec::new(),
+            emoji_tab: crate::emoji::EmojiTab::Emoji,
             emoji_category: f.emoji_category,
+            emoticon_category: crate::kaomoji::EmoticonCategory::All,
             emoji_skin_tone: f.emoji_skin_tone,
             view_keywords: f.view_keywords.clone(),
             plugin_keywords: f.plugin_keywords.clone(),

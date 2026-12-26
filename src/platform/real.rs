@@ -2281,7 +2281,7 @@ impl UiHost for RealHost {
                             guard = cvar.wait(guard).unwrap_or_else(|err| err.into_inner());
                         }
                         let (next_guard, _) = cvar
-                            .wait_timeout(guard, Duration::from_millis(220))
+                            .wait_timeout(guard, Duration::from_millis(33))
                             .unwrap_or_else(|err| err.into_inner());
                         let still_active = *next_guard;
                         drop(next_guard);
@@ -2488,10 +2488,11 @@ impl UiHost for RealHost {
                     })
                     .and_then(|bytes| {
                         stop_plugin_worker_sync(&sender, &request.plugin_id)?;
-                        crate::plugins::marketplace::extract_verified_plugin_zip_with_version(
+                        crate::plugins::marketplace::extract_verified_plugin_zip_with_constraints(
                             &bytes,
                             &request.plugin_id,
                             request.expected_version.as_deref(),
+                            request.max_allowed_permissions.as_ref(),
                             &request.sha256,
                             &request.plugins_dir,
                         )

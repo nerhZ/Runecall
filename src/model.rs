@@ -1356,6 +1356,10 @@ pub fn default_plugin_registry_url() -> String {
     DEFAULT_PLUGIN_REGISTRY_URL.to_owned()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Keyboard availability and record controls in one small serialisable struct.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1395,6 +1399,10 @@ pub struct Settings {
     pub reduced_motion: bool,
     /// Check GitHub Releases on startup and install updates automatically.
     pub auto_update: bool,
+    /// Check the Plugin Marketplace registry on startup and auto-update verified plugins
+    /// that do not request new permissions.
+    #[serde(default = "default_true")]
+    pub auto_update_plugins: bool,
     /// Theme key (`warm`, `paper`, `blush`, `aero`, `ocean`, `violet`, `rose`, `forest`, `oled`). Legacy configs may use `accent`.
     #[serde(alias = "accent")]
     pub theme: String,
@@ -1434,6 +1442,7 @@ impl Default for Settings {
             close_on_focus_loss: !cfg!(target_os = "linux"),
             reduced_motion: false,
             auto_update: true,
+            auto_update_plugins: true,
             theme: "warm".to_owned(),
             panel_opacity: crate::theme::DEFAULT_PANEL_OPACITY,
             font_scale: crate::theme::DEFAULT_FONT_SCALE,

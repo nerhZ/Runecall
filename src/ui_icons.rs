@@ -2,8 +2,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
-use rune::{Color, El, Pixels, SvgRasterOptions, el};
+use rune::{Color, El, ElementShader, Pixels, ShaderSpec, SvgRasterOptions, el};
 
 const ICON_RASTER_SIZE: u32 = 64;
 const SVG_OPEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -136,6 +137,42 @@ fn svg_source(key: &'static str) -> Option<String> {
         }
         "chevron-down" => r##"<path d="m6 9 6 6 6-6" stroke-width="2.0"/>"##,
         "chevron-up" => r##"<path d="m18 15-6-6-6 6" stroke-width="2.0"/>"##,
+        "spinner-0" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(0 12 12)"/>"##
+        }
+        "spinner-1" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(30 12 12)"/>"##
+        }
+        "spinner-2" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(60 12 12)"/>"##
+        }
+        "spinner-3" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(90 12 12)"/>"##
+        }
+        "spinner-4" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(120 12 12)"/>"##
+        }
+        "spinner-5" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(150 12 12)"/>"##
+        }
+        "spinner-6" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(180 12 12)"/>"##
+        }
+        "spinner-7" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(210 12 12)"/>"##
+        }
+        "spinner-8" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(240 12 12)"/>"##
+        }
+        "spinner-9" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(270 12 12)"/>"##
+        }
+        "spinner-10" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(300 12 12)"/>"##
+        }
+        "spinner-11" => {
+            r##"<circle cx="12" cy="12" r="8.5" stroke-width="2.2" opacity="0.22"/><path d="M12 3.5 A8.5 8.5 0 0 1 20.5 12" stroke-width="2.2" transform="rotate(330 12 12)"/>"##
+        }
         "settings" => {
             r##"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"##
         }
@@ -173,4 +210,59 @@ fn cached(key: &'static str) -> Pixels {
 pub fn icon(key: &'static str, size: f32, color: Color) -> El {
     let pixels = cached(key);
     el().size(size, size).pixels(&pixels).pixels_tint(color)
+}
+
+const SPINNER_KEYS: [&str; 12] = [
+    "spinner-0",
+    "spinner-1",
+    "spinner-2",
+    "spinner-3",
+    "spinner-4",
+    "spinner-5",
+    "spinner-6",
+    "spinner-7",
+    "spinner-8",
+    "spinner-9",
+    "spinner-10",
+    "spinner-11",
+];
+
+/// WGSL source for the full-refresh-rate GPU loading spinner.
+const SPINNER_SHADER: &str = include_str!("spinner.wgsl");
+
+/// Cached content-hashed [`ShaderSpec`] for the loading spinner shader.
+pub fn spinner_shader_spec() -> ShaderSpec {
+    static SPEC: OnceLock<ShaderSpec> = OnceLock::new();
+    SPEC.get_or_init(|| ShaderSpec::new(SPINNER_SHADER)).clone()
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Crisp loading spinner: native display refresh rate via GPU `ElementShader` when available,
+/// falling back to a 12-frame SVG spinner (>=30 FPS ticker) or static ring under reduced motion.
+pub fn spinner(phase: u8, reduced_motion: bool, use_gpu: bool, size: f32, color: Color) -> El {
+    if !reduced_motion && use_gpu && !rune::is_headless() {
+        let shader = ElementShader::new(spinner_shader_spec())
+            .clock(true)
+            .uniform_f32(linear_to_srgb(color.r))
+            .uniform_f32(linear_to_srgb(color.g))
+            .uniform_f32(linear_to_srgb(color.b));
+        return el()
+            .size(size, size)
+            .fill(Color::TRANSPARENT)
+            .shader(shader);
+    }
+    let key = if reduced_motion {
+        SPINNER_KEYS[0]
+    } else {
+        SPINNER_KEYS[usize::from(phase) % SPINNER_KEYS.len()]
+    };
+    icon(key, size, color)
 }

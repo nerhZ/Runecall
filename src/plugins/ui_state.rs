@@ -29,6 +29,20 @@ pub struct PluginFrameEffect {
     pub search_text: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginListSlot {
+    SectionHeader {
+        section_index: usize,
+        has_subtitle: bool,
+    },
+    Item {
+        section_index: usize,
+        item_index: usize,
+        global_index: usize,
+    },
+    LoadMore,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PluginNavEntry {
     pub view: View,
@@ -36,6 +50,11 @@ pub struct PluginNavEntry {
     pub selected_index: usize,
     pub filter_id: Option<String>,
     pub showing_detail: bool,
+    pub auto_loading: bool,
+    pub auto_loading_query: Option<String>,
+    cached_list_query: Option<String>,
+    cached_list_slots: Vec<PluginListSlot>,
+    cached_list_items: Vec<(usize, usize)>,
     pub form_values: BTreeMap<String, Value>,
     pub form_focus_index: usize,
     pub scroll_offset: f32,
@@ -89,6 +108,7 @@ pub struct PluginViewState {
     pub action_panel_scroll_fades: ScrollFades,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
+    pub pending_status_action_id: Option<String>,
     pub error: Option<String>,
     pub initial_query: Option<String>,
     pub session_id: u64,
@@ -141,6 +161,77 @@ impl PluginNavEntry {
     pub fn filter_id(&self) -> Option<String> {
         self.filter_id.clone()
     }
+
+    pub fn refresh_list_cache(&mut self) {
+        let (slots, items) = build_list_cache(&self.view, &self.query);
+        self.cached_list_slots = slots;
+        self.cached_list_items = items;
+        self.cached_list_query = Some(self.query.clone());
+    }
+
+    pub fn list_slots(&self) -> Cow<'_, [PluginListSlot]> {
+        if self.cached_list_query.as_deref() == Some(self.query.as_str()) {
+            Cow::Borrowed(&self.cached_list_slots)
+        } else {
+            Cow::Owned(build_list_cache(&self.view, &self.query).0)
+        }
+    }
+
+    pub fn list_item_indices(&self) -> Cow<'_, [(usize, usize)]> {
+        if self.cached_list_query.as_deref() == Some(self.query.as_str()) {
+            Cow::Borrowed(&self.cached_list_items)
+        } else {
+            Cow::Owned(build_list_cache(&self.view, &self.query).1)
+        }
+    }
+}
+
+fn build_list_cache(view: &View, query: &str) -> (Vec<PluginListSlot>, Vec<(usize, usize)>) {
+    let View::List(list) = view else {
+        return (Vec::new(), Vec::new());
+    };
+    let filtering = list.client_filtering && !query.trim().is_empty();
+    let mut matcher = filtering.then(TextMatcher::new);
+    let mut slots = Vec::new();
+    let mut items = Vec::new();
+    for (section_index, section) in list.sections.iter().enumerate() {
+        let has_title = section
+            .title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty());
+        let has_subtitle = section
+            .subtitle
+            .as_deref()
+            .is_some_and(|subtitle| !subtitle.trim().is_empty());
+        let mut header_slot_index = None;
+        for (item_index, item) in section.items.iter().enumerate() {
+            let matched = match matcher.as_mut() {
+                Some(m) => list_item_matches(item, query, m),
+                None => true,
+            };
+            if !matched {
+                continue;
+            }
+            if has_title && header_slot_index.is_none() {
+                header_slot_index = Some(slots.len());
+                slots.push(PluginListSlot::SectionHeader {
+                    section_index,
+                    has_subtitle,
+                });
+            }
+            let global_index = items.len();
+            items.push((section_index, item_index));
+            slots.push(PluginListSlot::Item {
+                section_index,
+                item_index,
+                global_index,
+            });
+        }
+    }
+    if list.has_more && !items.is_empty() {
+        slots.push(PluginListSlot::LoadMore);
+    }
+    (slots, items)
 }
 
 fn view_id(view: &View) -> &str {
@@ -204,12 +295,17 @@ fn new_entry(view: View) -> PluginNavEntry {
     let filter_id = view_filter(&view).and_then(|filter| filter.value.clone());
     let form_values = init_form_values(&view);
     let showing_detail = view_showing_detail(&view);
-    PluginNavEntry {
+    let mut entry = PluginNavEntry {
         view,
         query: String::new(),
         selected_index: 0,
         filter_id,
         showing_detail,
+        auto_loading: false,
+        auto_loading_query: None,
+        cached_list_query: None,
+        cached_list_slots: Vec::new(),
+        cached_list_items: Vec::new(),
         form_values,
         form_focus_index: 0,
         scroll_offset: 0.0,
@@ -225,7 +321,9 @@ fn new_entry(view: View) -> PluginNavEntry {
         detail_meta_scroll_max: 0.0,
         detail_meta_scroll_measured: false,
         detail_meta_scroll_fades: ScrollFades::default(),
-    }
+    };
+    entry.refresh_list_cache();
+    entry
 }
 
 fn lower_for_match(text: &str) -> Cow<'_, str> {
@@ -322,6 +420,7 @@ impl PluginViewState {
             action_panel_scroll_fades: ScrollFades::default(),
             pending_confirm: None,
             loading: true,
+            pending_status_action_id: None,
             error: None,
             initial_query: None,
             session_id: 0,
@@ -356,6 +455,13 @@ impl PluginViewState {
     }
 
     pub fn status_bar_needs_ticker(&self, reduced_motion: bool) -> bool {
+        if !reduced_motion
+            && (self.loading
+                || self.top().is_some_and(|entry| entry.auto_loading)
+                || self.pending_status_action_id.is_some())
+        {
+            return true;
+        }
         let Some(bar) = &self.status_bar else {
             return false;
         };
@@ -418,6 +524,7 @@ impl PluginViewState {
             ..PluginFrameEffect::default()
         };
         self.toast = frame.toast;
+        self.pending_status_action_id = None;
         self.error = None;
         if let Some(update) = frame.status_bar {
             match update {
@@ -436,12 +543,19 @@ impl PluginViewState {
             }
         }
         let search_text = frame.search_text.clone();
+        let mut suppress_search_text = false;
         match frame.nav {
             NavDirective::Noop => {
                 self.loading = self
                     .stack
                     .last()
                     .is_some_and(|entry| view_is_loading(&entry.view));
+                if !self.loading
+                    && let Some(entry) = self.stack.last_mut()
+                {
+                    entry.auto_loading = false;
+                    entry.auto_loading_query = None;
+                }
             }
             NavDirective::Replace => {
                 let Some(view) = frame.view else {
@@ -529,9 +643,15 @@ impl PluginViewState {
                         entry.detail_meta_scroll_measured = false;
                         entry.detail_meta_scroll_fades = ScrollFades::default();
                     }
-                    if search_text.is_some() {
+                    let was_auto_loading = entry.auto_loading;
+                    if same_id && was_auto_loading {
+                        suppress_search_text = true;
+                    } else if search_text.is_some() {
                         entry.query = new_query;
                     }
+                    entry.auto_loading = false;
+                    entry.auto_loading_query = None;
+                    entry.refresh_list_cache();
                     self.initial_query = None;
                 } else {
                     let mut entry = new_entry(view);
@@ -541,6 +661,7 @@ impl PluginViewState {
                     } else if let Some(init) = self.initial_query.take() {
                         entry.query = init;
                     }
+                    entry.refresh_list_cache();
                     self.stack.push(entry);
                 }
                 self.reset_transient_overlays();
@@ -560,7 +681,10 @@ impl PluginViewState {
                             if let Some(text) = &search_text {
                                 entry.query = text.clone();
                             }
+                            entry.auto_loading = false;
+                            entry.auto_loading_query = None;
                             entry.form_values = init_form_values(&entry.view);
+                            entry.refresh_list_cache();
                         }
                         self.initial_query = None;
                         self.reset_transient_overlays();
@@ -577,6 +701,7 @@ impl PluginViewState {
                         } else {
                             self.initial_query = None;
                         }
+                        entry.refresh_list_cache();
                         self.stack.push(entry);
                         self.reset_transient_overlays();
                     }
@@ -613,10 +738,12 @@ impl PluginViewState {
                 effect.close_overlay = true;
             }
         }
-        if let Some(text) = &search_text
+        if !suppress_search_text
+            && let Some(text) = &search_text
             && let Some(entry) = self.stack.last_mut()
         {
             entry.query = text.clone();
+            entry.refresh_list_cache();
         }
         self.clamp_selection();
         effect
@@ -652,11 +779,7 @@ impl PluginViewState {
         };
         match &entry.view {
             View::List(view) => {
-                let count: usize = self
-                    .filtered_list_items()
-                    .iter()
-                    .map(|section| section.items.len())
-                    .sum();
+                let count = entry.list_item_indices().len();
                 count + usize::from(view.has_more)
             }
             View::Grid(view) => {
@@ -676,13 +799,7 @@ impl PluginViewState {
             return false;
         };
         let (has_more, item_count) = match &entry.view {
-            View::List(view) => (
-                view.has_more,
-                self.filtered_list_items()
-                    .iter()
-                    .map(|section| section.items.len())
-                    .sum::<usize>(),
-            ),
+            View::List(view) => (view.has_more, entry.list_item_indices().len()),
             View::Grid(view) => (
                 view.has_more,
                 self.filtered_grid_items()
@@ -887,16 +1004,12 @@ impl PluginViewState {
         let View::List(view) = &entry.view else {
             return None;
         };
-        let sections = self.filtered_list_items();
-        let mut index = entry.selected_index;
-        for section in &sections {
-            if index < section.items.len() {
-                return Some(section.items[index].clone());
-            }
-            index -= section.items.len();
-        }
-        let _ = view;
-        None
+        let indices = entry.list_item_indices();
+        let &(section_index, item_index) = indices.get(entry.selected_index)?;
+        view.sections
+            .get(section_index)
+            .and_then(|section| section.items.get(item_index))
+            .cloned()
     }
 
     pub fn selected_grid_item(&self) -> Option<GridItem> {
@@ -1927,5 +2040,46 @@ mod tests {
         assert_eq!(state.top().unwrap().selected_index, 1);
         state.jump_section_selection(-1);
         assert_eq!(state.top().unwrap().selected_index, 0);
+    }
+
+    #[test]
+    fn list_cache_handles_500_items_with_filtering_and_replace() {
+        let items: Vec<(String, String)> = (0..500)
+            .map(|i| {
+                if i == 377 {
+                    (format!("t{i}"), "Bixby Special".to_owned())
+                } else {
+                    (format!("t{i}"), format!("Track {i}"))
+                }
+            })
+            .collect();
+        let pairs: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(id, title)| (id.as_str(), title.as_str()))
+            .collect();
+        let mut view = list_view("pl", "Vibes", &pairs);
+        view.client_filtering = true;
+        view.has_more = true;
+
+        let mut state = PluginViewState::new("sp", "Spotify", "library");
+        state.apply_frame(frame_with_view(View::List(view.clone())));
+        assert_eq!(state.top().unwrap().list_item_indices().len(), 500);
+        // 1 section header + 500 items + 1 load more row.
+        assert_eq!(state.top().unwrap().list_slots().len(), 502);
+        assert_eq!(state.selected_list_item().unwrap().id, "t0");
+
+        if let Some(entry) = state.top_mut() {
+            entry.query = "bixby".into();
+            entry.refresh_list_cache();
+        }
+        assert_eq!(state.top().unwrap().list_item_indices().len(), 1);
+        assert_eq!(state.selected_list_item().unwrap().id, "t377");
+
+        // Replacing the view preserves the query and updates the cache automatically.
+        view.has_more = false;
+        state.apply_frame(frame_with_view(View::List(view)));
+        assert_eq!(state.top().unwrap().list_item_indices().len(), 1);
+        assert_eq!(state.top().unwrap().list_slots().len(), 2);
+        assert_eq!(state.selected_list_item().unwrap().id, "t377");
     }
 }

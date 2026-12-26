@@ -243,13 +243,54 @@ fn decode_svg_file(path: &Path, max_size: u32) -> Option<(u32, u32, Vec<u8>)> {
     rune::svg_rgba_with_options(&bytes, &options).ok()
 }
 
+/// Detects monochrome light icons (such as `#ECEAE5` or `#FFFFFF` plugin SVGs) and
+/// normalizes visible pixel RGB to pure white so callers can tint them cleanly with
+/// `theme::ink()` on both light and dark themes.
+pub fn normalize_monochrome_light_icon(rgba: &mut [u8]) -> bool {
+    let mut visible = 0usize;
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] <= 16 {
+            continue;
+        }
+        visible += 1;
+        let min_c = px[0].min(px[1]).min(px[2]);
+        let max_c = px[0].max(px[1]).max(px[2]);
+        if min_c < 180 || max_c - min_c > 32 {
+            return false;
+        }
+    }
+    if visible == 0 {
+        return false;
+    }
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] > 16 {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+        }
+    }
+    true
+}
+
 /// Load a plugin manifest or command icon from inside `plugin_dir`, supporting SVG and raster
 /// formats without permitting paths outside the plugin directory.
+#[cfg(test)]
 pub fn load_plugin_icon(
     plugin_dir: &Path,
     relative_icon: &str,
     max_size: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height, rgba, _) = load_plugin_icon_themed(plugin_dir, relative_icon, max_size)?;
+    Some((width, height, rgba))
+}
+
+/// Like [`load_plugin_icon`], also returning whether the icon was detected as monochrome light
+/// and normalized to white alpha for runtime tinting.
+pub fn load_plugin_icon_themed(
+    plugin_dir: &Path,
+    relative_icon: &str,
+    max_size: u32,
+) -> Option<(u32, u32, Vec<u8>, bool)> {
     let raw = Path::new(relative_icon);
     if raw.is_absolute()
         || relative_icon
@@ -265,10 +306,13 @@ pub fn load_plugin_icon(
         return None;
     }
     let size = max_size.max(1);
-    if let Some(decoded) = decode_svg_file(&canonical, size) {
-        return Some(decoded);
-    }
-    crate::platform::load_image_thumbnail(&canonical, size, size)
+    let (width, height, mut rgba) = if let Some(decoded) = decode_svg_file(&canonical, size) {
+        decoded
+    } else {
+        crate::platform::load_image_thumbnail(&canonical, size, size)?
+    };
+    let is_monochrome = normalize_monochrome_light_icon(&mut rgba);
+    Some((width, height, rgba, is_monochrome))
 }
 
 pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>)> {
@@ -645,5 +689,20 @@ mod tests {
         assert!(load_plugin_icon(&plugin_dir, "../outside/escape.svg", 64).is_none());
         assert!(load_plugin_icon(&plugin_dir, &outside_svg.display().to_string(), 64).is_none());
         assert!(load_plugin_icon(&plugin_dir, "assets/missing.svg", 64).is_none());
+    }
+
+    #[test]
+    fn normalize_monochrome_light_icon_detects_light_logos_and_preserves_color() {
+        let mut mono = vec![0, 0, 0, 0, 236, 234, 229, 255, 250, 248, 245, 200];
+        assert!(normalize_monochrome_light_icon(&mut mono));
+        assert_eq!(&mono[4..8], &[255, 255, 255, 255]);
+        assert_eq!(&mono[8..12], &[255, 255, 255, 200]);
+
+        let mut colored = vec![29, 185, 84, 255, 236, 234, 229, 255];
+        assert!(!normalize_monochrome_light_icon(&mut colored));
+        assert_eq!(&colored[0..4], &[29, 185, 84, 255]);
+
+        let mut empty = vec![0, 0, 0, 0];
+        assert!(!normalize_monochrome_light_icon(&mut empty));
     }
 }

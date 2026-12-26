@@ -6382,6 +6382,22 @@ fn guide_initial_focus_follows_custom_clipboard_keyword() {
 }
 
 #[test]
+fn settings_hotkeys_plugins_link_opens_plugins_tab() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("hotkeys-plugins-card").is_some());
+    assert!(rt.find("hotkeys-plugins-open").is_some());
+    rt.update(|_, tx| tx.focus("hotkeys-plugins-open", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+}
+
+#[test]
 fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
@@ -13830,6 +13846,7 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
         settings: Settings::default(),
         local: LocalPrefs {
             onboarding_complete: Some(false),
+            patch_notes_seen_version: crate::model::APP_VERSION.to_owned(),
             ..LocalPrefs::default()
         },
         search_service: None,
@@ -13861,6 +13878,56 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
     }
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
+}
+
+#[test]
+fn onboarding_dismiss_opens_pending_patch_notes_immediately() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.local.onboarding_complete = Some(false);
+        s.local.patch_notes_seen_version = "0.12.0".to_owned();
+        s.show_onboarding = true;
+        s.hide(tx);
+        s.show(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+
+    rt.update(|s, tx| s.dismiss_onboarding(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+
+    rt.update(|s, tx| s.cancel_modal(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.patch_notes_seen_version,
+        crate::model::APP_VERSION
+    );
+
+    // Also verify Escape / cancel_modal on onboarding chains into pending patch notes.
+    rt.update(|s, tx| {
+        s.local.onboarding_complete = Some(false);
+        s.local.patch_notes_seen_version = "0.12.0".to_owned();
+        s.show_onboarding = true;
+        s.open_onboarding(tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+
+    rt.update(|s, tx| s.cancel_modal(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.local.onboarding_complete, Some(true));
+    assert_eq!(rt.state.modal, Modal::PatchNotes);
+
+    rt.update(|s, tx| s.cancel_modal(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.local.patch_notes_seen_version,
+        crate::model::APP_VERSION
+    );
 }
 
 #[test]
@@ -18526,7 +18593,7 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
             .status_bar_progress_offset
             > offset_before
     );
-    for _ in 0..4 {
+    for _ in 0..33 {
         rt.update(|s, tx| s.tick_plugin_status_viz(tx));
     }
     assert_eq!(
@@ -18656,7 +18723,7 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
     let sent_with_more = host.plugin_requests()[before..].iter().any(|req| {
         matches!(
             req,
-            crate::plugins::PluginHostRequest::EventSearchChanged { params, debounce: true, .. }
+            crate::plugins::PluginHostRequest::EventSearchChanged { params, debounce: false, .. }
                 if params.query == "Alpha" && params.view_id == "playlist"
         )
     });
@@ -18698,6 +18765,442 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
         )
     });
     assert!(!sent_without_more);
+}
+
+#[test]
+fn plugin_client_filter_auto_load_preserves_inflight_generation_across_keystrokes() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Vibes".into(),
+                client_filtering: true,
+                has_more: true,
+                next_cursor: Some("50".into()),
+                sections: vec![ListSection {
+                    items: (0..50)
+                        .map(|i| ListItem {
+                            id: format!("t{i}"),
+                            title: format!("Track {i}"),
+                            ..ListItem::default()
+                        })
+                        .collect(),
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+
+    let before = host.plugin_requests().len();
+    for partial in ["B", "Bi", "Bix", "Bixb", "Bixby"] {
+        rt.update(|s, tx| {
+            s.query = rune::TextEdit::new(partial);
+            s.on_plugin_query_changed(tx);
+        });
+    }
+
+    let search_requests: Vec<_> = host.plugin_requests()[before..]
+        .iter()
+        .filter_map(|req| match req {
+            crate::plugins::PluginHostRequest::EventSearchChanged {
+                generation,
+                debounce,
+                params,
+                ..
+            } => Some((*generation, *debounce, params.query.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(search_requests.len(), 1);
+    let (inflight_gen, debounce, sent_query) = &search_requests[0];
+    assert!(!debounce);
+    assert_eq!(sent_query, "B");
+
+    // Deliver the full 500-item playlist frame using the original in-flight generation.
+    let mut all_items: Vec<ListItem> = (0..500)
+        .map(|i| ListItem {
+            id: format!("t{i}"),
+            title: if i == 377 {
+                "Bixby".into()
+            } else {
+                format!("Track {i}")
+            },
+            subtitle: if i == 377 {
+                Some("Jackson 5 - Vibes".into())
+            } else {
+                None
+            },
+            ..ListItem::default()
+        })
+        .collect();
+    all_items.push(ListItem {
+        id: "t500".into(),
+        title: "Outro".into(),
+        ..ListItem::default()
+    });
+    send_demo_frame(
+        &mut rt,
+        *inflight_gen,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Vibes".into(),
+                client_filtering: true,
+                has_more: false,
+                sections: vec![ListSection {
+                    items: all_items,
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.frame(1.0 / 60.0);
+
+    let view = rt.state.plugin_view.as_ref().unwrap();
+    assert!(!view.top().unwrap().auto_loading);
+    assert_eq!(view.current_item_count(), 1);
+    let matched = view.selected_list_item().expect("matched Bixby item");
+    assert_eq!(matched.id, "t377");
+    assert_eq!(matched.title, "Bixby");
+}
+
+#[test]
+fn plugin_loading_spinner_replaces_no_results_and_status_bar_action() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ListView, NavDirective, RenderFrame, StatusBar, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    let toggle_action = Action {
+        id: "status-toggle".into(),
+        title: "Play".into(),
+        shortcut: Some("Alt+1".into()),
+        kind: ActionKind::Callback {
+            payload: serde_json::json!({}),
+        },
+        ..Action::default()
+    };
+
+    // Empty list while loading shows the loading state spinner, not "No results".
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "pl".into(),
+                title: "Playlist".into(),
+                client_filtering: true,
+                is_loading: true,
+                ..ListView::default()
+            })),
+            status_bar: Some(runecall_plugin_proto::ui::StatusBarUpdate::Set(StatusBar {
+                title: "Song".into(),
+                subtitle: Some("Artist".into()),
+                actions: vec![toggle_action.clone()],
+                ..StatusBar::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("plugin-loading-state").is_some());
+    assert!(rt.find("plugin-empty-state").is_none());
+
+    // Triggering a StatusBar callback marks that button pending and suppresses header loading pill.
+    let generation = rt.state.plugin_view.as_ref().unwrap().generation;
+    rt.update(|s, tx| {
+        s.execute_plugin_status_action(toggle_action.clone(), "", tx);
+    });
+    rt.frame(1.0 / 60.0);
+    let view = rt.state.plugin_view.as_ref().unwrap();
+    assert_eq!(
+        view.pending_status_action_id.as_deref(),
+        Some("status-toggle")
+    );
+    assert!(rt.find("plugin-loading").is_none());
+
+    // Delivering a frame clears pending_status_action_id.
+    send_demo_frame(
+        &mut rt,
+        generation + 1,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            ..RenderFrame::default()
+        },
+    );
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .pending_status_action_id
+            .is_none()
+    );
+}
+
+#[test]
+fn emoji_picker_tab_switches_to_emoticons_with_search_and_categories() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert!(rt.find("emoji-tab-emoji").is_some());
+    assert!(rt.find("emoji-tab-emoticons").is_some());
+    assert!(rt.find("emoji-tone-button").is_some());
+
+    // Pressing Tab toggles to Emoticons and hides skin tone dropdown button.
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert!(rt.find("emoji-tone-button").is_none());
+    assert_eq!(rt.state.emoji_grid_columns(), 3);
+    assert_eq!(rt.state.results.len(), crate::kaomoji::EMOTICONS.len());
+
+    // Category filter narrows results.
+    rt.update(|s, tx| s.set_emoticon_category(crate::kaomoji::EmoticonCategory::Angry, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    assert!(rt.state.results.len() < crate::kaomoji::EMOTICONS.len());
+
+    // Search matches signature kaomoji.
+    rt.update(|s, tx| {
+        s.set_emoticon_category(crate::kaomoji::EmoticonCategory::All, tx);
+        s.query = rune::TextEdit::new("shrug");
+        s.recompute(true);
+    });
+    assert!(rt.state.results.iter().any(|row| row.title.contains("ツ")));
+
+    // Pressing Tab again returns to Emoji mode.
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert!(rt.find("emoji-tone-button").is_some());
+}
+
+#[test]
+fn emoticon_category_end_key_and_shift_tab_behavior() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+
+    // Shift+Tab must not toggle to Emoticons.
+    send(
+        &mut rt,
+        with_mods(
+            Key::Tab,
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+
+    // Switch to Emoticons with plain Tab.
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+
+    // Open category dropdown, press End, and confirm the last valid category (index 7).
+    rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::End));
+    assert_eq!(rt.state.emoji_menu_index, 7);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::Surprise
+    );
+    assert_eq!(rt.state.emoji_menu, None);
+}
+
+#[test]
+fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Playlist".into(),
+                client_filtering: true,
+                has_more: true,
+                next_cursor: Some("50".into()),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "t1".into(),
+                        title: "Alpha Song".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+
+    // First query starts auto_loading.
+    let before = host.plugin_requests().len();
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("a");
+        s.on_plugin_query_changed(tx);
+    });
+    let gen1 = rt.state.plugin_view.as_ref().unwrap().generation;
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .auto_loading
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .auto_loading_query
+            .as_deref(),
+        Some("a")
+    );
+
+    // Second keystroke while in-flight coalesces locally without bumping generation.
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("ab");
+        s.on_plugin_query_changed(tx);
+    });
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().generation, gen1);
+    assert_eq!(host.plugin_requests()[before..].len(), 1);
+
+    // Stale search_text in the returning frame must not overwrite "ab", and has_more: true
+    // must trigger a single non-debounced re-dispatch for "ab".
+    send_demo_frame(
+        &mut rt,
+        gen1,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            search_text: Some("a".into()),
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Playlist".into(),
+                client_filtering: true,
+                has_more: true,
+                next_cursor: Some("100".into()),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "t1".into(),
+                        title: "Alpha Song".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    assert_eq!(rt.state.query.text, "ab");
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        "ab"
+    );
+    let gen2 = rt.state.plugin_view.as_ref().unwrap().generation;
+    assert_eq!(gen2, gen1 + 1);
+    let reqs = host.plugin_requests();
+    assert_eq!(reqs[before..].len(), 2);
+    assert!(matches!(
+        &reqs[before + 1],
+        crate::plugins::PluginHostRequest::EventSearchChanged { params, debounce: false, .. }
+            if params.query == "ab" && params.view_id == "playlist"
+    ));
+
+    // Type "abc" while gen2 is in-flight, then finish with has_more: false:
+    // query must still be preserved, and no extra RPC should be dispatched.
+    rt.update(|s, tx| {
+        s.query = rune::TextEdit::new("abc");
+        s.on_plugin_query_changed(tx);
+    });
+    send_demo_frame(
+        &mut rt,
+        gen2,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            search_text: Some("ab".into()),
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Playlist".into(),
+                client_filtering: true,
+                has_more: false,
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "t1".into(),
+                        title: "Alpha Song".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    assert_eq!(rt.state.query.text, "abc");
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        "abc"
+    );
+    assert_eq!(host.plugin_requests()[before..].len(), 2);
+    assert!(
+        !rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .auto_loading
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .auto_loading_query,
+        None
+    );
 }
 
 #[test]
@@ -18843,4 +19346,403 @@ fn plugin_toast_auto_dismiss_clears_matching_seq_only() {
     // Clearing with seq 2 removes the second toast.
     rt.update(|s, tx| s.clear_plugin_toast_if_seq(2, tx));
     assert!(rt.state.plugin_view.as_ref().unwrap().toast.is_none());
+}
+
+fn test_installed_plugin(
+    id: &str,
+    name: &str,
+    version: &str,
+    is_dev: bool,
+    permissions: runecall_plugin_proto::manifest::PermissionsSpec,
+) -> crate::plugins::DiscoveredPlugin {
+    crate::plugins::DiscoveredPlugin {
+        manifest: runecall_plugin_proto::manifest::PluginManifest {
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: format!("{name} plugin"),
+            author: "Runecall / Nerhz".into(),
+            homepage: None,
+            icon: None,
+            executable: runecall_plugin_proto::manifest::ExecutableSpec::Platform {
+                windows: Some("app.exe".into()),
+                linux: Some("app".into()),
+            },
+            permissions,
+            commands: Vec::new(),
+            preferences: Vec::new(),
+        },
+        plugin_dir: std::path::PathBuf::from(format!("/plugins/{id}")),
+        executable_path: std::path::PathBuf::from(format!("/plugins/{id}/app.exe")),
+        is_dev,
+    }
+}
+
+#[test]
+fn plugin_auto_update_installs_same_permission_update_and_skips_dev() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let target = crate::plugins::marketplace::current_target_key();
+    let registry = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "demo-auto",
+                "name": "Demo Auto",
+                "version": "1.1.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": {
+                    "network": ["api.example.com"],
+                    "clipboard": true
+                },
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-auto-1.1.0.zip",
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                }
+            },
+            {
+                "id": "demo-dev",
+                "name": "Demo Dev",
+                "version": "2.0.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": {},
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-dev-2.0.0.zip",
+                        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![
+            test_installed_plugin(
+                "demo-auto",
+                "Demo Auto",
+                "1.0.0",
+                false,
+                runecall_plugin_proto::manifest::PermissionsSpec {
+                    network: vec!["api.example.com".into()],
+                    clipboard: true,
+                    ..Default::default()
+                },
+            ),
+            test_installed_plugin("demo-dev", "Demo Dev", "1.0.0", true, Default::default()),
+        ];
+        s.start_plugin_auto_update_check();
+    });
+    assert!(rt.state.plugin_auto_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    let install_reqs = host.marketplace_install_requests();
+    assert_eq!(install_reqs.len(), 1);
+    assert_eq!(install_reqs[0].plugin_id, "demo-auto");
+    assert_eq!(install_reqs[0].expected_version.as_deref(), Some("1.1.0"));
+    assert_eq!(
+        rt.state.plugin_auto_update_active.as_deref(),
+        Some("demo-auto")
+    );
+    assert!(rt.state.plugin_permission_updates.is_empty());
+
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("demo-auto".into(), Ok(plugins_dir.join("demo-auto")), tx);
+    });
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+}
+
+#[test]
+fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let target = crate::plugins::marketplace::current_target_key();
+    let registry = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "demo-perm",
+                "name": "Demo Perm",
+                "version": "1.2.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": {
+                    "network": ["api.example.com"],
+                    "fs_read": ["~/Documents"]
+                },
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-perm-1.2.0.zip",
+                        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![test_installed_plugin(
+            "demo-perm",
+            "Demo Perm",
+            "1.0.0",
+            false,
+            runecall_plugin_proto::manifest::PermissionsSpec {
+                network: vec!["api.example.com".into()],
+                ..Default::default()
+            },
+        )];
+        s.show(tx);
+        s.start_plugin_auto_update_check();
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    rt.frame(1.0 / 60.0);
+
+    // Must not auto-install when a new permission is requested.
+    assert!(host.marketplace_install_requests().is_empty());
+    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(
+        rt.state.plugin_permission_updates[0].added_permissions,
+        vec!["Files read (~/Documents)"]
+    );
+    assert!(rt.find("plugin-permission-update-banner").is_some());
+    assert!(rt.find("plugin-permission-banner-review").is_some());
+    assert!(rt.find("plugin-permission-banner-dismiss").is_some());
+
+    // Clicking Review opens Settings -> Plugins -> Marketplace with confirm review open.
+    tap_key(&mut rt, "plugin-permission-banner-review");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Marketplace
+    );
+    assert_eq!(
+        rt.state.marketplace_confirm_install.as_deref(),
+        Some("demo-perm")
+    );
+}
+
+#[test]
+fn plugin_auto_update_respects_disabled_setting() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _tx| {
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![test_installed_plugin(
+            "demo-off",
+            "Demo Off",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.start_plugin_auto_update_check();
+    });
+    assert!(!rt.state.plugin_auto_update_check_active);
+    assert!(host.marketplace_registry_requests().is_empty());
+}
+
+#[test]
+fn plugin_auto_update_skips_unverified_and_custom_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let target = crate::plugins::marketplace::current_target_key();
+    let registry = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "demo-unverified",
+                "name": "Demo Unverified",
+                "version": "1.1.0",
+                "author": "Unknown Author",
+                "verified": false,
+                "permissions": {},
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-unverified-1.1.0.zip",
+                        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    // Unverified plugin on official registry must NOT auto-update.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![test_installed_plugin(
+            "demo-unverified",
+            "Demo Unverified",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.start_plugin_auto_update_check();
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert!(host.marketplace_install_requests().is_empty());
+
+    // Even a verified plugin on a custom unsigned registry must NOT auto-update.
+    let custom_registry = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "demo-custom",
+                "name": "Demo Custom",
+                "version": "1.1.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": {},
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-custom-1.1.0.zip",
+                        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.settings.plugin_registry_url = "https://example.com/custom-index.json".into();
+        s.plugins = vec![test_installed_plugin(
+            "demo-custom",
+            "Demo Custom",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.start_plugin_auto_update_check();
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(custom_registry), tx));
+    assert!(host.marketplace_install_requests().is_empty());
+}
+
+#[test]
+fn plugin_auto_update_revalidates_before_pumping_queued_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let target = crate::plugins::marketplace::current_target_key();
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![test_installed_plugin(
+            "demo-recheck",
+            "Demo Recheck",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        // Simulate an already-queued ID whose registry metadata now adds a new permission.
+        s.plugin_auto_update_queue.push_back("demo-recheck".into());
+        s.marketplace_plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
+            id: "demo-recheck".into(),
+            name: "Demo Recheck".into(),
+            version: "1.1.0".into(),
+            author: "Runecall / Nerhz".into(),
+            verified: true,
+            permissions: runecall_plugin_proto::manifest::PermissionsSpec {
+                clipboard: true,
+                ..Default::default()
+            },
+            artifacts: std::collections::BTreeMap::from([(
+                target.to_owned(),
+                crate::plugins::marketplace::MarketplaceArtifact {
+                    url: "https://example.com/demo-recheck-1.1.0.zip".into(),
+                    sha256: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+                        .into(),
+                    size_bytes: None,
+                },
+            )]),
+            ..Default::default()
+        }];
+        s.marketplace_busy_plugin = Some("other".into());
+        s.finish_marketplace_install("other".into(), Ok(plugins_dir.join("other")), tx);
+    });
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(host.marketplace_install_requests().is_empty());
+    assert!(rt.state.plugin_auto_update_active.is_none());
+}
+
+#[test]
+fn plugin_auto_update_offline_startup_uses_cache_and_retries_marketplace() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let target = crate::plugins::marketplace::current_target_key();
+    let cached = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "demo-cached",
+                "name": "Demo Cached",
+                "version": "1.2.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": {
+                    "clipboard": true
+                },
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/demo-cached-1.2.0.zip",
+                        "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    let (mut rt, host) = runtime();
+    host.write_plugin_registry_cache(&cached).unwrap();
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![test_installed_plugin(
+            "demo-cached",
+            "Demo Cached",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.start_plugin_auto_update_check();
+    });
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Err("offline".into()), tx));
+
+    // Permission update from cache surfaces, nothing auto-installs, and Marketplace stays unloaded so it retries.
+    assert!(host.marketplace_install_requests().is_empty());
+    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(
+        rt.state.plugin_permission_updates[0].plugin_id,
+        "demo-cached"
+    );
+    assert!(rt.state.marketplace_error.is_none());
+
+    // Opening Settings -> Plugins -> Marketplace triggers a fresh fetch.
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+        s.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Marketplace, tx);
+    });
+    assert_eq!(host.marketplace_registry_requests().len(), 2);
 }

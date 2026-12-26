@@ -20,6 +20,7 @@ mod file_index;
 mod file_preview;
 mod fixtures;
 mod hud;
+mod kaomoji;
 mod markdown;
 mod media;
 mod model;
@@ -470,6 +471,7 @@ fn main() {
             state.start_initial_index();
             state.start_file_index();
             state.start_auto_update_check();
+            state.start_plugin_auto_update_check();
             #[cfg(target_os = "linux")]
             if let Some(cmd) = initial_ipc_command {
                 let handle = me.clone();

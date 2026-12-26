@@ -74,9 +74,68 @@ pub struct MarketplaceArtifact {
 pub struct MarketplaceInstallRequest {
     pub plugin_id: String,
     pub expected_version: Option<String>,
+    pub max_allowed_permissions: Option<ManifestPermissions>,
     pub url: String,
     pub sha256: String,
     pub plugins_dir: PathBuf,
+}
+
+pub fn is_verified_marketplace_plugin(registry_url: &str, plugin: &MarketplacePlugin) -> bool {
+    requires_registry_signature(registry_url)
+        && (plugin.verified || is_verified_plugin_author(&plugin.author))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingPluginPermissionUpdate {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub current_version: String,
+    pub new_version: String,
+    pub added_permissions: Vec<String>,
+}
+
+/// Returns human-readable labels for permissions requested by `candidate` that are not
+/// already granted by `installed` (case-insensitive, trimmed comparison).
+pub fn newly_added_permissions(
+    installed: &ManifestPermissions,
+    candidate: &ManifestPermissions,
+) -> Vec<String> {
+    let contains_ci = |haystack: &[String], needle: &str| {
+        let needle = needle.trim();
+        haystack
+            .iter()
+            .any(|item| item.trim().eq_ignore_ascii_case(needle))
+    };
+    let mut added = Vec::new();
+    if candidate.clipboard && !installed.clipboard {
+        added.push("Clipboard".to_owned());
+    }
+    for host in &candidate.network {
+        if !contains_ci(&installed.network, host) {
+            added.push(format!("Network ({})", host.trim()));
+        }
+    }
+    for provider in &candidate.oauth {
+        if !contains_ci(&installed.oauth, provider) {
+            added.push(format!("OAuth ({})", provider.trim()));
+        }
+    }
+    for path in &candidate.fs_read {
+        if !contains_ci(&installed.fs_read, path) {
+            added.push(format!("Files read ({})", path.trim()));
+        }
+    }
+    for scheme in &candidate.open_uri {
+        if !contains_ci(&installed.open_uri, scheme) {
+            added.push(format!("Open URI ({})", scheme.trim()));
+        }
+    }
+    for key in &candidate.registry_read {
+        if !contains_ci(&installed.registry_read, key) {
+            added.push(format!("Registry read ({})", key.trim()));
+        }
+    }
+    added
 }
 
 pub fn parse_registry_index(raw: &str) -> Result<RegistryIndex, String> {
@@ -617,6 +676,24 @@ pub fn extract_verified_plugin_zip_with_version(
     expected_sha256: &str,
     plugins_dir: &Path,
 ) -> Result<PathBuf, String> {
+    extract_verified_plugin_zip_with_constraints(
+        zip_bytes,
+        expected_plugin_id,
+        expected_version,
+        None,
+        expected_sha256,
+        plugins_dir,
+    )
+}
+
+pub fn extract_verified_plugin_zip_with_constraints(
+    zip_bytes: &[u8],
+    expected_plugin_id: &str,
+    expected_version: Option<&str>,
+    max_allowed_permissions: Option<&ManifestPermissions>,
+    expected_sha256: &str,
+    plugins_dir: &Path,
+) -> Result<PathBuf, String> {
     if !crate::plugins::valid_plugin_id(expected_plugin_id) {
         return Err("invalid plugin id".to_owned());
     }
@@ -702,6 +779,15 @@ pub fn extract_verified_plugin_zip_with_version(
                 "plugin.toml declares version `{}` but the marketplace expected `{expected_ver}`",
                 manifest.version
             ));
+        }
+        if let Some(allowed) = max_allowed_permissions {
+            let added = newly_added_permissions(allowed, &manifest.permissions);
+            if !added.is_empty() {
+                return Err(format!(
+                    "plugin.toml requests additional permissions not approved for auto-update: {}",
+                    added.join(", ")
+                ));
+            }
         }
         let platform = current_manifest_platform();
         let Some(relative_exe) = manifest.executable.for_platform(platform) else {
@@ -1159,5 +1245,103 @@ mod tests {
         assert!(verify_registry_signature_with_key(b"test", sig, pub_key).is_ok());
         assert!(verify_registry_signature_with_key(b"tampered", sig, pub_key).is_err());
         assert!(verify_registry_signature_with_key(b"test", "not a sig", pub_key).is_err());
+    }
+
+    #[test]
+    fn newly_added_permissions_detects_only_escalations() {
+        let installed = ManifestPermissions {
+            network: vec!["api.spotify.com".into(), "accounts.spotify.com".into()],
+            oauth: vec!["spotify".into()],
+            fs_read: vec!["~/music".into()],
+            open_uri: vec!["spotify:".into()],
+            clipboard: true,
+            registry_read: vec!["HKCU\\Software\\Test".into()],
+        };
+        assert!(newly_added_permissions(&installed, &installed).is_empty());
+
+        let reduced = ManifestPermissions {
+            network: vec!["API.SPOTIFY.COM".into()],
+            oauth: vec![],
+            fs_read: vec![],
+            open_uri: vec![],
+            clipboard: false,
+            registry_read: vec![],
+        };
+        assert!(newly_added_permissions(&installed, &reduced).is_empty());
+
+        let escalated = ManifestPermissions {
+            network: vec!["api.spotify.com".into(), "evil.example".into()],
+            oauth: vec!["spotify".into(), "github".into()],
+            fs_read: vec!["~/music".into(), "~/Documents".into()],
+            open_uri: vec!["spotify:".into(), "https:".into()],
+            clipboard: true,
+            registry_read: vec![
+                "HKCU\\Software\\Test".into(),
+                "HKCU\\Software\\Other".into(),
+            ],
+        };
+        let added = newly_added_permissions(&installed, &escalated);
+        assert_eq!(
+            added,
+            vec![
+                "Network (evil.example)",
+                "OAuth (github)",
+                "Files read (~/Documents)",
+                "Open URI (https:)",
+                "Registry read (HKCU\\Software\\Other)",
+            ]
+        );
+
+        let clipboard_added = ManifestPermissions {
+            clipboard: true,
+            ..ManifestPermissions::default()
+        };
+        assert_eq!(
+            newly_added_permissions(&ManifestPermissions::default(), &clipboard_added),
+            vec!["Clipboard"]
+        );
+    }
+
+    #[test]
+    fn extract_rejects_auto_update_manifest_permission_escalation() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let manifest_with_extra_perm = format!(
+            "{}\n[permissions]\nclipboard = true\n",
+            String::from_utf8(manifest_bytes("perm-check", "1.1.0", "app.exe")).unwrap()
+        );
+        let zip = stored_zip(&[
+            ("plugin.toml", manifest_with_extra_perm.as_bytes()),
+            ("app.exe", b"bin"),
+        ]);
+        let hash = sha256_hex(&zip);
+        let allowed = ManifestPermissions::default();
+        let err = extract_verified_plugin_zip_with_constraints(
+            &zip,
+            "perm-check",
+            Some("1.1.0"),
+            Some(&allowed),
+            &hash,
+            &plugins_dir,
+        )
+        .unwrap_err();
+        assert!(err.contains("additional permissions"), "{err}");
+        assert!(err.contains("Clipboard"), "{err}");
+
+        let allowed_with_clipboard = ManifestPermissions {
+            clipboard: true,
+            ..ManifestPermissions::default()
+        };
+        assert!(
+            extract_verified_plugin_zip_with_constraints(
+                &zip,
+                "perm-check",
+                Some("1.1.0"),
+                Some(&allowed_with_clipboard),
+                &hash,
+                &plugins_dir,
+            )
+            .is_ok()
+        );
     }
 }

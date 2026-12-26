@@ -1,9 +1,11 @@
 //! Native Rune rendering for plugin list, grid, detail, and form views, plus the
 //! plugin action drawer, confirm dialog overlay, and toast banner.
 
+use std::borrow::Cow;
+
 use rune::{
-    Color, El, FocusGroupAxis, Key, KeyEvent, ScrollPos, ScrollSpec, Spring, SurfaceFit, Tx, col,
-    el, row, text, text_input,
+    Color, El, FocusGroupAxis, GrowthSpec, Key, KeyEvent, ScrollPos, ScrollSpec, Spring,
+    SurfaceFit, Tx, col, el, row, text, text_input,
 };
 use runecall_plugin_proto::ui::{
     Accessory, Action, ActionKind, ConfirmDialog, DetailContent, EmptyState, FilterDropdown,
@@ -13,7 +15,7 @@ use runecall_plugin_proto::ui::{
 
 use crate::app::AppState;
 use crate::plugins::artwork::{artwork_cache_key, artwork_cache_key_for_bucket};
-use crate::plugins::ui_state::{PluginNavEntry, PluginViewState};
+use crate::plugins::ui_state::{PluginListSlot, PluginNavEntry, PluginViewState};
 use crate::theme;
 
 const SCROLL_END_PAD: f32 = 18.0;
@@ -21,6 +23,10 @@ const ACTION_DRAWER_WIDTH: f32 = 276.0;
 const SPLIT_DETAIL_WIDTH: f32 = 372.0;
 const METADATA_PANEL_WIDTH: f32 = 248.0;
 const STATUS_VIZ_SPRING: Spring = Spring::new(0.22, 0.12);
+const PLUGIN_SECTION_HEADER_HEIGHT: f32 = 24.0;
+const PLUGIN_SECTION_HEADER_SUBTITLE_HEIGHT: f32 = 38.0;
+const PLUGIN_LIST_ROW_HEIGHT: f32 = 62.0;
+const PLUGIN_LOAD_MORE_HEIGHT: f32 = 48.0;
 
 fn selected_accent_text() -> Color {
     if theme::theme_is_light() {
@@ -35,10 +41,21 @@ fn tone_color(tone: Tone) -> Color {
         Tone::Neutral => theme::ink(),
         Tone::Muted => theme::muted(),
         Tone::Accent => theme::accent(),
-        Tone::Success => theme::green_soft(),
+        Tone::Success => {
+            if theme::theme_is_light() {
+                theme::green()
+            } else {
+                theme::green_soft()
+            }
+        }
         Tone::Warning => theme::amber(),
         Tone::Danger => theme::rose(),
     }
+}
+
+fn text_glow(el: El) -> El {
+    let (radius, color) = theme::text_glow();
+    el.text_shadow(0.0, 0.0, radius, color)
 }
 
 fn named_icon_key(name: &str) -> Option<&'static str> {
@@ -247,15 +264,22 @@ fn accessory_el(accessory: &Accessory) -> El {
     let color = tone_color(accessory.tone);
     let mut chip = row().gap(4.0).center_y();
     if let Some(icon) = &accessory.icon {
-        chip = chip.child(
-            text(match &icon.source {
-                IconSource::Emoji(emoji) => emoji.clone(),
-                IconSource::Named(name) => named_glyph(name, "icon"),
-                _ => "•".to_owned(),
-            })
-            .font(theme::style(10.0, 560.0))
-            .color(color),
-        );
+        let icon_el = match &icon.source {
+            IconSource::Emoji(emoji) => text(emoji.clone())
+                .font(theme::style(10.0, 560.0))
+                .color(color),
+            IconSource::Named(name) => {
+                if let Some(key) = named_icon_key(name) {
+                    crate::ui_icons::icon(key, 12.0, color)
+                } else {
+                    text(named_glyph(name, "icon"))
+                        .font(theme::style(10.0, 560.0))
+                        .color(color)
+                }
+            }
+            _ => text("•").font(theme::style(10.0, 560.0)).color(color),
+        };
+        chip = chip.child(icon_el);
     }
     if let Some(tag) = &accessory.tag
         && !tag.trim().is_empty()
@@ -295,7 +319,7 @@ fn accessory_list(accessories: &[Accessory]) -> El {
     chips
 }
 
-pub fn plugin_view(s: &AppState) -> El {
+pub fn plugin_view(s: &AppState, gpu_spinner: bool) -> El {
     let Some(plugin) = &s.plugin_view else {
         return col().key("plugin-view").w_full().h_full().center().child(
             text("No plugin view is active")
@@ -311,7 +335,7 @@ pub fn plugin_view(s: &AppState) -> El {
         .min_h(0.0)
         .padding(14.0)
         .gap(9.0)
-        .child(plugin_header(s, plugin, entry));
+        .child(plugin_header(s, plugin, entry, gpu_spinner));
     if let Some(toast) = &plugin.toast {
         view = view.child(plugin_toast_banner(toast));
     }
@@ -335,11 +359,16 @@ pub fn plugin_view(s: &AppState) -> El {
             .grow(1.0)
             .min_h(0.0)
             .transition(crate::view::tab_enter_anim(0.0, 6.0))
-            .child(plugin_body(s, plugin, entry)),
+            .child(plugin_body(s, plugin, entry, gpu_spinner)),
     )
 }
 
-fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNavEntry>) -> El {
+fn plugin_header(
+    s: &AppState,
+    plugin: &PluginViewState,
+    entry: Option<&PluginNavEntry>,
+    gpu_spinner: bool,
+) -> El {
     let view_title = entry
         .map(|entry| entry_view_title(&entry.view))
         .unwrap_or("Loading");
@@ -361,15 +390,26 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
         format!("{kind_label} view")
     };
     let monogram = theme::monogram(&plugin.plugin_name);
-    let icon_tile = if let Some(pixels) = s.plugin_icon(&plugin.plugin_id, Some(&plugin.command_id))
+    let icon_tile = if let Some((pixels, monochrome)) =
+        s.plugin_icon_for(&plugin.plugin_id, Some(&plugin.command_id))
     {
+        let img = el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit);
+        let img = if monochrome {
+            img.pixels_tint(theme::ink())
+        } else {
+            img
+        };
         row()
             .size(36.0, 36.0)
             .radius(10.0)
-            .fill(theme::surface_raised())
+            .fill(if theme::theme_is_light() {
+                theme::settings_card_fill()
+            } else {
+                theme::surface_raised()
+            })
             .border(1.0, theme::selection_border())
             .center()
-            .child(el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit))
+            .child(img)
     } else {
         row()
             .size(36.0, 36.0)
@@ -380,7 +420,7 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
             .child(
                 text(monogram)
                     .font(theme::style(14.5, 720.0))
-                    .color(theme::accent_soft()),
+                    .color(selected_accent_text()),
             )
     };
     let has_status_bar = plugin.status_bar.is_some();
@@ -392,28 +432,30 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
     } else {
         title_col = title_col.grow(1.0);
     }
-    let mut title_row = row().gap(6.0).center_y();
+    let mut title_row = row().min_w(0.0).gap(6.0).center_y();
     if show_plugin_prefix {
         title_row = title_row
             .child(
                 text(plugin.plugin_name.clone())
                     .font(theme::style(11.0, 640.0))
                     .color(theme::muted())
+                    .min_w(0.0)
                     .truncate(),
             )
             .child(
                 text("/")
                     .font(theme::style(11.0, 500.0))
-                    .color(theme::faint()),
+                    .color(theme::faint())
+                    .shrink_by(0.0),
             );
     }
-    title_row = title_row.child(
+    title_row = title_row.child(text_glow(
         text(view_title.to_owned())
             .font(theme::style(16.0, 680.0))
             .color(theme::ink())
             .min_w(0.0)
             .truncate(),
-    );
+    ));
     let mut header = row()
         .key("plugin-header")
         .w_full()
@@ -425,14 +467,19 @@ fn plugin_header(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNa
             title_col.child(title_row).child(
                 text(subtitle)
                     .font(theme::style(10.0, 480.0))
-                    .color(theme::faint()),
+                    .color(theme::muted()),
             ),
         );
-    if let Some(bar) = &plugin.status_bar {
-        header = header.child(plugin_status_bar_widget(s, plugin, bar));
+    let show_header_loading = (plugin.loading || entry.is_some_and(|e| e.auto_loading))
+        && plugin.pending_status_action_id.is_none();
+    if show_header_loading && plugin.status_bar.is_some() {
+        header = header.child(loading_pill(s, "Loading", gpu_spinner));
     }
-    if plugin.loading {
-        header = header.child(loading_pill("Loading"));
+    if let Some(bar) = &plugin.status_bar {
+        header = header.child(plugin_status_bar_widget(s, plugin, bar, gpu_spinner));
+    }
+    if show_header_loading && plugin.status_bar.is_none() {
+        header = header.child(loading_pill(s, "Loading", gpu_spinner));
     }
     let entry_count = plugin.stack.len();
     if entry_count > 1 {
@@ -469,7 +516,7 @@ fn equalizer_bars(s: &AppState, active: bool) -> El {
         if s.settings.reduced_motion {
             [5.0, 10.0, 7.0, 12.0, 6.0]
         } else {
-            WAVE[usize::from(s.plugin_viz_phase) % WAVE.len()]
+            WAVE[usize::from(s.plugin_viz_phase / 7) % WAVE.len()]
         }
     } else {
         [3.0, 4.0, 3.0, 4.0, 3.0]
@@ -531,7 +578,12 @@ fn status_bar_action_group(action: &Action) -> u8 {
     }
 }
 
-fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &StatusBar) -> El {
+fn plugin_status_bar_widget(
+    s: &AppState,
+    plugin: &PluginViewState,
+    bar: &StatusBar,
+    gpu_spinner: bool,
+) -> El {
     let mut container = row()
         .key("plugin-status-bar")
         .h(46.0)
@@ -539,8 +591,19 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         .gap(9.0)
         .center_y()
         .radius(10.0)
-        .fill(theme::surface_raised())
-        .border(1.0, theme::border_faint())
+        .fill(if theme::theme_is_light() {
+            theme::settings_card_fill()
+        } else {
+            theme::surface_raised()
+        })
+        .border(
+            1.0,
+            if theme::theme_is_light() {
+                theme::border_soft()
+            } else {
+                theme::border_faint()
+            },
+        )
         .grow(1.0)
         .min_w(0.0);
     if bar.icon.is_some() {
@@ -568,13 +631,13 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
         }
         None => {}
     }
-    top_row = top_row.child(
+    top_row = top_row.child(text_glow(
         text(bar.title.clone())
             .font(theme::style(11.5, 620.0))
             .color(theme::ink())
             .min_w(0.0)
             .truncate(),
-    );
+    ));
     if let Some(badge) = &bar.badge {
         top_row = top_row.child(accessory_el(badge));
     }
@@ -646,7 +709,11 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 .gap(3.0)
                 .center_y()
                 .radius(8.0)
-                .fill(theme::veil(0.03))
+                .fill(if theme::theme_is_light() {
+                    theme::inset_tint()
+                } else {
+                    theme::veil(0.03)
+                })
                 .border(1.0, theme::border_faint())
                 .shrink_by(0.0)
                 .child(
@@ -670,6 +737,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                 }
                 prev_group = Some(group);
                 let action_clone = (*action).clone();
+                let is_pending =
+                    plugin.pending_status_action_id.as_deref() == Some(action.id.as_str());
                 let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
                     IconSource::Named(name) => named_icon_key(name),
                     _ => None,
@@ -680,7 +749,13 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     .and_then(|icon| icon.tint)
                     .map(tone_color)
                     .unwrap_or_else(|| match action.tone {
-                        Tone::Success => theme::mint(),
+                        Tone::Success => {
+                            if theme::theme_is_light() {
+                                theme::green()
+                            } else {
+                                theme::mint()
+                            }
+                        }
                         Tone::Muted => theme::faint(),
                         Tone::Warning => theme::amber(),
                         Tone::Danger => theme::rose(),
@@ -701,15 +776,24 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                             .as_ref()
                             .map(PluginViewState::selected_item_id)
                             .unwrap_or_default();
-                        s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                        s.execute_plugin_status_action(action_clone.clone(), &item_id, tx);
                     });
-                if let Some(key) = icon_key {
+                if is_pending {
+                    button = button.child(crate::ui_icons::spinner(
+                        s.plugin_viz_phase,
+                        s.settings.reduced_motion,
+                        gpu_spinner,
+                        16.0,
+                        selected_accent_text(),
+                    ));
+                } else if let Some(key) = icon_key {
                     button = button.child(crate::ui_icons::icon(key, 16.0, icon_tint));
                 } else {
                     button = button.child(
                         text(action.title.clone())
-                            .font(theme::style(9.5, 600.0))
+                            .font(theme::style(10.5, 600.0))
                             .color(theme::ink())
+                            .min_w(0.0)
                             .truncate(),
                     );
                 }
@@ -730,6 +814,8 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
             let mut actions_row = row().gap(3.0).center_y().shrink_by(0.0);
             for (index, action) in actions.iter().enumerate() {
                 let action_clone = (*action).clone();
+                let is_pending =
+                    plugin.pending_status_action_id.as_deref() == Some(action.id.as_str());
                 let icon_key = action.icon.as_ref().and_then(|icon| match &icon.source {
                     IconSource::Named(name) => named_icon_key(name),
                     _ => None,
@@ -740,7 +826,13 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     .and_then(|icon| icon.tint)
                     .map(tone_color)
                     .unwrap_or_else(|| match action.tone {
-                        Tone::Success => theme::mint(),
+                        Tone::Success => {
+                            if theme::theme_is_light() {
+                                theme::green()
+                            } else {
+                                theme::mint()
+                            }
+                        }
                         Tone::Muted => theme::faint(),
                         Tone::Warning => theme::amber(),
                         Tone::Danger => theme::rose(),
@@ -753,7 +845,11 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                     .gap(4.0)
                     .center_y()
                     .radius(7.0)
-                    .fill(theme::veil(0.04))
+                    .fill(if theme::theme_is_light() {
+                        theme::inset_tint()
+                    } else {
+                        theme::veil(0.04)
+                    })
                     .border(1.0, theme::border_faint())
                     .hover_fill(theme::veil(0.09))
                     .preserve_focus_on_press(true)
@@ -763,15 +859,24 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
                             .as_ref()
                             .map(PluginViewState::selected_item_id)
                             .unwrap_or_default();
-                        s.execute_plugin_action(action_clone.clone(), &item_id, tx);
+                        s.execute_plugin_status_action(action_clone.clone(), &item_id, tx);
                     });
-                if let Some(key) = icon_key {
+                if is_pending {
+                    button = button.child(crate::ui_icons::spinner(
+                        s.plugin_viz_phase,
+                        s.settings.reduced_motion,
+                        gpu_spinner,
+                        16.0,
+                        selected_accent_text(),
+                    ));
+                } else if let Some(key) = icon_key {
                     button = button.child(crate::ui_icons::icon(key, 16.0, icon_tint));
                 } else {
                     button = button.child(
                         text(action.title.clone())
-                            .font(theme::style(9.5, 600.0))
+                            .font(theme::style(10.5, 600.0))
                             .color(theme::ink())
+                            .min_w(0.0)
                             .truncate(),
                     );
                 }
@@ -793,21 +898,72 @@ fn plugin_status_bar_widget(s: &AppState, plugin: &PluginViewState, bar: &Status
     container
 }
 
-fn loading_pill(label: &str) -> El {
+fn loading_pill(s: &AppState, label: &str, gpu_spinner: bool) -> El {
     row()
         .key("plugin-loading")
         .h(24.0)
         .px(9.0)
         .gap(6.0)
         .center_y()
+        .shrink_by(0.0)
         .radius(12.0)
         .fill(theme::alpha(theme::accent(), 0.12))
         .border(1.0, theme::alpha(theme::accent(), 0.32))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(theme::accent()))
+        .child(crate::ui_icons::spinner(
+            s.plugin_viz_phase,
+            s.settings.reduced_motion,
+            gpu_spinner,
+            12.0,
+            selected_accent_text(),
+        ))
         .child(
             text(label.to_owned())
                 .font(theme::style(10.0, 620.0))
-                .color(theme::accent_soft()),
+                .color(selected_accent_text()),
+        )
+}
+
+fn loading_state_el(s: &AppState, label: String, gpu_spinner: bool) -> El {
+    col()
+        .key("plugin-loading-state")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(10.0)
+        .child(crate::ui_icons::spinner(
+            s.plugin_viz_phase,
+            s.settings.reduced_motion,
+            gpu_spinner,
+            24.0,
+            selected_accent_text(),
+        ))
+        .child(
+            text(label)
+                .font(theme::style(13.0, 560.0))
+                .color(theme::muted()),
+        )
+}
+
+fn inline_auto_loading_banner(s: &AppState, gpu_spinner: bool) -> El {
+    row()
+        .key("plugin-inline-loading")
+        .w_full()
+        .px(10.0)
+        .py(5.0)
+        .gap(7.0)
+        .center_y()
+        .child(crate::ui_icons::spinner(
+            s.plugin_viz_phase,
+            s.settings.reduced_motion,
+            gpu_spinner,
+            13.0,
+            selected_accent_text(),
+        ))
+        .child(
+            text("Loading remaining items...")
+                .font(theme::style(10.5, 520.0))
+                .color(theme::muted()),
         )
 }
 
@@ -973,7 +1129,12 @@ fn filter_strip(
     strip
 }
 
-fn plugin_body(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNavEntry>) -> El {
+fn plugin_body(
+    s: &AppState,
+    plugin: &PluginViewState,
+    entry: Option<&PluginNavEntry>,
+    gpu_spinner: bool,
+) -> El {
     let Some(entry) = entry else {
         let message = if plugin.loading {
             format!("Loading {}...", plugin.plugin_name)
@@ -982,13 +1143,23 @@ fn plugin_body(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNavE
         } else {
             "This plugin returned an empty view".to_owned()
         };
-        return col()
+        let mut empty = col()
             .key("plugin-empty-view")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .center()
-            .gap(8.0)
+            .gap(10.0);
+        if plugin.loading {
+            empty = empty.child(crate::ui_icons::spinner(
+                s.plugin_viz_phase,
+                s.settings.reduced_motion,
+                gpu_spinner,
+                24.0,
+                selected_accent_text(),
+            ));
+        }
+        return empty
             .child(
                 text(message)
                     .font(theme::style(13.0, 600.0))
@@ -1001,8 +1172,8 @@ fn plugin_body(s: &AppState, plugin: &PluginViewState, entry: Option<&PluginNavE
             );
     };
     let main = match &entry.view {
-        View::List(view) => list_view_body(s, plugin, entry, view),
-        View::Grid(view) => grid_view_body(s, plugin, entry, view),
+        View::List(view) => list_view_body(s, plugin, entry, view, gpu_spinner),
+        View::Grid(view) => grid_view_body(s, plugin, entry, view, gpu_spinner),
         View::Detail(view) => detail_view_body(s, plugin, entry, view),
         View::Form(view) => form_view_body(s, plugin, entry, view),
     };
@@ -1087,47 +1258,144 @@ fn list_view_body(
     plugin: &PluginViewState,
     entry: &PluginNavEntry,
     view: &ListView,
+    gpu_spinner: bool,
 ) -> El {
-    let sections = plugin.filtered_list_items();
-    let total: usize = sections.iter().map(|section| section.items.len()).sum();
+    let slots = entry.list_slots();
+    let total = entry.list_item_indices().len();
     let pane = if total == 0 {
-        empty_state_el(
-            s,
-            &plugin.plugin_id,
-            view.empty_state.as_ref(),
-            "No results",
-        )
+        if plugin.loading || entry.auto_loading {
+            let label = if entry.auto_loading {
+                "Loading tracks...".to_owned()
+            } else {
+                format!("Loading {}...", plugin.plugin_name)
+            };
+            loading_state_el(s, label, gpu_spinner)
+        } else {
+            empty_state_el(
+                s,
+                &plugin.plugin_id,
+                view.empty_state.as_ref(),
+                "No results",
+            )
+        }
     } else {
-        let mut list = col()
+        let slot_count = slots.len();
+        drop(slots);
+        let list = col()
             .key("plugin-list")
             .w_full()
-            .gap(4.0)
-            .pb(SCROLL_END_PAD);
-        let mut global_index = 0usize;
-        for (section_index, section) in sections.iter().enumerate() {
-            if let Some(title) = &section.title
-                && !title.trim().is_empty()
-            {
-                list = list.child(section_header(
-                    format!("plugin-list-section-{section_index}"),
-                    title,
-                    section.subtitle.as_deref(),
-                ));
-            }
-            for item in &section.items {
-                let selected = global_index == entry.selected_index;
-                list = list.child(list_row(s, &plugin.plugin_id, item, global_index, selected));
-                global_index += 1;
-            }
-        }
-        if view.has_more {
-            list = list.child(load_more_row(
-                selected_load_more(plugin),
-                "Load more",
-                view.next_cursor.as_deref(),
-            ));
-        }
+            .pb(SCROLL_END_PAD)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                slot_count,
+                PLUGIN_LIST_ROW_HEIGHT,
+                |s: &AppState, i| {
+                    let Some(entry) = s.plugin_view.as_ref().and_then(PluginViewState::top) else {
+                        return Cow::Owned(format!("plugin-list-empty-{i}"));
+                    };
+                    let slots = entry.list_slots();
+                    match slots.get(i) {
+                        Some(PluginListSlot::SectionHeader { section_index, .. }) => {
+                            Cow::Owned(format!("plugin-list-section-{section_index}"))
+                        }
+                        Some(PluginListSlot::Item { global_index, .. }) => {
+                            Cow::Owned(format!("plugin-list-item-{global_index}"))
+                        }
+                        Some(PluginListSlot::LoadMore) => Cow::Borrowed("plugin-load-more"),
+                        None => Cow::Owned(format!("plugin-list-empty-{i}")),
+                    }
+                },
+                |s: &AppState, i| {
+                    let Some(plugin) = s.plugin_view.as_ref() else {
+                        return el();
+                    };
+                    let Some(entry) = plugin.top() else {
+                        return el();
+                    };
+                    let View::List(view) = &entry.view else {
+                        return el();
+                    };
+                    let slots = entry.list_slots();
+                    match slots.get(i) {
+                        Some(PluginListSlot::SectionHeader {
+                            section_index,
+                            has_subtitle,
+                        }) => {
+                            let Some(section) = view.sections.get(*section_index) else {
+                                return el();
+                            };
+                            let title = section.title.as_deref().unwrap_or_default();
+                            let h = if *has_subtitle {
+                                PLUGIN_SECTION_HEADER_SUBTITLE_HEIGHT
+                            } else {
+                                PLUGIN_SECTION_HEADER_HEIGHT
+                            };
+                            el().w_full().h(h).child(section_header(
+                                format!("plugin-list-section-{section_index}"),
+                                title,
+                                section.subtitle.as_deref(),
+                            ))
+                        }
+                        Some(PluginListSlot::Item {
+                            section_index,
+                            item_index,
+                            global_index,
+                        }) => {
+                            let Some(item) = view
+                                .sections
+                                .get(*section_index)
+                                .and_then(|section| section.items.get(*item_index))
+                            else {
+                                return el();
+                            };
+                            let selected = *global_index == entry.selected_index;
+                            el().w_full().pb(4.0).child(list_row(
+                                s,
+                                &plugin.plugin_id,
+                                item,
+                                *global_index,
+                                selected,
+                            ))
+                        }
+                        Some(PluginListSlot::LoadMore) => {
+                            el().w_full().pt(4.0).child(load_more_row(
+                                selected_load_more(plugin),
+                                "Load more",
+                                view.next_cursor.as_deref(),
+                            ))
+                        }
+                        None => el(),
+                    }
+                },
+            )
+            .virtual_row_heights(|s: &AppState, i| {
+                let Some(entry) = s.plugin_view.as_ref().and_then(PluginViewState::top) else {
+                    return PLUGIN_LIST_ROW_HEIGHT;
+                };
+                match entry.list_slots().get(i) {
+                    Some(PluginListSlot::SectionHeader {
+                        has_subtitle: true, ..
+                    }) => PLUGIN_SECTION_HEADER_SUBTITLE_HEIGHT,
+                    Some(PluginListSlot::SectionHeader {
+                        has_subtitle: false,
+                        ..
+                    }) => PLUGIN_SECTION_HEADER_HEIGHT,
+                    Some(PluginListSlot::LoadMore) => PLUGIN_LOAD_MORE_HEIGHT,
+                    _ => PLUGIN_LIST_ROW_HEIGHT,
+                }
+            });
         main_scroll(entry, list)
+    };
+    let pane = if total > 0 && entry.auto_loading {
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(inline_auto_loading_banner(s, gpu_spinner))
+            .child(pane)
+    } else {
+        pane
     };
 
     if !entry.showing_detail {
@@ -1234,7 +1502,7 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
         .label(label)
         .a11y_selected(selected)
         .w_full()
-        .min_h(58.0)
+        .h(58.0)
         .px(10.0)
         .py(7.0)
         .gap(11.0)
@@ -1332,7 +1600,7 @@ fn load_more_row(selected: bool, label: &str, cursor: Option<&str>) -> El {
         row_el = row_el.child(
             text(format!("cursor {short}"))
                 .font(theme::style(9.5, 480.0))
-                .color(theme::faint())
+                .color(theme::muted())
                 .max_w(180.0)
                 .truncate(),
         );
@@ -1345,16 +1613,21 @@ fn grid_view_body(
     plugin: &PluginViewState,
     entry: &PluginNavEntry,
     view: &GridView,
+    gpu_spinner: bool,
 ) -> El {
     let sections = plugin.filtered_grid_items();
     let total: usize = sections.iter().map(|section| section.items.len()).sum();
     let pane = if total == 0 {
-        empty_state_el(
-            s,
-            &plugin.plugin_id,
-            view.empty_state.as_ref(),
-            "No results",
-        )
+        if plugin.loading || entry.auto_loading {
+            loading_state_el(s, format!("Loading {}...", plugin.plugin_name), gpu_spinner)
+        } else {
+            empty_state_el(
+                s,
+                &plugin.plugin_id,
+                view.empty_state.as_ref(),
+                "No results",
+            )
+        }
     } else {
         let columns = crate::plugins::ui_state::effective_grid_columns(view.columns);
         let gap = if columns >= 6 { 8.0 } else { 10.0 };
@@ -1564,7 +1837,7 @@ fn grid_tile(
                     .border(1.0, theme::alpha(color, 0.42))
                     .child(
                         text(badge_label)
-                            .font(theme::style(9.0, 660.0))
+                            .font(theme::style(9.5, 660.0))
                             .color(color),
                     ),
             );
@@ -1597,7 +1870,6 @@ fn grid_tile(
     } else {
         caption
     };
-    // Avoid duplicate caption by constructing the tile from scratch.
     col()
         .key(format!("plugin-grid-item-{index}"))
         .role("option")
@@ -1864,8 +2136,8 @@ fn metadata_item_el(plugin_id: &str, item: &MetadataItem, key: String) -> El {
             .gap(2.0)
             .child(
                 text(title.to_uppercase())
-                    .font(theme::style(9.0, 660.0))
-                    .color(theme::faint()),
+                    .font(theme::style(10.0, 640.0))
+                    .color(theme::muted()),
             )
             .child(
                 text(value.clone())
@@ -1878,8 +2150,8 @@ fn metadata_item_el(plugin_id: &str, item: &MetadataItem, key: String) -> El {
             if !title.trim().is_empty() {
                 block = block.child(
                     text(title.to_uppercase())
-                        .font(theme::style(9.0, 660.0))
-                        .color(theme::faint()),
+                        .font(theme::style(10.0, 640.0))
+                        .color(theme::muted()),
                 );
             }
             let mut pills = row().w_full().gap(5.0).flex_wrap();
@@ -1902,7 +2174,7 @@ fn metadata_item_el(plugin_id: &str, item: &MetadataItem, key: String) -> El {
                         .gap(4.0)
                         .fill(theme::alpha(color, 0.11))
                         .border(1.0, theme::alpha(color, 0.28))
-                        .child(text(label).font(theme::style(9.5, 610.0)).color(color)),
+                        .child(text(label).font(theme::style(10.0, 610.0)).color(color)),
                 );
             }
             block.child(pills)
@@ -1918,8 +2190,8 @@ fn metadata_item_el(plugin_id: &str, item: &MetadataItem, key: String) -> El {
             if !title.trim().is_empty() {
                 link = link.child(
                     text(title.to_uppercase())
-                        .font(theme::style(9.0, 660.0))
-                        .color(theme::faint()),
+                        .font(theme::style(10.0, 640.0))
+                        .color(theme::muted()),
                 );
             }
             link = link.child(
@@ -2577,17 +2849,23 @@ fn form_control_el(s: &AppState, field: &FormField) -> El {
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.cycle_plugin_form_dropdown(&field_id, 1, tx);
                 })
-                .child(text(selected_label).font(theme::style(12.0, 520.0)).color(
-                    if options.is_empty() {
-                        theme::faint()
-                    } else {
-                        theme::ink()
-                    },
-                ))
+                .child(
+                    text(selected_label)
+                        .font(theme::style(12.0, 520.0))
+                        .color(if options.is_empty() {
+                            theme::faint()
+                        } else {
+                            theme::ink()
+                        })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
                 .child(
                     text("▾")
                         .font(theme::style(11.0, 600.0))
-                        .color(theme::muted()),
+                        .color(theme::muted())
+                        .shrink_by(0.0),
                 )
         }
     }
@@ -2613,8 +2891,8 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
         if section.is_some() && section != last_section {
             list = list.child(
                 text(section.unwrap_or_default().to_uppercase())
-                    .font(theme::style(9.0, 690.0))
-                    .color(theme::faint())
+                    .font(theme::style(9.5, 690.0))
+                    .color(theme::muted())
                     .pt(6.0)
                     .pb(2.0)
                     .px(6.0),
@@ -2692,7 +2970,7 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
                     .border(1.0, theme::border_faint())
                     .child(
                         text(shortcut.clone())
-                            .font(theme::style(8.8, 580.0))
+                            .font(theme::style(9.5, 580.0))
                             .color(theme::muted()),
                     ),
             );
@@ -2751,7 +3029,7 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
                         .border(1.0, theme::border_faint())
                         .child(
                             text("Ctrl+K")
-                                .font(theme::style(8.8, 560.0))
+                                .font(theme::style(9.5, 560.0))
                                 .color(theme::muted()),
                         ),
                 ),

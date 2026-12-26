@@ -111,6 +111,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let render_tier = cx.render_tier();
     let glow_env = action_glow_env(cx);
+    let gpu_spinner = !reduced_motion()
+        && !rune::is_headless()
+        && render_tier != Some(RenderTier::SoftwareCpu)
+        && cx.shader_status(&crate::ui_icons::spinner_shader_spec()) != ShaderStatus::Failed;
 
     let content = col()
         .key("content")
@@ -124,7 +128,8 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(search_status_wake(s))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .children(issue_banners(s))
-        .child(body(s))
+        .children(plugin_permission_update_banner(s))
+        .child(body(s, gpu_spinner))
         .children(notice_strip(s.notice.as_ref()))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .child(footer(s, glow_env));
@@ -612,9 +617,17 @@ fn plugin_breadcrumb(s: &AppState) -> El {
     } else {
         format!("Back to All from {title}")
     };
-    let icon = if let Some(pixels) = s.plugin_icon(&plugin.plugin_id, Some(&plugin.command_id)) {
-        el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
-            .pixels_fit(pixels, SurfaceFit::Fit)
+    let icon = if let Some((pixels, monochrome)) =
+        s.plugin_icon_for(&plugin.plugin_id, Some(&plugin.command_id))
+    {
+        let img = el()
+            .size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
+            .pixels_fit(pixels, SurfaceFit::Fit);
+        if monochrome {
+            img.pixels_tint(theme::ink())
+        } else {
+            img
+        }
     } else {
         el().size(TOOL_ICON_SIZE, TOOL_ICON_SIZE)
             .radius(4.0)
@@ -894,6 +907,89 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     ]
 }
 
+fn plugin_permission_update_banner(s: &AppState) -> Vec<El> {
+    if s.subview.is_some()
+        || s.plugin_permission_updates.is_empty()
+        || s.plugin_permission_banner_dismissed
+    {
+        return Vec::new();
+    }
+    let first = &s.plugin_permission_updates[0];
+    let first_id = first.plugin_id.clone();
+    let count = s.plugin_permission_updates.len();
+    let message = if count == 1 {
+        format!(
+            "{} v{} needs new permissions before updating",
+            first.plugin_name, first.new_version
+        )
+    } else {
+        format!("{count} plugin updates need new permissions before updating")
+    };
+    vec![
+        row()
+            .key("plugin-permission-update-banner")
+            .role("alert")
+            .label(message.clone())
+            .mx(10.0)
+            .mt(6.0)
+            .px(11.0)
+            .py(6.0)
+            .gap(8.0)
+            .radius(8.0)
+            .fill(theme::mix(theme::panel_solid(), theme::amber(), 0.20))
+            .border(1.0, theme::alpha(theme::amber(), 0.55))
+            .center_y()
+            .child(el().size(6.0, 6.0).radius(3.0).fill(theme::amber()))
+            .child(
+                text(message)
+                    .font(theme::style(11.5, 500.0))
+                    .color(theme::warning_text())
+                    .wrap()
+                    .grow(1.0),
+            )
+            .child(
+                row()
+                    .key("plugin-permission-banner-review")
+                    .role("button")
+                    .label("Review plugin update")
+                    .focusable(true)
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(6.0)
+                    .fill(theme::alpha(theme::amber(), 0.20))
+                    .border(1.0, theme::alpha(theme::amber(), 0.55))
+                    .hover_fill(theme::alpha(theme::amber(), 0.30))
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.review_plugin_permission_update(&first_id, tx);
+                    })
+                    .child(
+                        text("Review")
+                            .font(theme::style(11.0, 620.0))
+                            .color(theme::warning_text()),
+                    ),
+            )
+            .child(
+                row()
+                    .key("plugin-permission-banner-dismiss")
+                    .role("button")
+                    .label("Dismiss plugin update notice")
+                    .focusable(true)
+                    .px(7.0)
+                    .py(3.0)
+                    .radius(6.0)
+                    .hover_fill(theme::veil(0.08))
+                    .on_press(|s: &mut AppState, _tx: &mut Tx| {
+                        s.dismiss_plugin_permission_banner();
+                    })
+                    .child(
+                        text("Dismiss")
+                            .font(theme::style(11.0, 520.0))
+                            .color(theme::muted()),
+                    ),
+            ),
+    ]
+}
+
 fn notice_strip(notice: Option<&crate::model::Notice>) -> Option<El> {
     let notice = notice?;
     let (fg, bg, border) = match notice.tone {
@@ -940,10 +1036,12 @@ fn notice_strip(notice: Option<&crate::model::Notice>) -> Option<El> {
 
 // ---- Body & panes ----------------------------------------------------------------------------
 
-fn body(s: &AppState) -> El {
+fn body(s: &AppState, gpu_spinner: bool) -> El {
     let mut row_el = row().key("body").w_full().grow(1.0).min_h(0.0);
     if let Some(subview) = s.subview {
-        return row_el.child(subview_body(s, subview)).key("body");
+        return row_el
+            .child(subview_body(s, subview, gpu_spinner))
+            .key("body");
     }
     let show_drawer = s.panel_open && s.selected_row().is_some();
     if s.scope == Scope::Emoji {
@@ -1459,8 +1557,8 @@ const EMOJI_MENU_ITEM_HEIGHT: f32 = 28.0;
 const EMOJI_MENU_GAP: f32 = 3.0;
 const EMOJI_MENU_PADDING: f32 = 8.0;
 
-fn emoji_menu_height(menu: crate::emoji::EmojiDropdown) -> f32 {
-    let count = menu.option_count() as f32;
+fn emoji_menu_height(s: &AppState, menu: crate::emoji::EmojiDropdown) -> f32 {
+    let count = s.emoji_menu_option_count(menu) as f32;
     let items = count * EMOJI_MENU_ITEM_HEIGHT + (count - 1.0).max(0.0) * EMOJI_MENU_GAP;
     items + EMOJI_MENU_PADDING * 2.0
 }
@@ -1555,7 +1653,7 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
             crate::emoji::EmojiDropdown::Category => 280.0,
             crate::emoji::EmojiDropdown::Tone => 230.0,
         })
-        .h(emoji_menu_height(menu))
+        .h(emoji_menu_height(s, menu))
         .shrink_by(0.0)
         .padding(EMOJI_MENU_PADDING)
         .gap(EMOJI_MENU_GAP)
@@ -1563,21 +1661,38 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
         .fill(theme::settings_card_fill())
         .border(1.0, theme::settings_card_border());
     match menu {
-        crate::emoji::EmojiDropdown::Category => {
-            for (index, category) in crate::emoji::EmojiCategory::ALL_FILTERS
-                .into_iter()
-                .enumerate()
-            {
-                panel = panel.child(emoji_menu_option(
-                    format!("emoji-category-{}", category.index()),
-                    None,
-                    category.label().to_owned(),
-                    s.emoji_category == category,
-                    index == s.emoji_menu_index,
-                    index,
-                ));
+        crate::emoji::EmojiDropdown::Category => match s.emoji_tab {
+            crate::emoji::EmojiTab::Emoji => {
+                for (index, category) in crate::emoji::EmojiCategory::ALL_FILTERS
+                    .into_iter()
+                    .enumerate()
+                {
+                    panel = panel.child(emoji_menu_option(
+                        format!("emoji-category-{}", category.index()),
+                        None,
+                        category.label().to_owned(),
+                        s.emoji_category == category,
+                        index == s.emoji_menu_index,
+                        index,
+                    ));
+                }
             }
-        }
+            crate::emoji::EmojiTab::Emoticons => {
+                for (index, category) in crate::kaomoji::EmoticonCategory::ALL
+                    .into_iter()
+                    .enumerate()
+                {
+                    panel = panel.child(emoji_menu_option(
+                        format!("emoticon-category-{}", category.index()),
+                        None,
+                        category.label().to_owned(),
+                        s.emoticon_category == category,
+                        index == s.emoji_menu_index,
+                        index,
+                    ));
+                }
+            }
+        },
         crate::emoji::EmojiDropdown::Tone => {
             for (index, tone) in crate::emoji::TONE_OPTIONS.into_iter().enumerate() {
                 panel = panel.child(emoji_menu_option(
@@ -1621,9 +1736,61 @@ fn emoji_picker_view(s: &AppState) -> El {
         .min_h(0.0)
         .gap(0.0);
     let count = s.results.len();
+    let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
     let tone_open = s.emoji_dropdown_open(crate::emoji::EmojiDropdown::Tone);
     let category_open = s.emoji_dropdown_open(crate::emoji::EmojiDropdown::Category);
-    let toolbar = row()
+    let tab_pill = |key: &'static str, label: &'static str, tab: crate::emoji::EmojiTab| {
+        let active = s.emoji_tab == tab;
+        row()
+            .key(key)
+            .role("tab")
+            .label(label)
+            .a11y_selected(active)
+            .focusable(true)
+            .h(28.0)
+            .px(10.0)
+            .radius(7.0)
+            .center()
+            .fill(if active {
+                theme::tab_active_fill()
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(
+                1.0,
+                if active {
+                    theme::tab_active_border()
+                } else {
+                    Color::TRANSPARENT
+                },
+            )
+            .hover_fill(theme::veil(0.07))
+            .preserve_focus_on_press(true)
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_emoji_tab(tab, tx))
+            .child(
+                text(label)
+                    .font(theme::style(11.5, if active { 620.0 } else { 520.0 }))
+                    .color(if active { theme::ink() } else { theme::muted() }),
+            )
+    };
+    let tabs = row()
+        .key("emoji-mode-tabs")
+        .gap(2.0)
+        .padding(2.0)
+        .radius(9.0)
+        .fill(theme::veil(0.04))
+        .border(1.0, theme::border_faint())
+        .child(tab_pill(
+            "emoji-tab-emoji",
+            "Emoji",
+            crate::emoji::EmojiTab::Emoji,
+        ))
+        .child(tab_pill(
+            "emoji-tab-emoticons",
+            "Emoticons",
+            crate::emoji::EmojiTab::Emoticons,
+        ));
+    let mut toolbar = row()
         .key("emoji-toolbar")
         .w_full()
         .h(44.0)
@@ -1631,15 +1798,21 @@ fn emoji_picker_view(s: &AppState) -> El {
         .px(14.0)
         .gap(8.0)
         .center_y()
+        .child(tabs)
         .child(
-            text(format!("{} emoji", crate::model::format_count(count)))
-                .font(theme::style(11.0, 500.0))
-                .color(theme::faint())
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(
+            text(format!(
+                "{} {}",
+                crate::model::format_count(count),
+                if is_emoticons { "emoticons" } else { "emoji" }
+            ))
+            .font(theme::style(11.0, 500.0))
+            .color(theme::faint())
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate(),
+        );
+    if !is_emoticons {
+        toolbar = toolbar.child(
             row()
                 .key("emoji-tone-button")
                 .role("button")
@@ -1692,54 +1865,60 @@ fn emoji_picker_view(s: &AppState) -> El {
                         .font(theme::style(9.0, 650.0))
                         .color(theme::faint()),
                 ),
-        )
-        .child(
-            row()
-                .key("emoji-category-button")
-                .role("button")
-                .label(format!("Filter category: {}", s.emoji_category.label()))
-                .focusable(true)
-                .h(32.0)
-                .px(10.0)
-                .gap(8.0)
-                .radius(8.0)
-                .center_y()
-                .fill(if category_open {
-                    theme::alpha(theme::accent(), 0.12)
-                } else {
-                    theme::veil(0.045)
-                })
-                .border(
-                    1.0,
-                    if category_open {
-                        theme::selection_border()
-                    } else {
-                        theme::border_soft()
-                    },
-                )
-                .hover_fill(if category_open {
-                    theme::alpha(theme::accent(), 0.14)
-                } else {
-                    theme::veil(0.08)
-                })
-                .focus_border(theme::alpha(theme::accent(), 0.66))
-                .no_focus_ring()
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx)
-                })
-                .child(crate::ui_icons::icon("grid", 14.0, theme::muted()))
-                .child(
-                    text(s.emoji_category.label())
-                        .font(theme::style(11.5, 560.0))
-                        .color(theme::ink()),
-                )
-                .child(
-                    text("v")
-                        .font(theme::style(9.0, 650.0))
-                        .color(theme::faint()),
-                ),
         );
+    }
+    let category_label = if is_emoticons {
+        s.emoticon_category.label()
+    } else {
+        s.emoji_category.label()
+    };
+    toolbar = toolbar.child(
+        row()
+            .key("emoji-category-button")
+            .role("button")
+            .label(format!("Filter category: {category_label}"))
+            .focusable(true)
+            .h(32.0)
+            .px(10.0)
+            .gap(8.0)
+            .radius(8.0)
+            .center_y()
+            .fill(if category_open {
+                theme::alpha(theme::accent(), 0.12)
+            } else {
+                theme::veil(0.045)
+            })
+            .border(
+                1.0,
+                if category_open {
+                    theme::selection_border()
+                } else {
+                    theme::border_soft()
+                },
+            )
+            .hover_fill(if category_open {
+                theme::alpha(theme::accent(), 0.14)
+            } else {
+                theme::veil(0.08)
+            })
+            .focus_border(theme::alpha(theme::accent(), 0.66))
+            .no_focus_ring()
+            .preserve_focus_on_press(true)
+            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx)
+            })
+            .child(crate::ui_icons::icon("grid", 14.0, theme::muted()))
+            .child(
+                text(category_label)
+                    .font(theme::style(11.5, 560.0))
+                    .color(theme::ink()),
+            )
+            .child(
+                text("v")
+                    .font(theme::style(9.0, 650.0))
+                    .color(theme::faint()),
+            ),
+    );
     pane = pane.child(toolbar);
 
     if s.results.is_empty() {
@@ -1764,9 +1943,13 @@ fn emoji_picker_view(s: &AppState) -> El {
                         ),
                 )
                 .child(
-                    text("No matching emoji")
-                        .font(theme::style(16.0, 650.0))
-                        .color(theme::ink()),
+                    text(if is_emoticons {
+                        "No matching emoticons"
+                    } else {
+                        "No matching emoji"
+                    })
+                    .font(theme::style(16.0, 650.0))
+                    .color(theme::ink()),
                 )
                 .child(
                     text("Try a different search or category.")
@@ -1779,29 +1962,37 @@ fn emoji_picker_view(s: &AppState) -> El {
 
     let total = s.results.len();
     let pinned = s.emoji_pinned_count();
-    let row_count = crate::emoji::grid_rows(total, pinned, crate::emoji::GRID_COLUMNS).len();
+    let cols = s.emoji_grid_columns();
+    let tile_h = if is_emoticons {
+        crate::emoji::EMOTICON_TILE_HEIGHT
+    } else {
+        crate::emoji::GRID_TILE_HEIGHT
+    };
+    let row_count = crate::emoji::grid_rows(total, pinned, cols).len();
     let list = col()
         .key("emoji-grid")
         .w_full()
         .role("listbox")
-        .label("Emoji")
+        .label(if is_emoticons { "Emoticons" } else { "Emoji" })
         .growth(GrowthSpec::default())
         .virtual_rows(
             row_count,
-            crate::emoji::GRID_TILE_HEIGHT,
+            tile_h,
             |_s: &AppState, i| Cow::Owned(format!("emoji-grid-row-{i}")),
             |s: &AppState, i| emoji_grid_row_view(s, i),
         )
         .virtual_row_heights(|s: &AppState, i| {
-            let rows = crate::emoji::grid_rows(
-                s.results.len(),
-                s.emoji_pinned_count(),
-                crate::emoji::GRID_COLUMNS,
-            );
+            let cols = s.emoji_grid_columns();
+            let tile_h = if s.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+                crate::emoji::EMOTICON_TILE_HEIGHT
+            } else {
+                crate::emoji::GRID_TILE_HEIGHT
+            };
+            let rows = crate::emoji::grid_rows(s.results.len(), s.emoji_pinned_count(), cols);
             if rows.get(i).is_some_and(|row| row.header.is_some()) {
                 crate::emoji::GRID_HEADER_HEIGHT
             } else {
-                crate::emoji::GRID_TILE_HEIGHT
+                tile_h
             }
         });
     let overflow = content_overflows(s);
@@ -1850,16 +2041,27 @@ fn emoji_picker_view(s: &AppState) -> El {
 fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
     let total = s.results.len();
     let pinned = s.emoji_pinned_count();
-    let rows = crate::emoji::grid_rows(total, pinned, crate::emoji::GRID_COLUMNS);
+    let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
+    let cols = s.emoji_grid_columns();
+    let tile_h = if is_emoticons {
+        crate::emoji::EMOTICON_TILE_HEIGHT
+    } else {
+        crate::emoji::GRID_TILE_HEIGHT
+    };
+    let rows = crate::emoji::grid_rows(total, pinned, cols);
     let Some(layout_row) = rows.get(row_index).copied() else {
-        return el().h(crate::emoji::GRID_TILE_HEIGHT);
+        return el().h(tile_h);
     };
     if let Some(header) = layout_row.header {
         let label = match header {
             crate::emoji::EmojiGridHeader::Pinned => "Pinned".to_owned(),
             crate::emoji::EmojiGridHeader::Results => {
                 if s.query.text.trim().is_empty() {
-                    s.emoji_category.label().to_owned()
+                    if is_emoticons {
+                        s.emoticon_category.label().to_owned()
+                    } else {
+                        s.emoji_category.label().to_owned()
+                    }
                 } else {
                     "Results".to_owned()
                 }
@@ -1882,7 +2084,7 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
     let mut grid_row = row()
         .key(format!("emoji-grid-cells-{row_index}"))
         .w_full()
-        .h(crate::emoji::GRID_TILE_HEIGHT)
+        .h(tile_h)
         .px(6.0)
         .gap(6.0)
         .center_y();
@@ -1898,7 +2100,15 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
             continue;
         };
         let selected = index == s.selected;
-        let tile = row()
+        let content = if is_emoticons {
+            text(ch)
+                .font(theme::style(14.0, 480.0))
+                .color(theme::ink())
+                .truncate()
+        } else {
+            text(ch).font(theme::style(30.0, 400.0)).color(theme::ink())
+        };
+        let mut tile = row()
             .key(format!("emoji-cell-{index}"))
             .role("option")
             .label(format!(
@@ -1908,7 +2118,7 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
             .a11y_selected(selected)
             .grow(1.0)
             .min_w(0.0)
-            .h(crate::emoji::GRID_TILE_HEIGHT - 6.0)
+            .h(tile_h - 6.0)
             .radius(10.0)
             .center()
             .fill(if selected {
@@ -1932,11 +2142,13 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
             .motion(spring_or_none(theme::ROW_MOTION))
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_index(index))
-            .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
-            .child(text(ch).font(theme::style(30.0, 400.0)).color(theme::ink()));
-        grid_row = grid_row.child(tile);
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
+        if is_emoticons {
+            tile = tile.px(8.0);
+        }
+        grid_row = grid_row.child(tile.child(content));
     }
-    for _ in layout_row.count..crate::emoji::GRID_COLUMNS {
+    for _ in layout_row.count..cols {
         grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
     }
     grid_row
@@ -1969,6 +2181,7 @@ fn emoji_footer(s: &AppState) -> El {
             .child(footer_hint("Enter", "Apply"))
             .child(footer_hint("Esc", "Cancel"));
     } else {
+        let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
         let pin_label = if s.results.get(s.selected).is_some_and(|row| row.pinned) {
             "Unpin"
         } else {
@@ -1976,11 +2189,17 @@ fn emoji_footer(s: &AppState) -> El {
         };
         footer = footer
             .child(footer_hint("Enter", "Copy"))
+            .child(footer_hint(
+                "Tab",
+                if is_emoticons { "Emoji" } else { "Emoticons" },
+            ))
             .child(footer_hint("Ctrl+Shift+P", pin_label))
             .child(footer_hint("Ctrl+Shift+V", "Paste"))
-            .child(footer_hint("Ctrl+T", "Category"))
-            .child(footer_hint("Ctrl+Y", "Tone"))
-            .child(footer_hint("Esc", esc_label(s)));
+            .child(footer_hint("Ctrl+T", "Category"));
+        if !is_emoticons {
+            footer = footer.child(footer_hint("Ctrl+Y", "Tone"));
+        }
+        footer = footer.child(footer_hint("Esc", esc_label(s)));
     }
     footer
 }
@@ -2607,20 +2826,20 @@ fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
     }
 }
 
-fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pixels> {
+fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<(&'a rune::Pixels, bool)> {
     match &row_data.action {
         Action::PluginCommand {
             plugin_id,
             command_id,
             ..
         } => {
-            if let Some(pixels) = s.plugin_icon(plugin_id, Some(command_id)) {
-                return Some(pixels);
+            if let Some(found) = s.plugin_icon_for(plugin_id, Some(command_id)) {
+                return Some(found);
             }
         }
         Action::PluginIndexEntry { plugin_id, .. } => {
-            if let Some(pixels) = s.plugin_icon(plugin_id, None) {
-                return Some(pixels);
+            if let Some(found) = s.plugin_icon_for(plugin_id, None) {
+                return Some(found);
             }
         }
         _ => {}
@@ -2628,9 +2847,9 @@ fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<&'a rune::Pix
     if let Some(key) = &row_data.icon_key
         && let Some(pixels) = s.icons.get(key)
     {
-        return Some(pixels);
+        return Some((pixels, false));
     }
-    s.icons.get(&row_data.id)
+    s.icons.get(&row_data.id).map(|pixels| (pixels, false))
 }
 
 /// Simplified Clipboard-scope row: full-width truncated title and a short, non-shrinking age.
@@ -2788,12 +3007,17 @@ fn row_icon_with_clip(
                 .border(1.0, theme::veil(0.28));
         }
     }
-    if let Some(pixels) = row_pixels(s, row_data) {
+    if let Some((pixels, monochrome)) = row_pixels(s, row_data) {
         // Real icons carry their own alpha and shape; never wrap them in a rounded-square clip
         // or backdrop, which would turn transparent icon corners into a visible box.
-        return el()
+        let img = el()
             .size(ICON_SIZE, ICON_SIZE)
             .pixels_fit(pixels, SurfaceFit::Fit);
+        return if monochrome {
+            img.pixels_tint(theme::ink())
+        } else {
+            img
+        };
     }
     let (glyph, color) = icon_glyph(row_data);
     // Destructive rows stay neutral until selected; only the focused row gets a red accent.
@@ -3698,11 +3922,11 @@ fn action_panel(s: &AppState) -> El {
                     )
                     .child(
                         text(shortcut)
-                            .font(theme::style(8.0, 620.0))
+                            .font(theme::style(9.0, 620.0))
                             .color(if selected {
                                 theme::keycap_text()
                             } else {
-                                theme::faint()
+                                theme::muted()
                             }),
                     ),
             );
@@ -3755,7 +3979,7 @@ fn action_panel(s: &AppState) -> El {
 
 // ---- Sub-views -------------------------------------------------------------------------------
 
-fn subview_body(s: &AppState, subview: SubView) -> El {
+fn subview_body(s: &AppState, subview: SubView, gpu_spinner: bool) -> El {
     match subview {
         SubView::HiddenPinned => hidden_pinned_view(s),
         SubView::EvalHistory => eval_history_view(s),
@@ -3763,7 +3987,7 @@ fn subview_body(s: &AppState, subview: SubView) -> El {
         SubView::ScreenOcr => screen_ocr_view(s),
         SubView::Notes => notes_view(s),
         SubView::ColorPalette => color_palette_view(s),
-        SubView::Plugin => crate::plugin_view::plugin_view(s),
+        SubView::Plugin => crate::plugin_view::plugin_view(s, gpu_spinner),
     }
 }
 
@@ -5539,7 +5763,7 @@ fn settings_sidebar(s: &AppState) -> El {
         .child(
             text("Esc returns to Runecall · Ctrl+Tab switches sections")
                 .font(theme::style(10.0, 480.0).lh(14.0))
-                .color(theme::faint())
+                .color(theme::muted())
                 .key("settings-sidebar-hint")
                 .px(2.0)
                 .pt(6.0)
@@ -5550,7 +5774,7 @@ fn settings_sidebar(s: &AppState) -> El {
 fn settings_window_button(
     key: &'static str,
     label: &'static str,
-    glyph: &'static str,
+    icon_key: &'static str,
     action: fn(&mut AppState, &mut Tx),
 ) -> El {
     row()
@@ -5559,22 +5783,22 @@ fn settings_window_button(
         .label(label)
         .focusable(true)
         .h(32.0)
-        .w(38.0)
+        .w(36.0)
         .radius(9.0)
         .center()
-        .fill(Color::TRANSPARENT)
-        .border(1.0, Color::TRANSPARENT)
+        .fill(theme::veil(0.04))
+        .border(1.0, theme::border_faint())
         .hover_fill(theme::alpha(theme::rose(), 0.18))
         .focus_fill(theme::alpha(theme::rose(), 0.20))
         .focus_border(theme::alpha(theme::rose(), 0.58))
         .no_focus_ring()
         .no_window_drag()
         .on_press(action)
-        .child(
-            text(glyph)
-                .font(theme::style(13.5, 650.0))
-                .color(theme::mix(theme::muted(), theme::rose(), 0.25)),
-        )
+        .child(crate::ui_icons::icon(
+            icon_key,
+            14.0,
+            theme::mix(theme::muted(), theme::rose(), 0.25),
+        ))
 }
 
 fn settings_window_controls() -> El {
@@ -5586,7 +5810,7 @@ fn settings_window_controls() -> El {
         .child(settings_window_button(
             "settings-close",
             "Close",
-            "×",
+            "x",
             |s, tx| s.close_settings_window(tx),
         ))
 }
@@ -6057,6 +6281,7 @@ fn settings_evaluation_tab(s: &AppState) -> El {
             .child(
                 col()
                     .grow(1.0)
+                    .min_w(0.0)
                     .gap(3.0)
                     .child(
                         text("Ctrl+Enter action")
@@ -6364,8 +6589,8 @@ fn appearance_number_field(
                     } else {
                         "Click to edit"
                     })
-                    .font(theme::style(9.0, 630.0))
-                    .color(if focused { accent } else { theme::faint() }),
+                    .font(theme::style(10.0, 600.0))
+                    .color(if focused { accent } else { theme::muted() }),
                 ),
         )
 }
@@ -6404,7 +6629,7 @@ fn theme_preset_card(preset: crate::theme::ThemePreset, selected: bool) -> El {
         ))
         .a11y_selected(selected)
         .focusable(true)
-        .w(117.0)
+        .w(115.0)
         .padding(10.0)
         .gap(6.0)
         .radius(11.0)
@@ -6718,11 +6943,7 @@ fn settings_applications_tab(s: &AppState) -> El {
         .px(14.0)
         .gap(10.0)
         .center_y()
-        .child(
-            text("⌕")
-                .font(theme::style(16.0, 600.0))
-                .color(theme::faint()),
-        )
+        .child(crate::ui_icons::icon("search", 15.0, theme::muted()))
         .child(search_input);
 
     let indices = s.applications_visible_indices();
@@ -6949,7 +7170,6 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
         .w_full()
         .gap(0.0)
         .growth(GrowthSpec::default())
-        .virtualize(116.0)
         .child(section_label("Global hotkeys").key("hotkeys-label-global"))
         .child(global)
         .child(section_label("Tools & Views").key("hotkeys-label-tools"))
@@ -7002,6 +7222,54 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                     )
                     .child(
                         text("Open Applications →")
+                            .font(theme::style(11.5, 600.0))
+                            .color(theme::accent_soft()),
+                    ),
+            ],
+        ))
+        .child(section_label("Plugin hotkeys & keywords").key("hotkeys-label-plugins"))
+        .child(settings_card(
+            "hotkeys-plugins-card",
+            vec![
+                row()
+                    .key("hotkeys-plugins-open")
+                    .role("button")
+                    .label("Open Plugins to change plugin hotkeys and keywords")
+                    .focusable(true)
+                    .w_full()
+                    .min_h(58.0)
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .radius(9.0)
+                    .center_y()
+                    .hover_fill(theme::veil(0.045))
+                    .focus_fill(theme::alpha(theme::accent(), 0.10))
+                    .focus_border(theme::alpha(theme::accent(), 0.50))
+                    .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
+                    .on_press(|s: &mut AppState, tx: &mut Tx| {
+                        s.open_settings_tab(crate::model::SettingsTab::Plugins, tx)
+                    })
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text("Change plugin hotkeys in Plugins")
+                                    .font(theme::style(13.5, 540.0))
+                                    .color(theme::ink())
+                                    .truncate(),
+                            )
+                            .child(
+                                text("Edit summon shortcuts and search keywords for installed plugins.")
+                                    .font(theme::style(11.5, 450.0).lh(16.0))
+                                    .color(theme::muted())
+                                    .wrap(),
+                            ),
+                    )
+                    .child(
+                        text("Open Plugins →")
                             .font(theme::style(11.5, 600.0))
                             .color(theme::accent_soft()),
                     ),
@@ -7126,7 +7394,7 @@ fn settings_general_tab(s: &AppState) -> El {
                 settings_toggle_row(
                     "toggle-web-fallback",
                     "Web search in results",
-                    "Show a web search row using your browser's default engine (also via web ).",
+                    "Show a web search row using your browser's default engine (also via \"web \").",
                     s.settings.web_fallback,
                     |s, _tx| s.toggle_web_fallback(),
                 ),
@@ -8450,13 +8718,25 @@ fn settings_commands_tab(s: &AppState) -> El {
 fn settings_plugin_pill(label: impl Into<String>, color: Color, fill: Color, border: Color) -> El {
     let label = label.into();
     row()
-        .h(16.0)
-        .px(5.0)
-        .radius(4.0)
+        .h(18.0)
+        .px(6.0)
+        .radius(5.0)
         .center()
         .fill(fill)
         .border(1.0, border)
-        .child(text(label).font(theme::style(8.5, 680.0)).color(color))
+        .child(text(label).font(theme::style(9.5, 660.0)).color(color))
+}
+
+fn settings_meta_pill(label: impl Into<String>, color: Color, fill: Color, border: Color) -> El {
+    let label = label.into();
+    row()
+        .h(22.0)
+        .px(8.0)
+        .radius(6.0)
+        .center()
+        .fill(fill)
+        .border(1.0, border)
+        .child(text(label).font(theme::style(11.0, 540.0)).color(color))
 }
 
 fn settings_plugin_verified_pill() -> El {
@@ -8474,7 +8754,7 @@ fn settings_plugin_author_row(plugin_id: &str, author: &str, verified: bool) -> 
             "by {}",
             crate::plugins::marketplace::display_plugin_author(author)
         ))
-        .font(theme::style(11.0, 500.0))
+        .font(theme::style(11.5, 500.0))
         .color(theme::muted())
         .truncate(),
     );
@@ -8519,10 +8799,10 @@ fn settings_permission_pills(permissions: &runecall_plugin_proto::manifest::Perm
     } else {
         let mut row = row().gap(6.0).flex_wrap();
         for label in labels {
-            row = row.child(settings_plugin_pill(
+            row = row.child(settings_meta_pill(
                 label,
-                theme::muted(),
-                theme::veil(0.04),
+                theme::ink(),
+                theme::veil(0.06),
                 theme::border_soft(),
             ));
         }
@@ -8606,14 +8886,20 @@ fn settings_plugin_subtabs(s: &AppState) -> El {
 }
 
 fn settings_plugin_icon(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
-    if let Some(pixels) = s.plugin_icon(&plugin.manifest.id, None) {
+    if let Some((pixels, monochrome)) = s.plugin_icon_for(&plugin.manifest.id, None) {
+        let img = el().size(26.0, 26.0).pixels_fit(pixels, SurfaceFit::Fit);
+        let img = if monochrome {
+            img.pixels_tint(theme::ink())
+        } else {
+            img
+        };
         row()
             .size(40.0, 40.0)
             .radius(11.0)
             .fill(theme::surface_raised())
             .border(1.0, theme::selection_border())
             .center()
-            .child(el().size(26.0, 26.0).pixels_fit(pixels, SurfaceFit::Fit))
+            .child(img)
     } else {
         row()
             .size(40.0, 40.0)
@@ -8745,12 +9031,13 @@ fn settings_plugin_command_row(
         .key(format!("plugin-command-{plugin_id}-{}", command.id))
         .w_full()
         .gap(8.0)
-        .px(16.0)
-        .py(12.0)
+        .pb(2.0)
         .child(
             row()
                 .w_full()
                 .gap(8.0)
+                .px(16.0)
+                .pt(12.0)
                 .center_y()
                 .child(
                     text(command.title.clone())
@@ -8768,7 +9055,11 @@ fn settings_plugin_command_row(
                 )),
         );
     if command.mode == runecall_plugin_proto::manifest::CommandMode::View {
-        body = body.child(settings_plugin_keyword_row(s, plugin_id, command));
+        body = body.child(
+            el().w_full()
+                .px(16.0)
+                .child(settings_plugin_keyword_row(s, plugin_id, command)),
+        );
     }
     body.child(settings_hotkey_row(
         s,
@@ -8798,6 +9089,19 @@ fn settings_plugin_preference_row(
                 .and_then(serde_json::Value::as_bool)
         })
         .unwrap_or(false);
+    if preference.kind == PreferenceKind::Checkbox {
+        let toggle_id = plugin_id.to_owned();
+        let toggle_key = preference.key.clone();
+        return settings_toggle_row(
+            format!("plugin-pref-check-{plugin_id}-{}", preference.key),
+            preference.title.clone(),
+            preference.description.clone().unwrap_or_default(),
+            checked,
+            move |s: &mut AppState, _tx: &mut Tx| {
+                s.toggle_plugin_pref_checkbox(&toggle_id, &toggle_key);
+            },
+        );
+    }
     let text_value = s
         .plugin_pref_edits
         .get(plugin_id)
@@ -8824,53 +9128,7 @@ fn settings_plugin_preference_row(
         );
     }
     match preference.kind {
-        PreferenceKind::Checkbox => {
-            let toggle_id = plugin_id.to_owned();
-            let toggle_key = preference.key.clone();
-            col = col.child(
-                row()
-                    .key(format!("plugin-pref-check-{plugin_id}-{}", preference.key))
-                    .role("switch")
-                    .label(format!(
-                        "{}, {}",
-                        preference.title,
-                        if checked { "on" } else { "off" }
-                    ))
-                    .focusable(true)
-                    .h(30.0)
-                    .px(10.0)
-                    .radius(8.0)
-                    .center_y()
-                    .fill(if checked {
-                        theme::alpha(theme::prompt_green(), 0.16)
-                    } else {
-                        theme::surface_raised()
-                    })
-                    .border(
-                        1.0,
-                        if checked {
-                            theme::alpha(theme::prompt_green(), 0.42)
-                        } else {
-                            theme::border_soft()
-                        },
-                    )
-                    .hover_fill(theme::veil(0.09))
-                    .focus_border(theme::alpha(theme::accent(), 0.72))
-                    .preserve_focus_on_press(true)
-                    .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.toggle_plugin_pref_checkbox(&toggle_id, &toggle_key);
-                    })
-                    .child(
-                        text(if checked { "On" } else { "Off" })
-                            .font(theme::style(11.0, 650.0))
-                            .color(if checked {
-                                theme::green_soft()
-                            } else {
-                                theme::muted()
-                            }),
-                    ),
-            );
-        }
+        PreferenceKind::Checkbox => unreachable!("handled above"),
         PreferenceKind::Dropdown => {
             let mut options = row().gap(6.0).flex_wrap();
             for option in &preference.options {
@@ -9047,7 +9305,7 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
         })
         .focusable(true)
         .w_full()
-        .h(20.0)
+        .h(24.0)
         .center()
         .focus_border(theme::alpha(theme::accent(), 0.55))
         .preserve_focus_on_press(true)
@@ -9179,13 +9437,16 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
                 );
             }
             for preference in &plugin.manifest.preferences {
+                blocks.push(settings_separator());
                 blocks.push(settings_plugin_preference_row(s, &plugin_id, preference));
             }
             let save_id = plugin_id.clone();
+            blocks.push(settings_separator());
             blocks.push(
                 row()
                     .w_full()
                     .px(16.0)
+                    .pt(10.0)
                     .pb(12.0)
                     .child(settings_action_button(
                         format!("plugin-pref-save-{plugin_id}"),
@@ -9259,7 +9520,15 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
                     false,
                     |s: &mut AppState, _tx: &mut Tx| s.reload_plugins_from_settings(),
                 )),
-        );
+        )
+        .child(settings_separator())
+        .child(settings_toggle_row(
+            "plugins-auto-update",
+            "Auto-update plugins",
+            "Automatically update verified plugins on launch unless new permissions are requested.",
+            s.settings.auto_update_plugins,
+            |s: &mut AppState, tx: &mut Tx| s.toggle_auto_update_plugins(tx),
+        ));
     let mut body = col()
         .key("settings-plugins-installed")
         .w_full()
@@ -9267,6 +9536,64 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
         .growth(GrowthSpec::default())
         .child(section_label("Installed plugins").key("plugins-label-installed"))
         .child(summary);
+    if !s.plugin_permission_updates.is_empty() {
+        let mut rows = Vec::new();
+        for update in &s.plugin_permission_updates {
+            let review_id = update.plugin_id.clone();
+            let added = update.added_permissions.join(", ");
+            rows.push(
+                row()
+                    .w_full()
+                    .px(16.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(
+                                text(format!(
+                                    "{} v{} -> v{}",
+                                    update.plugin_name, update.current_version, update.new_version
+                                ))
+                                .font(theme::style(13.0, 600.0))
+                                .color(theme::warning_text()),
+                            )
+                            .child(
+                                text(format!("New permissions: {added}"))
+                                    .font(theme::style(11.5, 460.0).lh(16.0))
+                                    .color(theme::muted())
+                                    .wrap(),
+                            ),
+                    )
+                    .child(settings_action_button(
+                        format!("plugin-review-perm-{}", update.plugin_id),
+                        "Review Update",
+                        true,
+                        move |s: &mut AppState, tx: &mut Tx| {
+                            s.review_plugin_permission_update(&review_id, tx);
+                        },
+                    )),
+            );
+        }
+        body = body.child(
+            col()
+                .key("plugins-permission-updates-card")
+                .w_full()
+                .mt(10.0)
+                .gap(0.0)
+                .radius(15.0)
+                .fill(theme::mix(
+                    theme::settings_card_fill(),
+                    theme::amber(),
+                    0.12,
+                ))
+                .border(1.0, theme::alpha(theme::amber(), 0.50))
+                .children(rows),
+        );
+    }
     if !s.plugin_issues.is_empty() {
         let mut issues = col().w_full().gap(4.0).px(16.0).py(10.0);
         for issue in &s.plugin_issues {
@@ -9281,7 +9608,7 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
             col()
                 .key("plugins-issues")
                 .w_full()
-                .pt(10.0)
+                .mt(10.0)
                 .radius(13.0)
                 .fill(theme::alpha(theme::warning_text(), 0.08))
                 .border(1.0, theme::alpha(theme::warning_text(), 0.28))
@@ -9289,20 +9616,25 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
         );
     }
     if s.plugins.is_empty() {
-        body = body.child(settings_card(
+        body = body.child(el().h(14.0)).child(settings_card(
             "plugins-empty-card",
             vec![
-                text("No plugins installed yet.")
-                    .font(theme::style(13.0, 560.0))
-                    .color(theme::ink())
+                col()
+                    .w_full()
+                    .gap(4.0)
                     .px(16.0)
-                    .pt(12.0),
-                text("Add a dev folder below or install a plugin build into the plugins folder.")
-                    .font(theme::style(12.0, 450.0).lh(17.0))
-                    .color(theme::muted())
-                    .px(16.0)
-                    .pb(12.0)
-                    .wrap(),
+                    .py(12.0)
+                    .child(
+                        text("No plugins installed yet.")
+                            .font(theme::style(13.0, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text("Browse the Marketplace tab to install plugins, or add a dev folder below.")
+                            .font(theme::style(12.0, 450.0).lh(17.0))
+                            .color(theme::muted())
+                            .wrap(),
+                    ),
             ],
         ));
     } else {
@@ -9391,18 +9723,7 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
             |s: &mut AppState, tx: &mut Tx| s.add_plugin_dev_folder(tx),
         ));
     dev_rows.push(add_row);
-    let mut dev_card = col()
-        .key("plugins-dev-card")
-        .w_full()
-        .padding(8.0)
-        .gap(0.0)
-        .radius(15.0)
-        .fill(theme::settings_card_fill())
-        .border(1.0, theme::settings_card_border());
-    for row in dev_rows {
-        dev_card = dev_card.child(row);
-    }
-    body.child(dev_card)
+    body.child(settings_card("plugins-dev-card", dev_rows))
 }
 
 fn marketplace_status_banner(s: &AppState) -> Option<El> {
@@ -9453,17 +9774,14 @@ fn settings_marketplace_card(
     s: &AppState,
     plugin: &crate::plugins::marketplace::MarketplacePlugin,
 ) -> El {
-    use crate::plugins::marketplace::{is_verified_plugin_author, version_is_newer};
+    use crate::plugins::marketplace::{is_verified_marketplace_plugin, version_is_newer};
     let installed = s
         .plugins
         .iter()
         .find(|installed| installed.manifest.id == plugin.id);
     let is_dev = installed.is_some_and(|installed| installed.is_dev);
     let is_busy = s.marketplace_busy_plugin.as_deref() == Some(plugin.id.as_str());
-    let official_registry =
-        crate::plugins::marketplace::requires_registry_signature(&s.settings.plugin_registry_url);
-    let verified =
-        official_registry && (plugin.verified || is_verified_plugin_author(&plugin.author));
+    let verified = is_verified_marketplace_plugin(&s.settings.plugin_registry_url, plugin);
     let has_tags = plugin.default_keyword.is_some() || plugin.default_hotkey.is_some();
     let installed_pill = |plugin_id: &str| {
         settings_plugin_pill(
@@ -9476,25 +9794,25 @@ fn settings_marketplace_card(
     };
     let mut tags = row().gap(6.0).flex_wrap();
     if let Some(keyword) = &plugin.default_keyword {
-        tags = tags.child(settings_plugin_pill(
+        tags = tags.child(settings_meta_pill(
             format!("keyword: {keyword}"),
             theme::accent_soft(),
-            theme::alpha(theme::accent(), 0.10),
-            theme::alpha(theme::accent(), 0.30),
+            theme::alpha(theme::accent(), 0.14),
+            theme::alpha(theme::accent(), 0.36),
         ));
     }
     if let Some(hotkey) = &plugin.default_hotkey {
-        tags = tags.child(settings_plugin_pill(
+        tags = tags.child(settings_meta_pill(
             format!("hotkey: {hotkey}"),
             theme::accent_soft(),
-            theme::alpha(theme::accent(), 0.10),
-            theme::alpha(theme::accent(), 0.30),
+            theme::alpha(theme::accent(), 0.14),
+            theme::alpha(theme::accent(), 0.36),
         ));
     }
     let mut info = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(3.0)
+        .gap(6.0)
         .child(
             row()
                 .gap(7.0)
@@ -9539,7 +9857,7 @@ fn settings_marketplace_card(
         ))
         .child(
             text(plugin.description.clone())
-                .font(theme::style(11.5, 450.0).lh(16.0))
+                .font(theme::style(12.0, 450.0).lh(17.0))
                 .color(theme::muted())
                 .wrap(),
         );
@@ -9553,8 +9871,8 @@ fn settings_marketplace_card(
             .flex_wrap()
             .child(
                 text("Permissions")
-                    .font(theme::style(10.5, 600.0))
-                    .color(theme::faint()),
+                    .font(theme::style(11.5, 580.0))
+                    .color(theme::muted()),
             )
             .child(settings_permission_pills(&plugin.permissions)),
     );
@@ -9641,6 +9959,20 @@ fn settings_marketplace_card(
                         .font(theme::style(11.5, 460.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
+                )
+                .children(
+                    s.plugin_permission_updates
+                        .iter()
+                        .find(|update| update.plugin_id == plugin.id)
+                        .map(|update| {
+                            text(format!(
+                                "New permissions requested: {}",
+                                update.added_permissions.join(", ")
+                            ))
+                            .font(theme::style(11.5, 560.0).lh(16.0))
+                            .color(theme::warning_text())
+                            .wrap()
+                        }),
                 )
                 .child(
                     text(sha_summary)
@@ -9802,7 +10134,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         body = body.child(banner);
     }
     if s.marketplace_loading && s.marketplace_plugins.is_empty() {
-        body = body.child(settings_card(
+        body = body.child(el().h(14.0)).child(settings_card(
             "marketplace-loading-card",
             vec![
                 row()
@@ -9820,7 +10152,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
             ],
         ));
     } else if filtered.is_empty() {
-        body = body.child(settings_card(
+        body = body.child(el().h(14.0)).child(settings_card(
             "marketplace-empty-card",
             vec![
                 text(if query.is_empty() {
@@ -11791,7 +12123,7 @@ fn patch_notes_dialog() -> El {
                         .center()
                         .child(
                             text("NEW")
-                                .font(theme::style(8.0, 760.0))
+                                .font(theme::style(9.5, 720.0))
                                 .color(theme::green_soft()),
                         ),
                 )

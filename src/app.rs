@@ -381,7 +381,9 @@ pub struct AppState {
     pub path_back: Vec<String>,
     pub path_forward: Vec<String>,
     pub scope: Scope,
+    pub emoji_tab: crate::emoji::EmojiTab,
     pub emoji_category: crate::emoji::EmojiCategory,
+    pub emoticon_category: crate::kaomoji::EmoticonCategory,
     pub emoji_menu: Option<crate::emoji::EmojiDropdown>,
     pub emoji_menu_index: usize,
     pub clip_filter: ClipFilter,
@@ -438,6 +440,11 @@ pub struct AppState {
     pub marketplace_busy_plugin: Option<String>,
     pub marketplace_status: Option<Notice>,
     marketplace_loaded: bool,
+    pub plugin_auto_update_check_active: bool,
+    pub plugin_auto_update_queue: VecDeque<String>,
+    pub plugin_auto_update_active: Option<String>,
+    pub plugin_permission_updates: Vec<crate::plugins::marketplace::PendingPluginPermissionUpdate>,
+    pub plugin_permission_banner_dismissed: bool,
     pub settings_window_open: bool,
     pub settings_window: Option<rune::WindowHandle>,
     pub settings_notice: Option<Notice>,
@@ -548,6 +555,7 @@ pub struct AppState {
     plugin_artwork_failed: HashSet<String>,
     pub plugin_artwork_generation: u64,
     pub plugin_icons: HashMap<String, Pixels>,
+    pub plugin_icons_monochrome: HashSet<String>,
     plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
     next_plugin_session_id: u64,
     plugin_oauth_in_flight: bool,
@@ -747,9 +755,11 @@ impl AppState {
             path_back: Vec::new(),
             path_forward: Vec::new(),
             scope: Scope::All,
+            emoji_tab: crate::emoji::EmojiTab::Emoji,
             emoji_category: crate::emoji::EmojiCategory::from_index(usize::from(
                 local.emoji_category,
             )),
+            emoticon_category: crate::kaomoji::EmoticonCategory::All,
             emoji_menu: None,
             emoji_menu_index: 0,
             clip_filter: ClipFilter::All,
@@ -804,6 +814,11 @@ impl AppState {
             marketplace_busy_plugin: None,
             marketplace_status: None,
             marketplace_loaded: false,
+            plugin_auto_update_check_active: false,
+            plugin_auto_update_queue: VecDeque::new(),
+            plugin_auto_update_active: None,
+            plugin_permission_updates: Vec::new(),
+            plugin_permission_banner_dismissed: false,
             settings_window_open: false,
             settings_window,
             settings_notice: None,
@@ -910,6 +925,7 @@ impl AppState {
             plugin_artwork_failed: HashSet::new(),
             plugin_artwork_generation: 0,
             plugin_icons: HashMap::new(),
+            plugin_icons_monochrome: HashSet::new(),
             plugin_icon_mtimes: HashMap::new(),
             next_plugin_session_id: 1,
             plugin_oauth_in_flight: false,
@@ -1199,49 +1215,245 @@ impl AppState {
         self.animate_if_enabled(tx);
     }
 
+    pub fn toggle_auto_update_plugins(&mut self, tx: &mut Tx) {
+        self.settings.auto_update_plugins = !self.settings.auto_update_plugins;
+        if let Some(err) = self.persist_settings() {
+            self.settings_notice = Some(Notice::error(err));
+        }
+        if self.settings.auto_update_plugins {
+            self.pump_plugin_auto_update_queue(tx);
+        } else {
+            self.plugin_auto_update_queue.clear();
+        }
+    }
+
+    pub fn start_plugin_auto_update_check(&mut self) {
+        if !self.settings.auto_update_plugins || self.marketplace_loading {
+            return;
+        }
+        if !self.plugins.iter().any(|plugin| !plugin.is_dev) {
+            return;
+        }
+        self.plugin_auto_update_check_active = true;
+        self.marketplace_loading = true;
+        let url = self.settings.plugin_registry_url.clone();
+        self.host.spawn_plugin_registry_fetch(&url);
+    }
+
+    pub fn review_plugin_permission_update(&mut self, plugin_id: &str, tx: &mut Tx) {
+        self.open_settings_window(Some(SettingsTab::Plugins), tx);
+        self.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Marketplace, tx);
+        self.request_marketplace_install_review(plugin_id);
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn dismiss_plugin_permission_banner(&mut self) {
+        self.plugin_permission_banner_dismissed = true;
+    }
+
+    fn evaluate_plugin_updates(&mut self, trigger_auto_install: bool, tx: &mut Tx) {
+        let mut permission_updates = Vec::new();
+        let mut auto_queue = Vec::new();
+        for installed in &self.plugins {
+            if installed.is_dev {
+                continue;
+            }
+            let Some(candidate) = self
+                .marketplace_plugins
+                .iter()
+                .find(|plugin| plugin.id == installed.manifest.id)
+            else {
+                continue;
+            };
+            if !crate::plugins::marketplace::version_is_newer(
+                &installed.manifest.version,
+                &candidate.version,
+            ) {
+                continue;
+            }
+            let Some(artifact) = candidate.artifact_for_current_platform() else {
+                continue;
+            };
+            if crate::plugins::marketplace::validate_marketplace_url(&artifact.url).is_err() {
+                continue;
+            }
+            let added = crate::plugins::marketplace::newly_added_permissions(
+                &installed.manifest.permissions,
+                &candidate.permissions,
+            );
+            if !added.is_empty() {
+                permission_updates.push(
+                    crate::plugins::marketplace::PendingPluginPermissionUpdate {
+                        plugin_id: candidate.id.clone(),
+                        plugin_name: if candidate.name.trim().is_empty() {
+                            installed.manifest.name.clone()
+                        } else {
+                            candidate.name.clone()
+                        },
+                        current_version: installed.manifest.version.clone(),
+                        new_version: candidate.version.clone(),
+                        added_permissions: added,
+                    },
+                );
+            } else if trigger_auto_install
+                && self.settings.auto_update_plugins
+                && crate::plugins::marketplace::is_verified_marketplace_plugin(
+                    &self.settings.plugin_registry_url,
+                    candidate,
+                )
+            {
+                auto_queue.push(candidate.id.clone());
+            }
+        }
+        if permission_updates != self.plugin_permission_updates && !permission_updates.is_empty() {
+            self.plugin_permission_banner_dismissed = false;
+        }
+        self.plugin_permission_updates = permission_updates;
+        for id in auto_queue {
+            if !self.plugin_auto_update_queue.contains(&id)
+                && self.plugin_auto_update_active.as_deref() != Some(id.as_str())
+            {
+                self.plugin_auto_update_queue.push_back(id);
+            }
+        }
+        self.pump_plugin_auto_update_queue(tx);
+    }
+
+    fn pump_plugin_auto_update_queue(&mut self, tx: &mut Tx) {
+        if self.marketplace_busy_plugin.is_some() || !self.settings.auto_update_plugins {
+            return;
+        }
+        let Some(plugins_dir) = self.paths.plugins_dir.clone() else {
+            return;
+        };
+        while let Some(plugin_id) = self.plugin_auto_update_queue.pop_front() {
+            let Some(plugin) = self
+                .marketplace_plugins
+                .iter()
+                .find(|plugin| plugin.id == plugin_id)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(installed) = self
+                .plugins
+                .iter()
+                .find(|installed| installed.manifest.id == plugin.id && !installed.is_dev)
+            else {
+                continue;
+            };
+            if !crate::plugins::marketplace::is_verified_marketplace_plugin(
+                &self.settings.plugin_registry_url,
+                &plugin,
+            ) {
+                continue;
+            }
+            if !crate::plugins::marketplace::version_is_newer(
+                &installed.manifest.version,
+                &plugin.version,
+            ) {
+                continue;
+            }
+            if !crate::plugins::marketplace::newly_added_permissions(
+                &installed.manifest.permissions,
+                &plugin.permissions,
+            )
+            .is_empty()
+            {
+                continue;
+            }
+            if !crate::plugins::valid_plugin_id(&plugin.id) {
+                continue;
+            }
+            let Some(artifact) = plugin.artifact_for_current_platform().cloned() else {
+                continue;
+            };
+            if crate::plugins::marketplace::validate_marketplace_url(&artifact.url).is_err() {
+                continue;
+            }
+            let allowed_permissions = installed.manifest.permissions.clone();
+            self.marketplace_busy_plugin = Some(plugin.id.clone());
+            self.plugin_auto_update_active = Some(plugin.id.clone());
+            self.host.spawn_plugin_install(
+                crate::plugins::marketplace::MarketplaceInstallRequest {
+                    plugin_id: plugin.id,
+                    expected_version: Some(plugin.version),
+                    max_allowed_permissions: Some(allowed_permissions),
+                    url: artifact.url,
+                    sha256: artifact.sha256,
+                    plugins_dir: plugins_dir.clone(),
+                },
+            );
+            self.animate_if_enabled(tx);
+            break;
+        }
+    }
+
     pub fn finish_marketplace_registry_fetch(
         &mut self,
         result: Result<String, String>,
         tx: &mut Tx,
     ) {
+        let was_auto_check = std::mem::take(&mut self.plugin_auto_update_check_active);
         self.marketplace_loading = false;
-        self.marketplace_loaded = true;
         self.marketplace_confirm_install = None;
         match result {
             Ok(raw) => match crate::plugins::marketplace::parse_registry_index(&raw) {
                 Ok(index) => {
+                    self.marketplace_loaded = true;
                     self.marketplace_plugins = index.plugins;
                     self.marketplace_error = None;
                     let _ = self.host.write_plugin_registry_cache(&raw);
+                    self.evaluate_plugin_updates(was_auto_check, tx);
                 }
                 Err(err) => {
-                    self.marketplace_error =
-                        Some(format!("Could not parse plugin registry: {err}"));
+                    if !was_auto_check {
+                        self.marketplace_loaded = true;
+                        self.marketplace_error =
+                            Some(format!("Could not parse plugin registry: {err}"));
+                    }
                 }
             },
-            Err(fetch_err) => match self.host.read_plugin_registry_cache() {
-                Ok(Some(raw)) => match crate::plugins::marketplace::parse_registry_index(&raw) {
-                    Ok(index) => {
-                        self.marketplace_plugins = index.plugins;
-                        self.marketplace_error =
-                            Some(format!("Offline - showing cached catalog: {fetch_err}"));
+            Err(fetch_err) => {
+                if !was_auto_check {
+                    self.marketplace_loaded = true;
+                }
+                match self.host.read_plugin_registry_cache() {
+                    Ok(Some(raw)) => {
+                        match crate::plugins::marketplace::parse_registry_index(&raw) {
+                            Ok(index) => {
+                                self.marketplace_plugins = index.plugins;
+                                self.evaluate_plugin_updates(false, tx);
+                                if !was_auto_check {
+                                    self.marketplace_error = Some(format!(
+                                        "Offline - showing cached catalog: {fetch_err}"
+                                    ));
+                                }
+                            }
+                            Err(cache_err) => {
+                                if !was_auto_check {
+                                    self.marketplace_error = Some(format!(
+                                        "Could not reach marketplace ({fetch_err}); cached catalog is invalid: {cache_err}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        if !was_auto_check {
+                            self.marketplace_error =
+                                Some(format!("Could not reach marketplace: {fetch_err}"));
+                        }
                     }
                     Err(cache_err) => {
-                        self.marketplace_error = Some(format!(
-                            "Could not reach marketplace ({fetch_err}); cached catalog is invalid: {cache_err}"
-                        ));
+                        if !was_auto_check {
+                            self.marketplace_error = Some(format!(
+                                "Could not reach marketplace ({fetch_err}); cache unavailable: {cache_err}"
+                            ));
+                        }
                     }
-                },
-                Ok(None) => {
-                    self.marketplace_error =
-                        Some(format!("Could not reach marketplace: {fetch_err}"));
                 }
-                Err(cache_err) => {
-                    self.marketplace_error = Some(format!(
-                        "Could not reach marketplace ({fetch_err}); cache unavailable: {cache_err}"
-                    ));
-                }
-            },
+            }
         }
         self.animate_if_enabled(tx);
     }
@@ -1315,6 +1527,7 @@ impl AppState {
             .spawn_plugin_install(crate::plugins::marketplace::MarketplaceInstallRequest {
                 plugin_id: plugin.id,
                 expected_version: Some(plugin.version),
+                max_allowed_permissions: None,
                 url: artifact.url,
                 sha256: artifact.sha256,
                 plugins_dir,
@@ -1328,30 +1541,49 @@ impl AppState {
         result: Result<PathBuf, String>,
         tx: &mut Tx,
     ) {
+        let was_auto = self.plugin_auto_update_active.take().as_deref() == Some(plugin_id.as_str());
         self.marketplace_busy_plugin = None;
         self.marketplace_confirm_install = None;
         match result {
             Err(err) => {
-                self.marketplace_status = Some(Notice::error(format!(
-                    "Could not install {plugin_id}: {err}"
-                )));
+                if !was_auto {
+                    self.marketplace_status = Some(Notice::error(format!(
+                        "Could not install {plugin_id}: {err}"
+                    )));
+                }
             }
             Ok(_path) => {
                 self.reload_plugins();
-                let version = self
+                self.plugin_permission_updates
+                    .retain(|update| update.plugin_id != plugin_id);
+                let installed_info = self
                     .plugins
                     .iter()
                     .find(|plugin| plugin.manifest.id == plugin_id)
-                    .map(|plugin| plugin.manifest.version.clone());
-                self.marketplace_status = Some(Notice::success(match version {
-                    Some(version) => format!("Installed {plugin_id} v{version}"),
-                    None => format!("Installed {plugin_id}"),
-                }));
+                    .map(|plugin| {
+                        (
+                            plugin.manifest.name.clone(),
+                            plugin.manifest.version.clone(),
+                        )
+                    });
+                if was_auto {
+                    if let Some((name, version)) = installed_info {
+                        self.host
+                            .show_hud("Plugin updated", &format!("Updated {name} to v{version}"));
+                    }
+                } else {
+                    let version = installed_info.map(|(_, version)| version);
+                    self.marketplace_status = Some(Notice::success(match version {
+                        Some(version) => format!("Installed {plugin_id} v{version}"),
+                        None => format!("Installed {plugin_id}"),
+                    }));
+                }
                 if self.visible {
                     self.recompute(false);
                 }
             }
         }
+        self.pump_plugin_auto_update_queue(tx);
         self.animate_if_enabled(tx);
     }
 
@@ -1715,15 +1947,27 @@ impl AppState {
     }
 
     /// Look up a decoded plugin icon, preferring a per-command override over the manifest icon.
+    #[cfg(test)]
     pub fn plugin_icon(&self, plugin_id: &str, command_id: Option<&str>) -> Option<&Pixels> {
-        if let Some(command_id) = command_id
-            && let Some(pixels) = self
-                .plugin_icons
-                .get(&format!("plugin:{plugin_id}:{command_id}"))
-        {
-            return Some(pixels);
+        self.plugin_icon_for(plugin_id, command_id)
+            .map(|(pixels, _)| pixels)
+    }
+
+    pub fn plugin_icon_for(
+        &self,
+        plugin_id: &str,
+        command_id: Option<&str>,
+    ) -> Option<(&Pixels, bool)> {
+        if let Some(command_id) = command_id {
+            let key = format!("plugin:{plugin_id}:{command_id}");
+            if let Some(pixels) = self.plugin_icons.get(&key) {
+                return Some((pixels, self.plugin_icons_monochrome.contains(&key)));
+            }
         }
-        self.plugin_icons.get(&format!("plugin:{plugin_id}"))
+        let key = format!("plugin:{plugin_id}");
+        self.plugin_icons
+            .get(&key)
+            .map(|pixels| (pixels, self.plugin_icons_monochrome.contains(&key)))
     }
 
     fn reload_plugin_icons(&mut self) {
@@ -1745,6 +1989,8 @@ impl AppState {
             }
         }
         self.plugin_icons.retain(|key, _| active_keys.contains(key));
+        self.plugin_icons_monochrome
+            .retain(|key| active_keys.contains(key));
         self.plugin_icon_mtimes
             .retain(|key, _| active_keys.contains(key));
 
@@ -1758,14 +2004,20 @@ impl AppState {
             {
                 continue;
             }
-            if let Some((width, height, rgba)) =
-                crate::plugins::artwork::load_plugin_icon(&plugin_dir, &rel, 64)
+            if let Some((width, height, rgba, is_monochrome)) =
+                crate::plugins::artwork::load_plugin_icon_themed(&plugin_dir, &rel, 64)
             {
                 self.plugin_icons
                     .insert(key.clone(), Pixels::from_rgba(width, height, rgba));
+                if is_monochrome {
+                    self.plugin_icons_monochrome.insert(key.clone());
+                } else {
+                    self.plugin_icons_monochrome.remove(&key);
+                }
                 self.plugin_icon_mtimes.insert(key, (path, mtime));
             } else {
                 self.plugin_icons.remove(&key);
+                self.plugin_icons_monochrome.remove(&key);
                 self.plugin_icon_mtimes.remove(&key);
             }
         }
@@ -2145,7 +2397,9 @@ impl AppState {
             audio: self.audio.clone(),
             media: self.media.clone(),
             paste_stack: self.local.paste_stack.clone(),
+            emoji_tab: self.emoji_tab,
             emoji_category: self.emoji_category,
+            emoticon_category: self.emoticon_category,
             emoji_skin_tone: self.local.emoji_skin_tone,
             view_keywords: self.local.view_keywords.clone(),
             plugin_keywords: self.local.plugin_keywords.clone(),
@@ -2240,8 +2494,10 @@ impl AppState {
         self.live_intent_active = false;
         self.query.focused = !preserve_form;
         self.scope = Scope::All;
+        self.emoji_tab = crate::emoji::EmojiTab::Emoji;
         self.emoji_category =
             crate::emoji::EmojiCategory::from_index(usize::from(self.local.emoji_category));
+        self.emoticon_category = crate::kaomoji::EmoticonCategory::All;
         self.emoji_menu = None;
         self.emoji_menu_index = 0;
         self.clip_filter = ClipFilter::All;
@@ -2370,7 +2626,10 @@ impl AppState {
     pub fn dismiss_onboarding(&mut self, tx: &mut Tx) {
         self.complete_onboarding();
         self.modal = Modal::None;
-        tx.focus("query", false);
+        self.maybe_show_patch_notes(tx);
+        if !matches!(self.modal, Modal::PatchNotes) {
+            tx.focus("query", false);
+        }
     }
 
     fn onboarding_go_to(&mut self, slide: usize) {
@@ -3081,6 +3340,62 @@ impl AppState {
             .count()
     }
 
+    pub fn emoji_grid_columns(&self) -> usize {
+        match self.emoji_tab {
+            crate::emoji::EmojiTab::Emoji => crate::emoji::GRID_COLUMNS,
+            crate::emoji::EmojiTab::Emoticons => crate::emoji::EMOTICON_GRID_COLUMNS,
+        }
+    }
+
+    pub fn emoji_menu_option_count(&self, dropdown: crate::emoji::EmojiDropdown) -> usize {
+        match (dropdown, self.emoji_tab) {
+            (crate::emoji::EmojiDropdown::Category, crate::emoji::EmojiTab::Emoticons) => {
+                crate::kaomoji::EmoticonCategory::ALL.len()
+            }
+            _ => dropdown.option_count(),
+        }
+    }
+
+    pub fn set_emoji_tab(&mut self, tab: crate::emoji::EmojiTab, tx: &mut Tx) {
+        if self.emoji_tab == tab {
+            tx.focus("query", false);
+            return;
+        }
+        self.emoji_tab = tab;
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn toggle_emoji_tab(&mut self, tx: &mut Tx) {
+        let next = match self.emoji_tab {
+            crate::emoji::EmojiTab::Emoji => crate::emoji::EmojiTab::Emoticons,
+            crate::emoji::EmojiTab::Emoticons => crate::emoji::EmojiTab::Emoji,
+        };
+        self.set_emoji_tab(next, tx);
+    }
+
+    pub fn set_emoticon_category(
+        &mut self,
+        category: crate::kaomoji::EmoticonCategory,
+        tx: &mut Tx,
+    ) {
+        self.emoticon_category = category;
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
     pub fn emoji_dropdown_open(&self, dropdown: crate::emoji::EmojiDropdown) -> bool {
         self.emoji_menu == Some(dropdown)
     }
@@ -3089,12 +3404,20 @@ impl AppState {
         if self.scope != Scope::Emoji || self.modal.is_open() || self.subview.is_some() {
             return;
         }
+        if dropdown == crate::emoji::EmojiDropdown::Tone
+            && self.emoji_tab == crate::emoji::EmojiTab::Emoticons
+        {
+            return;
+        }
         if self.panel_open {
             self.reset_panel_state();
         }
         self.emoji_menu = Some(dropdown);
         self.emoji_menu_index = match dropdown {
-            crate::emoji::EmojiDropdown::Category => self.emoji_category.index(),
+            crate::emoji::EmojiDropdown::Category => match self.emoji_tab {
+                crate::emoji::EmojiTab::Emoji => self.emoji_category.index(),
+                crate::emoji::EmojiTab::Emoticons => self.emoticon_category.index(),
+            },
             crate::emoji::EmojiDropdown::Tone => usize::from(self.local.emoji_skin_tone.min(5)),
         };
         self.notice = None;
@@ -3118,7 +3441,7 @@ impl AppState {
         let Some(dropdown) = self.emoji_menu else {
             return;
         };
-        if index < dropdown.option_count() && self.emoji_menu_index != index {
+        if index < self.emoji_menu_option_count(dropdown) && self.emoji_menu_index != index {
             self.emoji_menu_index = index;
         }
     }
@@ -3127,7 +3450,7 @@ impl AppState {
         let Some(dropdown) = self.emoji_menu else {
             return;
         };
-        let len = dropdown.option_count() as isize;
+        let len = self.emoji_menu_option_count(dropdown) as isize;
         if len > 0 {
             self.emoji_menu_index =
                 (self.emoji_menu_index as isize + delta).rem_euclid(len) as usize;
@@ -3138,14 +3461,22 @@ impl AppState {
         let Some(dropdown) = self.emoji_menu else {
             return;
         };
-        if index >= dropdown.option_count() {
+        if index >= self.emoji_menu_option_count(dropdown) {
             return;
         }
         self.emoji_menu_index = index;
         match dropdown {
-            crate::emoji::EmojiDropdown::Category => {
-                self.set_emoji_category(crate::emoji::EmojiCategory::from_index(index), tx);
-            }
+            crate::emoji::EmojiDropdown::Category => match self.emoji_tab {
+                crate::emoji::EmojiTab::Emoji => {
+                    self.set_emoji_category(crate::emoji::EmojiCategory::from_index(index), tx);
+                }
+                crate::emoji::EmojiTab::Emoticons => {
+                    self.set_emoticon_category(
+                        crate::kaomoji::EmoticonCategory::from_index(index),
+                        tx,
+                    );
+                }
+            },
             crate::emoji::EmojiDropdown::Tone => self.set_emoji_skin_tone(index as u8, tx),
         }
     }
@@ -3484,7 +3815,8 @@ impl AppState {
                         return true;
                     }
                     Key::End => {
-                        self.emoji_menu_index = dropdown.option_count().saturating_sub(1);
+                        self.emoji_menu_index =
+                            self.emoji_menu_option_count(dropdown).saturating_sub(1);
                         return true;
                     }
                     Key::Enter => {
@@ -3507,11 +3839,17 @@ impl AppState {
                     return true;
                 }
                 'y' => {
-                    self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Tone, tx);
+                    if self.emoji_tab == crate::emoji::EmojiTab::Emoji {
+                        self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Tone, tx);
+                    }
                     return true;
                 }
                 _ => {}
             }
+        }
+        if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift {
+            self.toggle_emoji_tab(tx);
+            return true;
         }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
             return false;
@@ -3535,7 +3873,7 @@ impl AppState {
             self.selected,
             len,
             self.emoji_pinned_count(),
-            crate::emoji::GRID_COLUMNS,
+            self.emoji_grid_columns(),
             direction,
         ) {
             if next != self.selected {
@@ -3736,7 +4074,7 @@ impl AppState {
         }
         if let Some(entry) = view.top() {
             match &entry.view {
-                runecall_plugin_proto::ui::View::List(_) => {
+                runecall_plugin_proto::ui::View::List(list) => {
                     if let Some(item) = view.selected_list_item()
                         && let Some(detail) = item.detail
                     {
@@ -3754,20 +4092,22 @@ impl AppState {
                             }
                         }
                     }
-                    let sections = view.filtered_list_items();
-                    let items: Vec<_> = sections
-                        .iter()
-                        .flat_map(|section| section.items.iter())
-                        .collect();
+                    let indices = entry.list_item_indices();
                     let window = 48usize;
                     let scroll_start =
                         ((entry.scroll_offset / 64.0).floor() as usize).saturating_sub(8);
                     let sel_start = entry.selected_index.saturating_sub(12);
                     for start in [scroll_start, sel_start] {
-                        let end = start.saturating_add(window).min(items.len());
+                        let end = start.saturating_add(window).min(indices.len());
                         let start = start.min(end);
-                        for item in &items[start..end] {
-                            push_icon(&mut requests, &item.icon, 64, 64, false);
+                        for &(section_index, item_index) in &indices[start..end] {
+                            if let Some(item) = list
+                                .sections
+                                .get(section_index)
+                                .and_then(|section| section.items.get(item_index))
+                            {
+                                push_icon(&mut requests, &item.icon, 64, 64, false);
+                            }
                         }
                     }
                 }
@@ -4035,6 +4375,7 @@ impl AppState {
         view.loading = true;
         view.initial_query = (!query.is_empty()).then_some(query.clone());
         self.plugin_view = Some(view);
+        self.sync_plugin_status_ticker();
         self.plugin_form_edits.clear();
         self.query = TextEdit::new(&query);
         self.query.focused = true;
@@ -4283,7 +4624,7 @@ impl AppState {
                 if !matches {
                     return;
                 }
-                let (prev_top_is_form, prev_top_id) = self
+                let (prev_top_is_form, prev_top_id, prev_auto_loading_query) = self
                     .plugin_view
                     .as_ref()
                     .and_then(|view| view.top())
@@ -4291,9 +4632,10 @@ impl AppState {
                         (
                             matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)),
                             entry.view_id().to_owned(),
+                            entry.auto_loading_query.clone(),
                         )
                     })
-                    .unwrap_or((false, String::new()));
+                    .unwrap_or((false, String::new(), None));
                 let effect = self
                     .plugin_view
                     .as_mut()
@@ -4319,7 +4661,7 @@ impl AppState {
                     .and_then(|view| view.top())
                     .map(|entry| entry.query.clone())
                     .unwrap_or_default();
-                if effect.search_text.is_some() || self.query.text != desired_query {
+                if self.query.text != desired_query {
                     self.set_plugin_query_text(&desired_query);
                 }
                 self.sync_plugin_form_edits();
@@ -4339,6 +4681,62 @@ impl AppState {
                 } else if prev_top_is_form && !new_top_is_form {
                     self.query.focused = true;
                     tx.focus("query", false);
+                }
+                if let Some(sent_query) = prev_auto_loading_query {
+                    let redispatch = self.plugin_view.as_mut().and_then(|view| {
+                        let entry = view.top_mut()?;
+                        if entry.view_id() == prev_top_id
+                            && entry.client_filtering()
+                            && entry.has_more()
+                            && !entry.query.trim().is_empty()
+                            && entry.query != sent_query
+                        {
+                            let query = entry.query.clone();
+                            let view_id = entry.view_id().to_owned();
+                            let filter_id = entry.filter_id();
+                            entry.auto_loading = true;
+                            entry.auto_loading_query = Some(query.clone());
+                            view.generation = view.generation.wrapping_add(1);
+                            view.loading = true;
+                            Some((
+                                view.plugin_id.clone(),
+                                view.command_id.clone(),
+                                view_id,
+                                query,
+                                filter_id,
+                                view.session_id,
+                                view.generation,
+                            ))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((
+                        plugin_id,
+                        command_id,
+                        view_id,
+                        query,
+                        filter_id,
+                        session_id,
+                        generation,
+                    )) = redispatch
+                    {
+                        self.sync_plugin_status_ticker();
+                        self.animate_if_enabled(tx);
+                        self.host
+                            .plugin_request(PluginHostRequest::EventSearchChanged {
+                                plugin_id,
+                                session_id,
+                                generation,
+                                debounce: false,
+                                params: SearchChangedParams {
+                                    command_id,
+                                    view_id,
+                                    query,
+                                    filter_id,
+                                },
+                            });
+                    }
                 }
                 self.queue_plugin_view_artwork();
             }
@@ -4396,7 +4794,13 @@ impl AppState {
                         && view.generation == generation
                     {
                         view.loading = false;
+                        view.pending_status_action_id = None;
                         view.error = Some(message);
+                        if let Some(entry) = view.top_mut() {
+                            entry.auto_loading = false;
+                            entry.auto_loading_query = None;
+                        }
+                        self.sync_plugin_status_ticker();
                         self.animate_if_enabled(tx);
                     }
                 } else if self.visible {
@@ -4412,6 +4816,7 @@ impl AppState {
     pub(crate) fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
         let query = self.query.text.clone();
         let mut client_filtered = false;
+        let mut debounce = true;
         let request = {
             let Some(view) = self.plugin_view.as_mut() else {
                 return;
@@ -4423,9 +4828,13 @@ impl AppState {
             entry.selected_index = 0;
             entry.scroll_offset = 0.0;
             entry.scroll_measured = false;
+            entry.refresh_list_cache();
             if entry.client_filtering() {
                 client_filtered = true;
-                if entry.has_more() && !query.trim().is_empty() {
+                if entry.has_more() && !query.trim().is_empty() && !entry.auto_loading {
+                    entry.auto_loading = true;
+                    entry.auto_loading_query = Some(query.clone());
+                    debounce = false;
                     let view_id = entry.view_id().to_owned();
                     let filter_id = entry.filter_id();
                     view.generation = view.generation.wrapping_add(1);
@@ -4461,13 +4870,14 @@ impl AppState {
             self.queue_plugin_view_artwork();
         }
         if let Some((plugin_id, command_id, view_id, filter_id, session_id, generation)) = request {
+            self.sync_plugin_status_ticker();
             self.animate_if_enabled(tx);
             self.host
                 .plugin_request(PluginHostRequest::EventSearchChanged {
                     plugin_id,
                     session_id,
                     generation,
-                    debounce: true,
+                    debounce,
                     params: SearchChangedParams {
                         command_id,
                         view_id,
@@ -4480,6 +4890,10 @@ impl AppState {
 
     fn bump_plugin_generation(&mut self) -> Option<(String, String, String, u64, u64)> {
         let view = self.plugin_view.as_mut()?;
+        view.pending_status_action_id = None;
+        if let Some(entry) = view.top_mut() {
+            entry.auto_loading = false;
+        }
         let view_id = view.active_view_id().unwrap_or_default().to_owned();
         view.generation = view.generation.wrapping_add(1);
         Some((
@@ -4756,6 +5170,20 @@ impl AppState {
         self.perform_plugin_action(action, item_id, tx);
     }
 
+    pub(crate) fn execute_plugin_status_action(
+        &mut self,
+        action: runecall_plugin_proto::ui::Action,
+        item_id: &str,
+        tx: &mut Tx,
+    ) {
+        if matches!(action.kind, PluginActionKind::Callback { .. })
+            && let Some(view) = self.plugin_view.as_mut()
+        {
+            view.pending_status_action_id = Some(action.id.clone());
+        }
+        self.execute_plugin_action(action, item_id, tx);
+    }
+
     fn perform_plugin_action(
         &mut self,
         action: runecall_plugin_proto::ui::Action,
@@ -4764,6 +5192,10 @@ impl AppState {
     ) {
         match action.kind {
             PluginActionKind::Callback { payload } => {
+                let pending_status = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.pending_status_action_id.clone());
                 let Some((plugin_id, command_id, view_id, session_id, generation)) =
                     self.bump_plugin_generation()
                 else {
@@ -4771,7 +5203,9 @@ impl AppState {
                 };
                 if let Some(view) = self.plugin_view.as_mut() {
                     view.loading = true;
+                    view.pending_status_action_id = pending_status;
                 }
+                self.sync_plugin_status_ticker();
                 self.animate_if_enabled(tx);
                 self.host
                     .plugin_request(PluginHostRequest::EventActionInvoked {
@@ -5103,10 +5537,10 @@ impl AppState {
         {
             if bar.progress.is_some() {
                 view.status_bar_progress_offset =
-                    (view.status_bar_progress_offset + rate * 0.22).min(1.0);
+                    (view.status_bar_progress_offset + rate * 0.033).min(1.0);
             }
             if bar.elapsed_secs.is_some() {
-                view.status_bar_elapsed_offset_secs += 0.22;
+                view.status_bar_elapsed_offset_secs += 0.033;
             }
             if view.status_bar_elapsed_past_end() {
                 view.status_bar_end_notified = true;
@@ -5624,7 +6058,7 @@ impl AppState {
                 })
                 .map(|action| (action.clone(), view.selected_item_id()));
             if let Some((action, item_id)) = status_action {
-                self.execute_plugin_action(action, &item_id, tx);
+                self.execute_plugin_status_action(action, &item_id, tx);
                 return true;
             }
             let matched_action = view
@@ -11206,7 +11640,7 @@ impl AppState {
                 .map(|row| (row.action, view.selected_item_id()))
         });
         if let Some((action, item_id)) = matched {
-            self.execute_plugin_action(action, &item_id, tx);
+            self.execute_plugin_status_action(action, &item_id, tx);
             return true;
         }
         false
@@ -14178,6 +14612,7 @@ impl AppState {
         to_save.close_on_focus_loss = self.settings.close_on_focus_loss;
         to_save.reduced_motion = self.settings.reduced_motion;
         to_save.auto_update = self.settings.auto_update;
+        to_save.auto_update_plugins = self.settings.auto_update_plugins;
         to_save.theme = self.settings.theme.clone();
         to_save.panel_opacity = self.settings.panel_opacity;
         to_save.font_scale = self.settings.font_scale;
@@ -14356,7 +14791,8 @@ impl AppState {
         if matches!(self.modal, Modal::NoteZoom { .. }) {
             self.reset_note_zoom_scroll();
         }
-        if matches!(self.modal, Modal::Onboarding) {
+        let was_onboarding = matches!(self.modal, Modal::Onboarding);
+        if was_onboarding {
             self.complete_onboarding();
         }
         let was_note_zoom = matches!(self.modal, Modal::NoteZoom { .. });
@@ -14372,6 +14808,9 @@ impl AppState {
         self.move_error = None;
         self.save_error = None;
         self.backup_error = None;
+        if was_onboarding {
+            self.maybe_show_patch_notes(tx);
+        }
         if let Some(id) = alias_id {
             if self.in_settings_window(tx) {
                 self.focus_after_alias_close(Some(&id), tx);
@@ -14386,7 +14825,10 @@ impl AppState {
             }
         } else if was_note_zoom && self.subview == Some(SubView::Notes) {
             tx.focus("notes-filter", false);
-        } else if self.subview.is_none() && !self.in_settings_window(tx) {
+        } else if self.subview.is_none()
+            && !self.in_settings_window(tx)
+            && !matches!(self.modal, Modal::PatchNotes)
+        {
             tx.focus("query", false);
         }
     }

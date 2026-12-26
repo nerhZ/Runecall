@@ -1,5 +1,11 @@
 # Runecall Changelog
 
+## 0.14.0
+
+- Plugin auto-updates: added permission-gated automatic updates on launch (`auto_update_plugins = true` by default) for verified plugins from the official signed registry. Updates with identical or fewer permissions install silently in the background with a subtle HUD toast; updates requesting new permissions are held back with a dismissible main-overlay banner, a Settings -> Plugins review card, and manifest-level permission enforcement on extraction.
+- Emoticons / Kaomoji: added an **Emoticons** tab inside the Emoji picker (`Tab` or toolbar switch) with full Windows 11 category parity across Classic ASCII Emoticons, Happy, Greeting, Cute, Sad, Angry, and Surprise & Speechless, complete with keyword search, `Ctrl+T` category dropdown, and pin/copy/paste support.
+- Loading spinners & theme polish: added a native GPU full-refresh-rate loading spinner (`spinner.wgsl`, 30 FPS SVG fallback) synced to the active theme accent, in-place StatusBar button spinners, monochrome light plugin icon auto-tinting and light-theme/Frutiger Aero contrast polish, virtualized plugin list rows with `auto_loading` query preservation and re-dispatch, immediate onboarding -> patch notes chaining, a **Settings -> Hotkeys** link card to Plugins, and Settings/Marketplace legibility improvements.
+
 ## 0.13.0
 
 - Plugin System: added out-of-process Rust plugins with JSON-RPC 2.0 over stdio, host-enforced permissions (`network`, `fs_read`, `registry_read`, `oauth`, `clipboard`, `open_uri`), OS-encrypted secrets and OAuth 2.0 PKCE token storage, native Rune declarative views (`ListView`, `GridView`, `DetailView`, `FormView`), cached root-search index callbacks, keyword auto-entry aliases, and 42 built-in vector SVG icons plus custom SVG/PNG/URL/emoji icons.
