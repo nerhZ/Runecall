@@ -106,6 +106,8 @@ pub struct PluginViewState {
     pub action_panel_open: bool,
     pub action_panel_index: usize,
     pub action_panel_scroll_fades: ScrollFades,
+    /// Focus key to restore when the drawer closes (the control that held focus before it opened).
+    pub action_panel_return_focus: Option<String>,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
     pub pending_status_action_id: Option<String>,
@@ -418,6 +420,7 @@ impl PluginViewState {
             action_panel_open: false,
             action_panel_index: 0,
             action_panel_scroll_fades: ScrollFades::default(),
+            action_panel_return_focus: None,
             pending_confirm: None,
             loading: true,
             pending_status_action_id: None,
@@ -753,6 +756,7 @@ impl PluginViewState {
         self.action_panel_open = false;
         self.action_panel_index = 0;
         self.action_panel_scroll_fades = ScrollFades::default();
+        self.action_panel_return_focus = None;
         self.pending_confirm = None;
     }
 

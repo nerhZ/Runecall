@@ -313,8 +313,8 @@ fn accessory_el(accessory: &Accessory) -> El {
 
 fn accessory_list(accessories: &[Accessory]) -> El {
     let mut chips = row().gap(5.0).center_y().shrink_by(0.0);
-    for accessory in accessories {
-        chips = chips.child(accessory_el(accessory));
+    for (index, accessory) in accessories.iter().enumerate() {
+        chips = chips.child(accessory_el(accessory).key(format!("status-chip-{index}")));
     }
     chips
 }
@@ -607,23 +607,27 @@ fn plugin_status_bar_widget(
         .grow(1.0)
         .min_w(0.0);
     if bar.icon.is_some() {
-        container = container.child(plugin_icon_el(
-            s,
-            &plugin.plugin_id,
-            bar.icon.as_ref(),
-            32.0,
-            7.0,
-            &bar.title,
-        ));
+        container = container.child(
+            plugin_icon_el(
+                s,
+                &plugin.plugin_id,
+                bar.icon.as_ref(),
+                32.0,
+                7.0,
+                &bar.title,
+            )
+            .key("status-icon"),
+        );
     }
     let mut top_row = row().gap(6.0).center_y().min_w(0.0);
     match bar.activity {
         Some(StatusActivity::Equalizer { active }) => {
-            top_row = top_row.child(equalizer_bars(s, active));
+            top_row = top_row.child(equalizer_bars(s, active).key("status-activity"));
         }
         Some(StatusActivity::Dot { tone }) => {
             top_row = top_row.child(
                 el().size(6.0, 6.0)
+                    .key("status-activity")
                     .radius(3.0)
                     .fill(tone_color(tone))
                     .shrink_by(0.0),
@@ -631,17 +635,25 @@ fn plugin_status_bar_widget(
         }
         None => {}
     }
-    top_row = top_row.child(text_glow(
-        text(bar.title.clone())
-            .font(theme::style(11.5, 620.0))
-            .color(theme::ink())
-            .min_w(0.0)
-            .truncate(),
-    ));
+    top_row = top_row.child(
+        text_glow(
+            text(bar.title.clone())
+                .font(theme::style(11.5, 620.0))
+                .color(theme::ink())
+                .min_w(0.0)
+                .truncate(),
+        )
+        .key("status-title"),
+    );
     if let Some(badge) = &bar.badge {
-        top_row = top_row.child(accessory_el(badge));
+        top_row = top_row.child(accessory_el(badge).key("status-badge"));
     }
-    let mut info = col().grow(1.0).min_w(0.0).gap(3.0).child(top_row);
+    let mut info = col()
+        .key("status-info")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(top_row);
     let effective_progress = plugin.effective_status_progress();
     let effective_time = plugin.effective_status_time_label();
     if bar.subtitle.is_some() || effective_progress.is_some() || effective_time.is_some() {
@@ -651,6 +663,7 @@ fn plugin_status_bar_widget(
         {
             bottom_row = bottom_row.child(
                 text(subtitle.clone())
+                    .key("status-subtitle")
                     .font(theme::style(10.0, 500.0))
                     .color(theme::muted())
                     .min_w(0.0)
@@ -660,6 +673,7 @@ fn plugin_status_bar_widget(
         if let Some(time_label) = effective_time {
             bottom_row = bottom_row.child(
                 text(time_label)
+                    .key("status-time")
                     .font(theme::style(10.0, 540.0))
                     .color(theme::muted())
                     .shrink_by(0.0),
@@ -677,6 +691,7 @@ fn plugin_status_bar_widget(
             };
             bottom_row = bottom_row.child(
                 row()
+                    .key("status-progress")
                     .w(68.0)
                     .h(3.0)
                     .radius(1.5)
@@ -704,6 +719,7 @@ fn plugin_status_bar_widget(
             });
         if shared_alt_prefix {
             let mut tray = row()
+                .key("status-actions")
                 .h(32.0)
                 .px(4.0)
                 .gap(3.0)
@@ -811,7 +827,11 @@ fn plugin_status_bar_widget(
             }
             container = container.child(tray);
         } else {
-            let mut actions_row = row().gap(3.0).center_y().shrink_by(0.0);
+            let mut actions_row = row()
+                .key("status-actions")
+                .gap(3.0)
+                .center_y()
+                .shrink_by(0.0);
             for (index, action) in actions.iter().enumerate() {
                 let action_clone = (*action).clone();
                 let is_pending =
@@ -1828,6 +1848,7 @@ fn grid_tile(
         if !badge_label.is_empty() {
             image = image.child(
                 row()
+                    .key("item-badge")
                     .pin(None, Some(8.0), Some(8.0), None)
                     .h(20.0)
                     .px(7.0)
@@ -3000,6 +3021,7 @@ fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &PluginNavEntry)
         .child(list);
     col()
         .key("plugin-action-drawer")
+        .focusable(true)
         .w(ACTION_DRAWER_WIDTH)
         .h_full()
         .min_h(0.0)

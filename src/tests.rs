@@ -19937,6 +19937,417 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
 }
 
 #[test]
+fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "drawer-focus-list".into(),
+                title: "Drawer".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Ctrl+K from the query draws focus into the drawer.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-action-drawer"),
+        "drawer should take keyboard focus when it opens"
+    );
+
+    // Escape closes the drawer and returns focus to the query.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Footer button opens the drawer; Ctrl+K closes it and restores query focus.
+    tap_key(&mut rt, "footer-actions-button");
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "drawer-form".into(),
+                title: "Setup".into(),
+                fields: vec![
+                    FormField {
+                        id: "token".into(),
+                        label: "Token".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "note".into(),
+                        label: "Note".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "copy".into(),
+                            title: "Copy".into(),
+                            kind: ActionKind::CopyText {
+                                text: "d1".into(),
+                                conceal: false,
+                            },
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Focus the second text field and type into it.
+    rt.update(|_, tx| tx.focus("plugin-form-input-note", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-note"));
+    paste(&mut rt, "hi");
+    let value = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_values["note"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(value(&rt), "hi");
+
+    // Ctrl+K from the focused field opens the drawer and moves focus into it.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-action-drawer"),
+        "drawer should take focus from the form field"
+    );
+
+    // Typing while the drawer is open must not reach the form field.
+    send(&mut rt, key(Key::Text("x".into())));
+    assert_eq!(value(&rt), "hi", "drawer must block form field typing");
+
+    // Escape restores focus to the exact field that held it, not the first field.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-note"));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_focus_index,
+        1,
+        "the exact edited field should be tracked for hide/show restoration"
+    );
+
+    // Hide and re-show: the preserved form restores the same exact field.
+    // Frames run between hide and show, mirroring the real app where the launcher
+    // keeps committing frames while hidden.
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-note"),
+        "re-show should restore the exact edited field"
+    );
+    assert_eq!(value(&rt), "hi", "form values survive hide/show");
+}
+
+#[test]
+fn plugin_action_drawer_preserves_oauth_in_flight() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "oauth-form".into(),
+                title: "Connect".into(),
+                fields: vec![FormField {
+                    id: "token".into(),
+                    label: "Token".into(),
+                    kind: FormFieldKind::Text {
+                        value: String::new(),
+                        placeholder: None,
+                    },
+                    ..FormField::default()
+                }],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "copy".into(),
+                            title: "Copy".into(),
+                            kind: ActionKind::CopyText {
+                                text: "d1".into(),
+                                conceal: false,
+                            },
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    rt.update(|_, tx| tx.focus("plugin-form-input-token", true));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "abc");
+
+    // An OAuth flow starts while the user has the form open.
+    rt.update(|s, tx| s.set_plugin_oauth_in_flight(true, tx));
+
+    // Opening the drawer mid-flow must not disturb the flow or the form.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+
+    // Focus loss mid-flow (browser window) must not tear the app down.
+    rt.update(|s, tx| s.on_window_focus(false, tx));
+    assert!(
+        rt.state.visible,
+        "OAuth in flight suppresses focus-loss hide"
+    );
+    assert!(rt.state.plugin_view.is_some());
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Closing the drawer mid-flow restores the exact field and keeps the flow alive.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+    let values = &rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .form_values;
+    assert_eq!(values["token"], serde_json::json!("abc"));
+
+    // Flow completion re-shows only when the app was hidden mid-flow.
+    rt.update(|s, tx| s.set_plugin_oauth_in_flight(false, tx));
+    assert!(rt.state.visible);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+}
+
+#[test]
+fn plugin_action_drawer_activation_restores_focus_only_when_view_unchanged() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "drawer-activate-list".into(),
+                title: "Drawer".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![
+                                    Action {
+                                        id: "copy".into(),
+                                        title: "Copy ID".into(),
+                                        kind: ActionKind::CopyText {
+                                            text: "d1".into(),
+                                            conceal: false,
+                                        },
+                                        ..Action::default()
+                                    },
+                                    Action {
+                                        id: "pop".into(),
+                                        title: "Back".into(),
+                                        kind: ActionKind::Pop,
+                                        ..Action::default()
+                                    },
+                                ],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Activating a local action leaves the view unchanged: focus returns to the query.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "local action should restore the pre-drawer focus"
+    );
+
+    // Push a second level so the Pop action navigates instead of exiting the plugin.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "drawer-activate-level2".into(),
+                title: "Level 2".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d2".into(),
+                        title: "Two".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "pop".into(),
+                                    title: "Back".into(),
+                                    kind: ActionKind::Pop,
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        2,
+        "push should stack a second level"
+    );
+
+    // Activating a navigation action moves to a new view: no stale focus restore.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        1,
+        "Pop should return to the first level"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "navigation action should land on the pop path focus, not a stale restore"
+    );
+}
+
+#[test]
 fn plugin_grid_left_right_navigates_with_non_empty_query() {
     use runecall_plugin_proto::ui::{
         GridItem, GridSection, GridView, NavDirective, RenderFrame, View,
@@ -22428,4 +22839,496 @@ fn new_manual_check_preserves_newer_unrelated_notice() {
         Some(unrelated),
         "retiring an older manual notice must not erase a newer unrelated notice"
     );
+}
+
+#[test]
+fn emoji_dropdown_arrow_keys_close_without_moving_grid_selection() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.selected, 1);
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert_eq!(
+        rt.state.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Category)
+    );
+    let selected_before = rt.state.selected;
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.emoji_menu, None, "Right closes the open dropdown");
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "closing the dropdown must not also move the grid selection"
+    );
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert!(rt.state.emoji_menu.is_some());
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.emoji_menu, None, "Left closes the open dropdown");
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "closing the dropdown must not also move the grid selection"
+    );
+    for page_key in [Key::PageDown, Key::PageUp] {
+        send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+        assert!(rt.state.emoji_menu.is_some());
+        send(&mut rt, key(page_key.clone()));
+        assert_eq!(
+            rt.state.emoji_menu, None,
+            "{page_key:?} closes the open dropdown"
+        );
+        assert_eq!(
+            rt.state.selected, selected_before,
+            "closing the dropdown must not also move the grid selection"
+        );
+    }
+}
+
+#[test]
+fn onboarding_tab_key_keeps_focus_inside_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.state = Some(state_path.clone());
+        s.local_writable = true;
+        s.local.onboarding_complete = Some(false);
+        s.show_onboarding = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("onboarding-dialog"),
+        "Tab must not move focus behind the modal scrim"
+    );
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    send(&mut rt, shift_tab());
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("onboarding-dialog"),
+        "Shift+Tab must not move focus behind the modal scrim"
+    );
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+}
+
+#[test]
+fn settings_plugin_subtab_strip_supports_keyboard_activation() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    rt.update(|s, tx| s.open_settings_tab(crate::model::SettingsTab::Plugins, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-installed"),
+        "Plugins tab initial focus is the Installed subtab"
+    );
+    // Right arrow moves focus along the tab strip.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-marketplace"),
+        "Right arrow should move focus to the Marketplace tab"
+    );
+    // Enter activates the focused tab.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Marketplace,
+        "Enter should activate the focused subtab"
+    );
+    // Left arrow returns focus, Enter re-activates Installed.
+    send(&mut rt, key(Key::Left));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-installed")
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Installed,
+        "Enter should reactivate the Installed subtab"
+    );
+}
+
+#[test]
+fn eval_history_down_arrow_traverses_rows() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.eval_history
+            .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
+        s.eval_history.record_raw(
+            crate::eval::EvalModule::Math,
+            "3*3",
+            "3*3",
+            "9",
+            "9",
+            s.now + 1,
+        );
+        s.eval_history.record_raw(
+            crate::eval::EvalModule::Math,
+            "4*4",
+            "4*4",
+            "16",
+            "16",
+            s.now + 2,
+        );
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("eval-hist-1"),
+        "Down should move focus to the next history row"
+    );
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-2"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-1"));
+}
+
+#[test]
+fn dynamic_badges_and_status_bars_produce_no_unkeyed_sibling_warnings() {
+    use runecall_plugin_proto::ui::{
+        Accessory, Action, ActionKind, IconRef, IconSource, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, StatusActivity, StatusBar, StatusBarUpdate, Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.enable_key_warnings();
+
+    // Result rows gain and lose alias badges as the query and selection change.
+    // Type character by character so each keystroke commits an intermediate result set,
+    // mirroring real typing (an atomic paste commits only the final state).
+    for ch in ['s', 'p', 'o', 't'] {
+        send(&mut rt, key(Key::Text(ch.to_string())));
+    }
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Up));
+    send(&mut rt, key(Key::Escape));
+    for ch in ['s', 'p'] {
+        send(&mut rt, key(Key::Text(ch.to_string())));
+    }
+    send(&mut rt, key(Key::Down));
+
+    // Plugin status bar toggles activity, badge, subtitle, and progress across frames.
+    open_demo_plugin(&mut rt);
+    let frame_with =
+        |activity: Option<StatusActivity>, badge: bool, interactive: bool| RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "warn-list".into(),
+                title: "Warn".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "w1".into(),
+                        title: "One".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                title: "Playing".into(),
+                subtitle: Some("Track".into()),
+                badge: badge.then(|| Accessory {
+                    text: Some("LIVE".into()),
+                    tone: Tone::Success,
+                    ..Accessory::default()
+                }),
+                progress: Some(0.4),
+                activity,
+                icon: interactive.then(|| IconRef {
+                    source: IconSource::Emoji("OK".into()),
+                    ..IconRef::default()
+                }),
+                // The actions tray always stays mounted so the toggling icon ahead of it
+                // shifts an input-taking reused sibling (the warning trigger condition).
+                actions: vec![Action {
+                    id: "play".into(),
+                    title: "Play".into(),
+                    kind: ActionKind::CopyText {
+                        text: "d1".into(),
+                        conceal: false,
+                    },
+                    shortcut: Some("Alt+1".into()),
+                    ..Action::default()
+                }],
+                ..StatusBar::default()
+            })),
+        };
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(Some(StatusActivity::Equalizer { active: true }), true, true),
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(
+            Some(StatusActivity::Dot { tone: Tone::Accent }),
+            false,
+            false,
+        ),
+    );
+    send_demo_frame(&mut rt, 0, frame_with(None, true, true));
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(
+            Some(StatusActivity::Equalizer { active: false }),
+            false,
+            false,
+        ),
+    );
+    send_demo_frame(&mut rt, 0, frame_with(None, true, true));
+    rt.frame(1.0 / 60.0);
+
+    let warnings = rt.key_warnings().unwrap_or(&[]);
+    assert!(
+        warnings.is_empty(),
+        "dynamic siblings must be keyed; warnings: {warnings:?}"
+    );
+}
+
+#[test]
+fn plugin_frame_arriving_while_drawer_open_restores_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let form_frame = |value: &str| RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Form(FormView {
+            id: "async-form".into(),
+            title: "Setup".into(),
+            fields: vec![FormField {
+                id: "token".into(),
+                label: "Token".into(),
+                kind: FormFieldKind::Text {
+                    value: value.into(),
+                    placeholder: None,
+                },
+                ..FormField::default()
+            }],
+            actions: Some(ActionPanel {
+                sections: vec![ActionSection {
+                    title: None,
+                    actions: vec![Action {
+                        id: "copy".into(),
+                        title: "Copy".into(),
+                        kind: ActionKind::CopyText {
+                            text: "d1".into(),
+                            conceal: false,
+                        },
+                        ..Action::default()
+                    }],
+                }],
+            }),
+            ..FormView::default()
+        })),
+        toast: None,
+        search_text: None,
+        status_bar: None,
+    };
+    send_demo_frame(&mut rt, 0, form_frame(""));
+
+    // Focus the field and open the drawer.
+    rt.update(|_, tx| tx.focus("plugin-form-input-token", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+
+    // An async frame arrives while the drawer is open (same form id, server refresh).
+    send_demo_frame(&mut rt, 0, form_frame("server-value"));
+    assert!(
+        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        "the frame closes the drawer"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-token"),
+        "focus must return to the pre-drawer field, not be orphaned"
+    );
+
+    // The next keystroke must edit the field, not tear down the plugin session.
+    send(&mut rt, key(Key::Text("x".into())));
+    assert!(
+        rt.state.plugin_view.is_some(),
+        "typing after an async frame must not close the plugin"
+    );
+    assert_eq!(rt.state.query.text, "");
+    let values = &rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .form_values;
+    assert_eq!(
+        values["token"],
+        serde_json::json!("x"),
+        "the keystroke lands in the restored field (same-form refresh preserves user values)"
+    );
+}
+
+#[test]
+fn plugin_drawer_submit_action_keeps_validation_error_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "submit-form".into(),
+                title: "Setup".into(),
+                fields: vec![
+                    FormField {
+                        id: "token".into(),
+                        label: "Token".into(),
+                        required: true,
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "note".into(),
+                        label: "Note".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "submit".into(),
+                            title: "Submit".into(),
+                            kind: ActionKind::SubmitForm,
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Focus the second field, open the drawer, and activate the Submit action.
+    rt.update(|_, tx| tx.focus("plugin-form-input-note", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+
+    // Validation fails on the required empty token field: focus must stay on the
+    // error field, not jump back to the pre-drawer control.
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-token"),
+        "validation error focus must not be overridden by the drawer restore"
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_focus_index,
+        0
+    );
+}
+
+#[test]
+fn plugin_list_nav_frame_while_drawer_open_restores_query_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let list_frame = |nav: NavDirective, id: &str| RenderFrame {
+        nav,
+        view: Some(View::List(ListView {
+            id: id.into(),
+            title: "List".into(),
+            sections: vec![ListSection {
+                items: vec![ListItem {
+                    id: "i1".into(),
+                    title: "One".into(),
+                    actions: Some(ActionPanel {
+                        sections: vec![ActionSection {
+                            title: None,
+                            actions: vec![Action {
+                                id: "copy".into(),
+                                title: "Copy".into(),
+                                kind: ActionKind::CopyText {
+                                    text: "d1".into(),
+                                    conceal: false,
+                                },
+                                ..Action::default()
+                            }],
+                        }],
+                    }),
+                    ..ListItem::default()
+                }],
+                ..ListSection::default()
+            }],
+            ..ListView::default()
+        })),
+        toast: None,
+        search_text: None,
+        status_bar: None,
+    };
+    send_demo_frame(&mut rt, 0, list_frame(NavDirective::Replace, "level-1"));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Open the drawer from the query, then an async navigation frame arrives.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send_demo_frame(&mut rt, 0, list_frame(NavDirective::Push, "level-2"));
+    assert!(
+        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        "the navigation frame closes the drawer"
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "list-to-list navigation must restore the pre-drawer query focus, not orphan it"
+    );
+
+    // Typing reaches the query, matching pre-drawer behavior.
+    send(&mut rt, key(Key::Text("a".into())));
+    assert_eq!(rt.state.query.text, "a");
+    assert!(rt.state.plugin_view.is_some());
 }

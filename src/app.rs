@@ -593,6 +593,9 @@ pub struct AppState {
     plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
     next_plugin_session_id: u64,
     plugin_oauth_in_flight: bool,
+    /// Set when a plugin action ran its own focus handling (for example form validation
+    /// errors); the drawer activation restore checks it so it never overrides that focus.
+    plugin_action_took_focus: bool,
     plugins_initialized: bool,
     pub hotkey: String,
     pub settings: Settings,
@@ -973,6 +976,7 @@ impl AppState {
             plugin_icon_mtimes: HashMap::new(),
             next_plugin_session_id: 1,
             plugin_oauth_in_flight: false,
+            plugin_action_took_focus: false,
             plugins_initialized: false,
             hotkey,
             settings,
@@ -3045,7 +3049,7 @@ impl AppState {
                     .and_then(|view| view.top())
                     .map(|entry| entry.form_focus_index)
                     .unwrap_or(0);
-                self.focus_plugin_form_field(focus_idx, tx);
+                self.focus_plugin_form_field_when_shown(focus_idx, tx);
             } else {
                 self.maybe_show_patch_notes(tx);
             }
@@ -3262,9 +3266,16 @@ impl AppState {
         let preserve_form = self.plugin_form_preserved_across_hide();
         self.abort_script_view();
         if preserve_form {
+            // Track the exact edited field so re-show restores it, not just the first field.
+            if let Some(index) = self.focused_plugin_form_field_index()
+                && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+            {
+                entry.form_focus_index = index;
+            }
             if let Some(view) = self.plugin_view.as_mut() {
                 view.action_panel_open = false;
                 view.action_panel_index = 0;
+                view.action_panel_return_focus = None;
                 view.pending_confirm = None;
             }
         } else {
@@ -4313,6 +4324,11 @@ impl AppState {
                         self.close_emoji_dropdown(tx);
                         return true;
                     }
+                    Key::Left | Key::Right | Key::PageUp | Key::PageDown => {
+                        // Close the dropdown without also moving the grid selection.
+                        self.close_emoji_dropdown(tx);
+                        return true;
+                    }
                     _ => {}
                 }
             }
@@ -5246,6 +5262,17 @@ impl AppState {
                         )
                     })
                     .unwrap_or((false, String::new(), None));
+                // A frame that arrives while the action drawer is open closes it via
+                // reset_transient_overlays; capture the pre-drawer focus so it can be
+                // restored instead of orphaning keyboard focus.
+                let drawer_return_focus = self.plugin_view.as_ref().and_then(|view| {
+                    if view.action_panel_open {
+                        view.action_panel_return_focus.clone()
+                    } else {
+                        None
+                    }
+                });
+                let drawer_before_identity = self.plugin_top_view_identity();
                 let effect = self
                     .plugin_view
                     .as_mut()
@@ -5291,6 +5318,21 @@ impl AppState {
                 } else if prev_top_is_form && !new_top_is_form {
                     self.query.focused = true;
                     tx.focus("query", false);
+                }
+                // Restore the pre-drawer focus when the frame closed the drawer. Form-ness
+                // transitions run their own focus handling above; same-view frames and
+                // navigation between non-form views (where HEAD kept focus on the query
+                // throughout) restore the recorded key instead of orphaning focus.
+                let view_changed = self.plugin_top_view_identity() != drawer_before_identity;
+                let nav_between_non_forms = view_changed && !prev_top_is_form && !new_top_is_form;
+                if let Some(key) = drawer_return_focus
+                    && (!view_changed || nav_between_non_forms)
+                    && self
+                        .plugin_view
+                        .as_ref()
+                        .is_some_and(|view| !view.action_panel_open)
+                {
+                    self.restore_plugin_focus_key(&key, tx);
                 }
                 if let Some(sent_query) = prev_auto_loading_query {
                     let redispatch = self.plugin_view.as_mut().and_then(|view| {
@@ -5679,9 +5721,8 @@ impl AppState {
         self.execute_plugin_action(action, "", tx);
     }
 
-    fn focus_plugin_form_field(&mut self, index: usize, tx: &mut Tx) {
-        let target = self
-            .plugin_view
+    fn plugin_form_field_target(&self, index: usize) -> Option<(String, Option<String>)> {
+        self.plugin_view
             .as_ref()
             .and_then(|view| view.top())
             .and_then(|entry| match &entry.view {
@@ -5696,15 +5737,45 @@ impl AppState {
                     })
                     .or_else(|| Some(("plugin-form-submit".to_owned(), None))),
                 _ => None,
-            });
-        let Some((control_key, block_key)) = target else {
+            })
+    }
+
+    /// Re-assert model focus flags so the requested control wins over any stale flag.
+    fn apply_plugin_form_control_focus(&mut self, control_key: &str) {
+        self.query.focused = false;
+        for edit in self.plugin_form_edits.values_mut() {
+            edit.focused = false;
+        }
+        if let Some(field_id) = control_key.strip_prefix("plugin-form-input-")
+            && let Some(edit) = self.plugin_form_edits.get_mut(field_id)
+        {
+            edit.focused = true;
+        }
+    }
+
+    fn focus_plugin_form_field(&mut self, index: usize, tx: &mut Tx) {
+        let Some((control_key, block_key)) = self.plugin_form_field_target(index) else {
             return;
         };
-        self.query.focused = false;
+        self.plugin_action_took_focus = true;
+        self.apply_plugin_form_control_focus(&control_key);
         if let Some(block_key) = block_key {
             tx.scroll_into_view(block_key);
         }
-        tx.focus(control_key, false);
+        tx.focus(&control_key, false);
+    }
+
+    /// Deferred variant for re-show paths where the form controls remount on a later commit:
+    /// a plain tx.focus ask is dropped when the element is not yet presented.
+    fn focus_plugin_form_field_when_shown(&mut self, index: usize, tx: &mut Tx) {
+        let Some((control_key, block_key)) = self.plugin_form_field_target(index) else {
+            return;
+        };
+        self.apply_plugin_form_control_focus(&control_key);
+        if let Some(block_key) = block_key {
+            tx.scroll_into_view(block_key);
+        }
+        tx.focus_when_shown(&control_key, false);
     }
 
     fn submit_plugin_form(&mut self, tx: &mut Tx) {
@@ -5894,24 +5965,139 @@ impl AppState {
         }
     }
 
+    /// Focus key to restore when the plugin action drawer closes: the control that held
+    /// keyboard focus before the drawer opened. Model focus flags are authoritative for
+    /// bound text inputs (query and form fields); tx.focused() covers element-only controls.
+    fn plugin_drawer_return_focus_key(&self, tx: &Tx) -> Option<String> {
+        if self.query.focused {
+            return Some("query".to_owned());
+        }
+        if let Some(entry) = self.plugin_view.as_ref().and_then(|view| view.top())
+            && let runecall_plugin_proto::ui::View::Form(form) = &entry.view
+        {
+            for field in &form.fields {
+                if self
+                    .plugin_form_edits
+                    .get(&field.id)
+                    .is_some_and(|edit| edit.focused)
+                {
+                    return Some(crate::plugin_view::plugin_form_control_key(field));
+                }
+            }
+        }
+        // Element-only controls fall back to the framework's focused key; unkeyed
+        // elements report fragile "#n" sibling-index pseudo-keys, which must not be
+        // recorded as a restore target.
+        tx.focused()
+            .filter(|key| !key.starts_with('#'))
+            .map(str::to_owned)
+    }
+
+    /// Index of the form field whose control key matches, for exact-field restoration.
+    fn plugin_form_field_index_for_key(&self, key: &str) -> Option<usize> {
+        let entry = self.plugin_view.as_ref()?.top()?;
+        let runecall_plugin_proto::ui::View::Form(form) = &entry.view else {
+            return None;
+        };
+        form.fields
+            .iter()
+            .position(|field| crate::plugin_view::plugin_form_control_key(field) == key)
+    }
+
+    /// Return keyboard focus to a control key, re-asserting the model focus flags that
+    /// Rune text inputs bind to so the requested control wins deterministically.
+    fn restore_plugin_focus_key(&mut self, key: &str, tx: &mut Tx) {
+        self.query.focused = key == "query";
+        for edit in self.plugin_form_edits.values_mut() {
+            edit.focused = false;
+        }
+        if let Some(field_id) = key.strip_prefix("plugin-form-input-")
+            && let Some(edit) = self.plugin_form_edits.get_mut(field_id)
+        {
+            edit.focused = true;
+        }
+        if let Some(index) = self.plugin_form_field_index_for_key(key)
+            && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+        {
+            entry.form_focus_index = index;
+        }
+        tx.focus(key, false);
+    }
+
+    /// Index of the form field currently holding model focus, for exact-field restoration.
+    fn focused_plugin_form_field_index(&self) -> Option<usize> {
+        let entry = self.plugin_view.as_ref()?.top()?;
+        let runecall_plugin_proto::ui::View::Form(form) = &entry.view else {
+            return None;
+        };
+        form.fields.iter().position(|field| {
+            self.plugin_form_edits
+                .get(&field.id)
+                .is_some_and(|edit| edit.focused)
+        })
+    }
+
+    /// Stable identity of the top plugin view, used to detect navigation during drawer actions.
+    fn plugin_top_view_identity(&self) -> Option<(usize, String)> {
+        use runecall_plugin_proto::ui::View;
+        let view = self.plugin_view.as_ref()?;
+        let entry = view.top()?;
+        let (variant, id) = match &entry.view {
+            View::List(v) => ("list", v.id.as_str()),
+            View::Grid(v) => ("grid", v.id.as_str()),
+            View::Detail(v) => ("detail", v.id.as_str()),
+            View::Form(v) => ("form", v.id.as_str()),
+        };
+        Some((view.stack.len(), format!("{variant}:{id}")))
+    }
+
     pub fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
+        if self
+            .plugin_view
+            .as_ref()
+            .is_some_and(|view| view.action_panel_open)
+        {
+            self.close_plugin_action_panel(tx);
+            return;
+        }
         let Some(view) = self.plugin_view.as_mut() else {
             return;
         };
-        if view.action_panel_open {
-            view.action_panel_open = false;
-            view.action_panel_index = 0;
-        } else if !view.flattened_actions().is_empty() {
-            view.action_panel_open = true;
-            view.action_panel_index = 0;
+        if view.flattened_actions().is_empty() {
+            self.animate_if_enabled(tx);
+            return;
         }
+        let return_focus = self.plugin_drawer_return_focus_key(tx);
+        // Record the exact field for hide/show restoration before focus moves to the drawer.
+        if let Some(key) = return_focus.as_deref()
+            && let Some(index) = self.plugin_form_field_index_for_key(key)
+            && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+        {
+            entry.form_focus_index = index;
+        }
+        // Clear model focus flags so the drawer can take keyboard focus from bound inputs.
+        self.query.focused = false;
+        for edit in self.plugin_form_edits.values_mut() {
+            edit.focused = false;
+        }
+        let Some(view) = self.plugin_view.as_mut() else {
+            return;
+        };
+        view.action_panel_open = true;
+        view.action_panel_index = 0;
+        view.action_panel_return_focus = return_focus;
+        tx.focus("plugin-action-drawer", false);
         self.animate_if_enabled(tx);
     }
 
     fn close_plugin_action_panel(&mut self, tx: &mut Tx) {
-        if let Some(view) = self.plugin_view.as_mut() {
+        let return_focus = self.plugin_view.as_mut().and_then(|view| {
             view.action_panel_open = false;
             view.action_panel_index = 0;
+            view.action_panel_return_focus.take()
+        });
+        if let Some(key) = return_focus {
+            self.restore_plugin_focus_key(&key, tx);
         }
         self.animate_if_enabled(tx);
     }
@@ -5931,7 +6117,8 @@ impl AppState {
     }
 
     fn activate_plugin_drawer(&mut self, tx: &mut Tx) {
-        let (action, item_id) = {
+        let before_identity = self.plugin_top_view_identity();
+        let (action, item_id, return_focus) = {
             let Some(view) = self.plugin_view.as_mut() else {
                 return;
             };
@@ -5945,10 +6132,22 @@ impl AppState {
             view.action_panel_open = false;
             view.action_panel_index = 0;
             view.action_panel_scroll_fades = ScrollFades::default();
-            (action, item_id)
+            let return_focus = view.action_panel_return_focus.take();
+            (action, item_id, return_focus)
         };
         self.animate_if_enabled(tx);
+        self.plugin_action_took_focus = false;
         self.execute_plugin_action(action, &item_id, tx);
+        // Restore the pre-drawer focus only when the action left the view unchanged and
+        // did not run its own focus handling (for example form validation errors);
+        // navigation actions run their own focus handling on the new view.
+        let action_took_focus = std::mem::take(&mut self.plugin_action_took_focus);
+        if !action_took_focus
+            && self.plugin_top_view_identity() == before_identity
+            && let Some(key) = return_focus
+        {
+            self.restore_plugin_focus_key(&key, tx);
+        }
     }
 
     pub(crate) fn cancel_plugin_confirm(&mut self, tx: &mut Tx) {
@@ -6040,6 +6239,7 @@ impl AppState {
             .unwrap_or_default();
         view.action_panel_open = false;
         view.action_panel_index = 0;
+        view.action_panel_return_focus = None;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
         let session_id = view.session_id;
@@ -6085,6 +6285,7 @@ impl AppState {
             .unwrap_or_default();
         view.action_panel_open = false;
         view.action_panel_index = 0;
+        view.action_panel_return_focus = None;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
         let session_id = view.session_id;

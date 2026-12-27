@@ -2341,6 +2341,7 @@ fn section_header(s: &AppState, section: crate::model::Section) -> El {
 
 fn alias_badge(alias: &str) -> El {
     row()
+        .key("alias-badge")
         .h(14.0)
         .px(4.5)
         .radius(3.5)
