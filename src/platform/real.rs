@@ -33,7 +33,10 @@ use crate::platform::hotkey_tracker::{AsyncHotkeyTracker, RegistrationOutcome};
 use crate::platform::linux as native;
 #[cfg(windows)]
 use crate::platform::windows as native;
-use crate::plugins::artwork::{PluginArtworkRequest, PluginArtworkResult, load_artwork};
+use crate::platform::{HotkeyError, HotkeyErrorKind};
+use crate::plugins::artwork::{
+    PluginArtworkRequest, PluginArtworkResult, artwork_generation_is_stale, load_artwork,
+};
 use crate::plugins::host::{PluginHostServices, PluginManager, PluginSession};
 use crate::plugins::http::{CurlHttpFetcher, HttpFetcher};
 use crate::plugins::oauth::{
@@ -1351,15 +1354,24 @@ impl PluginArtworkDispatcher {
                                 continue;
                             }
                         };
-                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                        if artwork_generation_is_stale(
+                            request.lifecycle,
+                            request.generation,
+                            worker_gen.load(Ordering::Acquire),
+                        ) {
                             continue;
                         }
                         let pixels = load_artwork(&request);
-                        if request.generation < worker_gen.load(Ordering::Acquire) {
+                        if artwork_generation_is_stale(
+                            request.lifecycle,
+                            request.generation,
+                            worker_gen.load(Ordering::Acquire),
+                        ) {
                             continue;
                         }
                         let result = PluginArtworkResult {
                             generation: request.generation,
+                            lifecycle: request.lifecycle,
                             key: request.key.clone(),
                             pixels,
                         };
@@ -1381,13 +1393,21 @@ impl PluginArtworkDispatcher {
         self.latest_generation.store(generation, Ordering::Release);
         let (lock, _) = &*self.shared;
         if let Ok(mut queue) = lock.lock() {
-            queue.high.retain(|req| req.generation >= generation);
-            queue.normal.retain(|req| req.generation >= generation);
+            queue.high.retain(|req| {
+                !artwork_generation_is_stale(req.lifecycle, req.generation, generation)
+            });
+            queue.normal.retain(|req| {
+                !artwork_generation_is_stale(req.lifecycle, req.generation, generation)
+            });
         }
     }
 
     fn enqueue(&self, request: PluginArtworkRequest) {
-        if request.generation < self.latest_generation.load(Ordering::Acquire) {
+        if artwork_generation_is_stale(
+            request.lifecycle,
+            request.generation,
+            self.latest_generation.load(Ordering::Acquire),
+        ) {
             return;
         }
         let (lock, condvar) = &*self.shared;
@@ -2384,6 +2404,7 @@ impl UiHost for RealHost {
         plugin_id: &str,
         values: &std::collections::BTreeMap<String, serde_json::Value>,
         secret_keys: &[String],
+        dir_grants: &std::collections::BTreeMap<String, crate::plugins::store::DirectoryGrantInput>,
     ) -> Result<(), String> {
         if !crate::plugins::valid_plugin_id(plugin_id) {
             return Err("Invalid plugin ID".to_owned());
@@ -2406,10 +2427,42 @@ impl UiHost for RealHost {
                 store.prefs_set(plugin_id, key, value.clone())?;
             }
         }
+        // Record or revoke explicit user-selection grants for directory preferences.
+        // Only fields the user actually edited or confirmed appear here.
+        for (key, grant) in dir_grants {
+            if grant.value.trim().is_empty() {
+                store.dir_grant_delete(plugin_id, key)?;
+            } else {
+                store.dir_grant_set(plugin_id, key, &grant.value, &grant.schema_hash)?;
+            }
+        }
         self.plugin_request(PluginHostRequest::RestartPlugin {
             plugin_id: plugin_id.to_owned(),
         });
         Ok(())
+    }
+
+    fn read_plugin_fs_root_statuses(
+        &self,
+        plugin_id: &str,
+        preferences: &[runecall_plugin_proto::manifest::PreferenceSpec],
+        fs_read: &[String],
+    ) -> Result<Vec<crate::plugins::PluginFsRootStatus>, String> {
+        if !crate::plugins::valid_plugin_id(plugin_id) {
+            return Err("Invalid plugin ID".to_owned());
+        }
+        if !fs_read.iter().any(|root| root.starts_with("$PREF_")) {
+            return Ok(Vec::new());
+        }
+        let store = PluginStore::new(self.plugin_paths.clone());
+        let stored = store.load_stored_non_secret_preferences(plugin_id, preferences)?;
+        let grants = store.load_dir_grants(plugin_id)?;
+        Ok(crate::plugins::preference_fs_root_statuses(
+            preferences,
+            fs_read,
+            &stored,
+            &grants,
+        ))
     }
 
     fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
@@ -2503,7 +2556,7 @@ impl UiHost for RealHost {
                             &bytes,
                             &request.plugin_id,
                             request.expected_version.as_deref(),
-                            request.max_allowed_permissions.as_ref(),
+                            request.max_allowed_surface.as_ref(),
                             &request.sha256,
                             &request.plugins_dir,
                         )
@@ -3542,11 +3595,14 @@ impl UiHost for RealHost {
         });
     }
 
-    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), HotkeyError> {
         let trimmed = chord.trim();
         if trimmed.is_empty() {
             if target == HotkeyTarget::Main {
-                return Err("Main hotkey cannot be empty".to_owned());
+                return Err(HotkeyError::new(
+                    trimmed,
+                    HotkeyErrorKind::InvalidShortcut("Main hotkey cannot be empty".to_owned()),
+                ));
             }
             #[cfg(target_os = "linux")]
             self.linux_hotkeys.clear(target.clone());
@@ -3555,10 +3611,10 @@ impl UiHost for RealHost {
         }
         let shortcut = trimmed
             .parse::<Shortcut>()
-            .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
+            .map_err(|err| HotkeyError::from_shortcut_error(&err, trimmed))?;
         shortcut
             .require_modifier()
-            .map_err(|err| format!("Invalid shortcut `{trimmed}`: {err}"))?;
+            .map_err(|err| HotkeyError::from_shortcut_error(&err, trimmed))?;
         // On Hyprland and Sway, use instant local compositor IPC binds instead of Rune's
         // Wayland GlobalShortcuts portal (which can block up to 2 minutes waiting for consent).
         #[cfg(target_os = "linux")]
@@ -3585,10 +3641,10 @@ impl UiHost for RealHost {
                             .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
                                 s.toggle(tx)
                             }),
-                        HotkeyTarget::Clipboard => handle.register_shortcut(
-                            shortcut,
-                            |s: &mut AppState, tx: &mut Tx| s.toggle_clipboard_scope(tx),
-                        ),
+                        HotkeyTarget::Clipboard => handle
+                            .register_shortcut(shortcut, |s: &mut AppState, tx: &mut Tx| {
+                                s.toggle_clipboard_scope(tx)
+                            }),
                         HotkeyTarget::Entry(id) => {
                             let id = id.clone();
                             handle.register_shortcut(
@@ -3598,28 +3654,28 @@ impl UiHost for RealHost {
                         }
                     };
                     match registered {
-                        Ok(new_id) => match tracker.finish_success(target_owned, generation, new_id)
-                        {
-                            RegistrationOutcome::Applied { old_id } => {
-                                if let Some(old_id) = old_id {
-                                    let _ = handle.unregister_shortcut(old_id);
+                        Ok(new_id) => {
+                            match tracker.finish_success(target_owned, generation, new_id) {
+                                RegistrationOutcome::Applied { old_id } => {
+                                    if let Some(old_id) = old_id {
+                                        let _ = handle.unregister_shortcut(old_id);
+                                    }
+                                }
+                                RegistrationOutcome::Stale { discard_id } => {
+                                    let _ = handle.unregister_shortcut(discard_id);
                                 }
                             }
-                            RegistrationOutcome::Stale { discard_id } => {
-                                let _ = handle.unregister_shortcut(discard_id);
-                            }
-                        },
+                        }
                         Err(err) => {
                             if tracker.finish_failure(target_owned.clone(), generation) {
-                                let label = crate::config::hotkey_label(&chord_owned);
                                 let subcmd = match &target_owned {
                                     HotkeyTarget::Main => "toggle".to_owned(),
                                     HotkeyTarget::Clipboard => "clipboard".to_owned(),
                                     HotkeyTarget::Entry(id) => format!("trigger '{id}'"),
                                 };
-                                let message = format!(
-                                    "Global shortcut `{label}` unavailable ({err:?}) - bind `runecall {subcmd}` in your desktop settings"
-                                );
+                                let hotkey_err =
+                                    HotkeyError::from_shortcut_error(&err, &chord_owned);
+                                let message = hotkey_err.portal_warning(&subcmd);
                                 eprintln!("runecall: {message}");
                                 handle.update(move |s: &mut AppState, _tx: &mut Tx| {
                                     s.add_startup_warning(message);
@@ -3629,7 +3685,10 @@ impl UiHost for RealHost {
                     }
                 });
             if let Err(err) = spawned {
-                return Err(format!("Could not start hotkey worker: {err}"));
+                return Err(HotkeyError::new(
+                    trimmed,
+                    HotkeyErrorKind::Backend(format!("Could not start hotkey worker: {err}")),
+                ));
             }
             return Ok(());
         }
@@ -3667,7 +3726,7 @@ impl UiHost for RealHost {
                 self.clear_stored_hotkeys(&target);
                 return Ok(());
             }
-            Err(err) => return Err(format!("Could not register {trimmed}: {err:?}")),
+            Err(err) => return Err(HotkeyError::from_shortcut_error(&err, trimmed)),
         };
         let old_id = match &target {
             HotkeyTarget::Main => self

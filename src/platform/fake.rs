@@ -1,7 +1,7 @@
 //! In-memory host for deterministic state and Rune runtime tests.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -12,10 +12,16 @@ use crate::media::{MediaAction, MediaCommandAck, MediaInfo, MediaPlayback, Media
 use crate::model::{HotkeyTarget, LaunchTarget, SystemAction, WindowEntry};
 use crate::platform::{
     AppUninstallRequest, ClipImageRequest, ClipboardCommand, FilePreviewRequest, FileScanRequest,
-    LauncherMonitor, OcrRequest, PrivilegedScanRequest, ScriptRunRequest, UiHost, UninstallOutcome,
+    HotkeyError, HotkeyErrorKind, LauncherMonitor, OcrRequest, PrivilegedScanRequest,
+    ScriptRunRequest, UiHost, UninstallOutcome,
 };
 
-type PluginPreferenceWrite = (String, BTreeMap<String, serde_json::Value>, Vec<String>);
+type PluginPreferenceWrite = (
+    String,
+    BTreeMap<String, serde_json::Value>,
+    Vec<String>,
+    BTreeMap<String, crate::plugins::store::DirectoryGrantInput>,
+);
 
 #[derive(Clone, Debug)]
 struct FakeAudioState {
@@ -180,6 +186,12 @@ struct FakeHostInner {
     cancelled_scripts: RefCell<Vec<u64>>,
     script_run_error: RefCell<Option<String>>,
     hotkeys: RefCell<Vec<(HotkeyTarget, String)>>,
+    /// Injected registration failures keyed by normalized chord: an OS-level conflict is
+    /// chord-global, so any target attempting that chord fails. Empty map by default.
+    hotkey_errors: RefCell<HashMap<String, HotkeyErrorKind>>,
+    /// Models rune's global shortcut-service condition: when down, every registration
+    /// returns NotRunning regardless of target or chord.
+    shortcut_service_down: Cell<bool>,
     startup: Cell<bool>,
     defer_entrance: Cell<bool>,
     launcher_monitor: RefCell<Option<LauncherMonitor>>,
@@ -205,6 +217,9 @@ struct FakeHostInner {
         RefCell<Vec<crate::plugins::marketplace::MarketplaceInstallRequest>>,
     clipboard_text: RefCell<Option<String>>,
     plugin_artwork_requests: RefCell<Vec<crate::plugins::artwork::PluginArtworkRequest>>,
+    plugin_artwork_cancels: RefCell<Vec<u64>>,
+    plugin_dir_grants: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
+    plugin_fs_root_statuses: RefCell<BTreeMap<String, Vec<crate::plugins::PluginFsRootStatus>>>,
 }
 
 /// Shared handle around recorded host calls. Cloning keeps pointing at the same log.
@@ -419,6 +434,30 @@ impl FakeHost {
 
     pub fn plugin_preference_writes(&self) -> Vec<PluginPreferenceWrite> {
         self.inner.plugin_preference_writes.borrow().clone()
+    }
+
+    pub fn plugin_dir_grants(&self, plugin_id: &str) -> BTreeMap<String, String> {
+        self.inner
+            .plugin_dir_grants
+            .borrow()
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_plugin_fs_root_statuses(
+        &self,
+        plugin_id: &str,
+        statuses: Vec<crate::plugins::PluginFsRootStatus>,
+    ) {
+        self.inner
+            .plugin_fs_root_statuses
+            .borrow_mut()
+            .insert(plugin_id.to_owned(), statuses);
+    }
+
+    pub fn plugin_artwork_cancels(&self) -> Vec<u64> {
+        self.inner.plugin_artwork_cancels.borrow().clone()
     }
 
     pub fn uninstalled_plugins(&self) -> Vec<String> {
@@ -730,6 +769,29 @@ impl FakeHost {
         self.inner.hotkeys.borrow().clone()
     }
 
+    /// Inject a registration failure for one chord (any target attempting it fails);
+    /// `None` clears it. Models an OS-level conflict, which is chord-global rather than
+    /// per-target, and the reported chord is always the chord actually attempted.
+    /// Clears (empty chords) always succeed, mirroring the real host.
+    pub fn set_hotkey_error(&self, chord: &str, kind: Option<HotkeyErrorKind>) {
+        let mut errors = self.inner.hotkey_errors.borrow_mut();
+        let key = chord.trim().to_ascii_lowercase();
+        match kind {
+            Some(kind) => {
+                errors.insert(key, kind);
+            }
+            None => {
+                errors.remove(&key);
+            }
+        }
+    }
+
+    /// Model the global shortcut service being down: every non-empty registration returns
+    /// NotRunning, whatever the target or chord.
+    pub fn set_shortcut_service_down(&self, down: bool) {
+        self.inner.shortcut_service_down.set(down);
+    }
+
     pub fn set_system_status(&self, status: crate::system_status::SystemStatusInfo) {
         *self.inner.system_status.borrow_mut() = Some(status);
     }
@@ -799,11 +861,13 @@ impl UiHost for FakeHost {
         plugin_id: &str,
         values: &BTreeMap<String, serde_json::Value>,
         secret_keys: &[String],
+        dir_grants: &BTreeMap<String, crate::plugins::store::DirectoryGrantInput>,
     ) -> Result<(), String> {
         self.inner.plugin_preference_writes.borrow_mut().push((
             plugin_id.to_owned(),
             values.clone(),
             secret_keys.to_vec(),
+            dir_grants.clone(),
         ));
         let mut stored = self.inner.plugin_preferences.borrow_mut();
         let entry = stored.entry(plugin_id.to_owned()).or_default();
@@ -822,7 +886,32 @@ impl UiHost for FakeHost {
                 entry.insert(key.clone(), value.clone());
             }
         }
+        drop(stored);
+        let mut grants = self.inner.plugin_dir_grants.borrow_mut();
+        let entry = grants.entry(plugin_id.to_owned()).or_default();
+        for (key, grant) in dir_grants {
+            if grant.value.trim().is_empty() {
+                entry.remove(key);
+            } else {
+                entry.insert(key.clone(), grant.value.clone());
+            }
+        }
         Ok(())
+    }
+
+    fn read_plugin_fs_root_statuses(
+        &self,
+        plugin_id: &str,
+        _preferences: &[runecall_plugin_proto::manifest::PreferenceSpec],
+        _fs_read: &[String],
+    ) -> Result<Vec<crate::plugins::PluginFsRootStatus>, String> {
+        Ok(self
+            .inner
+            .plugin_fs_root_statuses
+            .borrow()
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     fn uninstall_plugin(&self, plugin_id: &str) -> Result<(), String> {
@@ -921,6 +1010,13 @@ impl UiHost for FakeHost {
             .plugin_artwork_requests
             .borrow_mut()
             .push(request);
+    }
+
+    fn cancel_plugin_artwork(&self, generation: u64) {
+        self.inner
+            .plugin_artwork_cancels
+            .borrow_mut()
+            .push(generation);
     }
 
     fn launch(&self, target: &LaunchTarget, restore_previous: bool) -> Result<(), String> {
@@ -1493,15 +1589,25 @@ impl UiHost for FakeHost {
         Ok(MediaCommandAck::State(state))
     }
 
-    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), HotkeyError> {
         if !chord.is_empty() {
             chord
                 .parse::<rune::Shortcut>()
-                .map_err(|err| format!("Invalid shortcut `{chord}`: {err}"))?
+                .map_err(|err| HotkeyError::from_shortcut_error(&err, chord))?
                 .require_modifier()
-                .map_err(|err| format!("Invalid shortcut `{chord}`: {err}"))?;
+                .map_err(|err| HotkeyError::from_shortcut_error(&err, chord))?;
+            if self.inner.shortcut_service_down.get() {
+                return Err(HotkeyError::new(chord, HotkeyErrorKind::NotRunning));
+            }
+            let key = chord.trim().to_ascii_lowercase();
+            if let Some(kind) = self.inner.hotkey_errors.borrow().get(&key) {
+                return Err(HotkeyError::new(chord, kind.clone()));
+            }
         } else if target == HotkeyTarget::Main {
-            return Err("Main hotkey cannot be empty".to_owned());
+            return Err(HotkeyError::new(
+                chord,
+                HotkeyErrorKind::InvalidShortcut("Main hotkey cannot be empty".to_owned()),
+            ));
         }
         self.inner
             .hotkeys

@@ -500,4 +500,102 @@ mod tests {
         assert!(check_registry_read(&p, "HKCU\\Software\\Valve").is_err());
         assert!(check_registry_read(&p, "HKEY_CLASSES_ROOT\\test").is_err());
     }
+
+    #[test]
+    fn fs_read_preference_variable_root_allows_inside_and_denies_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let sibling = dir.path().join("vault-sibling");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(vault.join("sub")).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(vault.join("sub/note.md"), "note").unwrap();
+        fs::write(sibling.join("note.md"), "sibling").unwrap();
+        fs::write(outside.join("secret.txt"), "no").unwrap();
+
+        let mut vars = HashMap::new();
+        vars.insert(
+            "PREF_VAULT_PATH".to_owned(),
+            fs::canonicalize(&vault).unwrap(),
+        );
+        let mut p = perms();
+        p.fs_read = vec!["$PREF_VAULT_PATH".to_owned()];
+
+        // Inside the selected directory, via the variable and via absolute path.
+        assert!(check_fs_read_path(&p, Path::new("$PREF_VAULT_PATH/sub/note.md"), &vars).is_ok());
+        assert!(check_fs_read_path(&p, &vault.join("sub/note.md"), &vars).is_ok());
+
+        // Sibling sharing the name prefix is denied (containment is component-wise).
+        assert!(check_fs_read_path(&p, &sibling.join("note.md"), &vars).is_err());
+        // Outside the root is denied.
+        assert!(check_fs_read_path(&p, &outside.join("secret.txt"), &vars).is_err());
+        // Traversal escaping the root is denied.
+        let escape = vault.join("..").join("outside/secret.txt");
+        assert!(check_fs_read_path(&p, &escape, &vars).is_err());
+        // Unknown variables still fail.
+        assert!(check_fs_read_path(&p, Path::new("$PREF_MISSING/note.md"), &vars).is_err());
+
+        // Undeclared roots grant nothing: the variable exists but fs_read omits it.
+        let mut undeclared = perms();
+        undeclared.fs_read = vec![];
+        assert!(
+            check_fs_read_path(
+                &undeclared,
+                Path::new("$PREF_VAULT_PATH/sub/note.md"),
+                &vars
+            )
+            .is_err()
+        );
+        undeclared.fs_read = vec!["$OTHER_ROOT".to_owned()];
+        assert!(
+            check_fs_read_path(
+                &undeclared,
+                Path::new("$PREF_VAULT_PATH/sub/note.md"),
+                &vars
+            )
+            .is_err()
+        );
+
+        // Non-canonical variable values are canonicalized at check time.
+        let dot_root = vault.join(".").join("sub").join("..");
+        vars.insert("PREF_VAULT_PATH".to_owned(), dot_root);
+        assert!(check_fs_read_path(&p, Path::new("$PREF_VAULT_PATH/sub/note.md"), &vars).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fs_read_preference_root_denies_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "no").unwrap();
+        symlink(&outside, vault.join("link")).unwrap();
+
+        let mut vars = HashMap::new();
+        vars.insert(
+            "PREF_VAULT_PATH".to_owned(),
+            fs::canonicalize(&vault).unwrap(),
+        );
+        let mut p = perms();
+        p.fs_read = vec!["$PREF_VAULT_PATH".to_owned()];
+
+        // A symlink inside the root pointing outside resolves outside after
+        // canonicalization and is denied.
+        assert!(check_fs_read_path(&p, &vault.join("link/secret.txt"), &vars).is_err());
+
+        // A symlinked root canonicalizes to its real directory, so real children
+        // remain readable through it.
+        let real = dir.path().join("real");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("note.md"), "ok").unwrap();
+        let link_root = dir.path().join("link-root");
+        symlink(&real, &link_root).unwrap();
+        vars.insert("PREF_VAULT_PATH".to_owned(), link_root);
+        assert!(check_fs_read_path(&p, Path::new("$PREF_VAULT_PATH/note.md"), &vars).is_ok());
+    }
 }

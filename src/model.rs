@@ -1014,6 +1014,7 @@ pub enum BuiltinAction {
     OpenPlugins,
     OpenGuide,
     OpenPatchNotes,
+    CheckForUpdates,
     OpenNotes,
     PublicIp,
     Timer,
@@ -1050,6 +1051,7 @@ impl BuiltinAction {
                 | BuiltinAction::OpenPlugins
                 | BuiltinAction::OpenGuide
                 | BuiltinAction::OpenPatchNotes
+                | BuiltinAction::CheckForUpdates
                 | BuiltinAction::PublicIp
                 | BuiltinAction::Timer
                 | BuiltinAction::Stopwatch
@@ -1181,6 +1183,7 @@ impl Action {
             Action::Builtin(BuiltinAction::PasteStackNext) => "Paste",
             Action::Builtin(BuiltinAction::OpenGuide) => "Read",
             Action::Builtin(BuiltinAction::OpenPatchNotes) => "Read",
+            Action::Builtin(BuiltinAction::CheckForUpdates) => "Check",
             Action::Builtin(BuiltinAction::OpenAppearance) => "Edit",
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
             Action::Builtin(BuiltinAction::OpenPlugins) => "Edit",

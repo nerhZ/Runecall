@@ -29,6 +29,7 @@ $sceneSizes = @{
     "settings-hotkeys" = "1120x740"
     "settings-guide" = "1120x740"
     "settings-appearance" = "1120x740"
+    "settings-plugins" = "1120x740"
     "theme-paper-settings" = "1120x740"
 }
 
@@ -56,6 +57,7 @@ $allScenes = @(
     "settings-hotkeys",
     "settings-guide",
     "settings-appearance",
+    "settings-plugins",
     "theme-paper",
     "theme-blush",
     "theme-aero",
@@ -100,6 +102,8 @@ $allScenes = @(
     "dependencies",
     "gen",
     "commands",
+    "update",
+    "alias",
     "notes-scope",
     "notes",
     "note-zoom",

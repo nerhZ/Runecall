@@ -3144,6 +3144,7 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenPlugins) => ("PL".into(), theme::green_soft()),
             Some(BuiltinAction::OpenGuide) => ("?".into(), theme::green_soft()),
             Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), theme::iris_soft()),
+            Some(BuiltinAction::CheckForUpdates) => ("UP".into(), theme::accent_soft()),
             Some(BuiltinAction::OpenNotes) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
@@ -8739,6 +8740,32 @@ fn settings_meta_pill(label: impl Into<String>, color: Color, fill: Color, borde
         .child(text(label).font(theme::style(11.0, 540.0)).color(color))
 }
 
+fn settings_plugin_shortcut_badge(
+    key: String,
+    label: String,
+    accessible_label: String,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(accessible_label)
+        .focusable(true)
+        .min_h(24.0)
+        .center_y()
+        .radius(6.0)
+        .shrink_by(0.0)
+        .hover_fill(theme::alpha(theme::accent(), 0.08))
+        .focus_border(theme::alpha(theme::accent(), 0.72))
+        .on_press(action)
+        .child(settings_meta_pill(
+            label,
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.14),
+            theme::alpha(theme::accent(), 0.36),
+        ))
+}
+
 fn settings_plugin_verified_pill() -> El {
     settings_plugin_pill(
         "VERIFIED",
@@ -8819,6 +8846,29 @@ fn settings_permission_summary(
     } else {
         labels.join(", ")
     }
+}
+
+/// Summary of the directory preferences a registry entry advertises, shown on the
+/// marketplace confirm card so folder-access grants are visible before install.
+fn directory_preference_note(
+    plugin: &crate::plugins::marketplace::MarketplacePlugin,
+) -> Option<String> {
+    let preferences = plugin.preferences.as_deref()?;
+    let keys: Vec<&str> = preferences
+        .iter()
+        .filter(|preference| {
+            preference.kind == runecall_plugin_proto::manifest::PreferenceKind::Directory
+                && !preference.is_effective_secret()
+        })
+        .map(|preference| preference.key.as_str())
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Directory preferences: {} (read access activates only after you select a folder in Settings -> Plugins)",
+        keys.join(", ")
+    ))
 }
 
 fn settings_plugin_subtabs(s: &AppState) -> El {
@@ -9228,14 +9278,47 @@ fn settings_plugin_preference_row(
                         .border(1.0, theme::selection_border())
                         .child(input),
                 );
+                // Explicit consent action for directory roots awaiting confirmation
+                // (stored value present, grant missing or stale after a schema change).
+                // Offered only in that state, so the button can never grant an author
+                // default: it confirms a value the user already has stored.
+                if preference.kind == PreferenceKind::Directory {
+                    let awaiting_confirmation = s
+                        .plugin_fs_root_statuses
+                        .get(plugin_id)
+                        .is_some_and(|statuses| {
+                            statuses.iter().any(|status| {
+                                status.preference_key.as_deref() == Some(preference.key.as_str())
+                                    && status.status
+                                        == crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation
+                            })
+                        });
+                    if awaiting_confirmation {
+                        let confirm_plugin = plugin_id.to_owned();
+                        let confirm_key = preference.key.clone();
+                        col =
+                            col.child(row().w_full().justify_end().child(settings_action_button(
+                                format!("plugin-pref-confirm-{plugin_id}-{}", preference.key),
+                                "Confirm access",
+                                true,
+                                move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.confirm_plugin_directory_preference(
+                                        &confirm_plugin,
+                                        &confirm_key,
+                                    );
+                                },
+                            )));
+                    }
+                }
             }
         }
     }
     col
 }
 
-fn settings_plugin_permissions(plugin: &crate::plugins::DiscoveredPlugin) -> El {
-    col()
+fn settings_plugin_permissions(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
+    let plugin_id = plugin.manifest.id.as_str();
+    let mut col = col()
         .w_full()
         .gap(7.0)
         .px(16.0)
@@ -9245,7 +9328,61 @@ fn settings_plugin_permissions(plugin: &crate::plugins::DiscoveredPlugin) -> El 
                 .font(theme::style(12.0, 580.0))
                 .color(theme::ink()),
         )
-        .child(settings_permission_pills(&plugin.manifest.permissions))
+        .child(settings_permission_pills(&plugin.manifest.permissions));
+    // Show each declared $PREF_... root with its current resolution status so the
+    // user-selected directory grant is transparent (configured path, unset, awaiting
+    // confirmation, or invalid).
+    if let Some(statuses) = s.plugin_fs_root_statuses.get(plugin_id) {
+        for status in statuses {
+            let (detail, color) = match &status.status {
+                crate::plugins::PluginFsRootStatusKind::Configured(path) => (
+                    format!("→ {} (confirmed user selection)", path.display()),
+                    theme::muted(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Unset => (
+                    "→ unset (choose a folder in Preferences and save)".to_owned(),
+                    theme::warning_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation => (
+                    "→ not confirmed (press Confirm access in Preferences, or edit the path and save)".to_owned(),
+                    theme::warning_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Invalid(reason) => {
+                    (format!("→ invalid: {reason}"), theme::error_text())
+                }
+                crate::plugins::PluginFsRootStatusKind::NotDirectoryPreference => (
+                    "→ backing preference is not a directory kind".to_owned(),
+                    theme::error_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::UnknownVariable => (
+                    "→ no matching directory preference in the manifest".to_owned(),
+                    theme::error_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Ambiguous => (
+                    "→ ambiguous preference keys; none is used".to_owned(),
+                    theme::error_text(),
+                ),
+            };
+            col = col.child(
+                row()
+                    .key(format!("plugin-fs-root-{plugin_id}-{}", status.variable))
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        text(format!("${}", status.variable))
+                            .font(theme::style(11.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text(detail)
+                            .font(theme::style(11.0, 460.0))
+                            .color(color)
+                            .wrap(),
+                    ),
+            );
+        }
+    }
+    col
 }
 
 fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
@@ -9346,48 +9483,106 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
                 .color(theme::faint()),
         );
     }
+    let mut shortcut_badges = row()
+        .key(format!("plugin-shortcut-badges-{plugin_id}"))
+        .gap(6.0)
+        .flex_wrap();
+    let mut has_shortcut_badges = false;
+    if !expanded {
+        let shortcuts = crate::plugins::primary_plugin_shortcuts(
+            plugin,
+            &s.local.view_keywords,
+            &s.local.plugin_keywords,
+            &s.local.plugin_hotkeys,
+        );
+        if let Some((command_id, keyword)) = shortcuts.keyword {
+            let command_title = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == command_id)
+                .map(|command| command.title.clone())
+                .unwrap_or_else(|| command_id.clone());
+            let badge_plugin_id = plugin_id.clone();
+            let badge_command_id = command_id.clone();
+            shortcut_badges = shortcut_badges.child(settings_plugin_shortcut_badge(
+                format!("plugin-keyword-badge-{plugin_id}-{command_id}"),
+                format!("keyword: {keyword}"),
+                format!("Edit keyword for {command_title} (currently {keyword})"),
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.edit_plugin_keyword_from_card(&badge_plugin_id, &badge_command_id, tx);
+                },
+            ));
+            has_shortcut_badges = true;
+        }
+        if let Some((command_id, hotkey)) = shortcuts.hotkey {
+            let command_title = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == command_id)
+                .map(|command| command.title.clone())
+                .unwrap_or_else(|| command_id.clone());
+            let badge_plugin_id = plugin_id.clone();
+            let badge_command_id = command_id.clone();
+            shortcut_badges = shortcut_badges.child(settings_plugin_shortcut_badge(
+                format!("plugin-hotkey-badge-{plugin_id}-{command_id}"),
+                format!("hotkey: {hotkey}"),
+                format!("Edit hotkey for {command_title} (currently {hotkey})"),
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.record_plugin_hotkey_from_card(&badge_plugin_id, &badge_command_id, tx);
+                },
+            ));
+            has_shortcut_badges = true;
+        }
+    }
     let toggle_id = plugin_id.clone();
+    let mut header_info = col()
+        .key(format!("plugin-header-info-{plugin_id}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(
+            row()
+                .key(format!("plugin-title-row-{plugin_id}"))
+                .gap(7.0)
+                .center_y()
+                .child(
+                    text(plugin.manifest.name.clone())
+                        .font(theme::style(14.0, 640.0))
+                        .color(theme::ink())
+                        .truncate(),
+                )
+                .child(
+                    text(format!("v{}", plugin.manifest.version))
+                        .font(theme::style(11.0, 540.0))
+                        .color(theme::muted()),
+                )
+                .child(source_pill),
+        )
+        .child(
+            settings_plugin_author_row(&plugin_id, &plugin.manifest.author, verified)
+                .key(format!("plugin-author-row-{plugin_id}")),
+        );
+    if has_shortcut_badges {
+        header_info = header_info.child(shortcut_badges);
+    }
+    header_info = header_info.child(
+        text(plugin.manifest.description.clone())
+            .key(format!("plugin-description-{plugin_id}"))
+            .font(theme::style(11.5, 450.0).lh(16.0))
+            .color(theme::muted())
+            .wrap(),
+    );
     let header = row()
+        .key(format!("plugin-header-{plugin_id}"))
         .w_full()
         .gap(12.0)
         .center_y()
         .px(16.0)
         .py(12.0)
         .child(settings_plugin_icon(s, plugin))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    row()
-                        .gap(7.0)
-                        .center_y()
-                        .child(
-                            text(plugin.manifest.name.clone())
-                                .font(theme::style(14.0, 640.0))
-                                .color(theme::ink())
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!("v{}", plugin.manifest.version))
-                                .font(theme::style(11.0, 540.0))
-                                .color(theme::muted()),
-                        )
-                        .child(source_pill),
-                )
-                .child(settings_plugin_author_row(
-                    &plugin_id,
-                    &plugin.manifest.author,
-                    verified,
-                ))
-                .child(
-                    text(plugin.manifest.description.clone())
-                        .font(theme::style(11.5, 450.0).lh(16.0))
-                        .color(theme::muted())
-                        .wrap(),
-                ),
-        )
+        .child(header_info)
         .child(actions);
     let mut blocks = vec![header, settings_separator(), expand_strip];
     if expanded {
@@ -9459,7 +9654,7 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
             );
         }
         blocks.push(settings_separator());
-        blocks.push(settings_plugin_permissions(plugin));
+        blocks.push(settings_plugin_permissions(s, plugin));
     }
     col()
         .key(format!("plugin-card-{plugin_id}"))
@@ -9770,6 +9965,60 @@ fn marketplace_status_banner(s: &AppState) -> Option<El> {
     )
 }
 
+fn settings_marketplace_icon(
+    s: &AppState,
+    plugin: &crate::plugins::marketplace::MarketplacePlugin,
+    installed: Option<&crate::plugins::DiscoveredPlugin>,
+) -> El {
+    let icon_key = plugin
+        .icon_url
+        .as_deref()
+        .map(|icon_url| crate::plugins::artwork::marketplace_icon_cache_key(&plugin.id, icon_url));
+    let artwork =
+        s.marketplace_icon_for(&plugin.id, plugin.icon_url.as_deref(), installed.is_some());
+    let has_artwork = artwork.is_some();
+    let content = if let Some((pixels, monochrome)) = artwork {
+        let image = el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit);
+        if monochrome {
+            image.pixels_tint(theme::ink())
+        } else {
+            image
+        }
+    } else {
+        text(theme::monogram(&plugin.name))
+            .font(theme::style(13.5, 720.0))
+            .color(theme::accent_soft())
+    };
+    let mount_id = plugin.id.clone();
+    row()
+        .key(format!(
+            "marketplace-icon-{}-{}",
+            plugin.id,
+            icon_key.as_deref().unwrap_or("none")
+        ))
+        .size(34.0, 34.0)
+        .radius(10.0)
+        .shrink_by(0.0)
+        .center()
+        .fill(if has_artwork {
+            theme::surface_raised()
+        } else {
+            theme::alpha(theme::accent(), 0.13)
+        })
+        .border(
+            1.0,
+            if has_artwork {
+                theme::selection_border()
+            } else {
+                theme::alpha(theme::accent(), 0.34)
+            },
+        )
+        .on_mount(move |s: &mut AppState, _tx: &mut Tx| {
+            s.queue_marketplace_icon(&mount_id);
+        })
+        .child(content)
+}
+
 fn settings_marketplace_card(
     s: &AppState,
     plugin: &crate::plugins::marketplace::MarketplacePlugin,
@@ -9817,20 +10066,7 @@ fn settings_marketplace_card(
             row()
                 .gap(7.0)
                 .center_y()
-                .child(
-                    row()
-                        .size(34.0, 34.0)
-                        .radius(10.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .fill(theme::alpha(theme::accent(), 0.13))
-                        .border(1.0, theme::alpha(theme::accent(), 0.34))
-                        .child(
-                            text(theme::monogram(&plugin.name))
-                                .font(theme::style(13.5, 720.0))
-                                .color(theme::accent_soft()),
-                        ),
-                )
+                .child(settings_marketplace_icon(s, plugin, installed))
                 .child(
                     row()
                         .gap(7.0)
@@ -9960,6 +10196,12 @@ fn settings_marketplace_card(
                         .color(theme::muted())
                         .wrap(),
                 )
+                .children(directory_preference_note(plugin).map(|note| {
+                    text(note)
+                        .font(theme::style(11.5, 460.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap()
+                }))
                 .children(
                     s.plugin_permission_updates
                         .iter()
@@ -10109,6 +10351,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         .w_full()
         .gap(0.0)
         .growth(GrowthSpec::default())
+        .virtualize(180.0)
         .child(section_label("Plugin Marketplace").key("plugins-label-marketplace"))
         .child(topbar);
     if let Some(error) = &s.marketplace_error {
@@ -10134,43 +10377,50 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         body = body.child(banner);
     }
     if s.marketplace_loading && s.marketplace_plugins.is_empty() {
-        body = body.child(el().h(14.0)).child(settings_card(
-            "marketplace-loading-card",
-            vec![
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
+        body = body
+            .child(el().key("marketplace-loading-spacer").h(14.0))
+            .child(settings_card(
+                "marketplace-loading-card",
+                vec![
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .px(16.0)
+                        .py(14.0)
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(theme::accent()))
+                        .child(
+                            text("Loading plugin catalog...")
+                                .font(theme::style(12.5, 500.0))
+                                .color(theme::muted()),
+                        ),
+                ],
+            ));
+    } else if filtered.is_empty() {
+        body = body
+            .child(el().key("marketplace-empty-spacer").h(14.0))
+            .child(settings_card(
+                "marketplace-empty-card",
+                vec![
+                    text(if query.is_empty() {
+                        "No plugins are available in the registry yet."
+                    } else {
+                        "No plugins match your search."
+                    })
+                    .font(theme::style(12.5, 500.0).lh(17.0))
+                    .color(theme::muted())
                     .px(16.0)
                     .py(14.0)
-                    .child(el().size(8.0, 8.0).radius(4.0).fill(theme::accent()))
-                    .child(
-                        text("Loading plugin catalog...")
-                            .font(theme::style(12.5, 500.0))
-                            .color(theme::muted()),
-                    ),
-            ],
-        ));
-    } else if filtered.is_empty() {
-        body = body.child(el().h(14.0)).child(settings_card(
-            "marketplace-empty-card",
-            vec![
-                text(if query.is_empty() {
-                    "No plugins are available in the registry yet."
-                } else {
-                    "No plugins match your search."
-                })
-                .font(theme::style(12.5, 500.0).lh(17.0))
-                .color(theme::muted())
-                .px(16.0)
-                .py(14.0)
-                .wrap(),
-            ],
-        ));
+                    .wrap(),
+                ],
+            ));
     } else {
         for plugin in filtered {
             body = body
-                .child(el().h(14.0))
+                .child(
+                    el().key(format!("marketplace-spacer-{}", plugin.id))
+                        .h(14.0),
+                )
                 .child(settings_marketplace_card(s, plugin));
         }
     }

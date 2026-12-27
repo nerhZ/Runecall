@@ -9,7 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::DeflateDecoder;
 use minisign_verify::{PublicKey, Signature};
-use runecall_plugin_proto::manifest::{PermissionsSpec, PluginManifest};
+use runecall_plugin_proto::manifest::{
+    PermissionsSpec, PluginManifest, PreferenceKind, PreferenceSpec,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -53,6 +55,11 @@ pub struct MarketplacePlugin {
     pub default_keyword: Option<String>,
     pub default_hotkey: Option<String>,
     pub permissions: ManifestPermissions,
+    /// Directory-relevant preference schema as advertised by the registry. `None`
+    /// means the registry entry does not declare preferences, so install/update
+    /// reviews cannot display or verify preference-schema changes for that entry.
+    #[serde(default)]
+    pub preferences: Option<Vec<PreferenceSpec>>,
     pub artifacts: BTreeMap<String, MarketplaceArtifact>,
 }
 
@@ -70,11 +77,11 @@ pub struct MarketplaceArtifact {
     pub size_bytes: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarketplaceInstallRequest {
     pub plugin_id: String,
     pub expected_version: Option<String>,
-    pub max_allowed_permissions: Option<ManifestPermissions>,
+    pub max_allowed_surface: Option<ApprovedPluginSurface>,
     pub url: String,
     pub sha256: String,
     pub plugins_dir: PathBuf,
@@ -100,6 +107,10 @@ pub struct PendingPluginPermissionUpdate {
 fn display_permission_path(path: &str) -> String {
     if path.is_empty() || path.trim() != path || path.chars().any(char::is_control) {
         format!("{path:?}")
+    } else if path.starts_with("$PREF_") {
+        format!(
+            "{path} (directory preference variable; active only after the user selects a folder in Settings)"
+        )
     } else {
         path.to_owned()
     }
@@ -150,6 +161,134 @@ pub fn newly_added_permissions(
         if !contains_ci(&installed.registry_read, key) {
             added.push(format!("Registry read ({})", key.trim()));
         }
+    }
+    added
+}
+
+/// The security-relevant schema of one preference: kind, secret flag, and default.
+/// Changes to any of these can alter whether a preference can become a filesystem
+/// read root, so install/update reviews and auto-update hold-back compare them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectoryPreferenceSchema {
+    pub kind: PreferenceKind,
+    pub secret: bool,
+    pub default: Option<serde_json::Value>,
+}
+
+impl DirectoryPreferenceSchema {
+    fn of(preference: &PreferenceSpec) -> Self {
+        Self {
+            kind: preference.kind,
+            secret: preference.is_effective_secret(),
+            default: preference.default.clone(),
+        }
+    }
+
+    /// True when this schema can act as a filesystem read root (non-secret directory).
+    fn is_directory_root(&self) -> bool {
+        self.kind == PreferenceKind::Directory && !self.secret
+    }
+}
+
+/// The permission surface a user approved for a plugin: declared permissions plus the
+/// preference schema. `preferences` is `None` when the source (for example a registry
+/// entry) did not declare preferences, in which case schema comparison is skipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovedPluginSurface {
+    pub permissions: ManifestPermissions,
+    pub preferences: Option<BTreeMap<String, DirectoryPreferenceSchema>>,
+}
+
+impl ApprovedPluginSurface {
+    pub fn from_manifest(manifest: &PluginManifest) -> Self {
+        Self {
+            permissions: manifest.permissions.clone(),
+            preferences: Some(directory_preference_schema_map(&manifest.preferences)),
+        }
+    }
+
+    pub fn from_registry(plugin: &MarketplacePlugin) -> Self {
+        Self {
+            permissions: plugin.permissions.clone(),
+            preferences: plugin
+                .preferences
+                .as_deref()
+                .map(directory_preference_schema_map),
+        }
+    }
+}
+
+pub fn directory_preference_schema_map(
+    preferences: &[PreferenceSpec],
+) -> BTreeMap<String, DirectoryPreferenceSchema> {
+    preferences
+        .iter()
+        .map(|preference| {
+            (
+                preference.key.clone(),
+                DirectoryPreferenceSchema::of(preference),
+            )
+        })
+        .collect()
+}
+
+/// Labels for directory-preference schema changes in `candidate` relative to
+/// `installed` that can create or alter a filesystem read root. Removals and changes
+/// between two non-directory kinds are not listed (they cannot grant new access).
+pub fn newly_added_directory_preferences(
+    installed: &BTreeMap<String, DirectoryPreferenceSchema>,
+    candidate: &BTreeMap<String, DirectoryPreferenceSchema>,
+) -> Vec<String> {
+    let mut added = Vec::new();
+    for (key, candidate_schema) in candidate {
+        match installed.get(key) {
+            None => {
+                if candidate_schema.is_directory_root() {
+                    added.push(format!("Directory preference '{key}' (new)"));
+                }
+            }
+            Some(installed_schema) => {
+                if installed_schema == candidate_schema {
+                    continue;
+                }
+                if !installed_schema.is_directory_root() && !candidate_schema.is_directory_root() {
+                    continue;
+                }
+                if installed_schema.kind != candidate_schema.kind {
+                    added.push(format!(
+                        "Directory preference '{key}' (kind changed from {:?} to {:?})",
+                        installed_schema.kind, candidate_schema.kind
+                    ));
+                } else if installed_schema.secret != candidate_schema.secret {
+                    added.push(format!(
+                        "Directory preference '{key}' (secret flag changed)"
+                    ));
+                } else {
+                    added.push(format!("Directory preference '{key}' (default changed)"));
+                }
+            }
+        }
+    }
+    added
+}
+
+/// Combined review labels for a candidate plugin: newly added permissions plus
+/// directory-preference schema changes. `candidate_preferences` is `None` when the
+/// source did not declare preferences (registry entries may omit them); the
+/// extraction-time check always passes the parsed manifest's preferences.
+pub fn newly_added_permission_surface(
+    installed: &ApprovedPluginSurface,
+    candidate_permissions: &ManifestPermissions,
+    candidate_preferences: Option<&[PreferenceSpec]>,
+) -> Vec<String> {
+    let mut added = newly_added_permissions(&installed.permissions, candidate_permissions);
+    if let (Some(installed_preferences), Some(candidate_preferences)) =
+        (&installed.preferences, candidate_preferences)
+    {
+        added.extend(newly_added_directory_preferences(
+            installed_preferences,
+            &directory_preference_schema_map(candidate_preferences),
+        ));
     }
     added
 }
@@ -706,7 +845,7 @@ pub fn extract_verified_plugin_zip_with_constraints(
     zip_bytes: &[u8],
     expected_plugin_id: &str,
     expected_version: Option<&str>,
-    max_allowed_permissions: Option<&ManifestPermissions>,
+    max_allowed_surface: Option<&ApprovedPluginSurface>,
     expected_sha256: &str,
     plugins_dir: &Path,
 ) -> Result<PathBuf, String> {
@@ -796,11 +935,15 @@ pub fn extract_verified_plugin_zip_with_constraints(
                 manifest.version
             ));
         }
-        if let Some(allowed) = max_allowed_permissions {
-            let added = newly_added_permissions(allowed, &manifest.permissions);
+        if let Some(allowed) = max_allowed_surface {
+            let added = newly_added_permission_surface(
+                allowed,
+                &manifest.permissions,
+                Some(&manifest.preferences),
+            );
             if !added.is_empty() {
                 return Err(format!(
-                    "plugin.toml requests additional permissions not approved for auto-update: {}",
+                    "plugin.toml requests additional permissions or preference-schema changes not approved for this install: {}",
                     added.join(", ")
                 ));
             }
@@ -1356,7 +1499,10 @@ mod tests {
             ("app.exe", b"bin"),
         ]);
         let hash = sha256_hex(&zip);
-        let allowed = ManifestPermissions::default();
+        let allowed = ApprovedPluginSurface {
+            permissions: ManifestPermissions::default(),
+            preferences: Some(BTreeMap::new()),
+        };
         let err = extract_verified_plugin_zip_with_constraints(
             &zip,
             "perm-check",
@@ -1369,9 +1515,12 @@ mod tests {
         assert!(err.contains("additional permissions"), "{err}");
         assert!(err.contains("Clipboard"), "{err}");
 
-        let allowed_with_clipboard = ManifestPermissions {
-            clipboard: true,
-            ..ManifestPermissions::default()
+        let allowed_with_clipboard = ApprovedPluginSurface {
+            permissions: ManifestPermissions {
+                clipboard: true,
+                ..ManifestPermissions::default()
+            },
+            preferences: Some(BTreeMap::new()),
         };
         assert!(
             extract_verified_plugin_zip_with_constraints(
@@ -1379,6 +1528,234 @@ mod tests {
                 "perm-check",
                 Some("1.1.0"),
                 Some(&allowed_with_clipboard),
+                &hash,
+                &plugins_dir,
+            )
+            .is_ok()
+        );
+    }
+
+    fn dir_pref(
+        key: &str,
+        kind: PreferenceKind,
+        secret: bool,
+        default: Option<&str>,
+    ) -> PreferenceSpec {
+        PreferenceSpec {
+            key: key.into(),
+            title: key.into(),
+            description: None,
+            kind,
+            required: false,
+            secret,
+            default: default.map(|value| serde_json::Value::String(value.to_owned())),
+            options: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn newly_added_directory_preferences_labels_schema_changes() {
+        let installed = directory_preference_schema_map(&[
+            dir_pref("vault_path", PreferenceKind::Directory, false, Some("")),
+            dir_pref("note", PreferenceKind::Text, false, None),
+        ]);
+
+        // New directory preference.
+        let candidate = directory_preference_schema_map(&[
+            dir_pref("vault_path", PreferenceKind::Directory, false, Some("")),
+            dir_pref("note", PreferenceKind::Text, false, None),
+            dir_pref("extra_dir", PreferenceKind::Directory, false, None),
+        ]);
+        assert_eq!(
+            newly_added_directory_preferences(&installed, &candidate),
+            vec!["Directory preference 'extra_dir' (new)"]
+        );
+
+        // Kind change text -> directory (the silent-grant vector).
+        let candidate = directory_preference_schema_map(&[
+            dir_pref("vault_path", PreferenceKind::Directory, false, Some("")),
+            dir_pref("note", PreferenceKind::Directory, false, None),
+        ]);
+        let labels = newly_added_directory_preferences(&installed, &candidate);
+        assert_eq!(labels.len(), 1, "{labels:?}");
+        assert!(labels[0].contains("'note'"), "{labels:?}");
+        assert!(labels[0].contains("kind changed"), "{labels:?}");
+
+        // Default change on a directory preference.
+        let candidate = directory_preference_schema_map(&[
+            dir_pref(
+                "vault_path",
+                PreferenceKind::Directory,
+                false,
+                Some("C:/default"),
+            ),
+            dir_pref("note", PreferenceKind::Text, false, None),
+        ]);
+        assert_eq!(
+            newly_added_directory_preferences(&installed, &candidate),
+            vec!["Directory preference 'vault_path' (default changed)"]
+        );
+
+        // Secret flag change on a directory preference.
+        let candidate = directory_preference_schema_map(&[
+            dir_pref("vault_path", PreferenceKind::Directory, true, Some("")),
+            dir_pref("note", PreferenceKind::Text, false, None),
+        ]);
+        assert_eq!(
+            newly_added_directory_preferences(&installed, &candidate),
+            vec!["Directory preference 'vault_path' (secret flag changed)"]
+        );
+
+        // Non-directory schema changes and removals grant nothing new: no labels.
+        let candidate = directory_preference_schema_map(&[dir_pref(
+            "note",
+            PreferenceKind::Text,
+            false,
+            Some("changed"),
+        )]);
+        assert!(newly_added_directory_preferences(&installed, &candidate).is_empty());
+        // Identical schemas: no labels.
+        assert!(newly_added_directory_preferences(&installed, &installed).is_empty());
+    }
+
+    #[test]
+    fn permission_surface_combines_permissions_and_preference_schema() {
+        let installed_manifest = PluginManifest {
+            id: "perm-check".into(),
+            name: "Perm Check".into(),
+            version: "1.0.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "test".into(),
+            author: "Runecall".into(),
+            homepage: None,
+            icon: None,
+            executable: runecall_plugin_proto::manifest::ExecutableSpec::Single("app.exe".into()),
+            commands: vec![runecall_plugin_proto::manifest::CommandSpec {
+                id: "run".into(),
+                title: "Run".into(),
+                subtitle: None,
+                mode: runecall_plugin_proto::manifest::CommandMode::View,
+                keyword: None,
+                keywords: Vec::new(),
+                placeholder: None,
+                icon: None,
+                default_hotkey: None,
+            }],
+            permissions: ManifestPermissions::default(),
+            preferences: vec![dir_pref("vault_path", PreferenceKind::Text, false, None)],
+        };
+        let surface = ApprovedPluginSurface::from_manifest(&installed_manifest);
+
+        // Candidate adds a fs_read root referencing a now-directory preference.
+        let candidate_permissions = ManifestPermissions {
+            fs_read: vec!["$PREF_VAULT_PATH".to_owned()],
+            ..ManifestPermissions::default()
+        };
+        let candidate_preferences = vec![dir_pref(
+            "vault_path",
+            PreferenceKind::Directory,
+            false,
+            None,
+        )];
+        let labels = newly_added_permission_surface(
+            &surface,
+            &candidate_permissions,
+            Some(&candidate_preferences),
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("Files read")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("kind changed")),
+            "{labels:?}"
+        );
+
+        // Registry entries that do not declare preferences skip the schema comparison.
+        let labels = newly_added_permission_surface(&surface, &candidate_permissions, None);
+        assert!(
+            labels.iter().all(|label| !label.contains("kind changed")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn extract_rejects_directory_preference_schema_escalation() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        // Archive manifest: vault_path flips from text to directory and declares the root.
+        let manifest_with_directory_pref = format!(
+            "{}\n[[preferences]]\nkey = \"vault_path\"\ntitle = \"Vault\"\nkind = \"directory\"\n\n[permissions]\nfs_read = [\"$PREF_VAULT_PATH\"]\n",
+            String::from_utf8(manifest_bytes("perm-check", "1.1.0", "app.exe")).unwrap()
+        );
+        let zip = stored_zip(&[
+            ("plugin.toml", manifest_with_directory_pref.as_bytes()),
+            ("app.exe", b"bin"),
+        ]);
+        let hash = sha256_hex(&zip);
+
+        // Approved surface: vault_path was a text preference with no fs_read roots.
+        let allowed = ApprovedPluginSurface {
+            permissions: ManifestPermissions::default(),
+            preferences: Some(directory_preference_schema_map(&[dir_pref(
+                "vault_path",
+                PreferenceKind::Text,
+                false,
+                None,
+            )])),
+        };
+        let err = extract_verified_plugin_zip_with_constraints(
+            &zip,
+            "perm-check",
+            Some("1.1.0"),
+            Some(&allowed),
+            &hash,
+            &plugins_dir,
+        )
+        .unwrap_err();
+        assert!(err.contains("preference-schema changes"), "{err}");
+        assert!(err.contains("vault_path"), "{err}");
+
+        // An approved surface that already includes the directory schema installs fine.
+        let allowed_directory = ApprovedPluginSurface {
+            permissions: ManifestPermissions {
+                fs_read: vec!["$PREF_VAULT_PATH".to_owned()],
+                ..ManifestPermissions::default()
+            },
+            preferences: Some(directory_preference_schema_map(&[dir_pref(
+                "vault_path",
+                PreferenceKind::Directory,
+                false,
+                None,
+            )])),
+        };
+        assert!(
+            extract_verified_plugin_zip_with_constraints(
+                &zip,
+                "perm-check",
+                Some("1.1.0"),
+                Some(&allowed_directory),
+                &hash,
+                &plugins_dir,
+            )
+            .is_ok()
+        );
+
+        // A surface without declared preferences skips schema comparison (registry
+        // entries may omit preferences); the grant marker remains the backstop.
+        let allowed_undeclared = ApprovedPluginSurface {
+            permissions: ManifestPermissions {
+                fs_read: vec!["$PREF_VAULT_PATH".to_owned()],
+                ..ManifestPermissions::default()
+            },
+            preferences: None,
+        };
+        assert!(
+            extract_verified_plugin_zip_with_constraints(
+                &zip,
+                "perm-check",
+                Some("1.1.0"),
+                Some(&allowed_undeclared),
                 &hash,
                 &plugins_dir,
             )

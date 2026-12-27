@@ -605,6 +605,50 @@ pub fn scene_settings_guide(state: &mut AppState) {
     open_settings_scene(state, crate::model::SettingsTab::Guide);
 }
 
+pub fn scene_settings_plugins(state: &mut AppState) {
+    apply_demo(state);
+    let manifest: runecall_plugin_proto::manifest::PluginManifest = toml::from_str(&format!(
+        r#"
+id = "demo-ui"
+name = "Demo UI"
+version = "1.2.3"
+protocol = {}
+description = "Search and control demo playback from Runecall."
+author = "Runecall"
+executable = "demo-ui.exe"
+
+[[commands]]
+id = "search"
+title = "Spotify Search"
+mode = "view"
+keyword = "sp"
+default_hotkey = "Alt+S"
+
+[[commands]]
+id = "connect"
+title = "Spotify Connect"
+mode = "view"
+keyword = "con"
+
+[[commands]]
+id = "toggle"
+title = "Play Pause"
+mode = "no-view"
+default_hotkey = "Alt+P"
+"#,
+        runecall_plugin_proto::PROTOCOL_VERSION
+    ))
+    .expect("settings plugin snapshot manifest");
+    state.plugins = vec![crate::plugins::DiscoveredPlugin {
+        manifest,
+        plugin_dir: std::path::PathBuf::from("C:/plugins/demo-ui"),
+        executable_path: std::path::PathBuf::from("C:/plugins/demo-ui/demo-ui.exe"),
+        is_dev: false,
+    }];
+    state.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Installed;
+    open_settings_scene(state, crate::model::SettingsTab::Plugins);
+}
+
 fn scene_theme(state: &mut AppState, key: &str) {
     apply_demo(state);
     state.settings.theme = key.into();
@@ -974,6 +1018,20 @@ pub fn scene_commands(state: &mut AppState) {
     state.local.pinned = vec!["clip-demo-2".into()];
     state.clipboard.set_pinned(&state.local.pinned);
     state.set_query_text("my");
+}
+
+pub fn scene_update(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("update");
+}
+
+pub fn scene_alias(state: &mut AppState) {
+    apply_demo(state);
+    state
+        .local
+        .aliases
+        .insert("app:spotify".into(), "sp".into());
+    state.set_query_text("sptoif");
 }
 
 pub fn scene_applications(state: &mut AppState) {
@@ -1976,6 +2034,7 @@ pub const SCENES: &[Scene] = &[
     ("settings-hotkeys", scene_settings_hotkeys),
     ("settings-guide", scene_settings_guide),
     ("settings-appearance", scene_settings_appearance),
+    ("settings-plugins", scene_settings_plugins),
     ("theme-paper", scene_theme_paper),
     ("theme-blush", scene_theme_blush),
     ("theme-aero", scene_theme_aero),
@@ -2022,6 +2081,8 @@ pub const SCENES: &[Scene] = &[
     ("dependencies", scene_dependencies),
     ("gen", scene_gen),
     ("commands", scene_commands),
+    ("update", scene_update),
+    ("alias", scene_alias),
     ("notes-scope", scene_notes_scope),
     ("notes", scene_notes),
     ("note-zoom", scene_note_zoom),

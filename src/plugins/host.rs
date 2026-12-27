@@ -27,7 +27,7 @@ use super::permissions::{
     check_open_uri, check_registry_read,
 };
 use super::store::PluginStore;
-use super::{DiscoveredPlugin, PluginIssue, PluginPaths};
+use super::{DiscoveredPlugin, PluginIssue, PluginPaths, merge_preference_fs_vars};
 use crate::platform::PluginProcessHandle;
 
 const MAX_FS_READ_BYTES: usize = 4 * 1024 * 1024;
@@ -321,7 +321,7 @@ impl PluginSession {
         }
     }
 
-    fn handle_host_request(
+    pub(crate) fn handle_host_request(
         &self,
         request: RpcRequest,
         services: &dyn PluginHostServices,
@@ -478,6 +478,12 @@ impl PluginSession {
                 let mut vars = services.fs_vars();
                 vars.entry("PLUGIN_DIR".to_owned())
                     .or_insert_with(|| self.plugin.plugin_dir.clone());
+                merge_preference_fs_vars(
+                    &mut vars,
+                    &store,
+                    plugin_id,
+                    &self.plugin.manifest.preferences,
+                );
                 let canonical = check_fs_read_path(perms, Path::new(&params.path), &vars)
                     .map_err(permission_error)?;
                 let max_bytes = params.max_bytes.min(MAX_FS_READ_BYTES);
@@ -490,6 +496,12 @@ impl PluginSession {
                 let mut vars = services.fs_vars();
                 vars.entry("PLUGIN_DIR".to_owned())
                     .or_insert_with(|| self.plugin.plugin_dir.clone());
+                merge_preference_fs_vars(
+                    &mut vars,
+                    &store,
+                    plugin_id,
+                    &self.plugin.manifest.preferences,
+                );
                 let canonical = check_fs_read_path(perms, Path::new(&params.path), &vars)
                     .map_err(permission_error)?;
                 let read_dir = std::fs::read_dir(&canonical)
@@ -790,16 +802,19 @@ fn render_frame_title(frame: &RenderFrame) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::fs;
     use std::sync::{Arc, Condvar, Mutex};
     use std::thread;
 
     use runecall_plugin_proto::manifest::{
-        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest,
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest, PreferenceKind,
+        PreferenceSpec,
     };
     use runecall_plugin_proto::rpc::IndexEntry;
     use runecall_plugin_proto::ui::{ActionKind, ListView, View};
     use runecall_plugin_sdk::builders::{ListItemBuilder, ListViewBuilder, RenderFrameBuilder};
     use runecall_plugin_sdk::{HostClient, Plugin as SdkPlugin, SdkError, run_io};
+    use serde_json::json;
 
     use super::*;
     use crate::plugins::PluginPaths;
@@ -1598,5 +1613,482 @@ mod tests {
         assert_eq!(manager.reap_idle(), 0);
         manager.shutdown_all();
         assert!(manager.sessions.is_empty());
+    }
+
+    fn pref_spec(key: &str, kind: PreferenceKind, secret: bool) -> PreferenceSpec {
+        PreferenceSpec {
+            key: key.into(),
+            title: format!("Title {key}"),
+            description: None,
+            kind,
+            required: false,
+            secret,
+            default: None,
+            options: Vec::new(),
+        }
+    }
+
+    /// Schema hash binding a grant to the given preference's current manifest schema.
+    fn schema_hash_for(preferences: &[PreferenceSpec], key: &str) -> String {
+        crate::plugins::directory_preference_schema_hash(
+            preferences
+                .iter()
+                .find(|preference| preference.key == key)
+                .expect("preference must exist"),
+        )
+    }
+
+    fn fs_pref_session(
+        dir: &Path,
+        paths: PluginPaths,
+        preferences: Vec<PreferenceSpec>,
+        fs_read: Vec<String>,
+    ) -> PluginSession {
+        let mut plugin = discovered_plugin(dir);
+        plugin.manifest.preferences = preferences;
+        plugin.manifest.permissions.fs_read = fs_read;
+        PluginSession::from_transport(
+            plugin,
+            paths,
+            Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+            Box::new(Vec::<u8>::new()),
+            None,
+        )
+    }
+
+    fn fs_read_request(id: i64, path: &str) -> RpcRequest {
+        RpcRequest::new(
+            id,
+            methods::HOST_FS_READ_TEXT,
+            serde_json::to_value(FsReadTextParams {
+                path: path.into(),
+                max_bytes: 4096,
+            })
+            .unwrap(),
+        )
+    }
+
+    fn fs_list_request(id: i64, path: &str) -> RpcRequest {
+        RpcRequest::new(
+            id,
+            methods::HOST_FS_LIST_DIR,
+            serde_json::to_value(FsListDirParams { path: path.into() }).unwrap(),
+        )
+    }
+
+    fn expect_fs_denied(response: RpcResponse, context: &str) {
+        assert_eq!(
+            response
+                .error
+                .unwrap_or_else(|| panic!("{context}: expected a permission denial"))
+                .code,
+            ERR_PERMISSION_DENIED,
+            "{context}"
+        );
+    }
+
+    #[test]
+    fn fs_read_rpc_enforces_directory_preference_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let vault_a = dir.path().join("vault-a");
+        let vault_b = dir.path().join("vault-b");
+        let sibling = dir.path().join("vault-a-sibling");
+        let outside = dir.path().join("outside");
+        for directory in [&vault_a, &vault_b, &sibling, &outside] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(vault_a.join("note.md"), "alpha").unwrap();
+        fs::write(vault_b.join("note.md"), "beta").unwrap();
+        fs::write(sibling.join("note.md"), "sibling").unwrap();
+        fs::write(outside.join("secret.txt"), "no").unwrap();
+
+        let preferences = vec![
+            pref_spec("vault_path", PreferenceKind::Directory, false),
+            pref_spec("vault_name", PreferenceKind::Text, false),
+            pref_spec("secret_vault", PreferenceKind::Directory, true),
+        ];
+        let session = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            preferences.clone(),
+            vec![
+                "$PREF_VAULT_PATH".to_owned(),
+                "$PREF_VAULT_NAME".to_owned(),
+                "$PREF_SECRET_VAULT".to_owned(),
+            ],
+        );
+        let services = TestServices::new(100);
+        let store = PluginStore::new(paths.clone());
+        let plugin_id = "integration-plugin";
+        let a_text = vault_a.display().to_string();
+        let b_text = vault_b.display().to_string();
+
+        // Unset preference: the variable is undefined, so the check fails closed.
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(1, "$PREF_VAULT_PATH/note.md"), &services),
+            "unset preference",
+        );
+
+        // A stored value WITHOUT an explicit user-selection grant fails closed
+        // (legacy records and defaults laundered by untouched Settings saves).
+        store
+            .prefs_set(plugin_id, "vault_path", json!(a_text.clone()))
+            .unwrap();
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(2, "$PREF_VAULT_PATH/note.md"), &services),
+            "stored value without grant",
+        );
+
+        // Explicit user selection (stored value + matching grant) allows reads inside.
+        store
+            .dir_grant_set(
+                plugin_id,
+                "vault_path",
+                &a_text,
+                &schema_hash_for(&preferences, "vault_path"),
+            )
+            .unwrap();
+        let ok =
+            session.handle_host_request(fs_read_request(3, "$PREF_VAULT_PATH/note.md"), &services);
+        assert!(
+            ok.error.is_none(),
+            "read inside the selected vault failed: {:?}",
+            ok.error
+        );
+        let content: FsReadTextResult = serde_json::from_value(ok.result.unwrap()).unwrap();
+        assert_eq!(content.content, "alpha");
+        let absolute = session.handle_host_request(
+            fs_read_request(4, &vault_a.join("note.md").display().to_string()),
+            &services,
+        );
+        assert!(
+            absolute.error.is_none(),
+            "absolute path inside vault denied"
+        );
+
+        // Outside and sibling paths are denied.
+        expect_fs_denied(
+            session.handle_host_request(
+                fs_read_request(5, &outside.join("secret.txt").display().to_string()),
+                &services,
+            ),
+            "outside path",
+        );
+        expect_fs_denied(
+            session.handle_host_request(
+                fs_read_request(6, &sibling.join("note.md").display().to_string()),
+                &services,
+            ),
+            "sibling path",
+        );
+
+        // A text preference never becomes a root, even with a stored value and a grant.
+        store
+            .prefs_set(plugin_id, "vault_name", json!(a_text.clone()))
+            .unwrap();
+        store
+            .dir_grant_set(
+                plugin_id,
+                "vault_name",
+                &a_text,
+                &schema_hash_for(&preferences, "vault_name"),
+            )
+            .unwrap();
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(7, "$PREF_VAULT_NAME/note.md"), &services),
+            "text preference root",
+        );
+
+        // A secret directory preference never becomes a root, even with a grant.
+        store
+            .secret_pref_set(plugin_id, "secret_vault", &a_text)
+            .unwrap();
+        store
+            .dir_grant_set(
+                plugin_id,
+                "secret_vault",
+                &a_text,
+                &schema_hash_for(&preferences, "secret_vault"),
+            )
+            .unwrap();
+        expect_fs_denied(
+            session
+                .handle_host_request(fs_read_request(8, "$PREF_SECRET_VAULT/note.md"), &services),
+            "secret preference root",
+        );
+
+        // Changing the stored value without updating the grant fails closed
+        // (the value changed outside an explicit Settings save).
+        store
+            .prefs_set(plugin_id, "vault_path", json!(b_text.clone()))
+            .unwrap();
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(9, "$PREF_VAULT_PATH/note.md"), &services),
+            "grant mismatch after out-of-band value change",
+        );
+
+        // An explicit re-selection (new stored value + new grant) moves the root
+        // without a restart.
+        store
+            .dir_grant_set(
+                plugin_id,
+                "vault_path",
+                &b_text,
+                &schema_hash_for(&preferences, "vault_path"),
+            )
+            .unwrap();
+        let moved =
+            session.handle_host_request(fs_read_request(10, "$PREF_VAULT_PATH/note.md"), &services);
+        assert!(
+            moved.error.is_none(),
+            "read inside the new vault failed: {:?}",
+            moved.error
+        );
+        let content: FsReadTextResult = serde_json::from_value(moved.result.unwrap()).unwrap();
+        assert_eq!(content.content, "beta");
+        expect_fs_denied(
+            session.handle_host_request(
+                fs_read_request(11, &vault_a.join("note.md").display().to_string()),
+                &services,
+            ),
+            "old vault after preference change",
+        );
+
+        // Clearing the preference (empty value + revoked grant) fails closed again.
+        store.prefs_set(plugin_id, "vault_path", json!("")).unwrap();
+        store.dir_grant_delete(plugin_id, "vault_path").unwrap();
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(12, "$PREF_VAULT_PATH/note.md"), &services),
+            "cleared preference",
+        );
+    }
+
+    #[test]
+    fn fs_read_rpc_denies_undeclared_roots_and_lists_selected_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let vault = dir.path().join("vault");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(vault.join("note.md"), "alpha").unwrap();
+        fs::write(outside.join("secret.txt"), "no").unwrap();
+
+        let preferences = vec![pref_spec("vault_path", PreferenceKind::Directory, false)];
+        let store = PluginStore::new(paths.clone());
+        let vault_text = vault.display().to_string();
+        store
+            .prefs_set(
+                "integration-plugin",
+                "vault_path",
+                json!(vault_text.clone()),
+            )
+            .unwrap();
+        store
+            .dir_grant_set(
+                "integration-plugin",
+                "vault_path",
+                &vault_text,
+                &schema_hash_for(&preferences, "vault_path"),
+            )
+            .unwrap();
+        let services = TestServices::new(100);
+
+        // No implicit grant: the variable resolves, but fs_read declares nothing.
+        let session = fs_pref_session(dir.path(), paths.clone(), preferences.clone(), vec![]);
+        expect_fs_denied(
+            session.handle_host_request(fs_read_request(1, "$PREF_VAULT_PATH/note.md"), &services),
+            "undeclared root",
+        );
+
+        // With the root declared, directory listing works inside and fails outside.
+        let session = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            preferences,
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        let listed = session.handle_host_request(fs_list_request(2, "$PREF_VAULT_PATH"), &services);
+        assert!(
+            listed.error.is_none(),
+            "list inside the selected vault failed: {:?}",
+            listed.error
+        );
+        let result: FsListDirResult = serde_json::from_value(listed.result.unwrap()).unwrap();
+        assert!(result.entries.iter().any(|entry| entry.name == "note.md"));
+        expect_fs_denied(
+            session.handle_host_request(
+                fs_list_request(3, &outside.display().to_string()),
+                &services,
+            ),
+            "list outside the selected vault",
+        );
+    }
+
+    #[test]
+    fn fs_read_rpc_schema_changes_fail_closed_without_destroying_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let vault = dir.path().join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("note.md"), "alpha").unwrap();
+        let vault_text = vault.display().to_string();
+        let store = PluginStore::new(paths.clone());
+        let services = TestServices::new(100);
+        let plugin_id = "integration-plugin";
+
+        let v1 = vec![pref_spec("vault_path", PreferenceKind::Directory, false)];
+        store
+            .prefs_set(plugin_id, "vault_path", json!(vault_text.clone()))
+            .unwrap();
+        store
+            .dir_grant_set(
+                plugin_id,
+                "vault_path",
+                &vault_text,
+                &schema_hash_for(&v1, "vault_path"),
+            )
+            .unwrap();
+
+        let read = |session: &PluginSession, id: i64| {
+            session.handle_host_request(fs_read_request(id, "$PREF_VAULT_PATH/note.md"), &services)
+        };
+        // Models AppState::reload_plugins revoking against the on-disk manifest of an
+        // approved update (the only persistent revocation path besides explicit user
+        // revocation and uninstall).
+        let model_reload =
+            |prefs: &[PreferenceSpec]| store.revoke_stale_dir_grants(plugin_id, prefs).unwrap();
+
+        // v1 (directory): the granted root allows reads.
+        let session_v1 = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            v1.clone(),
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        assert!(
+            read(&session_v1, 1).error.is_none(),
+            "v1 grant must allow reads"
+        );
+
+        // v2 (kind changed to text): the check fails closed in memory, but the grant
+        // is NOT destroyed: permission checks never write to the store because the
+        // session's manifest slice may be a stale snapshot.
+        let v2_text = vec![pref_spec("vault_path", PreferenceKind::Text, false)];
+        let session_v2 = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            v2_text.clone(),
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        expect_fs_denied(read(&session_v2, 2), "kind changed to text");
+        assert_eq!(
+            store.load_dir_grants(plugin_id).unwrap().len(),
+            1,
+            "a permission check under a changed schema must not delete the grant"
+        );
+
+        // The approved v2 update installs and reloads: reload revokes the stale grant.
+        assert!(model_reload(&v2_text));
+        assert!(store.load_dir_grants(plugin_id).unwrap().is_empty());
+
+        // v3 (back to the original directory schema): the round trip must NOT
+        // reactivate the old grant; a fresh explicit selection is required.
+        let session_v3 = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            v1.clone(),
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        expect_fs_denied(
+            read(&session_v3, 3),
+            "directory -> text -> directory round trip across a reload",
+        );
+
+        // A fresh explicit selection under v3 grants again.
+        store
+            .dir_grant_set(
+                plugin_id,
+                "vault_path",
+                &vault_text,
+                &schema_hash_for(&v1, "vault_path"),
+            )
+            .unwrap();
+        assert!(
+            read(&session_v3, 4).error.is_none(),
+            "fresh explicit selection must re-grant"
+        );
+
+        // Secret-flag round trip: the check denies and preserves the grant; the
+        // reload under the secret schema revokes it; flipping back stays closed.
+        let v2_secret = vec![pref_spec("vault_path", PreferenceKind::Directory, true)];
+        let session_secret = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            v2_secret.clone(),
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        expect_fs_denied(read(&session_secret, 5), "secret-flag change");
+        assert_eq!(store.load_dir_grants(plugin_id).unwrap().len(), 1);
+        assert!(model_reload(&v2_secret));
+        expect_fs_denied(
+            read(&session_v3, 6),
+            "secret-flag round trip across a reload must not reactivate the old grant",
+        );
+
+        // A grant bound to a stale schema hash (for example recorded before a
+        // default change) is denied even when the value still matches; the check
+        // preserves it and the reload path revokes it.
+        store
+            .dir_grant_set(plugin_id, "vault_path", &vault_text, "stale-schema-hash")
+            .unwrap();
+        expect_fs_denied(read(&session_v3, 7), "stale schema hash");
+        assert_eq!(
+            store.load_dir_grants(plugin_id).unwrap().len(),
+            1,
+            "a check must not delete a stale-hash grant"
+        );
+        assert!(model_reload(&v1));
+        assert!(store.load_dir_grants(plugin_id).unwrap().is_empty());
+
+        // Round-4 L-1 regression at RPC level: a fresh grant bound to a NEWER schema
+        // (M2, changed default) must survive a request carrying the OLD M1 snapshot
+        // (an old queued artwork request or an old plugin session), and must still
+        // authorize reads under M2.
+        let m1 = vec![pref_spec("vault_path", PreferenceKind::Directory, false)];
+        let mut m2_pref = pref_spec("vault_path", PreferenceKind::Directory, false);
+        m2_pref.default = Some(json!("C:/new-author-default"));
+        let m2 = vec![m2_pref];
+        let m2_hash = schema_hash_for(&m2, "vault_path");
+        store
+            .dir_grant_set(plugin_id, "vault_path", &vault_text, &m2_hash)
+            .unwrap();
+        let session_m1 = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            m1,
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        let session_m2 = fs_pref_session(
+            dir.path(),
+            paths.clone(),
+            m2,
+            vec!["$PREF_VAULT_PATH".to_owned()],
+        );
+        expect_fs_denied(read(&session_m1, 8), "stale M1 snapshot must not inject");
+        assert_eq!(
+            store
+                .load_dir_grants(plugin_id)
+                .unwrap()
+                .get("vault_path")
+                .map(|grant| grant.schema_hash.as_str()),
+            Some(m2_hash.as_str()),
+            "the fresh M2-bound grant must survive the stale M1 request"
+        );
+        assert!(
+            read(&session_m2, 9).error.is_none(),
+            "the M2-bound grant must still authorize reads under M2"
+        );
     }
 }

@@ -52,9 +52,26 @@ fn decode_cached_artwork(
     crate::platform::load_image_thumbnail(path, max_width, max_height)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtworkLifecycle {
+    /// Plugin-view artwork is invalidated by launcher hides and preference changes.
+    Plugin,
+    /// Settings Marketplace artwork has an independent cache and survives those resets.
+    Marketplace,
+}
+
+pub fn artwork_generation_is_stale(
+    lifecycle: ArtworkLifecycle,
+    generation: u64,
+    latest_generation: u64,
+) -> bool {
+    lifecycle == ArtworkLifecycle::Plugin && generation < latest_generation
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PluginArtworkRequest {
     pub generation: u64,
+    pub lifecycle: ArtworkLifecycle,
     pub plugin_id: String,
     pub key: String,
     pub source: IconSource,
@@ -64,14 +81,45 @@ pub struct PluginArtworkRequest {
     pub cache_dir: PathBuf,
     pub plugin_dir: PathBuf,
     pub fs_vars: HashMap<String, PathBuf>,
+    /// Manifest preferences, used to re-resolve directory-preference variables at
+    /// execution time so a stale enqueue-time snapshot can never load artwork from a
+    /// vault the user has since deselected.
+    pub preferences: Vec<runecall_plugin_proto::manifest::PreferenceSpec>,
+    /// Host plugin paths, used to re-read stored preferences and grants at execution.
+    pub plugin_paths: crate::plugins::PluginPaths,
     pub priority: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginArtworkResult {
     pub generation: u64,
+    pub lifecycle: ArtworkLifecycle,
     pub key: String,
     pub pixels: Option<(u32, u32, Vec<u8>)>,
+}
+
+pub const MARKETPLACE_ICON_SIZE: u32 = 64;
+/// Marketplace requests use their lifecycle, not the plugin-view generation counter.
+pub const MARKETPLACE_ARTWORK_GENERATION: u64 = 0;
+
+/// Shared by the Marketplace view and request queue so they always use the same cache entry.
+pub fn marketplace_icon_cache_key(plugin_id: &str, icon_url: &str) -> String {
+    artwork_cache_key(
+        plugin_id,
+        &IconSource::Url(icon_url.to_owned()),
+        MARKETPLACE_ICON_SIZE,
+        MARKETPLACE_ICON_SIZE,
+    )
+}
+
+/// Validate a registry icon URL and return the exact host to use as its one-entry network
+/// allowlist. The artwork loader repeats these checks at execution time.
+pub fn marketplace_icon_network_host(icon_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(icon_url).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    parsed.host_str().map(str::to_ascii_lowercase)
 }
 
 fn source_token(source: &IconSource) -> String {
@@ -318,11 +366,21 @@ pub fn load_plugin_icon_themed(
 pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>)> {
     let max_width = request.max_width.max(1);
     let max_height = request.max_height.max(1);
+    // Re-resolve directory-preference variables at execution time from the store, so
+    // artwork never uses a stale enqueue-time snapshot after a preference change.
+    let mut fs_vars = request.fs_vars.clone();
+    let store = crate::plugins::store::PluginStore::new(request.plugin_paths.clone());
+    crate::plugins::merge_preference_fs_vars(
+        &mut fs_vars,
+        &store,
+        &request.plugin_id,
+        &request.preferences,
+    );
     match &request.source {
         IconSource::Named(_) | IconSource::Emoji(_) => None,
         IconSource::File(path) => {
             let expanded_path = if path.contains('$') {
-                crate::plugins::permissions::expand_vars(path, &request.fs_vars)
+                crate::plugins::permissions::expand_vars(path, &fs_vars)
                     .unwrap_or_else(|| PathBuf::from(path))
             } else {
                 PathBuf::from(path)
@@ -346,7 +404,7 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
                 .as_deref()
                 .is_some_and(|plugin_dir| canonical.starts_with(plugin_dir));
             let allowed_by_fs_read =
-                check_fs_read_path(&request.permissions, &expanded_path, &request.fs_vars).is_ok();
+                check_fs_read_path(&request.permissions, &expanded_path, &fs_vars).is_ok();
             if !inside_plugin_dir && !allowed_by_fs_read {
                 return None;
             }
@@ -392,6 +450,16 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
 mod tests {
     use super::*;
 
+    fn test_plugin_paths(dir: &Path) -> crate::plugins::PluginPaths {
+        crate::plugins::PluginPaths {
+            plugins_dir: dir.join("plugins"),
+            cache_dir: dir.join("plugin-cache"),
+            secrets_dir: dir.join("plugin-secrets"),
+            index_dir: dir.join("plugin-index"),
+            prefs_dir: dir.join("plugin-prefs"),
+        }
+    }
+
     fn permissions() -> PermissionsSpec {
         PermissionsSpec {
             network: vec!["api.example.com".into()],
@@ -400,10 +468,57 @@ mod tests {
     }
 
     #[test]
+    fn marketplace_icon_cache_key_and_network_host_are_validated() {
+        let url = "https://RAW.githubusercontent.com/nerhZ/Runecall-Steam/main/assets/steam.svg";
+        assert_eq!(
+            marketplace_icon_network_host(url).as_deref(),
+            Some("raw.githubusercontent.com")
+        );
+        assert_eq!(
+            marketplace_icon_cache_key("steam", url),
+            artwork_cache_key(
+                "steam",
+                &IconSource::Url(url.to_owned()),
+                MARKETPLACE_ICON_SIZE,
+                MARKETPLACE_ICON_SIZE,
+            )
+        );
+        assert_ne!(
+            marketplace_icon_cache_key("steam", url),
+            marketplace_icon_cache_key("steam", "https://example.com/other.svg")
+        );
+        for invalid in [
+            "http://example.com/icon.png",
+            "https://user@example.com/icon.png",
+            "https://user:pass@example.com/icon.png",
+            "https://",
+            "not a url",
+        ] {
+            assert_eq!(
+                marketplace_icon_network_host(invalid),
+                None,
+                "invalid registry icon URL {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn marketplace_artwork_ignores_plugin_view_generation() {
+        assert!(artwork_generation_is_stale(ArtworkLifecycle::Plugin, 1, 2));
+        assert!(!artwork_generation_is_stale(ArtworkLifecycle::Plugin, 2, 2));
+        assert!(!artwork_generation_is_stale(
+            ArtworkLifecycle::Marketplace,
+            MARKETPLACE_ARTWORK_GENERATION,
+            u64::MAX
+        ));
+    }
+
+    #[test]
     fn url_permission_rejection_prevents_fetch_or_cache_write() {
         let dir = tempfile::tempdir().unwrap();
         let request = PluginArtworkRequest {
             generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
             plugin_id: "art-plugin".into(),
             key: "evil".into(),
             source: IconSource::Url("https://evil.example.com/art.png".into()),
@@ -413,6 +528,8 @@ mod tests {
             cache_dir: dir.path().to_path_buf(),
             plugin_dir: dir.path().join("plugin"),
             fs_vars: HashMap::new(),
+            preferences: Vec::new(),
+            plugin_paths: test_plugin_paths(dir.path()),
             priority: false,
         };
         assert!(load_artwork(&request).is_none());
@@ -436,6 +553,7 @@ mod tests {
 
         let request = |source: IconSource, permissions: PermissionsSpec| PluginArtworkRequest {
             generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
             plugin_id: "art-plugin".into(),
             key: "file".into(),
             source,
@@ -445,6 +563,8 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             plugin_dir: plugin_dir.clone(),
             fs_vars: HashMap::from([("PLUGIN_DIR".to_owned(), plugin_dir.clone())]),
+            preferences: Vec::new(),
+            plugin_paths: test_plugin_paths(dir.path()),
             priority: false,
         };
 
@@ -538,6 +658,7 @@ mod tests {
         fs::write(data_dir.join("cover.png"), &png).unwrap();
         let request = PluginArtworkRequest {
             generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
             plugin_id: "art-plugin".into(),
             key: "var".into(),
             source: IconSource::File("$DATA_DIR/cover.png".into()),
@@ -550,6 +671,8 @@ mod tests {
             cache_dir: dir.path().join("cache"),
             plugin_dir,
             fs_vars: HashMap::from([("DATA_DIR".to_owned(), data_dir)]),
+            preferences: Vec::new(),
+            plugin_paths: test_plugin_paths(dir.path()),
             priority: false,
         };
         assert!(load_artwork(&request).is_some());
@@ -568,6 +691,7 @@ mod tests {
         fs::write(&cache_path, b"<html>404 Not Found</html>").unwrap();
         let request = PluginArtworkRequest {
             generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
             plugin_id: "art-plugin".into(),
             key: "corrupt".into(),
             source: IconSource::Url(url.into()),
@@ -577,6 +701,8 @@ mod tests {
             cache_dir: dir.path().to_path_buf(),
             plugin_dir: dir.path().join("plugin"),
             fs_vars: HashMap::new(),
+            preferences: Vec::new(),
+            plugin_paths: test_plugin_paths(dir.path()),
             priority: false,
         };
         let _ = load_artwork(&request);
@@ -622,6 +748,7 @@ mod tests {
         fs::write(&cache_path, &png).unwrap();
         let request = PluginArtworkRequest {
             generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
             plugin_id: "art-plugin".into(),
             key: "cover".into(),
             source: IconSource::Url(url.into()),
@@ -631,6 +758,8 @@ mod tests {
             cache_dir: dir.path().to_path_buf(),
             plugin_dir: dir.path().join("plugin"),
             fs_vars: HashMap::new(),
+            preferences: Vec::new(),
+            plugin_paths: test_plugin_paths(dir.path()),
             priority: false,
         };
         let decoded = load_artwork(&request).expect("cached png should decode");
@@ -704,5 +833,160 @@ mod tests {
 
         let mut empty = vec![0, 0, 0, 0];
         assert!(!normalize_monochrome_light_icon(&mut empty));
+    }
+
+    fn vault_path_preference() -> runecall_plugin_proto::manifest::PreferenceSpec {
+        runecall_plugin_proto::manifest::PreferenceSpec {
+            key: "vault_path".into(),
+            title: "Vault".into(),
+            description: None,
+            kind: runecall_plugin_proto::manifest::PreferenceKind::Directory,
+            required: false,
+            secret: false,
+            default: None,
+            options: Vec::new(),
+        }
+    }
+
+    /// Record an explicit user-selection grant bound to the current preference schema.
+    fn grant_vault(store: &crate::plugins::store::PluginStore, value: &str) {
+        store
+            .dir_grant_set(
+                "art-plugin",
+                "vault_path",
+                value,
+                &crate::plugins::directory_preference_schema_hash(&vault_path_preference()),
+            )
+            .unwrap();
+    }
+
+    fn pref_root_request(dir: &tempfile::TempDir, plugin_dir: &Path) -> PluginArtworkRequest {
+        PluginArtworkRequest {
+            generation: 1,
+            lifecycle: ArtworkLifecycle::Plugin,
+            plugin_id: "art-plugin".into(),
+            key: "pref".into(),
+            source: IconSource::File("$PREF_VAULT_PATH/cover.png".into()),
+            max_width: 64,
+            max_height: 64,
+            permissions: PermissionsSpec {
+                fs_read: vec!["$PREF_VAULT_PATH".into()],
+                ..PermissionsSpec::default()
+            },
+            cache_dir: dir.path().join("cache"),
+            plugin_dir: plugin_dir.to_path_buf(),
+            // Deliberately stale snapshot: execution must re-resolve from the store.
+            fs_vars: HashMap::new(),
+            preferences: vec![vault_path_preference()],
+            plugin_paths: test_plugin_paths(dir.path()),
+            priority: false,
+        }
+    }
+
+    #[test]
+    fn pref_root_artwork_reresolves_at_execution_after_vault_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugin");
+        let vault_a = dir.path().join("vault-a");
+        let vault_b = dir.path().join("vault-b");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::create_dir_all(&vault_a).unwrap();
+        fs::create_dir_all(&vault_b).unwrap();
+        let red =
+            crate::platform::png_util::encode_png(2, 1, &[255, 0, 0, 255, 255, 0, 0, 255]).unwrap();
+        let green =
+            crate::platform::png_util::encode_png(2, 1, &[0, 255, 0, 255, 0, 255, 0, 255]).unwrap();
+        fs::write(vault_a.join("cover.png"), &red).unwrap();
+        fs::write(vault_b.join("cover.png"), &green).unwrap();
+
+        let store = crate::plugins::store::PluginStore::new(test_plugin_paths(dir.path()));
+        let a_text = vault_a.display().to_string();
+        let b_text = vault_b.display().to_string();
+        store
+            .prefs_set(
+                "art-plugin",
+                "vault_path",
+                serde_json::json!(a_text.clone()),
+            )
+            .unwrap();
+        grant_vault(&store, &a_text);
+
+        let mut request = pref_root_request(&dir, &plugin_dir);
+        let first = load_artwork(&request).expect("vault A artwork should load");
+        // Reloading with the same selection is deterministic.
+        assert_eq!(load_artwork(&request), Some(first.clone()));
+
+        // The user selects vault B; the request still carries the stale A snapshot.
+        store
+            .prefs_set(
+                "art-plugin",
+                "vault_path",
+                serde_json::json!(b_text.clone()),
+            )
+            .unwrap();
+        grant_vault(&store, &b_text);
+        request.fs_vars.insert(
+            "PREF_VAULT_PATH".to_owned(),
+            fs::canonicalize(&vault_a).unwrap(),
+        );
+        let second = load_artwork(&request).expect("vault B artwork should load");
+        assert_ne!(
+            second, first,
+            "execution-time re-resolution must use vault B, not the stale snapshot"
+        );
+
+        // Revoking the grant fails closed at execution time even with a stored value.
+        store.dir_grant_delete("art-plugin", "vault_path").unwrap();
+        assert!(
+            load_artwork(&request).is_none(),
+            "revoked grant must block artwork loads"
+        );
+    }
+
+    #[test]
+    fn pref_root_artwork_failure_recovers_after_vault_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugin");
+        let vault_a = dir.path().join("vault-a");
+        let vault_b = dir.path().join("vault-b");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        fs::create_dir_all(&vault_a).unwrap();
+        fs::create_dir_all(&vault_b).unwrap();
+        // Vault A has no cover.png (load fails); vault B does.
+        let png = crate::platform::png_util::encode_png(1, 1, &[9, 9, 9, 255]).unwrap();
+        fs::write(vault_b.join("cover.png"), &png).unwrap();
+
+        let store = crate::plugins::store::PluginStore::new(test_plugin_paths(dir.path()));
+        let a_text = vault_a.display().to_string();
+        let b_text = vault_b.display().to_string();
+        store
+            .prefs_set(
+                "art-plugin",
+                "vault_path",
+                serde_json::json!(a_text.clone()),
+            )
+            .unwrap();
+        grant_vault(&store, &a_text);
+
+        let request = pref_root_request(&dir, &plugin_dir);
+        assert!(
+            load_artwork(&request).is_none(),
+            "missing file in vault A must fail"
+        );
+
+        // Switching the selection to vault B recovers without any cache invalidation
+        // at this layer: execution re-resolves from the store every time.
+        store
+            .prefs_set(
+                "art-plugin",
+                "vault_path",
+                serde_json::json!(b_text.clone()),
+            )
+            .unwrap();
+        grant_vault(&store, &b_text);
+        assert!(
+            load_artwork(&request).is_some(),
+            "vault B artwork must load after the preference change"
+        );
     }
 }

@@ -25,10 +25,14 @@ use crate::model::{
 };
 use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
-    FileScanRequest, FileWatchRequest, IconRequest, OcrRequest, PrivilegedScanRequest,
-    ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
+    FileScanRequest, FileWatchRequest, HotkeyErrorKind, IconRequest, OcrRequest,
+    PrivilegedScanRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
 };
-use crate::plugins::artwork::{PluginArtworkRequest, PluginArtworkResult, artwork_cache_key};
+use crate::plugins::artwork::{
+    ArtworkLifecycle, MARKETPLACE_ARTWORK_GENERATION, MARKETPLACE_ICON_SIZE, PluginArtworkRequest,
+    PluginArtworkResult, artwork_cache_key, marketplace_icon_cache_key,
+    marketplace_icon_network_host,
+};
 use crate::plugins::store::PluginStore;
 use crate::plugins::ui_state::PluginViewState;
 use crate::plugins::{
@@ -63,6 +67,8 @@ pub const RESULT_SHORTCUT_LIMIT: usize = 9;
 const SEARCH_STATUS_DELAY: Duration = Duration::from_millis(120);
 /// Minimum time the searching status pill stays visible once shown.
 const SEARCH_STATUS_MIN_VISIBLE: Duration = Duration::from_millis(250);
+/// Transient Marketplace notice owned by an explicit plugin-update check.
+const MANUAL_UPDATE_CHECKING_STATUS: &str = "Checking verified plugin updates...";
 
 /// Scroll-derived fade visibility for a scroll viewport. The view reads only these booleans
 /// while scrolling, so handlers can stay live-only until an edge fade appears or disappears.
@@ -213,6 +219,11 @@ pub enum LibAddMode {
 pub struct PluginPreferenceDraft {
     pub text: BTreeMap<String, TextEdit>,
     pub checked: BTreeMap<String, bool>,
+    /// Field text as loaded when the draft was refreshed. A directory preference only
+    /// earns a user-selection grant when its current text differs from this baseline
+    /// at save time, so untouched saves can never launder manifest defaults into
+    /// filesystem read roots.
+    pub baseline_text: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +439,8 @@ pub struct AppState {
     pub plugin_keyword_edits: BTreeMap<String, TextEdit>,
     pub plugin_pref_edits: BTreeMap<String, PluginPreferenceDraft>,
     pub plugin_pref_errors: BTreeMap<String, String>,
+    /// Resolved `$PREF_...` filesystem root statuses per plugin for Settings display.
+    pub plugin_fs_root_statuses: BTreeMap<String, Vec<crate::plugins::PluginFsRootStatus>>,
     pub plugin_uninstall_confirm: Option<String>,
     pub plugin_dev_path_draft: TextEdit,
     pub expanded_plugin_cards: BTreeSet<String>,
@@ -441,6 +454,21 @@ pub struct AppState {
     pub marketplace_status: Option<Notice>,
     marketplace_loaded: bool,
     pub plugin_auto_update_check_active: bool,
+    /// A manual app-update check also checks the marketplace, even when automatic plugin
+    /// updates are disabled. This is set while that manual fetch is in flight or attached to
+    /// an already-running registry fetch.
+    pub plugin_manual_update_check_active: bool,
+    /// Whether the transient Marketplace status belongs to the explicit plugin-update lifecycle.
+    /// This keeps unrelated install completions from replacing its in-progress notice and lets
+    /// the final drain clear only that notice.
+    pub plugin_manual_update_status_active: bool,
+    /// Terminal notice owned by the most recent manual plugin-update lifecycle. A later explicit
+    /// check retires it only when it is still the displayed Marketplace notice.
+    pub plugin_manual_update_terminal_status: Option<Notice>,
+    /// Plugin IDs authorized by the current manual check. Keeping this per ID lets the existing
+    /// queue retain its automatic-update behavior without weakening the disabled setting for
+    /// unrelated entries.
+    pub plugin_manual_update_ids: HashSet<String>,
     pub plugin_auto_update_queue: VecDeque<String>,
     pub plugin_auto_update_active: Option<String>,
     pub plugin_permission_updates: Vec<crate::plugins::marketplace::PendingPluginPermissionUpdate>,
@@ -551,9 +579,15 @@ pub struct AppState {
     plugin_toast_seq: u64,
     pub plugin_artwork: HashMap<String, Pixels>,
     plugin_artwork_order: VecDeque<String>,
-    plugin_artwork_pending: HashSet<String>,
-    plugin_artwork_failed: HashSet<String>,
+    pub plugin_artwork_pending: HashSet<String>,
+    pub plugin_artwork_failed: HashSet<String>,
     pub plugin_artwork_generation: u64,
+    /// Registry-provided Marketplace icons, independent of plugin-view artwork invalidation.
+    pub marketplace_icons: HashMap<String, Pixels>,
+    marketplace_icon_order: VecDeque<String>,
+    pub marketplace_icon_pending: HashSet<String>,
+    pub marketplace_icon_failed: HashSet<String>,
+    pub marketplace_icon_monochrome: HashSet<String>,
     pub plugin_icons: HashMap<String, Pixels>,
     pub plugin_icons_monochrome: HashSet<String>,
     plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
@@ -802,6 +836,7 @@ impl AppState {
             plugin_keyword_edits: BTreeMap::new(),
             plugin_pref_edits: BTreeMap::new(),
             plugin_pref_errors: BTreeMap::new(),
+            plugin_fs_root_statuses: BTreeMap::new(),
             plugin_uninstall_confirm: None,
             plugin_dev_path_draft: TextEdit::new(""),
             expanded_plugin_cards: BTreeSet::new(),
@@ -815,6 +850,10 @@ impl AppState {
             marketplace_status: None,
             marketplace_loaded: false,
             plugin_auto_update_check_active: false,
+            plugin_manual_update_check_active: false,
+            plugin_manual_update_status_active: false,
+            plugin_manual_update_terminal_status: None,
+            plugin_manual_update_ids: HashSet::new(),
             plugin_auto_update_queue: VecDeque::new(),
             plugin_auto_update_active: None,
             plugin_permission_updates: Vec::new(),
@@ -924,6 +963,11 @@ impl AppState {
             plugin_artwork_pending: HashSet::new(),
             plugin_artwork_failed: HashSet::new(),
             plugin_artwork_generation: 0,
+            marketplace_icons: HashMap::new(),
+            marketplace_icon_order: VecDeque::new(),
+            marketplace_icon_pending: HashSet::new(),
+            marketplace_icon_failed: HashSet::new(),
+            marketplace_icon_monochrome: HashSet::new(),
             plugin_icons: HashMap::new(),
             plugin_icons_monochrome: HashSet::new(),
             plugin_icon_mtimes: HashMap::new(),
@@ -1024,6 +1068,12 @@ impl AppState {
 
     /// Rediscover installed/dev plugins and reload their cached root-search indices.
     pub fn reload_plugins(&mut self) {
+        // The signature decides whether running workers receive PluginHostRequest::Reload
+        // and replace their session manifest. It must cover every manifest field the
+        // worker relies on, including preferences: a preference-only edit (default,
+        // kind, secret flag) changes the schema hash that grant enforcement checks
+        // against, so a worker keeping the old manifest would deny freshly
+        // re-consented grants while Settings shows them as confirmed.
         let old_sigs: Vec<_> = self
             .plugins
             .iter()
@@ -1035,6 +1085,7 @@ impl AppState {
                     plugin.executable_path.clone(),
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
+                    crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
             .collect();
@@ -1049,6 +1100,7 @@ impl AppState {
                     plugin.executable_path.clone(),
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
+                    crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
             .collect();
@@ -1064,6 +1116,20 @@ impl AppState {
             .map(|plugin| plugin.manifest.id.clone())
             .collect();
         let store = PluginStore::new(PluginPaths::from_state_paths(&self.paths));
+        // Revoke directory-preference grants that no longer match the discovered
+        // manifest schema. This runs at startup and after every install/update
+        // (finish_marketplace_install reloads), so kind/secret/default changes -
+        // including directory -> text -> directory round trips - revoke the prior
+        // grant even when no permission check ran under the intermediate schema.
+        // This is the only persistent revocation path driven by manifest schema:
+        // permission checks fail closed in memory but never delete grants, because
+        // their manifest slice may be a stale snapshot (see merge_preference_fs_vars).
+        // Errors here are not surfaced; a missed revocation still fails closed at
+        // check time (schema-hash mismatch means no injection).
+        for plugin in &self.plugins {
+            let _ =
+                store.revoke_stale_dir_grants(&plugin.manifest.id, &plugin.manifest.preferences);
+        }
         self.plugin_indices = store.load_all_indices(&ids).into_iter().collect();
         self.reload_plugin_icons();
         if self.shortcuts_ready {
@@ -1097,6 +1163,7 @@ impl AppState {
                 plugins.first().map(|plugin| plugin.manifest.id.clone());
         }
         let mut keyword_edits = BTreeMap::new();
+        let mut fs_root_statuses = BTreeMap::new();
         let mut pref_edits = BTreeMap::new();
         let mut pref_errors = BTreeMap::new();
         for plugin in &plugins {
@@ -1136,15 +1203,30 @@ impl AppState {
                         stored.get(&preference.key).or(preference.default.as_ref()),
                     );
                     draft
+                        .baseline_text
+                        .insert(preference.key.clone(), text.clone());
+                    draft
                         .text
                         .insert(preference.key.clone(), TextEdit::new(text));
                 }
             }
             pref_edits.insert(plugin_id.to_owned(), draft);
+            let statuses = self
+                .host
+                .read_plugin_fs_root_statuses(
+                    plugin_id,
+                    &plugin.manifest.preferences,
+                    &plugin.manifest.permissions.fs_read,
+                )
+                .unwrap_or_default();
+            if !statuses.is_empty() {
+                fs_root_statuses.insert(plugin_id.to_owned(), statuses);
+            }
         }
         self.plugin_keyword_edits = keyword_edits;
         self.plugin_pref_edits = pref_edits;
         self.plugin_pref_errors = pref_errors;
+        self.plugin_fs_root_statuses = fs_root_statuses;
     }
 
     pub fn plugin_pref_text_mut(&mut self, plugin_id: &str, key: &str) -> &mut TextEdit {
@@ -1181,6 +1263,9 @@ impl AppState {
         self.marketplace_confirm_install = None;
         self.settings_notice = None;
         if tab == crate::model::PluginSettingsSubTab::Marketplace {
+            // A deliberate return to Marketplace retries failed artwork; pending and successful
+            // requests remain deduplicated, and invalid URLs are still bounded by the failure set.
+            self.marketplace_icon_failed.clear();
             self.ensure_marketplace_loaded(tx);
         }
     }
@@ -1189,6 +1274,48 @@ impl AppState {
         if !self.expanded_plugin_cards.remove(plugin_id) {
             self.expanded_plugin_cards.insert(plugin_id.to_owned());
         }
+    }
+
+    fn focus_plugin_card_editor(&mut self, plugin_id: &str, focus_key: String, tx: &mut Tx) {
+        // Badge activation always opens the card; it must never toggle an already expanded card
+        // shut. The owning editor mounts in the next frame, so defer focus until its key exists.
+        // A previously mounted editor can retain `TextEdit::focused` while its card is collapsed.
+        // Clear this plugin's text models so a remounted keyword or preference field cannot
+        // outrank the explicitly requested command editor when all rows mount together.
+        let keyword_prefix = format!("{plugin_id}:");
+        for (key, edit) in &mut self.plugin_keyword_edits {
+            if key.starts_with(&keyword_prefix) {
+                edit.focused = false;
+            }
+        }
+        if let Some(draft) = self.plugin_pref_edits.get_mut(plugin_id) {
+            for edit in draft.text.values_mut() {
+                edit.focused = false;
+            }
+        }
+        self.expanded_plugin_cards.insert(plugin_id.to_owned());
+        tx.focus_when_shown_in(format!("plugin-card-{plugin_id}"), focus_key, true);
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn edit_plugin_keyword_from_card(
+        &mut self,
+        plugin_id: &str,
+        command_id: &str,
+        tx: &mut Tx,
+    ) {
+        let focus_key = format!("plugin-keyword-input-{plugin_id}-{command_id}");
+        self.focus_plugin_card_editor(plugin_id, focus_key, tx);
+    }
+
+    pub fn record_plugin_hotkey_from_card(
+        &mut self,
+        plugin_id: &str,
+        command_id: &str,
+        tx: &mut Tx,
+    ) {
+        let focus_key = format!("plugin-hotkey-{plugin_id}-{command_id}-record");
+        self.focus_plugin_card_editor(plugin_id, focus_key, tx);
     }
 
     pub fn ensure_marketplace_loaded(&mut self, tx: &mut Tx) {
@@ -1223,12 +1350,18 @@ impl AppState {
         if self.settings.auto_update_plugins {
             self.pump_plugin_auto_update_queue(tx);
         } else {
-            self.plugin_auto_update_queue.clear();
+            // Disabling automatic updates must not cancel an explicit manual check that is
+            // already draining its authorized IDs.
+            self.plugin_auto_update_queue
+                .retain(|id| self.plugin_manual_update_ids.contains(id));
         }
     }
 
     pub fn start_plugin_auto_update_check(&mut self) {
-        if !self.settings.auto_update_plugins || self.marketplace_loading {
+        if !self.settings.auto_update_plugins
+            || self.marketplace_loading
+            || self.plugin_manual_update_check_active
+        {
             return;
         }
         if !self.plugins.iter().any(|plugin| !plugin.is_dev) {
@@ -1238,6 +1371,37 @@ impl AppState {
         self.marketplace_loading = true;
         let url = self.settings.plugin_registry_url.clone();
         self.host.spawn_plugin_registry_fetch(&url);
+    }
+
+    /// Include verified Marketplace plugins in an explicit app-update check. If a registry
+    /// fetch is already running, attach the manual intent to it instead of issuing a duplicate
+    /// request; its completion will then use the manual authorization path. Registry and install
+    /// workers are independent, so an install in flight does not drop the check: authorized
+    /// installs remain queued until the existing busy-plugin guard clears.
+    pub fn start_manual_plugin_update_check(&mut self, tx: &mut Tx) {
+        if !self.plugins.iter().any(|plugin| !plugin.is_dev)
+            || self.plugin_manual_update_check_active
+            || !self.plugin_manual_update_ids.is_empty()
+        {
+            return;
+        }
+        // Retire manual-owned notices from an earlier drained check before starting a new one.
+        // The ownership comparison leaves newer unrelated Marketplace notices intact. Repeated
+        // checks while work is pending returned above and keep their notice.
+        self.clear_manual_update_status();
+        self.plugin_manual_update_check_active = true;
+        if self.marketplace_busy_plugin.is_some() {
+            // Make the otherwise easy-to-miss concurrent check visible in Settings immediately.
+            self.plugin_manual_update_status_active = true;
+            self.marketplace_status = Some(Notice::info(MANUAL_UPDATE_CHECKING_STATUS));
+        }
+        if self.marketplace_loading {
+            return;
+        }
+        self.marketplace_loading = true;
+        let url = self.settings.plugin_registry_url.clone();
+        self.host.spawn_plugin_registry_fetch(&url);
+        self.animate_if_enabled(tx);
     }
 
     pub fn review_plugin_permission_update(&mut self, plugin_id: &str, tx: &mut Tx) {
@@ -1251,7 +1415,12 @@ impl AppState {
         self.plugin_permission_banner_dismissed = true;
     }
 
-    fn evaluate_plugin_updates(&mut self, trigger_auto_install: bool, tx: &mut Tx) {
+    fn evaluate_plugin_updates(
+        &mut self,
+        trigger_auto_install: bool,
+        manual_update: bool,
+        tx: &mut Tx,
+    ) {
         let mut permission_updates = Vec::new();
         let mut auto_queue = Vec::new();
         for installed in &self.plugins {
@@ -1277,11 +1446,23 @@ impl AppState {
             if crate::plugins::marketplace::validate_marketplace_url(&artifact.url).is_err() {
                 continue;
             }
-            let added = crate::plugins::marketplace::newly_added_permissions(
-                &installed.manifest.permissions,
+            let installed_surface =
+                crate::plugins::marketplace::ApprovedPluginSurface::from_manifest(
+                    &installed.manifest,
+                );
+            let added = crate::plugins::marketplace::newly_added_permission_surface(
+                &installed_surface,
                 &candidate.permissions,
+                candidate.preferences.as_deref(),
+            );
+            let verified = crate::plugins::marketplace::is_verified_marketplace_plugin(
+                &self.settings.plugin_registry_url,
+                candidate,
             );
             if !added.is_empty() {
+                // A permission increase always leaves the manual/automatic install path and
+                // uses the existing review banner, even if this ID was previously authorized.
+                self.plugin_manual_update_ids.remove(&candidate.id);
                 permission_updates.push(
                     crate::plugins::marketplace::PendingPluginPermissionUpdate {
                         plugin_id: candidate.id.clone(),
@@ -1295,13 +1476,12 @@ impl AppState {
                         added_permissions: added,
                     },
                 );
-            } else if trigger_auto_install
-                && self.settings.auto_update_plugins
-                && crate::plugins::marketplace::is_verified_marketplace_plugin(
-                    &self.settings.plugin_registry_url,
-                    candidate,
-                )
+            } else if verified
+                && (manual_update || (trigger_auto_install && self.settings.auto_update_plugins))
             {
+                if manual_update {
+                    self.plugin_manual_update_ids.insert(candidate.id.clone());
+                }
                 auto_queue.push(candidate.id.clone());
             }
         }
@@ -1320,72 +1500,132 @@ impl AppState {
     }
 
     fn pump_plugin_auto_update_queue(&mut self, tx: &mut Tx) {
-        if self.marketplace_busy_plugin.is_some() || !self.settings.auto_update_plugins {
+        if self.marketplace_busy_plugin.is_some()
+            || (!self.settings.auto_update_plugins && self.plugin_manual_update_ids.is_empty())
+        {
             return;
         }
         let Some(plugins_dir) = self.paths.plugins_dir.clone() else {
             return;
         };
+        let manual_only = !self.settings.auto_update_plugins;
+        let mut deferred = VecDeque::new();
         while let Some(plugin_id) = self.plugin_auto_update_queue.pop_front() {
-            let Some(plugin) = self
-                .marketplace_plugins
-                .iter()
-                .find(|plugin| plugin.id == plugin_id)
-                .cloned()
-            else {
-                continue;
-            };
-            let Some(installed) = self
-                .plugins
-                .iter()
-                .find(|installed| installed.manifest.id == plugin.id && !installed.is_dev)
-            else {
-                continue;
-            };
-            if !crate::plugins::marketplace::is_verified_marketplace_plugin(
-                &self.settings.plugin_registry_url,
-                &plugin,
-            ) {
+            let manual = self.plugin_manual_update_ids.contains(&plugin_id);
+            if manual_only && !manual {
+                // Keep automatic entries queued for a future re-enable, but never let a manual
+                // check authorize them while the setting is off.
+                deferred.push_back(plugin_id);
                 continue;
             }
-            if !crate::plugins::marketplace::version_is_newer(
-                &installed.manifest.version,
-                &plugin.version,
-            ) {
-                continue;
-            }
-            if !crate::plugins::marketplace::newly_added_permissions(
-                &installed.manifest.permissions,
-                &plugin.permissions,
-            )
-            .is_empty()
-            {
-                continue;
-            }
-            if !crate::plugins::valid_plugin_id(&plugin.id) {
-                continue;
-            }
-            let Some(artifact) = plugin.artifact_for_current_platform().cloned() else {
-                continue;
-            };
-            if crate::plugins::marketplace::validate_marketplace_url(&artifact.url).is_err() {
-                continue;
-            }
-            let allowed_permissions = installed.manifest.permissions.clone();
-            self.marketplace_busy_plugin = Some(plugin.id.clone());
-            self.plugin_auto_update_active = Some(plugin.id.clone());
-            self.host.spawn_plugin_install(
-                crate::plugins::marketplace::MarketplaceInstallRequest {
+            let request = (|| {
+                let plugin = self
+                    .marketplace_plugins
+                    .iter()
+                    .find(|plugin| plugin.id == plugin_id)
+                    .cloned()?;
+                let installed = self
+                    .plugins
+                    .iter()
+                    .find(|installed| installed.manifest.id == plugin.id && !installed.is_dev)?;
+                let installed_surface =
+                    crate::plugins::marketplace::ApprovedPluginSurface::from_manifest(
+                        &installed.manifest,
+                    );
+                if !crate::plugins::marketplace::is_verified_marketplace_plugin(
+                    &self.settings.plugin_registry_url,
+                    &plugin,
+                ) || !crate::plugins::marketplace::version_is_newer(
+                    &installed.manifest.version,
+                    &plugin.version,
+                ) || !crate::plugins::marketplace::newly_added_permission_surface(
+                    &installed_surface,
+                    &plugin.permissions,
+                    plugin.preferences.as_deref(),
+                )
+                .is_empty()
+                    || !crate::plugins::valid_plugin_id(&plugin.id)
+                {
+                    return None;
+                }
+                let artifact = plugin.artifact_for_current_platform().cloned()?;
+                crate::plugins::marketplace::validate_marketplace_url(&artifact.url).ok()?;
+                Some(crate::plugins::marketplace::MarketplaceInstallRequest {
                     plugin_id: plugin.id,
                     expected_version: Some(plugin.version),
-                    max_allowed_permissions: Some(allowed_permissions),
+                    max_allowed_surface: Some(installed_surface),
                     url: artifact.url,
                     sha256: artifact.sha256,
                     plugins_dir: plugins_dir.clone(),
-                },
-            );
+                })
+            })();
+            let Some(request) = request else {
+                // Metadata may have changed since the queue was filled. Revalidation fails
+                // closed, including for an ID authorized by a manual check.
+                self.plugin_manual_update_ids.remove(&plugin_id);
+                continue;
+            };
+            self.marketplace_busy_plugin = Some(request.plugin_id.clone());
+            self.plugin_auto_update_active = Some(request.plugin_id.clone());
+            self.host.spawn_plugin_install(request);
             self.animate_if_enabled(tx);
             break;
+        }
+        self.plugin_auto_update_queue.extend(deferred);
+        self.clear_drained_manual_update_ids();
+        self.clear_manual_update_status_if_drained();
+    }
+
+    /// The registry intent and its authorized IDs form one manual status lifecycle. IDs remain
+    /// present while their installs are active or queued, and are removed as each install ends.
+    fn manual_update_work_pending(&self) -> bool {
+        self.plugin_manual_update_check_active || !self.plugin_manual_update_ids.is_empty()
+    }
+
+    fn manual_update_status_pending(&self) -> bool {
+        self.plugin_manual_update_status_active
+            && self.manual_update_work_pending()
+            && self
+                .marketplace_status
+                .as_ref()
+                .is_some_and(|notice| notice.text.as_str() == MANUAL_UPDATE_CHECKING_STATUS)
+    }
+
+    fn clear_manual_update_checking_status(&mut self) {
+        self.plugin_manual_update_status_active = false;
+        if self
+            .marketplace_status
+            .as_ref()
+            .is_some_and(|notice| notice.text.as_str() == MANUAL_UPDATE_CHECKING_STATUS)
+        {
+            self.marketplace_status = None;
+        }
+    }
+
+    /// Release manual-owned current or terminal notices without erasing a newer unrelated one.
+    fn clear_manual_update_status(&mut self) {
+        self.clear_manual_update_checking_status();
+        if let Some(terminal) = self.plugin_manual_update_terminal_status.take()
+            && self.marketplace_status.as_ref() == Some(&terminal)
+        {
+            self.marketplace_status = None;
+        }
+    }
+
+    fn clear_manual_update_status_if_drained(&mut self) {
+        if self.plugin_manual_update_status_active && !self.manual_update_work_pending() {
+            // Terminal notices remain visible until a later explicit check retires them.
+            self.clear_manual_update_checking_status();
+        }
+    }
+
+    fn clear_drained_manual_update_ids(&mut self) {
+        if !self.plugin_manual_update_check_active
+            && !self.marketplace_loading
+            && self.plugin_auto_update_active.is_none()
+            && self.plugin_auto_update_queue.is_empty()
+        {
+            self.plugin_manual_update_ids.clear();
         }
     }
 
@@ -1395,6 +1635,8 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let was_auto_check = std::mem::take(&mut self.plugin_auto_update_check_active);
+        let was_manual_check = std::mem::take(&mut self.plugin_manual_update_check_active);
+        let report_errors = was_manual_check || !was_auto_check;
         self.marketplace_loading = false;
         self.marketplace_confirm_install = None;
         match result {
@@ -1404,10 +1646,28 @@ impl AppState {
                     self.marketplace_plugins = index.plugins;
                     self.marketplace_error = None;
                     let _ = self.host.write_plugin_registry_cache(&raw);
-                    self.evaluate_plugin_updates(was_auto_check, tx);
+                    self.evaluate_plugin_updates(was_auto_check, was_manual_check, tx);
+                    if was_manual_check {
+                        if !self.plugin_permission_updates.is_empty() {
+                            self.host.show_hud_for(
+                                "Plugin review required",
+                                "Permission changes need review in Settings",
+                                crate::hud::UPDATE_TOAST_DURATION,
+                            );
+                        } else if !self.manual_update_work_pending() {
+                            let notice = Notice::success("No verified plugin updates to install");
+                            self.marketplace_status = Some(notice.clone());
+                            self.plugin_manual_update_terminal_status = Some(notice);
+                            self.host.show_hud_for(
+                                "Plugin update check complete",
+                                "No verified updates to install",
+                                crate::hud::UPDATE_TOAST_DURATION,
+                            );
+                        }
+                    }
                 }
                 Err(err) => {
-                    if !was_auto_check {
+                    if report_errors {
                         self.marketplace_loaded = true;
                         self.marketplace_error =
                             Some(format!("Could not parse plugin registry: {err}"));
@@ -1415,7 +1675,7 @@ impl AppState {
                 }
             },
             Err(fetch_err) => {
-                if !was_auto_check {
+                if report_errors {
                     self.marketplace_loaded = true;
                 }
                 match self.host.read_plugin_registry_cache() {
@@ -1423,15 +1683,17 @@ impl AppState {
                         match crate::plugins::marketplace::parse_registry_index(&raw) {
                             Ok(index) => {
                                 self.marketplace_plugins = index.plugins;
-                                self.evaluate_plugin_updates(false, tx);
-                                if !was_auto_check {
+                                // As with startup auto-checks, cached offline metadata can
+                                // surface review banners but never authorizes an install.
+                                self.evaluate_plugin_updates(false, false, tx);
+                                if report_errors {
                                     self.marketplace_error = Some(format!(
                                         "Offline - showing cached catalog: {fetch_err}"
                                     ));
                                 }
                             }
                             Err(cache_err) => {
-                                if !was_auto_check {
+                                if report_errors {
                                     self.marketplace_error = Some(format!(
                                         "Could not reach marketplace ({fetch_err}); cached catalog is invalid: {cache_err}"
                                     ));
@@ -1440,13 +1702,13 @@ impl AppState {
                         }
                     }
                     Ok(None) => {
-                        if !was_auto_check {
+                        if report_errors {
                             self.marketplace_error =
                                 Some(format!("Could not reach marketplace: {fetch_err}"));
                         }
                     }
                     Err(cache_err) => {
-                        if !was_auto_check {
+                        if report_errors {
                             self.marketplace_error = Some(format!(
                                 "Could not reach marketplace ({fetch_err}); cache unavailable: {cache_err}"
                             ));
@@ -1454,6 +1716,21 @@ impl AppState {
                     }
                 }
             }
+        }
+        if was_manual_check && let Some(error) = self.marketplace_error.clone() {
+            self.host.show_hud_for(
+                "Could not check plugin updates",
+                &error,
+                crate::hud::UPDATE_TOAST_DURATION,
+            );
+        }
+        self.clear_drained_manual_update_ids();
+        if was_manual_check && self.marketplace_error.is_some() {
+            // Registry errors already have a dedicated error banner and HUD. Do not leave the
+            // manual in-progress notice behind as though the check were still running.
+            self.clear_manual_update_status();
+        } else {
+            self.clear_manual_update_status_if_drained();
         }
         self.animate_if_enabled(tx);
     }
@@ -1523,11 +1800,16 @@ impl AppState {
         self.marketplace_confirm_install = None;
         self.marketplace_status = None;
         self.marketplace_busy_plugin = Some(plugin.id.clone());
+        let approved_surface =
+            crate::plugins::marketplace::ApprovedPluginSurface::from_registry(&plugin);
         self.host
             .spawn_plugin_install(crate::plugins::marketplace::MarketplaceInstallRequest {
                 plugin_id: plugin.id,
                 expected_version: Some(plugin.version),
-                max_allowed_permissions: None,
+                // The user approved exactly what the registry advertised on the review
+                // card; extraction verifies the archive matches that surface, including
+                // any declared preference schema.
+                max_allowed_surface: Some(approved_surface),
                 url: artifact.url,
                 sha256: artifact.sha256,
                 plugins_dir,
@@ -1542,15 +1824,43 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let was_auto = self.plugin_auto_update_active.take().as_deref() == Some(plugin_id.as_str());
+        let was_manual = self.plugin_manual_update_ids.remove(&plugin_id);
+        // Once this completion removes its ID, any remaining fetch/IDs mean manual work is still
+        // pending. Do not let a non-pump success replace that notice; the final drain can publish
+        // its own terminal outcome.
+        let preserve_manual_status = self.manual_update_status_pending();
         self.marketplace_busy_plugin = None;
         self.marketplace_confirm_install = None;
         match result {
             Err(err) => {
-                if !was_auto {
-                    self.marketplace_status = Some(Notice::error(format!(
-                        "Could not install {plugin_id}: {err}"
-                    )));
+                // Surface failures for auto-updates too: a held-back update (for example
+                // one whose archive adds permissions or changes the directory-preference
+                // schema) must be visible instead of failing silently. Manual updates keep
+                // their existing error wording and status lifecycle.
+                let prefix = if was_auto && !was_manual {
+                    "Auto-update held back"
+                } else {
+                    "Could not install"
+                };
+                let notice = Notice::error(format!("{prefix} {plugin_id}: {err}"));
+                if !was_auto || was_manual {
+                    // An error is a terminal outcome and takes precedence over the transient
+                    // manual notice; a later successful drain must not erase it.
+                    self.plugin_manual_update_status_active = false;
+                    self.plugin_manual_update_terminal_status = if was_manual {
+                        Some(notice.clone())
+                    } else {
+                        None
+                    };
+                    if was_manual {
+                        self.host.show_hud_for(
+                            "Could not update plugin",
+                            &err,
+                            crate::hud::UPDATE_TOAST_DURATION,
+                        );
+                    }
                 }
+                self.marketplace_status = Some(notice);
             }
             Ok(_path) => {
                 self.reload_plugins();
@@ -1571,12 +1881,19 @@ impl AppState {
                         self.host
                             .show_hud("Plugin updated", &format!("Updated {name} to v{version}"));
                     }
-                } else {
+                } else if !preserve_manual_status {
+                    self.plugin_manual_update_status_active = false;
                     let version = installed_info.map(|(_, version)| version);
-                    self.marketplace_status = Some(Notice::success(match version {
+                    let notice = Notice::success(match version {
                         Some(version) => format!("Installed {plugin_id} v{version}"),
                         None => format!("Installed {plugin_id}"),
-                    }));
+                    });
+                    self.plugin_manual_update_terminal_status = if was_manual {
+                        Some(notice.clone())
+                    } else {
+                        None
+                    };
+                    self.marketplace_status = Some(notice);
                 }
                 if self.visible {
                     self.recompute(false);
@@ -1584,6 +1901,7 @@ impl AppState {
             }
         }
         self.pump_plugin_auto_update_queue(tx);
+        self.clear_manual_update_status_if_drained();
         self.animate_if_enabled(tx);
     }
 
@@ -1836,6 +2154,12 @@ impl AppState {
             .unwrap_or_default();
         let mut values = BTreeMap::new();
         let mut secret_keys = Vec::new();
+        // Directory preferences only earn a user-selection grant when the field has a
+        // refreshed baseline (proving an actual Settings session loaded it) AND the
+        // user changed the text from that baseline. Mutation-created drafts have no
+        // baselines, so they can never launder author defaults into grants. Untouched
+        // saves persist values but record no grants.
+        let mut dir_grants = BTreeMap::new();
         for preference in &plugin.manifest.preferences {
             if preference.kind == runecall_plugin_proto::manifest::PreferenceKind::Checkbox {
                 let value = draft
@@ -1858,13 +2182,27 @@ impl AppState {
                     .unwrap_or_else(|| Self::preference_value_text(preference.default.as_ref()));
                 if preference.is_effective_secret() {
                     secret_keys.push(preference.key.clone());
+                } else if preference.kind
+                    == runecall_plugin_proto::manifest::PreferenceKind::Directory
+                    && let Some(baseline) = draft.baseline_text.get(&preference.key)
+                    && value != *baseline
+                {
+                    dir_grants.insert(
+                        preference.key.clone(),
+                        crate::plugins::store::DirectoryGrantInput {
+                            value: value.clone(),
+                            schema_hash: crate::plugins::directory_preference_schema_hash(
+                                preference,
+                            ),
+                        },
+                    );
                 }
                 values.insert(preference.key.clone(), serde_json::Value::String(value));
             }
         }
         match self
             .host
-            .write_plugin_preferences(plugin_id, &values, &secret_keys)
+            .write_plugin_preferences(plugin_id, &values, &secret_keys, &dir_grants)
         {
             Err(err) => {
                 self.settings_notice =
@@ -1874,6 +2212,154 @@ impl AppState {
                 self.settings_notice = Some(Notice::success(format!(
                     "Saved preferences for {plugin_id}"
                 )));
+                self.finish_plugin_preference_change(
+                    plugin_id,
+                    &plugin.manifest.preferences,
+                    &plugin.manifest.permissions.fs_read,
+                );
+            }
+        }
+    }
+
+    /// Shared post-change handling for preference saves and explicit directory-grant
+    /// confirmations: move baselines forward (only for keys that already had a
+    /// refreshed baseline, preserving grant provenance), invalidate all plugin artwork
+    /// so folder changes cannot show stale images or stale failures, and refresh the
+    /// resolved root statuses shown in Settings.
+    fn finish_plugin_preference_change(
+        &mut self,
+        plugin_id: &str,
+        preferences: &[runecall_plugin_proto::manifest::PreferenceSpec],
+        fs_read: &[String],
+    ) {
+        if let Some(draft) = self.plugin_pref_edits.get_mut(plugin_id) {
+            let baselined_keys: Vec<String> = draft.baseline_text.keys().cloned().collect();
+            for key in baselined_keys {
+                if let Some(edit) = draft.text.get(&key) {
+                    draft.baseline_text.insert(key, edit.text.clone());
+                }
+            }
+        }
+        self.plugin_artwork.clear();
+        self.plugin_artwork_order.clear();
+        self.plugin_artwork_pending.clear();
+        self.plugin_artwork_failed.clear();
+        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.host
+            .cancel_plugin_artwork(self.plugin_artwork_generation);
+        let statuses = self
+            .host
+            .read_plugin_fs_root_statuses(plugin_id, preferences, fs_read)
+            .unwrap_or_default();
+        if statuses.is_empty() {
+            self.plugin_fs_root_statuses.remove(plugin_id);
+        } else {
+            self.plugin_fs_root_statuses
+                .insert(plugin_id.to_owned(), statuses);
+        }
+    }
+
+    /// Explicitly confirm the current value of a directory preference as a read-root
+    /// grant. Offered in Settings only when the root status is AwaitingConfirmation
+    /// (a stored value exists but no matching grant), so the button can never grant an
+    /// author default: it confirms a value the user already has stored. The click is
+    /// the explicit consent action; untouched and programmatic saves still record
+    /// nothing. This is the consent-safe way to complete re-selection after an
+    /// approved kind/schema change without making a meaningless edit.
+    pub fn confirm_plugin_directory_preference(&mut self, plugin_id: &str, key: &str) {
+        let Some(plugin) = self
+            .plugins
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(preference) = plugin
+            .manifest
+            .preferences
+            .iter()
+            .find(|preference| preference.key == key)
+            .cloned()
+        else {
+            return;
+        };
+        if preference.kind != runecall_plugin_proto::manifest::PreferenceKind::Directory
+            || preference.is_effective_secret()
+        {
+            return;
+        }
+        // Only confirm roots that are actually awaiting confirmation (stored value
+        // present, grant missing or stale). Unset roots have no stored value and must
+        // be entered by the user first.
+        let awaiting = self
+            .plugin_fs_root_statuses
+            .get(plugin_id)
+            .is_some_and(|statuses| {
+                statuses.iter().any(|status| {
+                    status.preference_key.as_deref() == Some(key)
+                        && status.status
+                            == crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation
+                })
+            });
+        if !awaiting {
+            return;
+        }
+        // Provenance: confirming requires a refreshed Settings session for this key
+        // (the draft carries a baseline and a text entry for it). Mutation-created
+        // drafts have no baselines, so they cannot launder author defaults into
+        // grants through this action either; untouched saves never call it at all.
+        let draft = self
+            .plugin_pref_edits
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default();
+        let Some(edit) = draft.text.get(key) else {
+            self.settings_notice = Some(Notice::error(
+                "Open the plugin's Preferences and confirm access there".to_owned(),
+            ));
+            return;
+        };
+        if !draft.baseline_text.contains_key(key) {
+            self.settings_notice = Some(Notice::error(
+                "Open the plugin's Preferences and confirm access there".to_owned(),
+            ));
+            return;
+        }
+        let value = edit.text.clone();
+        if value.trim().is_empty() {
+            self.settings_notice = Some(Notice::error(
+                "Enter a folder path before confirming access".to_owned(),
+            ));
+            return;
+        }
+        let mut values = BTreeMap::new();
+        values.insert(key.to_owned(), serde_json::Value::String(value.clone()));
+        let mut dir_grants = BTreeMap::new();
+        dir_grants.insert(
+            key.to_owned(),
+            crate::plugins::store::DirectoryGrantInput {
+                value,
+                schema_hash: crate::plugins::directory_preference_schema_hash(&preference),
+            },
+        );
+        match self
+            .host
+            .write_plugin_preferences(plugin_id, &values, &[], &dir_grants)
+        {
+            Err(err) => {
+                self.settings_notice =
+                    Some(Notice::error(format!("Could not confirm access: {err}")));
+            }
+            Ok(()) => {
+                self.settings_notice = Some(Notice::success(format!(
+                    "Confirmed read access for `{key}`"
+                )));
+                self.finish_plugin_preference_change(
+                    plugin_id,
+                    &plugin.manifest.preferences,
+                    &plugin.manifest.permissions.fs_read,
+                );
             }
         }
     }
@@ -4167,7 +4653,7 @@ impl AppState {
         if requests.is_empty() {
             return;
         }
-        let Some((permissions, plugin_dir)) = self
+        let Some((permissions, plugin_dir, preferences)) = self
             .plugins
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
@@ -4175,6 +4661,7 @@ impl AppState {
                 (
                     plugin.manifest.permissions.clone(),
                     plugin.plugin_dir.clone(),
+                    plugin.manifest.preferences.clone(),
                 )
             })
         else {
@@ -4186,7 +4673,10 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("runecall-plugin-cache"))
             .join(&plugin_id);
-        let fs_vars = plugin_fs_vars(&plugin_dir);
+        let mut fs_vars = crate::plugins::default_fs_vars(Some(&plugin_dir));
+        let plugin_paths = PluginPaths::from_state_paths(&self.paths);
+        let store = PluginStore::new(plugin_paths.clone());
+        crate::plugins::merge_preference_fs_vars(&mut fs_vars, &store, &plugin_id, &preferences);
         let generation = self.plugin_artwork_generation;
         for (source, max_width, max_height, priority) in requests {
             let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
@@ -4199,6 +4689,7 @@ impl AppState {
             self.plugin_artwork_pending.insert(key.clone());
             self.host.load_plugin_artwork(PluginArtworkRequest {
                 generation,
+                lifecycle: ArtworkLifecycle::Plugin,
                 plugin_id: plugin_id.clone(),
                 key,
                 source,
@@ -4208,12 +4699,131 @@ impl AppState {
                 cache_dir: cache_dir.clone(),
                 plugin_dir: plugin_dir.clone(),
                 fs_vars: fs_vars.clone(),
+                preferences: preferences.clone(),
+                plugin_paths: plugin_paths.clone(),
                 priority,
             });
         }
     }
 
+    fn remember_marketplace_icon_failure(&mut self, key: String) {
+        if self.marketplace_icons.contains_key(&key) {
+            return;
+        }
+        const MAX_FAILED_MARKETPLACE_ICONS: usize = 512;
+        if self.marketplace_icon_failed.len() >= MAX_FAILED_MARKETPLACE_ICONS {
+            self.marketplace_icon_failed.clear();
+        }
+        self.marketplace_icon_failed.insert(key);
+    }
+
+    /// Resolve Marketplace artwork in display order: registry icon, installed icon, then None
+    /// for the view's monogram fallback.
+    pub fn marketplace_icon_for(
+        &self,
+        plugin_id: &str,
+        icon_url: Option<&str>,
+        installed: bool,
+    ) -> Option<(&Pixels, bool)> {
+        if let Some(icon_url) = icon_url {
+            let key = marketplace_icon_cache_key(plugin_id, icon_url);
+            if let Some(pixels) = self.marketplace_icons.get(&key) {
+                return Some((pixels, self.marketplace_icon_monochrome.contains(&key)));
+            }
+        }
+        if installed {
+            return self.plugin_icon_for(plugin_id, None);
+        }
+        None
+    }
+
+    /// Queue one registry icon when its Marketplace card mounts. The exact URL host is the
+    /// request's entire network allowlist; no installed manifest permissions are inherited.
+    pub fn queue_marketplace_icon(&mut self, plugin_id: &str) {
+        let Some(icon_url) = self
+            .marketplace_plugins
+            .iter()
+            .find(|plugin| plugin.id == plugin_id)
+            .and_then(|plugin| plugin.icon_url.clone())
+        else {
+            return;
+        };
+        let key = marketplace_icon_cache_key(plugin_id, &icon_url);
+        if self.marketplace_icons.contains_key(&key)
+            || self.marketplace_icon_pending.contains(&key)
+            || self.marketplace_icon_failed.contains(&key)
+        {
+            return;
+        }
+        let Some(network_host) = marketplace_icon_network_host(&icon_url) else {
+            self.remember_marketplace_icon_failure(key);
+            return;
+        };
+        let cache_dir = self
+            .paths
+            .plugin_cache_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("runecall-plugin-cache"))
+            .join("marketplace-icons");
+        let request = PluginArtworkRequest {
+            generation: MARKETPLACE_ARTWORK_GENERATION,
+            lifecycle: ArtworkLifecycle::Marketplace,
+            plugin_id: plugin_id.to_owned(),
+            key: key.clone(),
+            source: IconSource::Url(icon_url),
+            max_width: MARKETPLACE_ICON_SIZE,
+            max_height: MARKETPLACE_ICON_SIZE,
+            permissions: runecall_plugin_proto::manifest::PermissionsSpec {
+                network: vec![network_host],
+                ..runecall_plugin_proto::manifest::PermissionsSpec::default()
+            },
+            cache_dir,
+            plugin_dir: PathBuf::new(),
+            fs_vars: HashMap::new(),
+            preferences: Vec::new(),
+            plugin_paths: PluginPaths::from_state_paths(&self.paths),
+            priority: false,
+        };
+        self.marketplace_icon_pending.insert(key);
+        self.host.load_plugin_artwork(request);
+    }
+
+    fn finish_marketplace_icon(&mut self, result: PluginArtworkResult, tx: &mut Tx) {
+        self.marketplace_icon_pending.remove(&result.key);
+        let Some((width, height, mut rgba)) = result.pixels else {
+            self.remember_marketplace_icon_failure(result.key);
+            return;
+        };
+        let monochrome = crate::plugins::artwork::normalize_monochrome_light_icon(&mut rgba);
+        const MAX_CACHED_MARKETPLACE_ICONS: usize = 128;
+        self.marketplace_icon_order
+            .retain(|existing| existing != &result.key);
+        self.marketplace_icons.remove(&result.key);
+        self.marketplace_icon_monochrome.remove(&result.key);
+        while self.marketplace_icons.len() >= MAX_CACHED_MARKETPLACE_ICONS {
+            let Some(oldest) = self.marketplace_icon_order.pop_front() else {
+                break;
+            };
+            self.marketplace_icons.remove(&oldest);
+            self.marketplace_icon_monochrome.remove(&oldest);
+        }
+        self.marketplace_icon_order.push_back(result.key.clone());
+        if monochrome {
+            self.marketplace_icon_monochrome.insert(result.key.clone());
+        } else {
+            self.marketplace_icon_monochrome.remove(&result.key);
+        }
+        self.marketplace_icon_failed.remove(&result.key);
+        self.marketplace_icons
+            .insert(result.key, Pixels::from_rgba(width, height, rgba));
+        self.animate_if_enabled(tx);
+    }
+
     pub fn finish_plugin_artwork(&mut self, result: PluginArtworkResult, tx: &mut Tx) {
+        if result.lifecycle == ArtworkLifecycle::Marketplace {
+            self.finish_marketplace_icon(result, tx);
+            return;
+        }
         if result.generation != self.plugin_artwork_generation {
             return;
         }
@@ -10118,6 +10728,7 @@ impl AppState {
             BuiltinAction::OpenPlugins => self.open_plugins(tx),
             BuiltinAction::OpenGuide => self.open_guide(tx),
             BuiltinAction::OpenPatchNotes => self.open_patch_notes(tx),
+            BuiltinAction::CheckForUpdates => self.check_for_updates(tx),
             BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
             BuiltinAction::PublicIp => self.apply_query_prefix("my ip", tx),
             BuiltinAction::Timer => self.apply_query_prefix("timer ", tx),
@@ -11063,7 +11674,7 @@ impl AppState {
             }
             HotkeyTarget::Clipboard => {
                 if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err.to_string()));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
@@ -11077,7 +11688,7 @@ impl AppState {
             HotkeyTarget::Entry(id) => {
                 let id = id.clone();
                 if let Err(err) = self.host.set_hotkey(target.clone(), "") {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_notice = Some(Notice::error(err.to_string()));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
@@ -11336,7 +11947,7 @@ impl AppState {
             return;
         }
         if let Err(err) = self.host.set_hotkey(target.clone(), chord) {
-            self.settings_notice = Some(Notice::error(format!("{err} - try another combination")));
+            self.settings_notice = Some(Notice::error(format!("{err} - {}", err.rebind_hint())));
             return;
         }
         self.recording_hotkey = None;
@@ -11490,11 +12101,7 @@ impl AppState {
         let mut issues = Vec::new();
         let mut valid: HashMap<String, String> = HashMap::new();
         for (id, chord, name) in desired {
-            let valid_chord = chord
-                .parse::<rune::Shortcut>()
-                .ok()
-                .is_some_and(|shortcut| shortcut.require_modifier().is_ok());
-            if !valid_chord {
+            if !crate::config::valid_hotkey_chord(&chord) {
                 issues.push(format!("Hotkey for {name}: invalid shortcut `{chord}`"));
                 continue;
             }
@@ -12982,10 +13589,13 @@ impl AppState {
         self.host.check_for_updates(false);
     }
 
-    pub fn check_for_updates(&mut self, _tx: &mut Tx) {
+    pub fn check_for_updates(&mut self, tx: &mut Tx) {
         if self.update_installing {
             return;
         }
+        // An explicit check covers both the app and verified Marketplace plugins. The plugin
+        // starter attaches to an in-flight registry request rather than fetching twice.
+        self.start_manual_plugin_update_check(tx);
         if self.update_checking {
             if !self.update_manual {
                 self.update_manual = true;
@@ -15741,9 +16351,8 @@ impl AppState {
             );
         }
         if options_changed && !self.files.is_empty() {
-            Arc::make_mut(&mut self.files).retain(|file| {
-                crate::file_index::file_path_matches_options(&file.path, &roots, &options)
-            });
+            let matches_options = crate::file_index::file_options_predicate(&roots, &options);
+            Arc::make_mut(&mut self.files).retain(|file| matches_options(&file.path));
         }
         let async_cache = self.host.loads_file_index_cache_async();
         let needs_cache_load = !force_scan
@@ -16578,10 +17187,6 @@ impl AppState {
     }
 }
 
-fn plugin_fs_vars(plugin_dir: &Path) -> HashMap<String, PathBuf> {
-    crate::plugins::default_fs_vars(Some(plugin_dir))
-}
-
 fn plugin_notice_from_toast(toast: &Toast) -> Notice {
     match toast.style {
         ToastStyle::Info | ToastStyle::Loading => Notice::info(toast.title.clone()),
@@ -16997,11 +17602,11 @@ pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         let not_running = main_result
             .as_ref()
             .err()
-            .is_some_and(|err| err.contains("NotRunning"))
+            .is_some_and(|err| err.kind == HotkeyErrorKind::NotRunning)
             || clip_result
                 .as_ref()
                 .and_then(|result| result.as_ref().err())
-                .is_some_and(|err| err.contains("NotRunning"));
+                .is_some_and(|err| err.kind == HotkeyErrorKind::NotRunning);
         if not_running && s.shortcut_attempts < MAX_NOT_RUNNING_ATTEMPTS {
             s.shortcut_attempts = s.shortcut_attempts.saturating_add(1);
             tx.wake_after(std::time::Duration::from_millis(50));
@@ -17012,10 +17617,13 @@ pub fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 changed = true;
             };
             if let Err(err) = main_result {
-                add_warning(s, format!("{err}. Open Settings to choose another hotkey."));
+                add_warning(s, format!("{err}. {}", err.startup_hint()));
             }
             if let Some(Err(err)) = clip_result {
-                add_warning(s, format!("Clipboard hotkey: {err}."));
+                add_warning(
+                    s,
+                    format!("Clipboard hotkey: {err}. {}", err.startup_hint()),
+                );
             }
             s.shortcuts_ready = true;
             s.sync_entry_hotkeys();

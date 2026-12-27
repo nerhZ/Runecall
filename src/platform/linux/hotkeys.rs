@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::model::HotkeyTarget;
+use crate::platform::{HotkeyError, HotkeyErrorKind};
 
 /// Parsed canonical shortcut chord.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,6 +243,18 @@ fn same_physical_chord(raw: &str, parsed: &ParsedChord) -> bool {
     })
 }
 
+/// True when another Runecall target already holds the same physical chord. Pure so the
+/// compositor duplicate check is testable without a running compositor.
+fn runecall_chord_taken(
+    bindings: &HashMap<HotkeyTarget, (String, ActiveBinding)>,
+    target: &HotkeyTarget,
+    parsed: &ParsedChord,
+) -> bool {
+    bindings
+        .iter()
+        .any(|(other, (current, _))| *other != *target && same_physical_chord(current, parsed))
+}
+
 fn target_slot(target: &HotkeyTarget) -> String {
     match target {
         HotkeyTarget::Main => "_runecall_main_bind".to_owned(),
@@ -337,14 +350,17 @@ impl HotkeyManager {
         }
     }
 
-    pub fn bind(&self, target: HotkeyTarget, chord: &str) -> Result<(), String> {
-        let parsed =
-            ParsedChord::parse(chord).ok_or_else(|| format!("Invalid shortcut `{chord}`"))?;
+    pub fn bind(&self, target: HotkeyTarget, chord: &str) -> Result<(), HotkeyError> {
+        let parsed = ParsedChord::parse(chord).ok_or_else(|| {
+            HotkeyError::new(
+                chord,
+                HotkeyErrorKind::InvalidShortcut(format!("Invalid shortcut `{chord}`")),
+            )
+        })?;
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|_| "runecall".to_owned());
         let subcmd = target_subcommand(&target);
-        let label = crate::config::hotkey_label(chord);
 
         if super::is_hyprland() {
             let modmask = parsed.hyprland_modmask();
@@ -357,11 +373,10 @@ impl HotkeyManager {
             {
                 return Ok(());
             }
-            if guard.bindings.iter().any(|(other, (current, _))| {
-                *other != target && same_physical_chord(current, &parsed)
-            }) {
-                return Err(format!(
-                    "{label} is already bound to another Runecall hotkey"
+            if runecall_chord_taken(&guard.bindings, &target, &parsed) {
+                return Err(HotkeyError::new(
+                    chord,
+                    HotkeyErrorKind::Backend("already bound to another Runecall hotkey".to_owned()),
                 ));
             }
 
@@ -372,7 +387,8 @@ impl HotkeyManager {
             if let Some(json) = binds_json.as_deref()
                 && hyprland_bind_exists(json, modmask, &hypr_key)
             {
-                return Err(format!("{label} is already bound in Hyprland"));
+                // A non-Runecall app holds this chord in the compositor.
+                return Err(HotkeyError::new(chord, HotkeyErrorKind::Conflict));
             }
 
             let lua_chord = parsed.hyprland_lua_chord();
@@ -402,10 +418,14 @@ impl HotkeyManager {
                     let _ = super::run_output("hyprctl", &["keyword", "unbind", &spec]);
                 }
                 let bind_arg = format!("{spec}, exec, {shell_cmd}");
-                let out = super::run_output("hyprctl", &["keyword", "bind", &bind_arg])?;
+                let out = super::run_output("hyprctl", &["keyword", "bind", &bind_arg])
+                    .map_err(|err| HotkeyError::new(chord, HotkeyErrorKind::Backend(err)))?;
                 let reply = String::from_utf8_lossy(&out.stdout).trim().to_owned();
                 if !out.status.success() || reply.to_ascii_lowercase().contains("unknown") {
-                    return Err(format!("Could not register {label} in Hyprland ({reply})"));
+                    return Err(HotkeyError::new(
+                        chord,
+                        HotkeyErrorKind::Backend(format!("Hyprland bind failed ({reply})")),
+                    ));
                 }
                 ActiveBinding::HyprlandLegacy { spec }
             };
@@ -428,17 +448,22 @@ impl HotkeyManager {
             let cmd = format!("bindsym {sway_chord} exec {shell_cmd}");
             {
                 let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.bindings.iter().any(|(other, (current, _))| {
-                    *other != target && same_physical_chord(current, &parsed)
-                }) {
-                    return Err(format!(
-                        "{label} is already bound to another Runecall hotkey"
+                if runecall_chord_taken(&guard.bindings, &target, &parsed) {
+                    return Err(HotkeyError::new(
+                        chord,
+                        HotkeyErrorKind::Backend(
+                            "already bound to another Runecall hotkey".to_owned(),
+                        ),
                     ));
                 }
             }
-            let out = super::run_output("swaymsg", &[&cmd])?;
+            let out = super::run_output("swaymsg", &[&cmd])
+                .map_err(|err| HotkeyError::new(chord, HotkeyErrorKind::Backend(err)))?;
             if !out.status.success() {
-                return Err(format!("Could not register {label} in Sway"));
+                return Err(HotkeyError::new(
+                    chord,
+                    HotkeyErrorKind::Backend("Sway bind failed".to_owned()),
+                ));
             }
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let prev = guard.bindings.insert(
@@ -451,8 +476,11 @@ impl HotkeyManager {
             return Ok(());
         }
 
-        Err(format!(
-            "Your Wayland compositor declined global shortcut `{label}`; bind `{exe} {subcmd}` in your desktop shortcut settings"
+        Err(HotkeyError::new(
+            chord,
+            HotkeyErrorKind::Backend(format!(
+                "compositor declined the global shortcut; bind `{exe} {subcmd}` in your desktop shortcut settings"
+            )),
         ))
     }
 }
@@ -503,5 +531,57 @@ mod tests {
         assert!(hyprland_owned_bind_exists(json, 64, "k"));
         assert!(hyprland_owned_bind_exists(json, 64, "j"));
         assert!(!hyprland_owned_bind_exists(json, 64, "space"));
+    }
+
+    #[test]
+    fn bind_rejects_unparseable_chords_with_typed_invalid_shortcut() {
+        let manager = HotkeyManager::default();
+        // No key token, so parsing fails before any compositor IPC is attempted.
+        let err = manager
+            .bind(HotkeyTarget::Main, "ctrl+alt")
+            .expect_err("chord without a key must be rejected");
+        assert_eq!(err.chord, "ctrl+alt");
+        assert!(
+            matches!(err.kind, HotkeyErrorKind::InvalidShortcut(_)),
+            "typed InvalidShortcut, got: {:?}",
+            err.kind
+        );
+        assert!(err.message().contains("ctrl+alt"));
+    }
+
+    #[test]
+    fn runecall_chord_taken_detects_cross_target_duplicates_only() {
+        let mut bindings: HashMap<HotkeyTarget, (String, ActiveBinding)> = HashMap::new();
+        bindings.insert(
+            HotkeyTarget::Clipboard,
+            (
+                "ctrl+alt+v".to_owned(),
+                ActiveBinding::Sway {
+                    chord: "Control+Mod1+v".to_owned(),
+                },
+            ),
+        );
+        let parsed = ParsedChord::parse("ctrl+alt+v").unwrap();
+
+        assert!(
+            runecall_chord_taken(&bindings, &HotkeyTarget::Main, &parsed),
+            "another target holding the chord blocks the bind"
+        );
+        assert!(
+            !runecall_chord_taken(&bindings, &HotkeyTarget::Clipboard, &parsed),
+            "the same target re-binding its own chord is allowed"
+        );
+        let other = ParsedChord::parse("ctrl+alt+b").unwrap();
+        assert!(
+            !runecall_chord_taken(&bindings, &HotkeyTarget::Main, &other),
+            "a different chord is not a duplicate"
+        );
+        // Physical equivalence, not string equality: modifier order and aliases still clash.
+        let reordered = ParsedChord::parse("alt+ctrl+v").unwrap();
+        assert!(runecall_chord_taken(
+            &bindings,
+            &HotkeyTarget::Main,
+            &reordered
+        ));
     }
 }

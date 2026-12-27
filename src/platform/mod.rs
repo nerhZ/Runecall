@@ -568,6 +568,162 @@ pub fn open_plugin_uri(uri: &str) -> Result<(), String> {
     }
 }
 
+/// Kind of a global-hotkey registration failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyErrorKind {
+    /// The chord is already registered by another application; choosing a different chord can
+    /// succeed.
+    Conflict,
+    /// The chord text did not parse or is missing a required modifier (display-ready detail
+    /// that already names the chord).
+    InvalidShortcut(String),
+    /// Registration needs the running event loop; startup retries briefly before giving up.
+    NotRunning,
+    /// The desktop's shortcut portal declined the binding.
+    PermissionDenied,
+    /// Global shortcuts are unsupported in this desktop session.
+    Unsupported,
+    /// Any other backend failure (display-ready detail without chord context; the message
+    /// adds it).
+    Backend(String),
+}
+
+/// Typed failure from a global-hotkey registration attempt.
+///
+/// Carries the attempted chord so every variant names it in user-facing messages instead of
+/// flattened debug output (a Windows `RegisterHotKey` conflict used to surface as the bare
+/// string `Conflict`). Propagated across the [`UiHost`] boundary so startup and live rebind
+/// paths can present distinct, actionable, variant-appropriate guidance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeyError {
+    /// Raw chord that was attempted (trimmed); empty for chord-less validation failures.
+    pub chord: String,
+    pub kind: HotkeyErrorKind,
+}
+
+impl HotkeyError {
+    pub fn new(chord: &str, kind: HotkeyErrorKind) -> Self {
+        Self {
+            chord: chord.to_owned(),
+            kind,
+        }
+    }
+
+    /// Map a Rune shortcut registration failure into the typed boundary error.
+    pub fn from_shortcut_error(err: &rune::ShortcutError, chord: &str) -> Self {
+        let kind = match err {
+            rune::ShortcutError::Conflict => HotkeyErrorKind::Conflict,
+            rune::ShortcutError::NotRunning => HotkeyErrorKind::NotRunning,
+            rune::ShortcutError::PermissionDenied => HotkeyErrorKind::PermissionDenied,
+            rune::ShortcutError::Unsupported => HotkeyErrorKind::Unsupported,
+            rune::ShortcutError::InvalidAccelerator(_) => {
+                HotkeyErrorKind::InvalidShortcut(invalid_shortcut_detail(err, chord))
+            }
+            rune::ShortcutError::UnknownId => {
+                HotkeyErrorKind::Backend("unknown shortcut registration".to_owned())
+            }
+            rune::ShortcutError::Backend(detail) => HotkeyErrorKind::Backend(detail.clone()),
+        };
+        Self::new(chord, kind)
+    }
+
+    fn label(&self) -> String {
+        crate::config::hotkey_label(&self.chord)
+    }
+
+    /// User-facing one-line description of the failure. Every kind carries the attempted
+    /// chord's context: Conflict embeds the label, the prefix kinds add "Could not register
+    /// <label>:", and InvalidShortcut details come from rune's error display, which names
+    /// the canonical chord; aliased attempted spellings are prefixed alongside it (see the
+    /// construction tests).
+    pub fn message(&self) -> String {
+        match &self.kind {
+            HotkeyErrorKind::Conflict => {
+                format!("{} is already registered by another app", self.label())
+            }
+            HotkeyErrorKind::InvalidShortcut(detail) => detail.clone(),
+            HotkeyErrorKind::NotRunning => format!(
+                "Could not register {}: the shortcut service is not running yet",
+                self.label()
+            ),
+            HotkeyErrorKind::PermissionDenied => format!(
+                "Could not register {}: shortcut permission was declined",
+                self.label()
+            ),
+            HotkeyErrorKind::Unsupported => format!(
+                "Could not register {}: global shortcuts are unsupported in this desktop session",
+                self.label()
+            ),
+            HotkeyErrorKind::Backend(detail) => {
+                format!("Could not register {}: {detail}", self.label())
+            }
+        }
+    }
+
+    /// Guidance appended to startup warnings. Rebinding only helps for chord-level failures;
+    /// service, permission, and session failures need different next steps.
+    pub fn startup_hint(&self) -> &'static str {
+        match self.kind {
+            HotkeyErrorKind::NotRunning => {
+                "The shortcut service is unavailable; Runecall retries automatically on the next launch."
+            }
+            HotkeyErrorKind::PermissionDenied => {
+                "Allow the global-shortcut permission prompt in your desktop settings."
+            }
+            HotkeyErrorKind::Unsupported => "Use the tray icon to open Runecall instead.",
+            _ => "Open Settings to choose another hotkey.",
+        }
+    }
+
+    /// Guidance appended to live-rebind failures while the recorder stays open.
+    pub fn rebind_hint(&self) -> &'static str {
+        match self.kind {
+            HotkeyErrorKind::NotRunning => "the shortcut service is unavailable; try again shortly",
+            HotkeyErrorKind::PermissionDenied => {
+                "allow the shortcut permission prompt, then record the chord again"
+            }
+            HotkeyErrorKind::Unsupported => "global shortcuts are unavailable in this session",
+            _ => "try another combination",
+        }
+    }
+
+    /// Warning text delivered by the async Wayland portal worker, keeping the pre-existing
+    /// desktop-settings fallback hint. Pure so every variant is testable without a portal.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn portal_warning(&self, subcmd: &str) -> String {
+        format!("{self} - bind `runecall {subcmd}` in your desktop settings")
+    }
+}
+
+impl std::fmt::Display for HotkeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+/// Detail for an InvalidAccelerator failure. Rune's display names the canonical chord, so
+/// when the attempted spelling matches it (case-insensitively) the display alone names the
+/// chord exactly once; when the attempted spelling is an alias (for example `shift+esc`
+/// versus canonical `shift+escape`), the attempted spelling is prefixed in the pre-typed-
+/// error format so it is preserved alongside the canonical display. Parse failures name the
+/// raw input, which is the attempted chord, so they need no prefix.
+fn invalid_shortcut_detail(err: &rune::ShortcutError, chord: &str) -> String {
+    let display = err.to_string();
+    let aliased = chord
+        .parse::<rune::Shortcut>()
+        .ok()
+        .is_some_and(|shortcut| !shortcut.to_string().eq_ignore_ascii_case(chord));
+    if aliased {
+        format!("Invalid shortcut `{chord}`: {display}")
+    } else {
+        let mut detail = display;
+        if let Some(first) = detail.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        detail
+    }
+}
+
 pub trait UiHost {
     /// Show (capture foreground, place, activate, focus query) or hide the retained Rune window.
     fn set_visible(&self, visible: bool, tx: &mut Tx);
@@ -757,7 +913,7 @@ pub trait UiHost {
         action: crate::media::MediaAction,
     ) -> Result<crate::media::MediaCommandAck, String>;
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
-    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), String>;
+    fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), HotkeyError>;
     /// Whether Runecall is configured to start automatically at sign-in.
     fn startup_enabled(&self) -> bool;
     /// Enable or disable auto-start at sign-in.
@@ -792,13 +948,30 @@ pub trait UiHost {
         Ok(BTreeMap::new())
     }
     /// Persist Settings preference edits and restart a running plugin session.
+    /// `dir_grants` lists directory-preference keys the user explicitly edited or
+    /// confirmed in this save (key -> value + schema hash); the host records a
+    /// user-selection grant for each non-empty value and revokes the grant for empty
+    /// ones. Untouched fields must not appear here, so manifest defaults can never
+    /// launder into read roots.
     fn write_plugin_preferences(
         &self,
         _plugin_id: &str,
         _values: &BTreeMap<String, serde_json::Value>,
         _secret_keys: &[String],
+        _dir_grants: &BTreeMap<String, crate::plugins::store::DirectoryGrantInput>,
     ) -> Result<(), String> {
         Ok(())
+    }
+    /// Resolve the current status of a plugin's `$PREF_...` filesystem roots for
+    /// Settings display (configured canonical directory, unset, awaiting user
+    /// confirmation, or invalid).
+    fn read_plugin_fs_root_statuses(
+        &self,
+        _plugin_id: &str,
+        _preferences: &[runecall_plugin_proto::manifest::PreferenceSpec],
+        _fs_read: &[String],
+    ) -> Result<Vec<crate::plugins::PluginFsRootStatus>, String> {
+        Ok(Vec::new())
     }
     /// Stop and remove an installed plugin plus its cache, index, preferences, and secrets.
     fn uninstall_plugin(&self, _plugin_id: &str) -> Result<(), String> {
@@ -855,5 +1028,263 @@ mod tests {
         assert!(is_cloud_reparse_tag(0x9000_F01A));
         assert!(!is_cloud_reparse_tag(0xA000_000C)); // symlink
         assert!(!is_cloud_reparse_tag(0xA000_0003)); // mount point / junction
+    }
+
+    fn count_chord_occurrences(message: &str, chord: &str) -> usize {
+        message
+            .to_ascii_lowercase()
+            .matches(&chord.to_ascii_lowercase())
+            .count()
+    }
+
+    #[test]
+    fn shortcut_error_mapping_covers_every_rune_variant() {
+        let chord = "alt+space";
+        let cases: Vec<(rune::ShortcutError, HotkeyErrorKind)> = vec![
+            (rune::ShortcutError::Conflict, HotkeyErrorKind::Conflict),
+            (rune::ShortcutError::NotRunning, HotkeyErrorKind::NotRunning),
+            (
+                rune::ShortcutError::PermissionDenied,
+                HotkeyErrorKind::PermissionDenied,
+            ),
+            (
+                rune::ShortcutError::Unsupported,
+                HotkeyErrorKind::Unsupported,
+            ),
+            (
+                rune::ShortcutError::InvalidAccelerator("bad key".to_owned()),
+                HotkeyErrorKind::InvalidShortcut("Invalid accelerator: bad key".to_owned()),
+            ),
+            (
+                rune::ShortcutError::UnknownId,
+                HotkeyErrorKind::Backend("unknown shortcut registration".to_owned()),
+            ),
+            (
+                rune::ShortcutError::Backend("native status 5".to_owned()),
+                HotkeyErrorKind::Backend("native status 5".to_owned()),
+            ),
+        ];
+        for (rune_err, expected_kind) in cases {
+            let err = HotkeyError::from_shortcut_error(&rune_err, chord);
+            assert_eq!(err.chord, chord, "chord preserved for {rune_err:?}");
+            assert_eq!(err.kind, expected_kind, "kind mapped for {rune_err:?}");
+        }
+    }
+
+    #[test]
+    fn messages_carry_chord_context() {
+        let chord = "alt+space";
+        // Conflict embeds the label exactly once by construction.
+        let conflict = HotkeyError::new(chord, HotkeyErrorKind::Conflict);
+        assert_eq!(count_chord_occurrences(&conflict.message(), chord), 1);
+        assert_eq!(
+            conflict.message(),
+            "Alt+Space is already registered by another app"
+        );
+        // Prefix kinds add "Could not register <label>:"; with chord-free details the chord
+        // appears exactly once, and the structured field always carries it.
+        for kind in [
+            HotkeyErrorKind::NotRunning,
+            HotkeyErrorKind::PermissionDenied,
+            HotkeyErrorKind::Unsupported,
+            HotkeyErrorKind::Backend("native status 5".to_owned()),
+        ] {
+            let err = HotkeyError::new(chord, kind.clone());
+            assert_eq!(err.chord, chord);
+            assert_eq!(
+                count_chord_occurrences(&err.message(), chord),
+                1,
+                "got: {}",
+                err.message()
+            );
+        }
+        assert_eq!(
+            HotkeyError::new(chord, HotkeyErrorKind::NotRunning).message(),
+            "Could not register Alt+Space: the shortcut service is not running yet"
+        );
+        assert_eq!(
+            HotkeyError::new(chord, HotkeyErrorKind::PermissionDenied).message(),
+            "Could not register Alt+Space: shortcut permission was declined"
+        );
+        assert_eq!(
+            HotkeyError::new(chord, HotkeyErrorKind::Unsupported).message(),
+            "Could not register Alt+Space: global shortcuts are unsupported in this desktop session"
+        );
+        assert_eq!(
+            HotkeyError::new(chord, HotkeyErrorKind::Backend("native status 5".into())).message(),
+            "Could not register Alt+Space: native status 5"
+        );
+        // InvalidShortcut details come from rune's error display via real construction
+        // paths; the structured chord field always carries the attempted chord.
+        let parse_err = match "not a chord".parse::<rune::Shortcut>() {
+            Ok(_) => panic!("invalid chord must not parse"),
+            Err(err) => err,
+        };
+        let err = HotkeyError::from_shortcut_error(&parse_err, "not a chord");
+        assert_eq!(err.chord, "not a chord");
+        assert!(
+            count_chord_occurrences(&err.message(), "not a chord") >= 1,
+            "got: {}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn startup_and_rebind_hints_match_the_failure_kind() {
+        let chord = "alt+space";
+        let not_running = HotkeyError::new(chord, HotkeyErrorKind::NotRunning);
+        assert!(not_running.startup_hint().contains("next launch"));
+        assert!(not_running.rebind_hint().contains("service is unavailable"));
+
+        let denied = HotkeyError::new(chord, HotkeyErrorKind::PermissionDenied);
+        assert!(denied.startup_hint().contains("permission prompt"));
+        assert!(denied.rebind_hint().contains("permission prompt"));
+
+        let unsupported = HotkeyError::new(chord, HotkeyErrorKind::Unsupported);
+        assert!(unsupported.startup_hint().contains("tray icon"));
+        assert!(
+            unsupported
+                .rebind_hint()
+                .contains("unavailable in this session")
+        );
+
+        for kind in [
+            HotkeyErrorKind::Conflict,
+            HotkeyErrorKind::Backend("native status 5".to_owned()),
+            HotkeyErrorKind::InvalidShortcut("Invalid accelerator: alt+space".to_owned()),
+        ] {
+            let err = HotkeyError::new(chord, kind);
+            assert!(err.startup_hint().contains("Open Settings"));
+            assert_eq!(err.rebind_hint(), "try another combination");
+        }
+    }
+
+    #[test]
+    fn real_construction_paths_name_the_chord_once() {
+        // Reviewer reproduction: rune's InvalidAccelerator display already names the input.
+        let err = HotkeyError::from_shortcut_error(
+            &rune::ShortcutError::InvalidAccelerator("alt+space".to_owned()),
+            "alt+space",
+        );
+        assert_eq!(
+            count_chord_occurrences(&err.message(), "alt+space"),
+            1,
+            "got: {}",
+            err.message()
+        );
+
+        // Real parse path: rune's parse error names the raw input chord.
+        let parse_err = match "not a chord".parse::<rune::Shortcut>() {
+            Ok(_) => panic!("invalid chord must not parse"),
+            Err(err) => err,
+        };
+        let err = HotkeyError::from_shortcut_error(&parse_err, "not a chord");
+        assert_eq!(err.chord, "not a chord");
+        assert_eq!(
+            count_chord_occurrences(&err.message(), "not a chord"),
+            1,
+            "got: {}",
+            err.message()
+        );
+
+        // Real require_modifier path: rune's error names the canonical chord.
+        let shortcut = match "shift+space".parse::<rune::Shortcut>() {
+            Ok(shortcut) => shortcut,
+            Err(err) => panic!("shift+space must parse: {err}"),
+        };
+        let mod_err = match shortcut.require_modifier() {
+            Ok(()) => panic!("shift alone lacks a required modifier"),
+            Err(err) => err,
+        };
+        let err = HotkeyError::from_shortcut_error(&mod_err, "shift+space");
+        assert_eq!(err.chord, "shift+space");
+        assert_eq!(
+            count_chord_occurrences(&err.message(), "shift+space"),
+            1,
+            "got: {}",
+            err.message()
+        );
+    }
+
+    #[test]
+    fn alias_chords_preserve_attempted_spelling() {
+        // Aliases verified against this rune rev: esc->escape, spacebar->space,
+        // numpadenter/return->enter, keyx->x.
+        for chord in [
+            "shift+esc",
+            "shift+spacebar",
+            "shift+numpadenter",
+            "shift+return",
+            "shift+keyx",
+        ] {
+            let shortcut = match chord.parse::<rune::Shortcut>() {
+                Ok(shortcut) => shortcut,
+                Err(err) => panic!("alias {chord:?} must parse in this rune rev: {err}"),
+            };
+            let canonical = shortcut.to_string();
+            assert_ne!(
+                canonical.to_ascii_lowercase(),
+                chord.to_ascii_lowercase(),
+                "probe chord {chord:?} must be an alias"
+            );
+            let mod_err = match shortcut.require_modifier() {
+                Ok(()) => panic!("shift alone lacks a required modifier"),
+                Err(err) => err,
+            };
+            let err = HotkeyError::from_shortcut_error(&mod_err, chord);
+            let message = err.message();
+            assert_eq!(err.chord, chord);
+            assert!(
+                message.contains(&format!("`{chord}`")),
+                "attempted spelling {chord:?} preserved as quoted token, got: {message}"
+            );
+            assert!(
+                message.contains(&format!("{canonical} needs")),
+                "backend detail preserved for {chord:?}, got: {message}"
+            );
+        }
+        // Canonical spellings still name the chord exactly once (L6 retained).
+        for chord in ["shift+space", "shift+escape"] {
+            let shortcut = match chord.parse::<rune::Shortcut>() {
+                Ok(shortcut) => shortcut,
+                Err(err) => panic!("{chord:?} must parse: {err}"),
+            };
+            let mod_err = match shortcut.require_modifier() {
+                Ok(()) => panic!("shift alone lacks a required modifier"),
+                Err(err) => err,
+            };
+            let err = HotkeyError::from_shortcut_error(&mod_err, chord);
+            assert_eq!(
+                count_chord_occurrences(&err.message(), chord),
+                1,
+                "got: {}",
+                err.message()
+            );
+        }
+    }
+
+    #[test]
+    fn portal_warning_names_the_chord_once_for_every_kind() {
+        let chord = "alt+space";
+        for kind in [
+            HotkeyErrorKind::Conflict,
+            HotkeyErrorKind::NotRunning,
+            HotkeyErrorKind::PermissionDenied,
+            HotkeyErrorKind::Unsupported,
+            HotkeyErrorKind::Backend("native status 5".to_owned()),
+            HotkeyErrorKind::InvalidShortcut("Invalid accelerator: alt+space".to_owned()),
+        ] {
+            let err = HotkeyError::new(chord, kind.clone());
+            let warning = err.portal_warning("toggle");
+            assert_eq!(
+                count_chord_occurrences(&warning, chord),
+                1,
+                "portal warning names the chord once for {kind:?}, got: {warning}"
+            );
+            assert!(
+                warning.contains("bind `runecall toggle` in your desktop settings"),
+                "portal fallback hint kept for {kind:?}, got: {warning}"
+            );
+        }
     }
 }

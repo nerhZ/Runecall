@@ -1132,6 +1132,17 @@ struct RawSnippet {
     text: String,
 }
 
+/// Whether a chord can be registered as a global shortcut.
+///
+/// Keep this in sync with entry-hotkey registration: parsing alone accepts incomplete chords,
+/// and a modifier is required so ordinary typing never becomes a global accelerator.
+pub fn valid_hotkey_chord(chord: &str) -> bool {
+    chord
+        .parse::<rune::Shortcut>()
+        .ok()
+        .is_some_and(|shortcut| shortcut.require_modifier().is_ok())
+}
+
 fn validate_entry_hotkey(raw: Option<String>) -> Result<String, String> {
     let trimmed = raw.unwrap_or_default().trim().to_owned();
     if trimmed.is_empty() {
