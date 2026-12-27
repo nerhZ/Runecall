@@ -301,9 +301,10 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             if !result.is_finite() {
                 return None;
             }
+            let plain = ctx.locale.format_plain(result, 4);
             let formatted = format!("{} {to_unit}", ctx.locale.format_number(result, 4));
-            let copy = format!("{} {to_unit}", ctx.locale.format_plain(result, 4));
-            let swap = format!("{value} {to_unit} in {from_unit} at {ppi} ppi");
+            let copy = format!("{plain} {to_unit}");
+            let swap = format!("{plain} {to_unit} in {from_unit} at {at}");
             return Some(EvaluationResult::new(
                 EvalModule::Unit,
                 input,
@@ -337,9 +338,14 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         if !result.is_finite() {
             return None;
         }
+        let plain = ctx.locale.format_plain(result, 4);
         let formatted = format!("{} {tl}", ctx.locale.format_number(result, 4));
-        let copy = format!("{} {tl}", ctx.locale.format_plain(result, 4));
-        let swap = format!("{} {tl} in {fl}", ctx.locale.format_plain(result, 4));
+        let copy = format!("{plain} {tl}");
+        let swap = if let Some(at) = at_clause {
+            format!("{plain} {tl} in {fl} at {at}")
+        } else {
+            format!("{plain} {tl} in {fl}")
+        };
         return Some(EvaluationResult::new(
             EvalModule::Unit,
             input,
@@ -687,6 +693,26 @@ mod tests {
         assert!(incomplete("10 km to m at 72 ppi", &ctx).is_none());
         assert!(evaluate("2rem in px at 18p", &ctx).is_none());
         assert!(evaluate("2rem in px at banana", &ctx).is_none());
+    }
+
+    #[test]
+    fn regression_unit_print_and_css_swaps_roundtrip() {
+        for (query, expected) in [
+            ("10 cm in inches at 96 ppi", "10 cm"),
+            ("2 inches in px at 72 ppi", "2 inches"),
+            ("2em in px at 18px", "2 em"),
+            ("36 px in em at 18px", "36 px"),
+        ] {
+            let result = regression_linux_eval(query).unwrap();
+            let swap = result.swapped_query().unwrap().to_owned();
+            let roundtrip = regression_linux_eval(&swap).unwrap();
+            assert_eq!(
+                roundtrip.formatted_output, expected,
+                "query {query:?} produced swap {swap:?}"
+            );
+        }
+        let css = regression_linux_eval("2em in px at 18px").unwrap();
+        assert!(css.swapped_query().unwrap().contains(" at 18px"));
     }
 
     #[test]

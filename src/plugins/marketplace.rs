@@ -97,6 +97,14 @@ pub struct PendingPluginPermissionUpdate {
 /// Returns human-readable labels for permissions requested by `candidate` that are not
 /// already granted by `installed`. Filesystem paths use the host platform's case and
 /// whitespace semantics; other permission values retain trimmed, case-insensitive comparison.
+fn display_permission_path(path: &str) -> String {
+    if path.is_empty() || path.trim() != path || path.chars().any(char::is_control) {
+        format!("{path:?}")
+    } else {
+        path.to_owned()
+    }
+}
+
 pub fn newly_added_permissions(
     installed: &ManifestPermissions,
     candidate: &ManifestPermissions,
@@ -130,7 +138,7 @@ pub fn newly_added_permissions(
     }
     for path in &candidate.fs_read {
         if !contains_path(&installed.fs_read, path) {
-            added.push(format!("Files read ({})", path.trim()));
+            added.push(format!("Files read ({})", display_permission_path(path)));
         }
     }
     for scheme in &candidate.open_uri {
@@ -973,12 +981,18 @@ mod tests {
             fs_read: vec!["/home/alice/private".to_owned()],
             ..Default::default()
         };
-        assert!(!newly_added_permissions(&installed, &case_changed).is_empty());
+        assert_eq!(
+            newly_added_permissions(&installed, &case_changed),
+            vec!["Files read (/home/alice/private)"]
+        );
         let whitespace_changed = ManifestPermissions {
             fs_read: vec!["/home/alice/Private ".to_owned()],
             ..Default::default()
         };
-        assert!(!newly_added_permissions(&installed, &whitespace_changed).is_empty());
+        assert_eq!(
+            newly_added_permissions(&installed, &whitespace_changed),
+            vec!["Files read (\"/home/alice/Private \")"]
+        );
     }
 
     #[test]

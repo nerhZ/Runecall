@@ -130,7 +130,9 @@ impl PluginStore {
 
     fn load_encrypted(&self, plugin_id: &str) -> Result<EncryptedStoreData, String> {
         let path = self.secrets_path(plugin_id)?;
-        let Some(raw) = crate::secure_store::read_to_string(&path)? else {
+        let Some(raw) =
+            crate::secure_store::read_json_to_string_with_prefix(&path, "could not parse")?
+        else {
             return Ok(EncryptedStoreData::default());
         };
         serde_json::from_str(&raw)

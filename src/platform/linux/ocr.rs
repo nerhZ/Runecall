@@ -42,8 +42,9 @@ fn run_tesseract(png_bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn recognize_file(path: &Path) -> Result<String, String> {
-    let bytes = crate::secure_store::read_bytes(path)?
-        .ok_or_else(|| format!("Image file missing: {}", path.display()))?;
+    let bytes =
+        crate::secure_store::read_bytes_with_format(path, crate::secure_store::LegacyFormat::Png)?
+            .ok_or_else(|| format!("Image file missing: {}", path.display()))?;
     recognize_image_bytes(&bytes)
 }
 

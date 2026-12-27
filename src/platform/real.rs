@@ -126,11 +126,14 @@ fn spawn_clip_image_worker(
                     continue;
                 }
                 let max_side = request.kind.max_side();
-                let pixels = crate::secure_store::read_bytes(&request.path)
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| icons::decode_png_scaled(&bytes, max_side, max_side).ok())
-                    .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
+                let pixels = crate::secure_store::read_bytes_with_format(
+                    &request.path,
+                    crate::secure_store::LegacyFormat::Png,
+                )
+                .ok()
+                .flatten()
+                .and_then(|bytes| icons::decode_png_scaled(&bytes, max_side, max_side).ok())
+                .map(|(width, height, rgba)| Pixels::from_rgba(width, height, rgba));
                 if !is_current(&request) {
                     continue;
                 }
@@ -431,7 +434,15 @@ fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mutex<()>) {
         return;
     }
     // Drop the state lock across the short atomic rename so readers are not blocked by disk I/O.
-    let result = crate::config::commit_atomic_bytes(&prepared, &cache_path);
+    // Recheck the destination immediately before commit: this flush path does not call
+    // save_cache, and a damaged existing cache must never be replaced.
+    let result = match crate::file_index::ensure_cache_replaceable(&cache_path) {
+        Ok(()) => crate::config::commit_atomic_bytes(&prepared, &cache_path),
+        Err(err) => {
+            let _ = std::fs::remove_file(&prepared);
+            Err(err)
+        }
+    };
     let mut slot = cache.slot.lock().unwrap_or_else(|err| err.into_inner());
     if cache.epoch.load(Ordering::Acquire) != epoch {
         return;
@@ -3858,8 +3869,24 @@ mod tests {
                 .dirty
         );
 
-        // Corrupt the disk cache: a same-generation update must reuse memory, not reload disk.
+        // A valid dirty cache still flushes normally.
+        flush_file_index_cache(&cache, &lock);
+        assert!(
+            !cache
+                .slot
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+        let saved = crate::file_index::load_cache(&cache_path, &roots, &options).unwrap();
+        assert_eq!(saved.len(), 2);
+
+        // Corrupt the disk cache: a same-generation update must reuse memory, not reload disk,
+        // and the flush must preserve the damaged destination instead of replacing it.
         std::fs::write(&cache_path, b"corrupt").unwrap();
+        let damaged = std::fs::read(&cache_path).unwrap();
         std::fs::remove_file(&keep).unwrap();
         let outcome = apply_file_watch_to_cache(
             &cache,
@@ -3873,7 +3900,7 @@ mod tests {
         assert!(file_index_flush_delay(&cache).is_some());
         flush_file_index_cache(&cache, &lock);
         assert!(
-            !cache
+            cache
                 .slot
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
@@ -3881,9 +3908,8 @@ mod tests {
                 .unwrap()
                 .dirty
         );
-        let saved = crate::file_index::load_cache(&cache_path, &roots, &options).unwrap();
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].name, "new.txt");
+        assert_eq!(std::fs::read(&cache_path).unwrap(), damaged);
+        assert!(crate::file_index::load_cache(&cache_path, &roots, &options).is_none());
 
         let stale = apply_file_watch_to_cache(
             &cache,

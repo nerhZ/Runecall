@@ -268,19 +268,34 @@ fn main() {
         let mut issues = config_issues;
         let now = now_unix();
         if !headless {
-            // Proactively migrate legacy plaintext local data files to DPAPI encryption.
+            // Proactively migrate only complete legacy documents. A damaged or
+            // unrecognized file is left byte-for-byte untouched for diagnosis.
             for (label, path) in [
                 ("state", paths.state.as_deref()),
                 ("usage", paths.usage.as_deref()),
                 ("eval history", paths.eval_history.as_deref()),
-                ("file index", paths.file_index.as_deref()),
                 ("timers", paths.timers.as_deref()),
                 ("clipboard", paths.clipboard.as_deref()),
             ] {
                 if let Some(path) = path
-                    && let Err(err) = crate::secure_store::migrate_file_if_plaintext(path)
+                    && let Err(err) = crate::secure_store::migrate_file_if_plaintext_with_format(
+                        path,
+                        crate::secure_store::LegacyFormat::Json,
+                    )
                 {
                     eprintln!("runecall: {label} encryption migration: {err}");
+                }
+            }
+            if let Some(path) = paths.file_index.as_deref() {
+                let roots = crate::file_index::configured_roots_with_drives(
+                    &init_settings,
+                    &crate::platform::system_index_roots(),
+                );
+                let options = crate::file_index::FileScanOptions::from_settings(&init_settings);
+                if let Err(err) =
+                    crate::file_index::migrate_cache_if_plaintext(path, &roots, &options)
+                {
+                    eprintln!("runecall: file index encryption migration: {err}");
                 }
             }
         }

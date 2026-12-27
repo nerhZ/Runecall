@@ -111,9 +111,17 @@ pub fn send_command(cmd: &IpcCommand) -> Result<String, IpcSendError> {
     send_command_at(&path, cmd)
 }
 
+fn map_connect_error(err: std::io::Error) -> IpcSendError {
+    match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+            IpcSendError::Unavailable(format!("No running Runecall instance: {err}"))
+        }
+        _ => IpcSendError::Exchange(format!("IPC connection failed: {err}")),
+    }
+}
+
 fn send_command_at(path: &Path, cmd: &IpcCommand) -> Result<String, IpcSendError> {
-    let mut stream = UnixStream::connect(path)
-        .map_err(|err| IpcSendError::Unavailable(format!("No running Runecall instance: {err}")))?;
+    let mut stream = UnixStream::connect(path).map_err(map_connect_error)?;
     writeln!(stream, "{}", cmd.as_str())
         .map_err(|err| IpcSendError::Exchange(format!("IPC write failed: {err}")))?;
     stream
@@ -281,6 +289,59 @@ mod tests {
         );
         let missing = send_command_at(&dir.path().join("missing.sock"), &IpcCommand::Toggle);
         assert!(matches!(&missing, Err(IpcSendError::Unavailable(_))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_connect_error_kinds_are_classified() {
+        for raw in [13, 20] {
+            let error = std::io::Error::from_raw_os_error(raw);
+            assert!(matches!(
+                map_connect_error(error),
+                IpcSendError::Exchange(_)
+            ));
+        }
+        for raw in [2, 111] {
+            let error = std::io::Error::from_raw_os_error(raw);
+            assert!(matches!(
+                map_connect_error(error),
+                IpcSendError::Unavailable(_)
+            ));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let not_a_directory = dir.path().join("not-a-directory");
+        fs::write(&not_a_directory, b"x").unwrap();
+        let result = send_command_at(&not_a_directory.join("ipc.sock"), &IpcCommand::State);
+        assert!(matches!(result, Err(IpcSendError::Exchange(_))));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_permission_denied_connect_is_exchange() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        if rustix::process::getuid().as_raw() == 0 {
+            // Root can connect despite mode bits; still exercise the EACCES mapping.
+            let error = std::io::Error::from_raw_os_error(13);
+            assert!(matches!(
+                map_connect_error(error),
+                IpcSendError::Exchange(_)
+            ));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ipc.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let result = send_command_at(&path, &IpcCommand::State);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            matches!(result, Err(IpcSendError::Exchange(_))),
+            "EACCES was misclassified: {result:?}"
+        );
     }
 
     #[test]

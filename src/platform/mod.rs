@@ -54,9 +54,10 @@ pub fn read_text_file_bounded(path: &Path, max_bytes: usize) -> Result<String, S
 /// Decrypt a stored clipboard image and write it to a new PNG file without overwriting.
 pub fn save_clipboard_image_file(source: &Path, dest: &Path) -> Result<(), String> {
     use std::io::Write;
-    let bytes = crate::secure_store::read_bytes(source)
-        .map_err(|err| format!("Could not read clipboard image: {err}"))?
-        .ok_or_else(|| "Clipboard image file is unavailable".to_owned())?;
+    let bytes =
+        crate::secure_store::read_bytes_with_format(source, crate::secure_store::LegacyFormat::Png)
+            .map_err(|err| format!("Could not read clipboard image: {err}"))?
+            .ok_or_else(|| "Clipboard image file is unavailable".to_owned())?;
     if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Err("Clipboard image is not a valid PNG".to_owned());
     }
@@ -72,6 +73,23 @@ pub fn save_clipboard_image_file(source: &Path, dest: &Path) -> Result<(), Strin
         drop(file);
         let _ = std::fs::remove_file(dest);
         return Err(format!("Could not write {}: {err}", dest.display()));
+    }
+    Ok(())
+}
+
+/// Read an existing capture and verify that it decodes to the expected pixels.
+/// This is deliberately a full read, not the migration header fast path.
+pub fn validate_png_capture_file(
+    path: &Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    let bytes =
+        crate::secure_store::read_bytes_with_format(path, crate::secure_store::LegacyFormat::Png)?
+            .ok_or_else(|| format!("Clipboard image file is unavailable: {}", path.display()))?;
+    if !png_util::png_matches_rgba(&bytes, width, height, rgba)? {
+        return Err("Clipboard image does not match the capture".to_owned());
     }
     Ok(())
 }
@@ -108,6 +126,24 @@ pub fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn dpapi_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(data.to_vec())
+}
+
+/// Whether a payload has the platform's complete ciphertext-envelope shape.
+/// This is deliberately separate from authentication so damaged tags remain
+/// recognizable as ciphertext rather than falling back to legacy plaintext.
+#[cfg(windows)]
+pub fn dpapi_has_ciphertext_structure(data: &[u8]) -> bool {
+    windows::dpapi::has_ciphertext_structure(data)
+}
+
+#[cfg(target_os = "linux")]
+pub fn dpapi_has_ciphertext_structure(data: &[u8]) -> bool {
+    linux::secret::has_ciphertext_structure(data)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn dpapi_has_ciphertext_structure(_data: &[u8]) -> bool {
+    false
 }
 
 /// Fill `buf` with cryptographically secure random bytes from the OS.

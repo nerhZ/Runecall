@@ -102,7 +102,10 @@ pub fn write_pending_update(path: &Path, version: &str) -> Result<(), String> {
 /// Consume the pending-update marker on startup. Returns the version only when it matches the
 /// currently running build; stale or corrupt markers are removed silently.
 pub fn take_pending_update(path: &Path, current_version: &str) -> Option<String> {
-    let raw = match crate::secure_store::read_to_string(path) {
+    let raw = match crate::secure_store::read_to_string_with_format(
+        path,
+        crate::secure_store::LegacyFormat::Text,
+    ) {
         Ok(Some(raw)) => raw,
         _ => {
             let _ = std::fs::remove_file(path);

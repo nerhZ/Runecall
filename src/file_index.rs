@@ -370,7 +370,11 @@ fn lexical_normalize(path: &Path) -> PathBuf {
                 Some(Component::Normal(_)) => {
                     out.pop();
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
+                // A drive prefix without a root is drive-relative (`C:..\\file`),
+                // so its parent traversal must remain significant. Only an actual
+                // root clamps `..` (for example, `C:\\..\\file`).
+                Some(Component::RootDir) => {}
+                Some(Component::Prefix(_)) => out.push(Component::ParentDir.as_os_str()),
                 _ => out.push(Component::ParentDir.as_os_str()),
             },
             other => out.push(other.as_os_str()),
@@ -789,11 +793,7 @@ fn encode_binary_cache(
     Ok(out)
 }
 
-fn decode_binary_cache(
-    bytes: &[u8],
-    roots: &[PathBuf],
-    options: &FileScanOptions,
-) -> Option<Vec<FileEntry>> {
+fn decode_binary_header(bytes: &[u8]) -> Option<(Vec<PathBuf>, FileScanOptions, usize)> {
     if !bytes.starts_with(CACHE_MAGIC) {
         return None;
     }
@@ -810,18 +810,12 @@ fn decode_binary_cache(
         pos = end;
         cached_roots.push(cache_path_from_bytes(raw)?);
     }
-    if sorted_root_keys(&cached_roots) != sorted_root_keys(roots) {
-        return None;
-    }
     let include_system = match *bytes.get(pos)? {
         0 => false,
         1 => true,
         _ => return None,
     };
     pos += 1;
-    if include_system != options.include_system {
-        return None;
-    }
     let exclude_count = take_varint(bytes, &mut pos)? as usize;
     if exclude_count > 1024 {
         return None;
@@ -834,7 +828,27 @@ fn decode_binary_cache(
         pos = end;
         cached_excludes.push(cache_path_from_bytes(raw)?);
     }
-    if sorted_root_keys(&cached_excludes) != sorted_root_keys(&options.excludes) {
+    Some((
+        cached_roots,
+        FileScanOptions {
+            include_system,
+            excludes: cached_excludes,
+        },
+        pos,
+    ))
+}
+
+fn decode_binary_cache(
+    bytes: &[u8],
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Option<Vec<FileEntry>> {
+    let (cached_roots, cached_options, mut pos) = decode_binary_header(bytes)?;
+    let root_keys = sorted_root_keys(roots);
+    if sorted_root_keys(&cached_roots) != root_keys
+        || cached_options.include_system != options.include_system
+        || sorted_root_keys(&cached_options.excludes) != sorted_root_keys(&options.excludes)
+    {
         return None;
     }
     let file_count = take_varint(bytes, &mut pos)? as usize;
@@ -859,6 +873,13 @@ fn decode_binary_cache(
         raw.extend_from_slice(&previous[..prefix]);
         raw.extend_from_slice(suffix);
         let path = cache_path_from_bytes(&raw)?;
+        let key = normalized_path_key(&path);
+        if !root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key, root))
+        {
+            return None;
+        }
         previous.clear();
         previous.extend_from_slice(&raw);
         files.push(FileEntry::from_path_with_meta(path, Some(rank), modified));
@@ -886,21 +907,67 @@ fn decode_legacy_json_cache(
     }
     let root_keys = sorted_root_keys(roots);
     let exclude_keys = sorted_root_keys(&options.excludes);
-    let mut files: Vec<FileEntry> = cache
-        .files
-        .into_iter()
-        .map(PathBuf::from)
-        .filter(|path| {
-            let key = normalized_path_key(path);
-            root_keys
-                .iter()
-                .any(|root| key_is_same_or_child(&key, root))
-                && !path_is_excluded(path, &exclude_keys)
-        })
-        .map(FileEntry::from_path)
-        .collect();
+    let mut files = Vec::with_capacity(cache.files.len());
+    for path in cache.files.into_iter().map(PathBuf::from) {
+        let key = normalized_path_key(&path);
+        if !root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key, root))
+        {
+            return None;
+        }
+        // Exclusions remain a filter for backwards compatibility, but an
+        // entry outside every declared root makes the cache invalid.
+        if !path_is_excluded(&path, &exclude_keys) {
+            files.push(FileEntry::from_path(path));
+        }
+    }
     sort_and_dedup(&mut files);
     Some(files)
+}
+
+pub(crate) fn valid_cache_bytes(
+    bytes: &[u8],
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> bool {
+    if bytes.starts_with(CACHE_MAGIC) {
+        decode_binary_cache(bytes, roots, options).is_some()
+    } else {
+        decode_legacy_json_cache(bytes, roots, options).is_some()
+    }
+}
+
+/// Validate a cache using the roots/options encoded in the cache itself. This
+/// distinguishes a stale but intact cache from damaged or unrelated bytes when
+/// deciding whether a save may replace an existing file.
+fn valid_cache_format_bytes(bytes: &[u8]) -> bool {
+    if bytes.starts_with(CACHE_MAGIC) {
+        let Some((roots, options, _)) = decode_binary_header(bytes) else {
+            return false;
+        };
+        decode_binary_cache(bytes, &roots, &options).is_some()
+    } else {
+        let Ok(cache) = serde_json::from_slice::<LegacyFileIndexCache>(bytes) else {
+            return false;
+        };
+        let roots: Vec<PathBuf> = cache.roots.iter().map(PathBuf::from).collect();
+        decode_legacy_json_cache(bytes, &roots, &FileScanOptions::default()).is_some()
+    }
+}
+
+/// Migrate only a complete cache for the current roots and scan options.
+pub(crate) fn migrate_cache_if_plaintext(
+    path: &Path,
+    roots: &[PathBuf],
+    options: &FileScanOptions,
+) -> Result<bool, String> {
+    if roots.is_empty() {
+        return Ok(false);
+    }
+    crate::secure_store::migrate_file_if_plaintext_with_validator(path, |bytes| {
+        valid_cache_bytes(bytes, roots, options)
+    })
 }
 
 /// Load a cached index plus whether it came from the legacy JSON format.
@@ -912,7 +979,10 @@ pub fn load_cache_with_legacy(
     if roots.is_empty() {
         return None;
     }
-    let bytes = crate::secure_store::read_bytes(path).ok()??;
+    let bytes = crate::secure_store::read_bytes_with_validator(path, |bytes| {
+        valid_cache_bytes(bytes, roots, options)
+    })
+    .ok()??;
     if bytes.starts_with(CACHE_MAGIC) {
         decode_binary_cache(&bytes, roots, options).map(|files| (files, false))
     } else {
@@ -952,7 +1022,25 @@ pub fn encode_cache(
     crate::secure_store::encrypt_bytes(&bytes)
 }
 
+pub(crate) fn ensure_cache_replaceable(path: &Path) -> Result<(), String> {
+    let existing = crate::secure_store::read_bytes_with_validator(path, valid_cache_format_bytes)
+        .map_err(|err| {
+        format!(
+            "refusing to replace damaged file index cache {}: {err}",
+            path.display()
+        )
+    })?;
+    if existing.is_some_and(|bytes| !valid_cache_format_bytes(&bytes)) {
+        return Err(format!(
+            "refusing to replace invalid file index cache {}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Persist the index with its root set so stale roots are ignored on the next startup.
+/// Existing damaged or unrecognized files are preserved rather than replaced.
 pub fn save_cache(
     path: &Path,
     roots: &[PathBuf],
@@ -960,6 +1048,7 @@ pub fn save_cache(
     files: &[FileEntry],
 ) -> Result<(), String> {
     let encrypted = encode_cache(roots, options, files)?;
+    ensure_cache_replaceable(path)?;
     crate::config::write_atomic_bytes(path, &encrypted)
 }
 
@@ -2580,6 +2669,21 @@ mod tests {
         assert_eq!(merge_file_lists(vec![a], &[b]).len(), 1);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn regression_windows_drive_relative_parent_paths_are_not_collapsed() {
+        let a = FileEntry::from_path(PathBuf::from(r"C:..\outside.txt"));
+        let b = FileEntry::from_path(PathBuf::from(r"C:outside.txt"));
+        assert_ne!(normalized_path_key(&a.path), normalized_path_key(&b.path));
+        assert_eq!(merge_file_lists(vec![a], &[b]).len(), 2);
+
+        // Parent traversal is still clamped at an actual rooted drive path.
+        assert_eq!(
+            normalized_path_key(Path::new(r"C:\..\outside.txt")),
+            normalized_path_key(Path::new(r"C:\outside.txt"))
+        );
+    }
+
     #[test]
     fn scans_nested_files_and_skips_hidden_and_system_folders() {
         let dir = tempfile::tempdir().unwrap();
@@ -3162,6 +3266,150 @@ mod tests {
         )
         .unwrap();
         assert!(load_cache(&legacy_path, &roots, &options).is_none());
+    }
+
+    fn binary_cache_with_paths(
+        roots: &[PathBuf],
+        options: &FileScanOptions,
+        paths: &[PathBuf],
+    ) -> Vec<u8> {
+        let mut out = CACHE_MAGIC.to_vec();
+        push_varint(&mut out, roots.len() as u32);
+        for root in roots {
+            let raw = cache_path_bytes(root);
+            push_varint(&mut out, raw.len() as u32);
+            out.extend_from_slice(&raw);
+        }
+        out.push(u8::from(options.include_system));
+        let mut excludes: Vec<Vec<u8>> = options
+            .excludes
+            .iter()
+            .map(|path| cache_path_bytes(path))
+            .collect();
+        excludes.sort();
+        excludes.dedup();
+        push_varint(&mut out, excludes.len() as u32);
+        for raw in excludes {
+            push_varint(&mut out, raw.len() as u32);
+            out.extend_from_slice(&raw);
+        }
+        push_varint(&mut out, paths.len() as u32);
+        for path in paths {
+            let raw = cache_path_bytes(path);
+            push_varint(&mut out, 0); // no prefix compression
+            push_varint(&mut out, raw.len() as u32);
+            out.extend_from_slice(&raw);
+            out.push(0); // rank
+            push_varint_u64(&mut out, 1); // modified
+        }
+        out
+    }
+
+    #[test]
+    fn regression_cache_rejects_entries_outside_declared_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let roots = vec![root.clone()];
+        let options = FileScanOptions::default();
+        let outside = dir.path().join("outside.txt");
+        let binary = binary_cache_with_paths(&roots, &options, &[outside]);
+        assert!(!valid_cache_bytes(&binary, &roots, &options));
+
+        let legacy = LegacyFileIndexCache {
+            version: LEGACY_CACHE_VERSION,
+            roots: vec![root.to_string_lossy().into_owned()],
+            files: vec![
+                root.join("..")
+                    .join("outside.txt")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+        };
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        assert!(!valid_cache_bytes(&legacy, &roots, &options));
+
+        let inside = binary_cache_with_paths(&roots, &options, &[root.join("inside.txt")]);
+        assert!(valid_cache_bytes(&inside, &roots, &options));
+    }
+
+    #[test]
+    fn regression_cache_migration_validates_real_format_and_preserves_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = vec![dir.path().to_path_buf()];
+        let options = FileScanOptions::default();
+        let files = vec![FileEntry::from_path_with_meta(
+            dir.path().join("notes.txt"),
+            None,
+            1_700_000_123,
+        )];
+        let plain = encode_binary_cache(&roots, &options, &files).unwrap();
+        assert!(valid_cache_bytes(&plain, &roots, &options));
+
+        let mut trailing = plain.clone();
+        trailing.push(0);
+        assert!(!valid_cache_bytes(&trailing, &roots, &options));
+        assert!(!valid_cache_bytes(
+            &plain[..CACHE_MAGIC.len()],
+            &roots,
+            &options
+        ));
+        assert!(!valid_cache_bytes(
+            &plain,
+            &[dir.path().join("other")],
+            &options
+        ));
+        let with_system = FileScanOptions {
+            include_system: true,
+            excludes: Vec::new(),
+        };
+        assert!(!valid_cache_bytes(&plain, &roots, &with_system));
+
+        let path = dir.path().join("cache.json");
+        fs::write(&path, &trailing).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(migrate_cache_if_plaintext(&path, &roots, &options).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        fs::write(&path, &plain).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(migrate_cache_if_plaintext(&path, &[dir.path().join("other")], &options).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        assert!(migrate_cache_if_plaintext(&path, &roots, &options).unwrap());
+        assert!(crate::secure_store::is_encrypted(&fs::read(&path).unwrap()));
+        assert_eq!(load_cache(&path, &roots, &options).unwrap(), files);
+    }
+
+    #[test]
+    fn regression_save_cache_preserves_damaged_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let roots = vec![root.clone()];
+        let options = FileScanOptions::default();
+        let files = vec![FileEntry::from_path_with_meta(
+            root.join("inside.txt"),
+            None,
+            1,
+        )];
+        let path = dir.path().join("file-index.json");
+        save_cache(&path, &roots, &options, &files).unwrap();
+        let valid = fs::read(&path).unwrap();
+        let mut damaged = valid.clone();
+        let last = damaged.len() - 1;
+        damaged[last] ^= 0x01;
+        assert!(damaged.starts_with(crate::secure_store::MAGIC));
+        fs::write(&path, &damaged).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        assert!(save_cache(&path, &roots, &options, &files).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // A valid cache with different roots/options is stale, not damaged,
+        // and remains replaceable.
+        fs::write(&path, &valid).unwrap();
+        let other_roots = vec![dir.path().join("other")];
+        save_cache(&path, &other_roots, &options, &[]).unwrap();
+        assert!(load_cache(&path, &other_roots, &options).is_some());
     }
 
     #[test]

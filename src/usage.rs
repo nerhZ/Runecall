@@ -114,7 +114,7 @@ impl Usage {
     }
 
     pub fn load_file(path: &Path) -> Result<Self, String> {
-        let raw = match crate::secure_store::read_to_string(path)? {
+        let raw = match crate::secure_store::read_json_to_string(path)? {
             Some(raw) => raw,
             None => return Ok(Self::default()),
         };

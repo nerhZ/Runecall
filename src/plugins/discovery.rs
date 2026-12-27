@@ -104,16 +104,9 @@ fn parse_plugin_dir(
     }
     #[cfg(target_os = "linux")]
     if platform == "linux" {
-        use std::process::{Command, Stdio};
-        let executable = Command::new("test")
-            .arg("-x")
-            .arg(&canonical_exe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        // Use the OS access check directly. A subprocess such as `test -x` would
+        // make plugin validation depend on the caller's PATH and helper binaries.
+        let executable = rustix::fs::access(&canonical_exe, rustix::fs::Access::EXEC_OK).is_ok();
         if !executable {
             return Err(issue(
                 &manifest_path,
@@ -275,12 +268,7 @@ mode = "view"
         fs::write(plugin_dir.join("demo"), b"fake executable").unwrap();
         fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o644)).unwrap();
         assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_err());
-        let is_root = std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
-            .unwrap_or(false);
-        if !is_root {
+        if rustix::process::getuid().as_raw() != 0 {
             // Owner permissions take precedence over group/other bits on Unix.
             fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o001))
                 .unwrap();

@@ -231,7 +231,7 @@ pub fn migrate_legacy_file(legacy: &Path, dir: &Path) -> Result<usize, String> {
     if dir.exists() {
         return Ok(0);
     }
-    let raw = crate::secure_store::read_to_string(legacy)?;
+    let raw = crate::secure_store::read_json_to_string(legacy)?;
     let notes = match raw {
         Some(raw) => {
             let store = serde_json::from_str::<LegacyNoteStore>(&raw)
