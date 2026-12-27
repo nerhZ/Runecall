@@ -7,7 +7,10 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo test --quiet`
-  - Run tests on Linux if WSL is available.
+  - Run tests on Linux if WSL is available:
+    - Keep Windows builds native to Windows. Do not run Cargo or other I/O-intensive builds through WSL on Windows drives (`/mnt/c/...`); performance is poor.
+    - Use a verified-identical temporary copy on the Linux filesystem (excluding `.git` and `target/`) and set `CARGO_TARGET_DIR` to a Linux-native cache. Remove the copy afterward.
+    - Never move the actual checkout for convenience. Report when WSL tested a verified copy rather than the checkout directly.
 - On Windows, stop any running `runecall.exe` before running `cargo build --release` (executable file lock).
 - Never commit temporary scratch outputs in `target/`.
 
