@@ -506,7 +506,7 @@ fn header(s: &AppState) -> El {
     let settings_btn = row()
         .key("settings-button")
         .role("button")
-        .label("Settings and guide (Ctrl+, or Alt+S)")
+        .label("Settings and guide (Ctrl+,)")
         .size(32.0, 32.0)
         .radius(9.0)
         .center()
@@ -878,9 +878,9 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     let first = &issues[0];
     let extra = issues.len().saturating_sub(1);
     let message = if extra > 0 {
-        format!("{first}  (+{extra} more · Alt+S for diagnostics)")
+        format!("{first}  (+{extra} more · Ctrl+, for diagnostics)")
     } else {
-        format!("{first}  · Alt+S for diagnostics")
+        format!("{first}  · Ctrl+, for diagnostics")
     };
     vec![
         row()
@@ -7249,7 +7249,7 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                     .focus_border(theme::alpha(theme::accent(), 0.50))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_settings_tab(crate::model::SettingsTab::Plugins, tx)
+                        s.open_installed_plugins(tx)
                     })
                     .child(
                         col()
@@ -7552,7 +7552,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row("Ctrl+Del", "Delete clipboard item"),
         guide_key_row("Ctrl+Shift+N", "New folder"),
         guide_key_row("Ctrl+Alt+N", "New file"),
-        guide_key_row("Alt+S / Ctrl+,", "Open Settings"),
+        guide_key_row("Ctrl+,", "Open Settings"),
         guide_key_row("Ctrl+/", "Open the Settings Guide"),
         guide_key_row("Esc", "Back, close a panel, or hide Runecall"),
     ];

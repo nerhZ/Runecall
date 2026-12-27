@@ -42,7 +42,7 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
     },
     SlideCopy {
         title: "Make it yours",
-        body: "Open Settings with Alt+S or Ctrl+, to rebind hotkeys, edit section aliases, choose themes, configure file search, manage apps and commands, and review pinned or hidden items. The Guide (Ctrl+/) is always there, including a replay of this tour.",
+        body: "Open Settings with Ctrl+, to rebind hotkeys, edit section aliases, choose themes, configure file search, manage apps and commands, and review pinned or hidden items. The Guide (Ctrl+/) is always there, including a replay of this tour.",
     },
 ];
 
@@ -1043,7 +1043,7 @@ fn slide_settings_art(s: &AppState) -> El {
                         .color(theme::ink())
                         .grow(1.0),
                 )
-                .child(keycap("Alt+S", theme::accent_soft())),
+                .child(keycap("Ctrl+,", theme::accent_soft())),
         )
         .child(
             row()
@@ -1359,7 +1359,7 @@ fn slide_extra(s: &AppState, index: usize) -> El {
             ("Ctrl+Shift+V", "Paste emoji"),
             ("Ctrl+Shift+P", "Pin"),
         ]),
-        _ => hint_row(&[("Alt+S", "Settings"), ("Ctrl+/", "Guide & replay")]),
+        _ => hint_row(&[("Ctrl+,", "Settings"), ("Ctrl+/", "Guide & replay")]),
     }
 }
 

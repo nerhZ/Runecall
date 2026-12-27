@@ -12432,6 +12432,11 @@ impl AppState {
         self.open_settings_tab(SettingsTab::Plugins, tx);
     }
 
+    pub fn open_installed_plugins(&mut self, tx: &mut Tx) {
+        self.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Installed, tx);
+        self.open_settings_tab(SettingsTab::Plugins, tx);
+    }
+
     pub fn open_appearance(&mut self, tx: &mut Tx) {
         self.open_settings_tab(SettingsTab::Appearance, tx);
     }
@@ -16892,10 +16897,6 @@ impl AppState {
                 self.handle_escape(tx);
                 return true;
             }
-            if settings_shortcut(ev) {
-                self.toggle_settings(tx);
-                return true;
-            }
             if let Some(ch) = ctrl_char(ev)
                 && ch == ','
             {
@@ -17013,10 +17014,6 @@ impl AppState {
         if (ev.mods.ctrl || ev.mods.cmd) && ev.mods.shift && ev.key == Key::Enter {
             return true;
         }
-        if settings_shortcut(ev) {
-            self.toggle_settings(tx);
-            return true;
-        }
         if (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.shift {
             match ev.key {
                 Key::Enter => {
@@ -17083,7 +17080,7 @@ impl AppState {
             self.handle_escape(tx);
             return true;
         }
-        if settings_shortcut(ev) {
+        if ctrl_char(ev) == Some(',') {
             self.toggle_settings(tx);
             return true;
         }
@@ -17512,19 +17509,6 @@ fn path_contains(parent: &Path, child: &Path) -> bool {
     crate::path_browse::path_contains(parent, child)
 }
 
-/// Detect `Alt+S` across Rune's `Command` and modified-text forms (opens/closes Settings).
-fn settings_shortcut(ev: &KeyEvent) -> bool {
-    if !ev.mods.alt || ev.mods.ctrl || ev.mods.shift {
-        return false;
-    }
-    let ch = match &ev.key {
-        Key::Command(c) => Some(*c),
-        Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
-        _ => None,
-    };
-    ch.is_some_and(|c| c.eq_ignore_ascii_case(&'s'))
-}
-
 /// Detect plain `Alt+1` through `Alt+9` across Rune's `Command` and modified-text forms,
 /// returning the zero-based result index.
 fn alt_result_index(ev: &KeyEvent) -> Option<usize> {
@@ -17711,7 +17695,7 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return s.edit_query_from_subview(ev, tx);
         }
     }
-    if s.modal == Modal::None && (settings_shortcut(ev) || ctrl_char(ev) == Some(',')) {
+    if s.modal == Modal::None && ctrl_char(ev) == Some(',') {
         s.toggle_settings(tx);
         return true;
     }

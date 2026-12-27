@@ -6211,33 +6211,53 @@ fn settings_clear_clipboard_modal_survives_launcher_overlay() {
 }
 
 #[test]
-fn alt_s_opens_settings_window_from_query_and_action_panel() {
+fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert!(!rt.state.visible);
-    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-    // A second shortcut keeps the single Settings window open and focused.
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-
-    // Command-form Alt+S (platform key event variant) works too.
-    rt.update(|s, tx| s.show(tx));
-    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert!(!rt.state.visible);
+    assert!(!rt.state.settings_window_open);
 
-    // From the focused Action Panel filter, Alt+S closes the panel and opens Settings.
-    rt.update(|s, tx| s.show(tx));
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Right));
+    rt.update(|s, _| s.subview = Some(SubView::HiddenPinned));
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(!rt.state.settings_window_open);
+    // Ctrl+, still opens Settings while a subview is active.
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert!(rt.state.settings_window_open);
+
+    rt.update(|s, tx| {
+        s.close_settings_window(tx);
+        s.subview = None;
+        s.show(tx);
+        let _ = s.open_panel(tx);
+    });
     assert!(rt.state.panel_open);
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(!rt.state.settings_window_open);
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_window_open);
+    // Opening Settings from the panel closes the panel and hides the launcher.
     assert!(!rt.state.panel_open);
     assert!(!rt.state.visible);
+
+    rt.update(|s, tx| {
+        s.close_settings_window(tx);
+        s.show(tx);
+        s.panel_open = false;
+        s.subview = None;
+        s.modal = Modal::None;
+    });
+    rt.update(|s, tx| {
+        let handled =
+            crate::app::handle_app_key(s, &with_mods(Key::Text("s".into()), Mods::ALT), tx);
+        assert!(!handled);
+        assert!(!s.settings_window_open);
+    });
+    rt.update(|s, tx| {
+        let handled = crate::app::handle_app_key(s, &with_mods(Key::Command(','), ctrl()), tx);
+        assert!(handled);
+        assert!(s.settings_window_open);
+    });
 }
 
 #[test]
@@ -6736,7 +6756,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     // Backspace on a non-text Settings control never leaks into the hidden launcher query.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cod");
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
@@ -6847,10 +6867,12 @@ fn guide_initial_focus_follows_custom_clipboard_keyword() {
 }
 
 #[test]
-fn settings_hotkeys_plugins_link_opens_plugins_tab() {
+fn settings_hotkeys_plugins_link_opens_installed_subtab() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
-        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+        s.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Marketplace, tx);
+        s.open_settings_tab(crate::model::SettingsTab::Hotkeys, tx);
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("hotkeys-plugins-card").is_some());
@@ -6860,6 +6882,10 @@ fn settings_hotkeys_plugins_link_opens_plugins_tab() {
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Installed
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settings stabilization: removed the hardcoded Alt+S Settings binding so app, command, and plugin hotkeys can use that chord, while Ctrl+, and the existing Settings access paths remain. The Hotkeys plugin card now opens Installed even after Marketplace was selected.
 - File search user content: images, documents, media, data files, archives, and docs/tests/examples/notebooks content remain searchable instead of being removed by built-in content filters. Generated build/cache/VCS noise remains excluded.
 - File search config defaults: built-in exclusions cover common configuration formats (`*.toml`, `*.yaml`, `*.yml`, `*.ini`, `*.cfg`, `*.conf`, `*.config`, `*.properties`, and `*.env`). JSON and XML remain searchable, root `.runeignore` negations can re-include excluded configs, and the cache magic advanced to `RNCIDX9` so older indexes are rebuilt.
 - Plugin Search & Settings polish: effective plugin view keywords keep their Top ranking through intermediate prefixes and bounded typos without changing exact-keyword prompts or full-name placement. Collapsed Installed cards now show the primary effective keyword and registrable hotkey, skipping invalid chords, and selecting a badge opens the owning command's editor. Marketplace cards load registry `icon_url` artwork on demand with exact-host HTTPS requests, installed-icon and monogram fallbacks, and an independent cache that survives launcher hides.
