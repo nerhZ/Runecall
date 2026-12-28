@@ -447,6 +447,14 @@ pub struct FsDirEntry {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
+    /// Entry size in bytes as reported by the filesystem (meaningless for
+    /// directories; 0 when unavailable).
+    pub len: u64,
+    /// Creation time as unix seconds (0 when the platform cannot provide it,
+    /// for example most Linux filesystems).
+    pub created_unix: u64,
+    /// Modification time as unix seconds (0 when unavailable).
+    pub modified_unix: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

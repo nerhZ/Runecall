@@ -79,6 +79,15 @@ fn host_service_error(message: String) -> RpcError {
     RpcError::new(ERR_HOST_SERVICE, message)
 }
 
+/// Converts an optional SystemTime to unix seconds, returning 0 when the
+/// time is missing or predates the epoch (platforms without birth time
+/// support report creation as unavailable this way).
+fn unix_secs(time: Option<std::time::SystemTime>) -> u64 {
+    time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|error| RpcError::new(ERR_INVALID_PARAMS, format!("invalid params: {error}")))
@@ -518,13 +527,26 @@ impl PluginSession {
                     let entry = entry.map_err(|err| {
                         host_service_error(format!("could not read dir entry: {err}"))
                     })?;
-                    let metadata = entry.file_type().map_err(|err| {
+                    // file_type does not follow symlinks (keep the existing
+                    // is_dir semantics); metadata is only used for size and
+                    // timestamps and may fail, in which case they stay 0.
+                    let file_type = entry.file_type().map_err(|err| {
                         host_service_error(format!("could not stat dir entry: {err}"))
                     })?;
+                    let meta = entry.metadata().ok();
                     entries.push(FsDirEntry {
                         name: entry.file_name().to_string_lossy().into_owned(),
                         path: entry.path().to_string_lossy().into_owned(),
-                        is_dir: metadata.is_dir(),
+                        is_dir: file_type.is_dir(),
+                        len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                        created_unix: meta
+                            .as_ref()
+                            .map(|m| unix_secs(m.created().ok()))
+                            .unwrap_or(0),
+                        modified_unix: meta
+                            .as_ref()
+                            .map(|m| unix_secs(m.modified().ok()))
+                            .unwrap_or(0),
                     });
                 }
                 entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1931,6 +1953,52 @@ mod tests {
             ),
             "list outside the selected vault",
         );
+    }
+
+    #[test]
+    fn fs_list_rpc_reports_entry_size_and_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let vault = dir.path().join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        let note = vault.join("note.md");
+        fs::write(&note, "# Hello world").unwrap();
+        let expected_len = fs::metadata(&note).unwrap().len();
+        let expected_modified = fs::metadata(&note)
+            .unwrap()
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let services = TestServices::new(100);
+        let session = fs_pref_session(
+            dir.path(),
+            paths,
+            Vec::new(),
+            vec![vault.display().to_string()],
+        );
+        let listed = session
+            .handle_host_request(fs_list_request(1, &vault.display().to_string()), &services);
+        assert!(listed.error.is_none(), "list failed: {:?}", listed.error);
+        let result: FsListDirResult = serde_json::from_value(listed.result.unwrap()).unwrap();
+        let entry = result
+            .entries
+            .iter()
+            .find(|entry| entry.name == "note.md")
+            .expect("note.md listed");
+        assert_eq!(
+            entry.len, expected_len,
+            "size must come from the filesystem"
+        );
+        assert!(!entry.is_dir);
+        if expected_modified > 0 {
+            assert_eq!(entry.modified_unix, expected_modified);
+        }
+        // created_unix is platform dependent (0 where birth time is
+        // unavailable); it must never panic or fabricate a value.
+        let _ = entry.created_unix;
     }
 
     #[test]

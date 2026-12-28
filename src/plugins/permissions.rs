@@ -122,10 +122,10 @@ pub(crate) fn expand_vars(input: &str, vars: &HashMap<String, PathBuf>) -> Optio
 }
 
 fn expand_fs_roots(root: &str, vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
-    if root.trim() == "$STEAM_LIBRARIES" {
-        steam_library_roots(vars)
-    } else {
-        expand_vars(root, vars).into_iter().collect()
+    match root.trim() {
+        "$STEAM_LIBRARIES" => steam_library_roots(vars),
+        "$OBSIDIAN_VAULTS" => obsidian_vault_roots(vars),
+        _ => expand_vars(root, vars).into_iter().collect(),
     }
 }
 
@@ -141,6 +141,68 @@ fn steam_library_roots(vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
         .into_iter()
         .filter(|path| path.is_absolute())
         .collect()
+}
+
+/// Candidate locations of Obsidian's `obsidian.json` vault registry, in
+/// priority order: Windows `%APPDATA%\Obsidian`, Linux `~/.config/obsidian`,
+/// macOS `~/Library/Application Support/obsidian`.
+fn obsidian_config_candidates(vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(appdata) = vars.get("APPDATA") {
+        candidates.push(appdata.join("Obsidian").join("obsidian.json"));
+    }
+    if let Some(home) = vars.get("HOME") {
+        candidates.push(home.join(".config").join("obsidian").join("obsidian.json"));
+        candidates.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("obsidian")
+                .join("obsidian.json"),
+        );
+    }
+    candidates
+}
+
+/// Resolves the multi-root `$OBSIDIAN_VAULTS` variable to every vault
+/// registered in Obsidian's own `obsidian.json`, so plugins can read vaults
+/// without the user typing a path. Only absolute paths to directories that
+/// contain a `.obsidian` folder qualify, so a hand-edited or corrupted
+/// registry cannot widen access to arbitrary locations.
+fn obsidian_vault_roots(vars: &HashMap<String, PathBuf>) -> Vec<PathBuf> {
+    for candidate in obsidian_config_candidates(vars) {
+        let Ok(text) = std::fs::read_to_string(&candidate) else {
+            continue;
+        };
+        let paths = parse_obsidian_vault_paths(&text)
+            .into_iter()
+            .filter(|path| path.is_absolute() && path.join(".obsidian").is_dir())
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    Vec::new()
+}
+
+/// Extracts the vault `path` strings from an Obsidian `obsidian.json`
+/// registry of the shape `{"vaults": {"<id>": {"path": "...", ...}}}`.
+/// Pure parsing only; existence and `.obsidian` marker checks happen in
+/// [`obsidian_vault_roots`].
+fn parse_obsidian_vault_paths(text: &str) -> Vec<PathBuf> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let Some(vaults) = value.get("vaults").and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = vaults
+        .values()
+        .filter_map(|entry| entry.get("path").and_then(|p| p.as_str()))
+        .map(PathBuf::from)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -436,6 +498,97 @@ mod tests {
             vec![PathBuf::from(r"F:\Legacy Library")]
         );
         assert!(parse_steam_library_paths("not a vdf").is_empty());
+    }
+
+    #[test]
+    fn obsidian_vault_json_parser_extracts_registered_paths() {
+        let text = r#"{
+            "vaults": {
+                "abc123": { "path": "C:\\Users\\User\\Documents\\Vault One", "ts": 1790786580542, "open": true },
+                "def456": { "path": "D:\\Vaults\\Two", "ts": 1790786580000, "open": false }
+            },
+            "disableGpu": true
+        }"#;
+        assert_eq!(
+            parse_obsidian_vault_paths(text),
+            vec![
+                PathBuf::from(r"C:\Users\User\Documents\Vault One"),
+                PathBuf::from(r"D:\Vaults\Two"),
+            ]
+        );
+
+        // Duplicate paths collapse; entries without a string path are skipped.
+        let duplicates = r#"{
+            "vaults": {
+                "a": { "path": "D:\\Vaults\\Two" },
+                "b": { "path": "D:\\Vaults\\Two" },
+                "c": { "ts": 1 },
+                "d": { "path": 42 }
+            }
+        }"#;
+        assert_eq!(
+            parse_obsidian_vault_paths(duplicates),
+            vec![PathBuf::from(r"D:\Vaults\Two")]
+        );
+
+        assert!(parse_obsidian_vault_paths("not json").is_empty());
+        assert!(parse_obsidian_vault_paths(r#"{"disableGpu": true}"#).is_empty());
+        assert!(parse_obsidian_vault_paths(r#"{"vaults": []}"#).is_empty());
+    }
+
+    #[test]
+    fn obsidian_vaults_root_allows_registered_vaults_but_not_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let appdata = dir.path().join("AppData");
+        let vault_a = dir.path().join("VaultA");
+        let vault_b = dir.path().join("VaultB");
+        let no_marker = dir.path().join("NoMarker");
+        let outside = dir.path().join("Outside");
+        fs::create_dir_all(appdata.join("Obsidian")).unwrap();
+        fs::create_dir_all(vault_a.join(".obsidian")).unwrap();
+        fs::create_dir_all(vault_b.join(".obsidian")).unwrap();
+        fs::create_dir_all(&no_marker).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let note_a = vault_a.join("note.md");
+        fs::write(&note_a, "# A").unwrap();
+        let note_b = vault_b.join("sub").join("note.md");
+        fs::create_dir_all(vault_b.join("sub")).unwrap();
+        fs::write(&note_b, "# B").unwrap();
+        let marker_free = no_marker.join("note.md");
+        fs::write(&marker_free, "# no marker").unwrap();
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "no").unwrap();
+
+        let escape = |path: &Path| path.display().to_string().replace('\\', "\\\\");
+        let config = appdata.join("Obsidian").join("obsidian.json");
+        fs::write(
+            &config,
+            format!(
+                r#"{{"vaults": {{
+                    "a": {{"path": "{}", "open": true}},
+                    "b": {{"path": "{}"}},
+                    "c": {{"path": "{}"}}
+                }}}}"#,
+                escape(&vault_a),
+                escape(&vault_b),
+                escape(&no_marker),
+            ),
+        )
+        .unwrap();
+
+        let mut vars = HashMap::new();
+        vars.insert("APPDATA".to_owned(), appdata.clone());
+        let mut p = perms();
+        p.fs_read = vec!["$OBSIDIAN_VAULTS".to_owned()];
+        assert!(check_fs_read_path(&p, &note_a, &vars).is_ok());
+        assert!(check_fs_read_path(&p, &note_b, &vars).is_ok());
+        // Registered but missing the .obsidian marker: not a vault, denied.
+        assert!(check_fs_read_path(&p, &marker_free, &vars).is_err());
+        assert!(check_fs_read_path(&p, &secret, &vars).is_err());
+
+        // Without the registry file the root resolves to nothing.
+        fs::remove_file(&config).unwrap();
+        assert!(check_fs_read_path(&p, &note_a, &vars).is_err());
     }
 
     #[test]
