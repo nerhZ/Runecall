@@ -175,7 +175,6 @@ pub struct SearchInput<'a> {
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
     pub timers: &'a TimerState,
-    pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
     pub system_status: &'a SystemStatusInfo,
     pub audio: &'a AudioState,
@@ -213,7 +212,6 @@ pub struct SearchSnapshot {
     pub options: SearchOptions,
     pub files: Arc<Vec<FileEntry>>,
     pub timers: TimerState,
-    pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
     pub system_status: SystemStatusInfo,
     pub audio: AudioState,
@@ -263,7 +261,6 @@ impl SearchSnapshot {
             options: &self.options,
             files: &self.files,
             timers: &self.timers,
-            notes: &self.notes,
             brightness: &self.brightness,
             system_status: &self.system_status,
             audio: &self.audio,
@@ -569,9 +566,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
         Scope::Emoji => {
             return emoji_search_output(input, raw_query);
-        }
-        Scope::Notes => {
-            return notes_scope_output(input, raw_query);
         }
         Scope::Windows if needle.is_empty() => {
             let mut rows: Vec<ResultRow> = input
@@ -1004,85 +998,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    // Saved notes are searchable from All alongside apps and commands, instead of being hidden
-    // behind an exact `note`/`notes` alias shortcut. Explicit section aliases such as `app `
-    // stay isolated to their section.
-    if input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty() {
-        let note_tokens: Vec<String> = raw_query
-            .split_whitespace()
-            .map(|token| token.to_lowercase())
-            .collect();
-        for note in &input.notes.notes {
-            let id = format!("note:{}", note.id);
-            if input.hidden.iter().any(|h| h == &id) {
-                continue;
-            }
-            let title = note.display_title();
-            let snippet = note_snippet(&note.body, 72);
-            let alias_match = user_alias_match(
-                input,
-                &id,
-                raw_query,
-                needle,
-                [title.as_str(), snippet.as_str()],
-                &mut matcher,
-            );
-            let has_alias_match = alias_match.is_some();
-            if !has_alias_match && !input.tokens_match_note(note, &note_tokens) {
-                continue;
-            }
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            let pinned = input.pinned.iter().any(|p| p == &id);
-            let score = if let Some(alias_match) = alias_match {
-                alias_match.score()
-            } else {
-                score_fields(
-                    &title,
-                    std::iter::empty::<&str>(),
-                    (!snippet.is_empty()).then_some(snippet.as_str()),
-                    needle,
-                    &mut matcher,
-                )
-                .unwrap_or(45.0)
-            };
-            let mut row = ResultRow::new(
-                id.clone(),
-                RowKind::Note,
-                title,
-                subtitle,
-                Action::OpenNote {
-                    id: note.id.clone(),
-                },
-            )
-            .with_alias(alias_for(input, &id));
-            row.pinned = pinned;
-            row.section = if has_alias_match {
-                Section::Top
-            } else if pinned {
-                Section::Pinned
-            } else {
-                Section::Notes
-            };
-            candidates.push(Candidate {
-                row,
-                score: if pinned && !has_alias_match {
-                    score * 1.35
-                } else {
-                    score
-                },
-                rank: RowKind::Note.rank(),
-                order,
-                id,
-            });
-            order += 1;
-        }
-    }
-
     if matches!(input.scope, Scope::All | Scope::System) && allow_builtins {
         let needle_lower = needle.to_ascii_lowercase();
         let needle_no_apostrophes = needle_lower.replace(['\'', '\u{2019}'], "");
@@ -1157,8 +1072,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if update_collision {
                 continue;
             }
-            let exact_notes = builtin.action == BuiltinAction::OpenNotes
-                && matches!(needle, "note" | "notes" | "scratchpad");
             let exact_settings = builtin.action == BuiltinAction::OpenSettings
                 && needle.eq_ignore_ascii_case("settings");
             let exact_appearance = builtin.action == BuiltinAction::OpenAppearance
@@ -1209,7 +1122,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 == BuiltinAction::System(SystemAction::WindowsUpdate)
                 && windows_update_query;
             let exact = exact_alias
-                || exact_notes
                 || exact_settings
                 || exact_appearance
                 || exact_guide
@@ -1756,7 +1668,6 @@ fn section_order(section: Section) -> u8 {
         Section::Applications => 4,
         Section::ToolsAndViews => 5,
         Section::Commands => 6,
-        Section::Notes => 7,
         Section::Actions => 8,
         Section::OpenWindows => 9,
         Section::Files => 10,
@@ -2258,7 +2169,6 @@ fn is_recentable_builtin(action: &Action) -> bool {
             BuiltinAction::SwitchScope(_)
             | BuiltinAction::Quit
             | BuiltinAction::ClearClipboard
-            | BuiltinAction::OpenNotes
             | BuiltinAction::ReloadCatalog,
         ) => false,
         Action::Builtin(BuiltinAction::System(sys)) => !sys.destructive(),
@@ -2269,11 +2179,10 @@ fn is_recentable_builtin(action: &Action) -> bool {
 fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
     const RECENT_LIMIT: usize = 4;
     const COMMAND_LIMIT: usize = 2;
-    const DASHBOARD_SCOPES: [Scope; 7] = [
+    const DASHBOARD_SCOPES: [Scope; 6] = [
         Scope::Clipboard,
         Scope::Files,
         Scope::Windows,
-        Scope::Notes,
         Scope::Emoji,
         Scope::System,
         Scope::Commands,
@@ -2288,7 +2197,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
-    // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, notes, builtins).
+    // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, builtins).
     for id in input.pinned {
         if included.iter().any(|x| x == id) || input.hidden.iter().any(|h| h == id) {
             continue;
@@ -2382,32 +2291,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
                     .pinned(true)
                     .in_section(Section::Pinned),
             );
-        } else if let Some(note_id) = id.strip_prefix("note:")
-            && let Some(note) = input.notes.notes.iter().find(|note| note.id == note_id)
-        {
-            let title = note.display_title();
-            let snippet = note_snippet(&note.body, 72);
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            included.push(id.clone());
-            rows.push(
-                ResultRow::new(
-                    id.clone(),
-                    RowKind::Note,
-                    title,
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .with_alias(alias_for(input, id))
-                .pinned(true)
-                .in_section(Section::Pinned),
-            );
         } else if let Some(builtin) = builtins.iter().find(|b| &b.id == id) {
             let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
             included.push(id.clone());
@@ -2431,7 +2314,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
         PluginIndex(String, usize),
         View(Scope),
         Builtin(usize),
-        Note(usize),
     }
     let mut recents: Vec<(String, u64, f64, RecentTarget)> = Vec::new();
     for (idx, app) in input.catalog.apps.iter().enumerate() {
@@ -2549,17 +2431,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
             ));
         }
     }
-    for (idx, note) in input.notes.notes.iter().enumerate() {
-        let id = format!("note:{}", note.id);
-        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
-            continue;
-        }
-        let last_used = input.usage.last_used(&id);
-        if last_used > 0 {
-            let heat = input.usage.hotness(&id, input.now);
-            recents.push((id, last_used, heat, RecentTarget::Note(idx)));
-        }
-    }
     recents.sort_by(|a, b| {
         b.1.cmp(&a.1)
             .then_with(|| b.2.total_cmp(&a.2))
@@ -2620,27 +2491,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
                 let badge =
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 builtin.row.clone().with_alias(badge)
-            }
-            RecentTarget::Note(idx) => {
-                let note = &input.notes.notes[idx];
-                let title = note.display_title();
-                let snippet = note_snippet(&note.body, 72);
-                let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-                let subtitle = if snippet.is_empty() {
-                    format!("Updated {age}")
-                } else {
-                    format!("{snippet} - {age}")
-                };
-                ResultRow::new(
-                    id.clone(),
-                    RowKind::Note,
-                    title,
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .with_alias(alias_for(input, &id))
             }
         };
         included.push(id);
@@ -3432,17 +3282,6 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     }
 }
 
-fn notes_row() -> ResultRow {
-    ResultRow::new(
-        "builtin:notes",
-        RowKind::Action,
-        "Open Notes",
-        "Read-only notes saved as files in the notes folder",
-        Action::Builtin(BuiltinAction::OpenNotes),
-    )
-    .in_section(Section::Top)
-}
-
 fn generator_catalog_output(input: &SearchInput<'_>, filter: &str) -> SearchOutput {
     let tokens: Vec<String> = filter
         .split_whitespace()
@@ -3478,72 +3317,6 @@ fn generator_catalog_output(input: &SearchInput<'_>, filter: &str) -> SearchOutp
     SearchOutput {
         rows,
         calc_error: None,
-    }
-}
-
-fn note_snippet(body: &str, max_chars: usize) -> String {
-    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= max_chars {
-        return text;
-    }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
-fn notes_scope_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
-    let query = raw_query.trim();
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|token| token.to_lowercase())
-        .collect();
-    let mut rows = Vec::new();
-    if tokens.is_empty() {
-        rows.push(notes_row());
-    }
-    for note in &input.notes.notes {
-        let id = format!("note:{}", note.id);
-        if input.hidden.iter().any(|hidden| hidden == &id) {
-            continue;
-        }
-        if input.tokens_match_note(note, &tokens) {
-            let snippet = note_snippet(&note.body, 72);
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            rows.push(
-                ResultRow::new(
-                    format!("note:{}", note.id),
-                    RowKind::Note,
-                    note.display_title(),
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .in_section(Section::Top),
-            );
-        }
-        if rows.len() >= input.max_rows {
-            break;
-        }
-    }
-    SearchOutput {
-        rows,
-        calc_error: None,
-    }
-}
-
-impl SearchInput<'_> {
-    fn tokens_match_note(&self, note: &crate::notes::NoteEntry, tokens: &[String]) -> bool {
-        if tokens.is_empty() {
-            return true;
-        }
-        let haystack = format!("{}\n{}", note.title, note.body).to_lowercase();
-        tokens.iter().all(|token| haystack.contains(token))
     }
 }
 
@@ -5339,27 +5112,6 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         alias: None,
     });
     out.push(BuiltinCandidate {
-        id: "builtin:notes".into(),
-        row: ResultRow::new(
-            "builtin:notes",
-            RowKind::Action,
-            "Open Notes",
-            "Read-only notes saved as files in the notes folder",
-            Action::Builtin(BuiltinAction::OpenNotes),
-        ),
-        action: BuiltinAction::OpenNotes,
-        keywords: &[
-            "note",
-            "notes",
-            "scratchpad",
-            "notepad",
-            "memo",
-            "text",
-            "write",
-        ],
-        alias: None,
-    });
-    out.push(BuiltinCandidate {
         id: "builtin:public-ip".into(),
         row: ResultRow::new(
             "builtin:public-ip",
@@ -6165,7 +5917,6 @@ mod tests {
         options: SearchOptions,
         files: Vec<FileEntry>,
         timers: crate::timers::TimerState,
-        notes: crate::notes::NoteStore,
         brightness: BrightnessState,
         system_status: SystemStatusInfo,
         audio: AudioState,
@@ -6199,7 +5950,6 @@ mod tests {
                 options: SearchOptions::default(),
                 files: vec![],
                 timers: crate::timers::TimerState::default(),
-                notes: crate::notes::NoteStore::default(),
                 brightness: BrightnessState::Supported(crate::brightness::BrightnessInfo {
                     percent: 60,
                     min: 0,
@@ -6275,7 +6025,6 @@ mod tests {
                 options: &self.options,
                 files: &self.files,
                 timers: &self.timers,
-                notes: &self.notes,
                 brightness: &self.brightness,
                 system_status: &self.system_status,
                 audio: &self.audio,
@@ -6601,7 +6350,6 @@ mod tests {
                 "view:clipboard",
                 "view:files",
                 "view:windows",
-                "view:notes",
                 "view:emoji",
                 "view:system",
                 "view:commands"
@@ -6626,7 +6374,7 @@ mod tests {
             .filter(|r| r.id.starts_with("view:"))
             .filter_map(|r| r.alias.as_deref())
             .collect();
-        assert_eq!(view_aliases, ["cb", "f", "win", "note", "em", "sys", "cmd"]);
+        assert_eq!(view_aliases, ["cb", "f", "win", "em", "sys", "cmd"]);
         let tool_ids: Vec<&str> = idle
             .rows
             .iter()
@@ -7289,7 +7037,7 @@ mod tests {
 
         // With web_fallback on, web search appears even alongside a strong local match.
         f.options.web_fallback = true;
-        let strong = f.run("note", Scope::All);
+        let strong = f.run("terminal", Scope::All);
         assert!(strong.rows.iter().any(|r| r.section != Section::Fallbacks));
         assert!(strong.rows.iter().any(
             |r| matches!(r.action, Action::SearchWeb { .. }) && r.section == Section::Fallbacks
@@ -7413,7 +7161,6 @@ mod tests {
             options: &f.options,
             files: &f.files,
             timers: &f.timers,
-            notes: &f.notes,
             brightness: &f.brightness,
             system_status: &f.system_status,
             audio: &f.audio,
@@ -7839,7 +7586,7 @@ mod tests {
     }
 
     #[test]
-    fn snippet_and_note_aliases_use_the_same_approximate_grades() {
+    fn snippet_aliases_use_approximate_grades() {
         let mut snippets = Fixture::default();
         snippets.catalog.snippets.push(crate::model::SnippetEntry {
             id: "snip:spotify".into(),
@@ -7851,18 +7598,6 @@ mod tests {
         });
         snippets.aliases.insert("snip:spotify".into(), "sp".into());
         assert_alias_query_life(&snippets, "snip:spotify");
-
-        let mut notes = Fixture::default();
-        notes.notes.notes.push(crate::notes::NoteEntry {
-            id: "spotify.md".into(),
-            title: "Spotify".into(),
-            body: "Music player".into(),
-            created_at: NOW,
-            updated_at: NOW,
-            truncated: false,
-        });
-        notes.aliases.insert("note:spotify.md".into(), "sp".into());
-        assert_alias_query_life(&notes, "note:spotify.md");
     }
 
     #[test]
@@ -7978,7 +7713,6 @@ mod tests {
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
             timers: f.timers.clone(),
-            notes: f.notes.clone(),
             brightness: f.brightness.clone(),
             system_status: f.system_status.clone(),
             audio: f.audio.clone(),
@@ -8193,7 +7927,6 @@ mod tests {
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
             timers: f.timers.clone(),
-            notes: f.notes.clone(),
             brightness: f.brightness.clone(),
             system_status: f.system_status.clone(),
             audio: f.audio.clone(),
@@ -8432,7 +8165,6 @@ mod tests {
                 Scope::System,
                 Scope::Commands,
                 Scope::Emoji,
-                Scope::Notes,
                 Scope::Files,
             ]
         );
@@ -8457,12 +8189,6 @@ mod tests {
         assert!(!emojis.rows.is_empty());
         assert_eq!(emojis.rows[0].kind, RowKind::Emoji);
         assert!(emojis.rows[0].title.contains('🚀'));
-        let notes = f.run("", Scope::Notes);
-        assert_eq!(notes.rows[0].id, "builtin:notes");
-        assert!(matches!(
-            notes.rows[0].action,
-            Action::Builtin(BuiltinAction::OpenNotes)
-        ));
     }
 
     #[test]
@@ -8585,84 +8311,6 @@ mod tests {
                 .all(|row| row.id != "builtin:color-palette"),
             "hidden built-in must not be resurrected by the early keyword path"
         );
-    }
-
-    #[test]
-    fn notes_query_keeps_apps_and_saved_notes_below_the_builtin() {
-        let mut f = Fixture::default();
-        f.catalog.apps.push(app("Notepad"));
-        f.notes.notes.push(crate::notes::NoteEntry {
-            id: "Release notes.md".into(),
-            title: "Release notes".into(),
-            body: "ship the release notes".into(),
-            created_at: 10,
-            updated_at: 11,
-            truncated: false,
-        });
-        f.notes.active_id = Some("Release notes.md".into());
-        let out = f.run("note", Scope::All);
-        assert_eq!(out.rows[0].id, "view-prompt:notes");
-        assert!(out.rows.iter().any(|row| row.id == "builtin:notes"));
-        assert!(
-            out.rows.iter().any(|row| row.id == "app:notepad"),
-            "Notepad should remain visible for note query"
-        );
-        assert!(
-            out.rows.iter().any(|row| row.kind == RowKind::Note),
-            "matching saved notes should appear in All search"
-        );
-    }
-
-    #[test]
-    fn saved_notes_keep_section_isolation_aliases_and_their_own_section() {
-        let mut f = Fixture::default();
-        f.catalog.apps.push(app("Notepad"));
-        f.notes.notes.push(crate::notes::NoteEntry {
-            id: "Old archive notes.md".into(),
-            title: "Old archive notes".into(),
-            body: "legacy body mentions notepad".into(),
-            created_at: 10,
-            updated_at: 11,
-            truncated: false,
-        });
-        f.notes.active_id = Some("Old archive notes.md".into());
-        let note_id = format!("note:{}", f.notes.notes[0].id);
-
-        let app_only = f.run("notepad", Scope::Applications);
-        assert!(!app_only.rows.is_empty());
-        assert!(
-            app_only.rows.iter().all(|row| row.kind == RowKind::App),
-            "Applications view must not mix saved notes into applications"
-        );
-
-        let normal = f.run("archive", Scope::All);
-        let note = normal
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("saved note matches free-text All search");
-        assert_eq!(note.section, Section::Notes);
-
-        f.aliases.insert(note_id.clone(), "arc".into());
-        let aliased = f.run("arc", Scope::All);
-        let note = aliased
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("exact user alias finds the note");
-        assert_eq!(note.section, Section::Top);
-        assert_eq!(note.alias.as_deref(), Some("arc"));
-
-        f.pinned.push(note_id.clone());
-        let pinned = f.run("archive", Scope::All);
-        let note = pinned
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("pinned note still matches");
-        // `archive` extends the `arc` alias and exactly matches the note title, so the
-        // approximate-alias Top grade deliberately takes precedence over its pinned section.
-        assert_eq!(note.section, Section::Top);
     }
 
     #[test]
@@ -9252,25 +8900,6 @@ mod tests {
     }
 
     #[test]
-    fn open_notes_builtin_stays_out_of_recent() {
-        let mut f = Fixture::default();
-        f.usage.record("builtin:notes", NOW);
-        f.usage.record("view:notes", NOW - 1);
-
-        let idle = f.run("", Scope::All);
-        assert!(
-            idle.rows.iter().all(|row| row.id != "builtin:notes"),
-            "Open Notes duplicates the Notes view and must not appear in Recent"
-        );
-        assert!(
-            idle.rows
-                .iter()
-                .any(|row| row.id == "view:notes" && row.section == Section::Recent),
-            "the Notes view itself must still appear in Recent"
-        );
-    }
-
-    #[test]
     fn hidden_builtin_ids_hide_tools_and_views_entries() {
         let f = Fixture {
             hidden: vec!["builtin:settings".into(), "builtin:guide".into()],
@@ -9327,20 +8956,8 @@ mod tests {
     }
 
     #[test]
-    fn regression_hidden_notes_and_bare_quicklink_arguments() {
+    fn regression_bare_quicklink_arguments() {
         let mut f = Fixture::default();
-        f.notes.notes.push(crate::notes::NoteEntry {
-            id: "secret.md".into(),
-            title: "Secret".into(),
-            body: "hidden body".into(),
-            created_at: NOW,
-            updated_at: NOW,
-            truncated: false,
-        });
-        f.hidden.push("note:secret.md".into());
-        let notes = f.run("Secret", Scope::Notes);
-        assert!(!notes.rows.iter().any(|row| row.id == "note:secret.md"));
-
         f.catalog.commands.push(
             command(
                 "ZZ Fixed",

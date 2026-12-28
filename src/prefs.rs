@@ -351,7 +351,7 @@ mod tests {
         let mut keywords = std::collections::BTreeMap::new();
         keywords.insert("system".into(), " S ".into());
         keywords.insert("commands".into(), "s".into());
-        keywords.insert("notes".into(), "snip".into());
+        keywords.insert("emoji".into(), "snip".into());
         keywords.insert("unknown".into(), "x".into());
         let prefs = LocalPrefs {
             view_keywords: keywords,
@@ -368,12 +368,41 @@ mod tests {
             "conflicting duplicate keywords are dropped"
         );
         assert!(
-            !loaded.view_keywords.contains_key("notes"),
+            !loaded.view_keywords.contains_key("emoji"),
             "reserved keywords are dropped"
         );
         assert!(
             !loaded.view_keywords.contains_key("unknown"),
             "unknown scopes are dropped"
+        );
+    }
+
+    #[test]
+    fn legacy_notes_scope_keys_in_state_json_load_without_error() {
+        // Backwards compatibility: state.json files written while the built-in Notes
+        // feature existed may carry "notes" entries in the scope-keyed maps. They must
+        // still parse; normalization silently drops the dead keys.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(
+            &path,
+            r#"{
+                "version": 1,
+                "view_keywords": { "notes": "n", "system": "s" },
+                "tool_hotkeys": { "notes": "Ctrl+Shift+N", "files": "Ctrl+F" }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_file(&path).unwrap();
+        assert!(!loaded.view_keywords.contains_key("notes"));
+        assert!(!loaded.tool_hotkeys.contains_key("notes"));
+        assert_eq!(
+            loaded.view_keywords.get("system").map(String::as_str),
+            Some("s")
+        );
+        assert_eq!(
+            loaded.tool_hotkeys.get("files").map(String::as_str),
+            Some("Ctrl+F")
         );
     }
 

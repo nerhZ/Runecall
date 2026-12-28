@@ -19,13 +19,12 @@ pub enum Scope {
     System,
     Commands,
     Emoji,
-    Notes,
     Files,
 }
 
 impl Scope {
     #[cfg(test)]
-    pub const ALL: [Scope; 9] = [
+    pub const ALL: [Scope; 8] = [
         Scope::All,
         Scope::Applications,
         Scope::Windows,
@@ -33,7 +32,6 @@ impl Scope {
         Scope::System,
         Scope::Commands,
         Scope::Emoji,
-        Scope::Notes,
         Scope::Files,
     ];
 
@@ -47,8 +45,7 @@ impl Scope {
             Scope::System => 4,
             Scope::Commands => 5,
             Scope::Emoji => 6,
-            Scope::Notes => 7,
-            Scope::Files => 8,
+            Scope::Files => 7,
         }
     }
 
@@ -61,8 +58,7 @@ impl Scope {
             4 => Scope::System,
             5 => Scope::Commands,
             6 => Scope::Emoji,
-            7 => Scope::Notes,
-            8 => Scope::Files,
+            7 => Scope::Files,
             _ => Scope::All,
         }
     }
@@ -74,7 +70,6 @@ impl Scope {
             Scope::Windows => "Windows",
             Scope::Clipboard => "Clipboard",
             Scope::System => "System",
-            Scope::Notes => "Notes",
             Scope::Commands => "Commands",
             Scope::Emoji => "Emoji",
             Scope::Files => "Files",
@@ -88,7 +83,6 @@ impl Scope {
             Scope::Windows => "windows",
             Scope::Clipboard => "clipboard",
             Scope::System => "system",
-            Scope::Notes => "notes",
             Scope::Commands => "commands",
             Scope::Emoji => "emoji",
             Scope::Files => "files",
@@ -102,7 +96,6 @@ impl Scope {
             Scope::Applications => Some("Applications"),
             Scope::Clipboard => Some("Clipboard History"),
             Scope::Windows => Some("Switch Windows"),
-            Scope::Notes => Some("Notes"),
             Scope::Emoji => Some("Emoji & Symbols"),
             Scope::System => Some("System & Controls"),
             Scope::Commands => Some("Commands & Snippets"),
@@ -117,7 +110,6 @@ impl Scope {
             Scope::Applications => Some("Installed and packaged applications"),
             Scope::Clipboard => Some("Search copied text, links, images, and files"),
             Scope::Windows => Some("Focus or snap open apps"),
-            Scope::Notes => Some("Read-only Markdown scratchpad"),
             Scope::Emoji => Some("Search and copy any emoji or symbol"),
             Scope::System => Some("Commands, brightness, volume, and window snapping"),
             Scope::Commands => Some("Custom commands, quicklinks, and snippets"),
@@ -132,7 +124,6 @@ impl Scope {
             Scope::Applications => "app",
             Scope::Clipboard => "cb",
             Scope::Windows => "win",
-            Scope::Notes => "note",
             Scope::Emoji => "em",
             Scope::System => "sys",
             Scope::Commands => "cmd",
@@ -152,10 +143,9 @@ impl Scope {
 }
 
 /// First-class views that can be summoned with a global shortcut from Settings -> Hotkeys.
-pub const TOOL_HOTKEY_SCOPES: [Scope; 6] = [
+pub const TOOL_HOTKEY_SCOPES: [Scope; 5] = [
     Scope::Files,
     Scope::Windows,
-    Scope::Notes,
     Scope::Emoji,
     Scope::System,
     Scope::Commands,
@@ -169,11 +159,10 @@ pub fn tool_hotkey_scope(key: &str) -> Option<Scope> {
 }
 
 /// First-class views whose root keywords can be customized (Guide order).
-pub const VIEW_SCOPES: [Scope; 8] = [
+pub const VIEW_SCOPES: [Scope; 7] = [
     Scope::Clipboard,
     Scope::Files,
     Scope::Windows,
-    Scope::Notes,
     Scope::Emoji,
     Scope::System,
     Scope::Commands,
@@ -191,8 +180,6 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("f", Scope::Files),
     ("win", Scope::Windows),
     ("windows", Scope::Windows),
-    ("note", Scope::Notes),
-    ("notes", Scope::Notes),
     ("em", Scope::Emoji),
     ("emoji", Scope::Emoji),
     ("emojis", Scope::Emoji),
@@ -394,7 +381,6 @@ pub enum RowKind {
     Brightness,
     Audio,
     Media,
-    Note,
     Generator,
     Fallback,
     Plugin,
@@ -419,7 +405,6 @@ impl RowKind {
             RowKind::Brightness => "Display",
             RowKind::Audio => "Audio",
             RowKind::Media => "Media",
-            RowKind::Note => "Note",
             RowKind::Generator => "Generator",
             RowKind::Fallback => "Fallback",
             RowKind::Plugin => "Plugin",
@@ -444,7 +429,6 @@ impl RowKind {
             RowKind::Brightness => 0,
             RowKind::Audio => 0,
             RowKind::Media => 0,
-            RowKind::Note => 4,
             RowKind::Generator => 0,
             RowKind::Fallback => 10,
             RowKind::Plugin => 5,
@@ -469,7 +453,6 @@ pub enum Section {
     Files,
     Actions,
     Fallbacks,
-    Notes,
 }
 
 impl Section {
@@ -488,7 +471,6 @@ impl Section {
             Section::Files => "Files",
             Section::Actions => "Runecall Commands",
             Section::Fallbacks => "Search & Run",
-            Section::Notes => "Notes",
         }
     }
 
@@ -507,8 +489,7 @@ impl Section {
             | Section::Timers
             | Section::Pinned
             | Section::Recent
-            | Section::ToolsAndViews
-            | Section::Notes => None,
+            | Section::ToolsAndViews => None,
         }
     }
 }
@@ -1015,7 +996,6 @@ pub enum BuiltinAction {
     OpenGuide,
     OpenPatchNotes,
     CheckForUpdates,
-    OpenNotes,
     PublicIp,
     Timer,
     Stopwatch,
@@ -1110,9 +1090,6 @@ pub enum Action {
     Brightness(crate::brightness::BrightnessAction),
     Audio(crate::audio::AudioAction),
     Media(crate::media::MediaAction),
-    OpenNote {
-        id: String,
-    },
     OpenFile {
         path: PathBuf,
     },
@@ -1167,7 +1144,6 @@ impl Action {
             Action::Brightness(action) => action.primary_verb(),
             Action::Audio(action) => action.primary_verb(),
             Action::Media(action) => action.primary_verb(),
-            Action::OpenNote { .. } => "Open",
             Action::CopyCalculator { .. } => "Copy",
             Action::OpenFile { .. } | Action::BrowseFolder { .. } => "Open",
             Action::SearchWeb { .. } => "Search web",
@@ -1188,7 +1164,6 @@ impl Action {
             Action::Builtin(BuiltinAction::OpenHotkeys) => "Edit",
             Action::Builtin(BuiltinAction::OpenPlugins) => "Edit",
             Action::Builtin(BuiltinAction::OpenCommands) => "Edit",
-            Action::Builtin(BuiltinAction::OpenNotes) => "Open",
             Action::Builtin(BuiltinAction::PublicIp) => "Look up",
             Action::Builtin(BuiltinAction::Timer) => "Fill",
             Action::Builtin(BuiltinAction::Stopwatch | BuiltinAction::Pomodoro) => "Start",
@@ -1323,9 +1298,6 @@ impl ResultRow {
     pub fn category(&self) -> &'static str {
         if self.kind == RowKind::Generator {
             return "Generator";
-        }
-        if self.kind == RowKind::Note {
-            return "Note";
         }
         if matches!(self.action, Action::CompleteQuery { .. }) {
             return "Eval";
@@ -2268,9 +2240,6 @@ pub enum Modal {
         name: String,
     },
     PatchNotes,
-    NoteZoom {
-        id: String,
-    },
     Onboarding,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     MissingDependencies(DependencyPrompt),
@@ -2444,8 +2413,6 @@ pub enum SubView {
     ScriptOutput,
     /// Extracted text from full-screen OCR capture.
     ScreenOcr,
-    /// Read-only note files with a filterable list and viewer.
-    Notes,
     /// Scrollable swatch grid of all CSS named colours.
     ColorPalette,
     /// Native rendered plugin view and navigation stack.
@@ -2459,7 +2426,6 @@ impl SubView {
             SubView::EvalHistory => "Evaluation History",
             SubView::ScriptOutput => "Script Output",
             SubView::ScreenOcr => "Text from Screen",
-            SubView::Notes => "Notes",
             SubView::ColorPalette => "Colours",
             SubView::Plugin => "Plugin",
         }
@@ -2479,10 +2445,6 @@ pub enum PanelAction {
     CopyPath,
     InspectUrl,
     SaveImage,
-    SaveAsNote,
-    CopyNoteContents,
-    OpenNoteInEditor,
-    OpenNoteFolder,
     PasteStackToggle,
     CopyFile,
     CutFile,
@@ -2551,10 +2513,6 @@ impl PanelAction {
             PanelAction::CopyPath => "Copy Path".to_owned(),
             PanelAction::InspectUrl => "Inspect URL".to_owned(),
             PanelAction::SaveImage => "Save Image…".to_owned(),
-            PanelAction::SaveAsNote => "Save as Note".to_owned(),
-            PanelAction::CopyNoteContents => "Copy Note Contents".to_owned(),
-            PanelAction::OpenNoteInEditor => "Open Note in Editor".to_owned(),
-            PanelAction::OpenNoteFolder => "Show Notes Folder".to_owned(),
             PanelAction::PasteStackToggle => "Add to Paste Stack".to_owned(),
             PanelAction::CopyFile => "Copy File".to_owned(),
             PanelAction::CutFile => "Cut File".to_owned(),
@@ -2639,10 +2597,6 @@ impl PanelAction {
                 "inspect url parse breakdown query params host scheme path link"
             }
             PanelAction::SaveImage => "save image png export file as picture screenshot",
-            PanelAction::SaveAsNote => "save note scratchpad clipboard text",
-            PanelAction::CopyNoteContents => "copy note contents body text clipboard",
-            PanelAction::OpenNoteInEditor => "open note editor external file",
-            PanelAction::OpenNoteFolder => "show notes folder explorer directory",
             PanelAction::PasteStackToggle => {
                 "paste stack queue add remove sequential multiple clips"
             }
@@ -2713,9 +2667,7 @@ impl PanelAction {
     pub const fn shortcut_label(self) -> Option<&'static str> {
         match self {
             PanelAction::Primary => Some("Enter"),
-            PanelAction::CopyOnly | PanelAction::CopyImage | PanelAction::CopyNoteContents => {
-                Some("Ctrl+Enter")
-            }
+            PanelAction::CopyOnly | PanelAction::CopyImage => Some("Ctrl+Enter"),
             PanelAction::PastePlainText => Some("Ctrl+Shift+V"),
             PanelAction::RunAsAdmin | PanelAction::CopyOcrText => Some("Ctrl+Shift+Enter"),
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
@@ -2885,9 +2837,6 @@ mod tests {
         assert_eq!(route_view_prefix("systematic", &none), None);
         assert_eq!(route_view_prefix("winrar", &none), None);
         assert_eq!(route_view_prefix("emma", &none), None);
-        assert_eq!(exact_view_keyword(" notes ", &none), Some(Scope::Notes));
-        assert_eq!(exact_view_keyword("note", &none), Some(Scope::Notes));
-        assert_eq!(exact_view_keyword("note ", &none), Some(Scope::Notes));
         assert_eq!(exact_view_keyword("winrar", &none), None);
         assert_eq!(
             route_view_prefix("app edge", &none),
@@ -2910,7 +2859,7 @@ mod tests {
             Some((Scope::Files, "report"))
         );
         assert_eq!(exact_view_keyword("f", &none), Some(Scope::Files));
-        for keyword in ["app", "cb", "f", "win", "note", "em", "sys", "cmd"] {
+        for keyword in ["app", "cb", "f", "win", "em", "sys", "cmd"] {
             assert!(
                 VIEW_KEYWORDS.iter().any(|&(k, _)| k == keyword),
                 "primary keyword {keyword} missing"
@@ -2962,8 +2911,7 @@ mod tests {
         assert_eq!(Scope::Clipboard.next(), Scope::System);
         assert_eq!(Scope::System.next(), Scope::Commands);
         assert_eq!(Scope::Commands.next(), Scope::Emoji);
-        assert_eq!(Scope::Emoji.next(), Scope::Notes);
-        assert_eq!(Scope::Notes.next(), Scope::Files);
+        assert_eq!(Scope::Emoji.next(), Scope::Files);
         assert_eq!(Scope::Files.next(), Scope::All);
         assert_eq!(Scope::All.previous(), Scope::Files);
         for scope in Scope::ALL {

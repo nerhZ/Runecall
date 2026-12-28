@@ -24,7 +24,6 @@ mod kaomoji;
 mod markdown;
 mod media;
 mod model;
-mod notes;
 mod onboarding;
 mod paste_stack;
 mod patch_notes;
@@ -397,19 +396,6 @@ fn main() {
             eval::live::LiveEvalService::spawn(me.clone()).ok()
         };
 
-        let notes = if headless {
-            notes::NoteStore::default()
-        } else if let Some(notes_dir) = &paths.notes_dir {
-            match notes::NoteStore::load_or_migrate(notes_dir, paths.notes.as_deref()) {
-                Ok(store) => store,
-                Err(err) => {
-                    issues.push(format!("{err} (notes folder left untouched)"));
-                    notes::NoteStore::default()
-                }
-            }
-        } else {
-            notes::NoteStore::default()
-        };
         let mut timers_writable = true;
         let timers = if headless {
             timers::TimerState::default()
@@ -474,7 +460,6 @@ fn main() {
             search_service,
             live_eval_service,
             icons: std::collections::HashMap::new(),
-            notes,
             timers,
             timer_service,
             settings_window: Some(init_settings_window),

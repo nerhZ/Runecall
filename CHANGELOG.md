@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Built-in Notes removed: the scratchpad Notes feature (the `note `/`notes ` view, Save as Note, and the note zoom modal) has been removed in favor of the Obsidian plugin. Existing note files in the `%LOCALAPPDATA%\runecall\notes` folder are left untouched on disk and are no longer loaded or migrated. Patch notes (What's new) are unaffected.
 - Settings stabilization: removed the hardcoded Alt+S Settings binding so app, command, and plugin hotkeys can use that chord, while Ctrl+, and the existing Settings access paths remain. The Hotkeys plugin card now opens Installed even after Marketplace was selected.
 - File search user content: images, documents, media, data files, archives, and docs/tests/examples/notebooks content remain searchable instead of being removed by built-in content filters. Generated build/cache/VCS noise remains excluded.
 - File search config defaults: built-in exclusions cover common configuration formats (`*.toml`, `*.yaml`, `*.yml`, `*.ini`, `*.cfg`, `*.conf`, `*.config`, `*.properties`, and `*.env`). JSON and XML remain searchable, root `.runeignore` negations can re-include excluded configs, and the cache magic advanced to `RNCIDX9` so older indexes are rebuilt.

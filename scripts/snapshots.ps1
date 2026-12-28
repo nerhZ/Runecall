@@ -105,11 +105,7 @@ $allScenes = @(
     "gen",
     "commands",
     "update",
-    "alias",
-    "notes-scope",
-    "notes",
-    "note-zoom",
-    "notes-empty"
+    "alias"
 )
 
 if ($Readme) {

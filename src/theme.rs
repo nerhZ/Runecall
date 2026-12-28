@@ -369,12 +369,6 @@ impl ThemePreset {
                     b: 0.0,
                     a: 0.28,
                 },
-                editor_fill: Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.15,
-                },
                 tab_active_fill: TAB_ACTIVE_FILL,
                 tab_active_border: TAB_ACTIVE_BORDER,
                 selection_tint: SELECTION_TINT,
@@ -450,7 +444,6 @@ impl ThemePreset {
                     thumbnail_fill: rgba(0xE6DED1, 0.95),
                     preview_fill: rgba(0xEAE2D4, 0.96),
                     media_fill: rgba(0xE5DCCD, 0.96),
-                    editor_fill: rgba(0xEEE7DA, 0.96),
                     tab_active_fill: rgb(0xE8DFD0),
                     tab_active_border: rgb(0xC9BBA5),
                     selection_tint: rgb(0xF5E7D7),
@@ -525,7 +518,6 @@ impl ThemePreset {
                     thumbnail_fill: rgba(0xEBC0CE, 0.95),
                     preview_fill: rgba(0xF0C5D3, 0.96),
                     media_fill: rgba(0xEABDCC, 0.96),
-                    editor_fill: rgba(0xF1C2D1, 0.96),
                     tab_active_fill: rgb(0xEFC0CF),
                     tab_active_border: rgb(0xC88EA1),
                     selection_tint: rgb(0xFBE3EA),
@@ -599,7 +591,6 @@ impl ThemePreset {
                     thumbnail_fill: rgba(0xE6F8FF, 0.92),
                     preview_fill: rgba(0xEFFBFF, 0.56),
                     media_fill: rgba(0xDCF5FE, 0.84),
-                    editor_fill: rgba(0xEFFBFF, 0.86),
                     tab_active_fill: rgba(0xFFFFFF, 0.88),
                     tab_active_border: rgb(0x2F9ED8),
                     selection_tint: rgba(0xFFFFFF, 0.86),
@@ -680,12 +671,6 @@ impl ThemePreset {
                         g: 0.0,
                         b: 0.0,
                         a: 0.28,
-                    },
-                    editor_fill: Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.15,
                     },
                     tab_active_fill: rgb(0x0F2A3B),
                     tab_active_border: rgb(0x1C4560),
@@ -768,12 +753,6 @@ impl ThemePreset {
                         b: 0.0,
                         a: 0.28,
                     },
-                    editor_fill: Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.15,
-                    },
                     tab_active_fill: rgb(0x1F1630),
                     tab_active_border: rgb(0x352654),
                     selection_tint: rgb(0x1B132B),
@@ -854,12 +833,6 @@ impl ThemePreset {
                         g: 0.0,
                         b: 0.0,
                         a: 0.28,
-                    },
-                    editor_fill: Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.15,
                     },
                     tab_active_fill: rgb(0x2E1620),
                     tab_active_border: rgb(0x4C2434),
@@ -942,12 +915,6 @@ impl ThemePreset {
                         b: 0.0,
                         a: 0.28,
                     },
-                    editor_fill: Color {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.15,
-                    },
                     tab_active_fill: rgb(0x123021),
                     tab_active_border: rgb(0x1E4D35),
                     selection_tint: rgb(0x0E2618),
@@ -1019,7 +986,6 @@ impl ThemePreset {
                     thumbnail_fill: rgba(0x0A0A0A, 0.95),
                     preview_fill: rgba(0x0E0E0E, 0.96),
                     media_fill: rgba(0x111111, 0.96),
-                    editor_fill: rgba(0x0B0B0B, 0.96),
                     tab_active_fill: rgb(0x141414),
                     tab_active_border: rgb(0x3A3A3A),
                     selection_tint: rgb(0x121212),
@@ -1094,7 +1060,6 @@ pub struct Palette {
     pub thumbnail_fill: Color,
     pub preview_fill: Color,
     pub media_fill: Color,
-    pub editor_fill: Color,
     pub tab_active_fill: Color,
     pub tab_active_border: Color,
     pub selection_tint: Color,
@@ -1347,10 +1312,6 @@ pub fn preview_fill() -> Color {
 
 pub fn media_fill() -> Color {
     with_palette(|p| p.media_fill)
-}
-
-pub fn editor_fill() -> Color {
-    with_palette(|p| p.editor_fill)
 }
 
 pub fn tab_active_fill() -> Color {

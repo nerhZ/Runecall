@@ -141,8 +141,6 @@ pub struct StatePaths {
     pub clipboard_images: Option<PathBuf>,
     pub file_index: Option<PathBuf>,
     pub timers: Option<PathBuf>,
-    pub notes: Option<PathBuf>,
-    pub notes_dir: Option<PathBuf>,
     pub pending_update: Option<PathBuf>,
     pub plugins_dir: Option<PathBuf>,
     pub plugin_cache_dir: Option<PathBuf>,
@@ -167,7 +165,6 @@ pub struct StateInit {
     pub search_service: Option<SearchService>,
     pub live_eval_service: Option<crate::eval::live::LiveEvalService>,
     pub icons: HashMap<String, Pixels>,
-    pub notes: crate::notes::NoteStore,
     pub timers: crate::timers::TimerState,
     pub timer_service: Option<crate::timers::TimerService>,
     pub settings_window: Option<rune::WindowHandle>,
@@ -418,8 +415,6 @@ pub struct AppState {
     color_pick_generation: u64,
     pub(crate) script_toasts: HashMap<u64, String>,
     pub(crate) script_run_seq: u64,
-    pub notes: crate::notes::NoteStore,
-    pub notes_filter: TextEdit,
     pub timers: crate::timers::TimerState,
     pub timers_writable: bool,
     pub timer_last_tick: u64,
@@ -534,10 +529,6 @@ pub struct AppState {
     pub patch_notes_scroll_max: f32,
     pub patch_notes_scroll_measured: bool,
     pub patch_notes_scroll_target: f32,
-    pub note_zoom_scroll_offset: f32,
-    pub note_zoom_scroll_max: f32,
-    pub note_zoom_scroll_measured: bool,
-    pub note_zoom_scroll_target: f32,
     pub panel_scroll_offset: f32,
     pub panel_scroll_max: f32,
     pub panel_scroll_measured: bool,
@@ -727,7 +718,6 @@ impl AppState {
             search_service,
             live_eval_service,
             icons,
-            notes,
             timers,
             timer_service,
             settings_window,
@@ -827,8 +817,6 @@ impl AppState {
             color_pick_generation: 0,
             script_toasts: HashMap::new(),
             script_run_seq: 0,
-            notes,
-            notes_filter: TextEdit::new(""),
             timers,
             timers_writable: true,
             timer_last_tick: now,
@@ -929,10 +917,6 @@ impl AppState {
             patch_notes_scroll_max: 0.0,
             patch_notes_scroll_measured: false,
             patch_notes_scroll_target: 0.0,
-            note_zoom_scroll_offset: 0.0,
-            note_zoom_scroll_max: 0.0,
-            note_zoom_scroll_measured: false,
-            note_zoom_scroll_target: 0.0,
             panel_scroll_offset: 0.0,
             panel_scroll_max: 0.0,
             panel_scroll_measured: false,
@@ -2754,30 +2738,6 @@ impl AppState {
         self.patch_notes_scroll_target = 0.0;
     }
 
-    pub fn update_note_zoom_scroll(&mut self, offset: f32, max: f32, resync_target: bool) {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
-        if !self.note_zoom_scroll_measured
-            || (self.note_zoom_scroll_max - max).abs() > 0.25
-            || (self.note_zoom_scroll_offset - offset).abs() > 0.25
-            || resync_target
-        {
-            self.note_zoom_scroll_max = max;
-            self.note_zoom_scroll_offset = offset;
-            self.note_zoom_scroll_measured = true;
-            if resync_target {
-                self.note_zoom_scroll_target = offset;
-            }
-        }
-    }
-
-    pub fn reset_note_zoom_scroll(&mut self) {
-        self.note_zoom_scroll_offset = 0.0;
-        self.note_zoom_scroll_max = 0.0;
-        self.note_zoom_scroll_measured = false;
-        self.note_zoom_scroll_target = 0.0;
-    }
-
     pub fn update_panel_scroll(&mut self, offset: f32, max: f32) -> bool {
         update_scroll_fades(
             &mut self.panel_scroll_measured,
@@ -2890,7 +2850,6 @@ impl AppState {
             options: self.search_options(),
             files: Arc::clone(&self.files),
             timers: self.timers.clone(),
-            notes: self.notes.clone(),
             brightness: self.brightness.clone(),
             system_status: self.system_status.clone(),
             audio: self.audio.clone(),
@@ -3040,7 +2999,6 @@ impl AppState {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
         self.ensure_clipboard_ocr();
-        self.refresh_notes();
         self.invalidate_snapshot();
         self.refresh_runtime_counts();
         self.sync_timer_worker();
@@ -3731,9 +3689,6 @@ impl AppState {
         self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
-        if scope == Scope::Notes {
-            self.refresh_notes();
-        }
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -4446,9 +4401,6 @@ impl AppState {
         }
         self.subview = None;
         if self.scope == scope {
-            if scope == Scope::Notes && self.refresh_notes() {
-                self.recompute(true);
-            }
             self.rebuild_entries();
             tx.focus("query", false);
             return;
@@ -4457,9 +4409,6 @@ impl AppState {
         self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
-        if scope == Scope::Notes {
-            self.refresh_notes();
-        }
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -7411,7 +7360,6 @@ impl AppState {
                         out.push(PanelAction::CopyOnly);
                         out.push(PanelAction::PastePlainText);
                         out.push(PanelAction::SaveAsSnippet);
-                        out.push(PanelAction::SaveAsNote);
                         out.push(PanelAction::PasteStackToggle);
                         if let Some(clip) = clip {
                             for tr in crate::transforms::TextTransform::available_for(&clip.text) {
@@ -7484,14 +7432,6 @@ impl AppState {
                     }
                     out.push(PanelAction::MediaCopyInfo);
                 }
-            }
-            Action::OpenNote { .. } => {
-                out.push(PanelAction::CopyNoteContents);
-                out.push(PanelAction::OpenNoteInEditor);
-                out.push(PanelAction::OpenNoteFolder);
-                out.push(PanelAction::TogglePin);
-                out.push(PanelAction::SetAlias);
-                out.push(PanelAction::ToggleHidden);
             }
             Action::CopyCalculator { .. } => {
                 out.push(PanelAction::PasteResult);
@@ -8209,56 +8149,6 @@ impl AppState {
                     }
                     tx.focus_window(crate::settings_window::KEY);
                 }
-            }
-            PanelAction::SaveAsNote => {
-                self.panel_open = false;
-                if let Action::PasteClipboard { text, .. } = &row.action {
-                    let text = text.clone();
-                    let title = note_title_from_clip(&text);
-                    match self.notes.create_file(&title, &text) {
-                        Ok(note) => {
-                            self.notice = Some(Notice::success(format!(
-                                "Saved note “{}”",
-                                note.display_title()
-                            )));
-                        }
-                        Err(err) => {
-                            self.notice =
-                                Some(Notice::error(format!("Could not save note: {err}")));
-                        }
-                    }
-                    self.invalidate_snapshot();
-                    self.recompute(false);
-                    tx.focus("query", false);
-                }
-            }
-            PanelAction::CopyNoteContents => {
-                self.panel_open = false;
-                if let Action::OpenNote { id: note_id } = &row.action
-                    && let Some(note) = self
-                        .notes
-                        .notes
-                        .iter()
-                        .find(|note| &note.id == note_id)
-                        .cloned()
-                {
-                    if note.body.trim().is_empty() {
-                        self.notice = Some(Notice::info("This note is empty"));
-                    } else {
-                        self.copy_with_hud(&note.body, "Copied note contents", tx);
-                    }
-                }
-            }
-            PanelAction::OpenNoteInEditor => {
-                self.panel_open = false;
-                if let Action::OpenNote { id: note_id } = &row.action {
-                    let note_id = note_id.clone();
-                    self.open_note_in_editor(&note_id, tx);
-                }
-            }
-            PanelAction::OpenNoteFolder => {
-                self.panel_open = false;
-                self.open_notes_folder(tx);
             }
             PanelAction::PasteStackToggle => {
                 self.panel_open = false;
@@ -9353,18 +9243,6 @@ impl AppState {
                 self.copy_with_hud(&ch, "Copied emoji", tx);
                 true
             }
-            Action::OpenNote { id } => {
-                let Some(note) = self.notes.notes.iter().find(|note| note.id == id) else {
-                    return false;
-                };
-                if note.body.trim().is_empty() {
-                    self.notice = Some(Notice::info("This note is empty"));
-                } else {
-                    let body = note.body.clone();
-                    self.copy_with_hud(&body, "Copied note contents", tx);
-                }
-                true
-            }
             _ => false,
         }
     }
@@ -9411,11 +9289,6 @@ impl AppState {
                         }
                     }
                 }
-            }
-            Action::OpenNote { id } => {
-                self.record_usage(&format!("note:{id}"));
-                self.notes.set_active(&id);
-                self.open_subview(SubView::Notes, tx);
             }
             Action::PluginCommand {
                 plugin_id,
@@ -10961,7 +10834,6 @@ impl AppState {
             BuiltinAction::OpenGuide => self.open_guide(tx),
             BuiltinAction::OpenPatchNotes => self.open_patch_notes(tx),
             BuiltinAction::CheckForUpdates => self.check_for_updates(tx),
-            BuiltinAction::OpenNotes => self.open_subview(SubView::Notes, tx),
             BuiltinAction::PublicIp => self.apply_query_prefix("my ip", tx),
             BuiltinAction::Timer => self.apply_query_prefix("timer ", tx),
             BuiltinAction::Stopwatch => {
@@ -14071,13 +13943,6 @@ impl AppState {
         if view == SubView::ScreenOcr || previous == Some(SubView::ScreenOcr) {
             self.reset_screen_ocr_scroll();
         }
-        if view == SubView::Notes {
-            self.enter_notes_view();
-            self.rebuild_entries();
-            self.refresh_panel_actions();
-            tx.focus("notes-filter", false);
-            return;
-        }
         self.rebuild_entries();
         self.refresh_panel_actions();
         match view {
@@ -14100,12 +13965,10 @@ impl AppState {
             SubView::ScreenOcr | SubView::ColorPalette | SubView::Plugin => {
                 tx.focus("query", false)
             }
-            SubView::Notes => unreachable!("Notes returns above"),
         }
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
-        let was_notes = self.subview == Some(SubView::Notes);
         if self.subview == Some(SubView::Plugin) {
             self.plugin_view = None;
             self.plugin_form_edits.clear();
@@ -14124,10 +13987,7 @@ impl AppState {
             self.reset_screen_ocr_scroll();
             self.rebuild_entries();
             self.refresh_panel_actions();
-            if was_notes {
-                self.invalidate_snapshot();
-                self.recompute(false);
-            } else if self.snapshot_dirty {
+            if self.snapshot_dirty {
                 // Background ticks (for example a timer completing while a subview was open)
                 // can invalidate the snapshot without recomputing while the subview is shown.
                 // Entries/panel state are refreshed above so async recompute does not show a
@@ -14844,271 +14704,6 @@ impl AppState {
         }
     }
 
-    // ---- Named notes -----------------------------------------------------------------------
-
-    /// Refresh the read-only note list from its folder. External edits show up on open.
-    pub fn refresh_notes(&mut self) -> bool {
-        let Some(dir) = self.notes.directory().map(Path::to_path_buf) else {
-            return false;
-        };
-        if !dir.is_dir() {
-            self.notes = crate::notes::NoteStore {
-                dir: Some(dir),
-                ..Default::default()
-            };
-            if matches!(self.modal, Modal::NoteZoom { .. }) {
-                self.modal = Modal::None;
-                self.reset_note_zoom_scroll();
-            }
-            self.invalidate_snapshot();
-            return true;
-        }
-        match self.notes.refresh() {
-            Ok(()) => {
-                if let Modal::NoteZoom { id } = &self.modal
-                    && !self.notes.notes.iter().any(|note| note.id == *id)
-                {
-                    self.modal = Modal::None;
-                    self.reset_note_zoom_scroll();
-                }
-                self.invalidate_snapshot();
-                true
-            }
-            Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not read notes: {err}")));
-                false
-            }
-        }
-    }
-
-    fn enter_notes_view(&mut self) {
-        self.refresh_notes();
-        self.notes_filter = TextEdit::new("");
-    }
-
-    pub fn notes_visible_indices(&self) -> Vec<usize> {
-        self.notes.filter_indices(&self.notes_filter.text)
-    }
-
-    pub fn select_note(&mut self, id: &str, tx: &mut Tx) -> bool {
-        if self.subview != Some(SubView::Notes) || !self.notes.set_active(id) {
-            return false;
-        }
-        tx.focus("notes-filter", false);
-        true
-    }
-
-    pub fn move_note_selection(&mut self, delta: isize, tx: &mut Tx) -> bool {
-        let visible = self.notes_visible_indices();
-        if visible.is_empty() {
-            return false;
-        }
-        let active_pos = self
-            .notes
-            .active_index()
-            .and_then(|idx| visible.iter().position(|v| *v == idx));
-        let next_pos = match active_pos {
-            Some(pos) => (pos as isize + delta).rem_euclid(visible.len() as isize) as usize,
-            None => 0,
-        };
-        let note_id = self.notes.notes[visible[next_pos]].id.clone();
-        self.select_note(&note_id, tx)
-    }
-
-    fn switch_note(&mut self, delta: isize, tx: &mut Tx) -> bool {
-        if self.notes.notes.is_empty() {
-            return false;
-        }
-        let current = self.notes.active_index().unwrap_or(0) as isize;
-        let len = self.notes.notes.len() as isize;
-        let next = (current + delta).rem_euclid(len) as usize;
-        let id = self.notes.notes[next].id.clone();
-        self.select_note(&id, tx)
-    }
-
-    fn note_copy_text(&mut self, id: &str) -> Option<String> {
-        let note = self.notes.notes.iter().find(|note| note.id == id)?;
-        let body = if self.notes.directory().is_some_and(Path::is_dir) {
-            match self.notes.read_full_contents(id) {
-                Ok(text) => text,
-                Err(err) => {
-                    self.notice = Some(Notice::error(err));
-                    return None;
-                }
-            }
-        } else {
-            note.body.clone()
-        };
-        if body.trim().is_empty() {
-            self.notice = Some(Notice::info("This note is empty"));
-            return None;
-        }
-        Some(body)
-    }
-
-    /// Copy the active note's file contents only, never its file-name title.
-    pub fn copy_current_note(&mut self, tx: &mut Tx) {
-        let Some(id) = self.notes.active().map(|note| note.id.clone()) else {
-            return;
-        };
-        let Some(body) = self.note_copy_text(&id) else {
-            return;
-        };
-        self.copy_with_hud(&body, "Copied note contents", tx);
-    }
-
-    pub fn copy_note_contents_keep_open(&mut self, id: &str) {
-        let Some(body) = self.note_copy_text(id) else {
-            return;
-        };
-        match self.host.copy_text(&body) {
-            Ok(()) => {
-                self.notice = Some(Notice::success("Copied note contents"));
-                self.host
-                    .show_hud("Copied note contents", &preview_line(&body, 60));
-            }
-            Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not copy: {err}")));
-            }
-        }
-    }
-
-    pub fn open_note_zoom(&mut self, tx: &mut Tx) -> bool {
-        if self.subview != Some(SubView::Notes) || self.modal.is_open() {
-            return false;
-        }
-        let visible = self.notes_visible_indices();
-        let Some(index) = self
-            .notes
-            .active_index()
-            .filter(|idx| visible.contains(idx))
-            .or_else(|| visible.first().copied())
-        else {
-            return false;
-        };
-        let Some(note) = self.notes.notes.get(index) else {
-            return false;
-        };
-        let id = note.id.clone();
-        self.notes.set_active(&id);
-        self.modal = Modal::NoteZoom { id };
-        self.notice = None;
-        self.reset_note_zoom_scroll();
-        tx.focus_when_shown("note-zoom-copy", true);
-        true
-    }
-
-    fn note_zoom_action_keys(&self) -> Vec<&'static str> {
-        if self.notes.active().is_some() {
-            vec![
-                "note-zoom-copy",
-                "note-zoom-edit",
-                "note-zoom-folder",
-                "note-zoom-close",
-            ]
-        } else {
-            vec!["note-zoom-close"]
-        }
-    }
-
-    fn notes_action_keys(&self) -> Vec<&'static str> {
-        if self.notes.active().is_some() {
-            vec!["notes-copy", "notes-edit", "notes-folder", "notes-back"]
-        } else {
-            vec!["notes-empty-folder", "notes-back"]
-        }
-    }
-
-    pub fn handle_note_zoom_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let Modal::NoteZoom { id } = self.modal.clone() else {
-            return false;
-        };
-        let ctrl = ev.mods.ctrl || ev.mods.cmd;
-        if ev.key == Key::Escape && !ctrl && !ev.mods.alt {
-            self.cancel_modal(tx);
-            return true;
-        }
-        if ctrl && !ev.mods.alt {
-            let ch = match &ev.key {
-                Key::Command(c) => Some(c.to_ascii_lowercase()),
-                Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
-                _ => None,
-            };
-            if ev.key == Key::Enter && !ev.mods.shift {
-                self.copy_note_contents_keep_open(&id);
-                return true;
-            }
-            if ch == Some('e') && !ev.mods.shift {
-                self.open_note_in_editor(&id, tx);
-                return true;
-            }
-        }
-        if ev.mods.alt || ctrl {
-            return false;
-        }
-        match ev.key {
-            Key::Left | Key::Right => {
-                let keys = self.note_zoom_action_keys();
-                let focused = tx.focused().map(str::to_owned);
-                let current = focused
-                    .as_deref()
-                    .and_then(|key| keys.iter().position(|k| *k == key));
-                let next = match (current, ev.key == Key::Left) {
-                    (Some(pos), false) => (pos + 1) % keys.len(),
-                    (Some(pos), true) => (pos + keys.len() - 1) % keys.len(),
-                    (None, false) => 0,
-                    (None, true) => keys.len() - 1,
-                };
-                tx.focus(keys[next], false);
-                true
-            }
-            Key::Up => {
-                self.scroll_note_zoom(-64.0, tx);
-                true
-            }
-            Key::Down => {
-                self.scroll_note_zoom(64.0, tx);
-                true
-            }
-            Key::PageUp => {
-                self.scroll_note_zoom(-240.0, tx);
-                true
-            }
-            Key::PageDown => {
-                self.scroll_note_zoom(240.0, tx);
-                true
-            }
-            Key::Home => {
-                self.scroll_note_zoom_to(0.0, tx);
-                true
-            }
-            Key::End => {
-                let max = self.note_zoom_scroll_max.max(0.0);
-                self.scroll_note_zoom_to(max, tx);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn scroll_note_zoom(&mut self, delta: f32, tx: &mut Tx) {
-        let max = self.note_zoom_scroll_max.max(0.0);
-        let target = (self.note_zoom_scroll_target + delta).clamp(0.0, max);
-        self.scroll_note_zoom_to(target, tx);
-    }
-
-    fn scroll_note_zoom_to(&mut self, target: f32, tx: &mut Tx) {
-        let max = self.note_zoom_scroll_max.max(0.0);
-        let target = target.clamp(0.0, max);
-        self.note_zoom_scroll_target = target;
-        if self.settings.reduced_motion {
-            tx.scroll_to_instant("note-zoom-scroll", 0.0, target);
-        } else {
-            tx.scroll_to("note-zoom-scroll", 0.0, target);
-        }
-        tx.live_only();
-    }
-
     pub fn open_markdown_link(&mut self, url: &str, tx: &mut Tx) {
         let Some(url) = crate::markdown::safe_link_url(url) else {
             return;
@@ -15117,142 +14712,6 @@ impl AppState {
         self.hide(tx);
         if let Err(err) = self.host.launch(&LaunchTarget::Url(url), restore_previous) {
             self.reopen_with_error(format!("Could not open link: {err}"), tx);
-        }
-    }
-
-    pub fn open_current_note_in_editor(&mut self, tx: &mut Tx) {
-        let Some(note) = self.notes.active() else {
-            return;
-        };
-        let id = note.id.clone();
-        self.open_note_in_editor(&id, tx);
-    }
-
-    fn open_note_in_editor(&mut self, id: &str, tx: &mut Tx) {
-        let Some(path) = self.notes.note_path(id) else {
-            self.notice = Some(Notice::error("No notes folder is configured"));
-            return;
-        };
-        match self.host.open_in_editor(&path) {
-            Ok(()) => self.hide(tx),
-            Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not open note: {err}")));
-            }
-        }
-    }
-
-    pub fn open_notes_folder(&mut self, tx: &mut Tx) {
-        let Some(dir) = self.notes.directory().map(Path::to_path_buf) else {
-            self.notice = Some(Notice::error("No notes folder is configured"));
-            return;
-        };
-        match self.host.open_folder(&dir) {
-            Ok(()) => self.hide(tx),
-            Err(err) => {
-                self.notice = Some(Notice::error(format!("Could not open notes folder: {err}")));
-            }
-        }
-    }
-
-    pub fn handle_notes_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.subview != Some(SubView::Notes) || self.modal.is_open() {
-            return false;
-        }
-        let ctrl = ev.mods.ctrl || ev.mods.cmd;
-        if ev.key == Key::Escape {
-            self.close_subview(tx);
-            return true;
-        }
-        if ctrl && !ev.mods.alt {
-            let ch = match &ev.key {
-                Key::Command(c) => Some(c.to_ascii_lowercase()),
-                Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
-                _ => None,
-            };
-            if ev.key == Key::Enter && !ev.mods.shift {
-                self.copy_current_note(tx);
-                return true;
-            }
-            if ch == Some('e') && !ev.mods.shift {
-                self.open_current_note_in_editor(tx);
-                return true;
-            }
-        }
-        if ev.mods.alt && !ctrl && !ev.mods.shift {
-            match ev.key {
-                Key::Up => {
-                    self.switch_note(-1, tx);
-                    return true;
-                }
-                Key::Down => {
-                    self.switch_note(1, tx);
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        if ev.mods.alt || ctrl {
-            return false;
-        }
-        let focused = tx.focused().map(str::to_owned);
-        let action_keys = self.notes_action_keys();
-        if let Some(key) = focused.as_deref()
-            && let Some(pos) = action_keys.iter().position(|candidate| *candidate == key)
-        {
-            match ev.key {
-                Key::Left => {
-                    let next = (pos + action_keys.len() - 1) % action_keys.len();
-                    tx.focus(action_keys[next], false);
-                    return true;
-                }
-                Key::Right => {
-                    let next = (pos + 1) % action_keys.len();
-                    tx.focus(action_keys[next], false);
-                    return true;
-                }
-                Key::Up | Key::Down => {
-                    tx.focus("notes-filter", false);
-                    return true;
-                }
-                _ => return false,
-            }
-        }
-        if focused.as_deref() == Some("notes-filter") {
-            match ev.key {
-                Key::Enter => {
-                    self.open_note_zoom(tx);
-                    return true;
-                }
-                Key::Right
-                    if self.notes_filter.anchor == self.notes_filter.focus
-                        && self.notes_filter.focus >= self.notes_filter.text.len() =>
-                {
-                    if let Some(first) = action_keys.first() {
-                        tx.focus(*first, false);
-                        return true;
-                    }
-                }
-                Key::Up => {
-                    self.move_note_selection(-1, tx);
-                    return true;
-                }
-                Key::Down => {
-                    self.move_note_selection(1, tx);
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        match ev.key {
-            Key::Up => {
-                self.move_note_selection(-1, tx);
-                true
-            }
-            Key::Down => {
-                self.move_note_selection(1, tx);
-                true
-            }
-            _ => false,
         }
     }
 
@@ -15635,14 +15094,10 @@ impl AppState {
             self.mark_patch_notes_seen();
             self.reset_patch_notes_scroll();
         }
-        if matches!(self.modal, Modal::NoteZoom { .. }) {
-            self.reset_note_zoom_scroll();
-        }
         let was_onboarding = matches!(self.modal, Modal::Onboarding);
         if was_onboarding {
             self.complete_onboarding();
         }
-        let was_note_zoom = matches!(self.modal, Modal::NoteZoom { .. });
         let was_view_keyword = matches!(self.modal, Modal::SetViewKeyword { .. });
         let alias_id = match &self.modal {
             Modal::SetAlias { id, .. } => Some(id.clone()),
@@ -15670,8 +15125,6 @@ impl AppState {
             } else if self.subview.is_none() && !self.in_settings_window(tx) {
                 tx.focus("query", false);
             }
-        } else if was_note_zoom && self.subview == Some(SubView::Notes) {
-            tx.focus("notes-filter", false);
         } else if self.subview.is_none()
             && !self.in_settings_window(tx)
             && !matches!(self.modal, Modal::PatchNotes)
@@ -17665,20 +17118,6 @@ fn unique_copy_target(
     dest.join(format!("{stem} - Copy{ext}"))
 }
 
-fn note_title_from_clip(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("Clipboard");
-    let title: String = line.chars().take(80).collect();
-    if title.is_empty() {
-        "Clipboard".to_owned()
-    } else {
-        title
-    }
-}
-
 fn unique_zip_target(host: &dyn UiHost, dir: &Path, stem: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.zip"));
     if !host.path_exists(&first) {
@@ -17875,9 +17314,6 @@ pub fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.handle_patch_notes_key(ev, tx) {
-        return true;
-    }
-    if s.handle_note_zoom_key(ev, tx) {
         return true;
     }
     if s.subview == Some(SubView::Plugin) && s.handle_plugin_key(ev, tx) {

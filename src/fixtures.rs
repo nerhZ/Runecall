@@ -326,8 +326,6 @@ pub fn apply_demo(state: &mut AppState) {
     state.reset_file_preview();
     state.ocr_pending.clear();
     state.ocr_failed.clear();
-    state.notes = crate::notes::NoteStore::default();
-    state.notes_filter = rune::TextEdit::new("");
     state.timers = crate::timers::TimerState::default();
     state.timers_writable = true;
     state.timer_last_tick = NOW;
@@ -964,72 +962,6 @@ pub fn scene_error_notice(state: &mut AppState) {
     ));
 }
 
-pub fn demo_notes() -> crate::notes::NoteStore {
-    use crate::notes::{NoteEntry, NoteStore};
-    NoteStore {
-        dir: Some(std::path::PathBuf::from(r"C:\Users\you\AppData\Local\Runecall\notes")),
-        active_id: Some("Release checklist.md".into()),
-        notes: vec![
-            NoteEntry {
-                id: "Release checklist.md".into(),
-                title: "Release checklist".into(),
-                body: "# Release checklist\n\nShip **Phase A** with:\n\n- [x] Timers and Pomodoro\n- [x] Read-only notes in `notes\\`\n- [ ] Developer generators\n\n> Run `cargo test` before tagging.\n\n```powershell\ncargo test --quiet\n```\n\nOpen [release docs](https://example.com/docs).".into(),
-                created_at: NOW - 7_200,
-                updated_at: NOW - 120,
-                truncated: false,
-            },
-            NoteEntry {
-                id: "Ideas.md".into(),
-                title: "Ideas".into(),
-                body: "Try a **notes hotkey** in Settings next.\n\nAdd *quick capture* later.".into(),
-                created_at: NOW - 30_000,
-                updated_at: NOW - 43_200,
-                truncated: false,
-            },
-            NoteEntry {
-                id: "Groceries.md".into(),
-                title: "Groceries".into(),
-                body: "- [ ] oat milk\n- [ ] lemons\n- [x] coffee beans".into(),
-                created_at: NOW - 86_400,
-                updated_at: NOW - 90_000,
-                truncated: false,
-            },
-        ],
-    }
-}
-
-pub fn scene_notes(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.refresh_overlays();
-}
-
-pub fn scene_note_zoom(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.modal = Modal::NoteZoom {
-        id: "Release checklist.md".into(),
-    };
-    state.refresh_overlays();
-}
-
-pub fn scene_notes_empty(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = crate::notes::NoteStore {
-        dir: Some(std::path::PathBuf::from(
-            r"C:\Users\you\AppData\Local\Runecall\notes",
-        )),
-        ..Default::default()
-    };
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.refresh_overlays();
-}
-
 pub fn scene_gen(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("gen");
@@ -1059,13 +991,6 @@ pub fn scene_alias(state: &mut AppState) {
 pub fn scene_applications(state: &mut AppState) {
     apply_demo(state);
     state.scope = Scope::Applications;
-    state.set_query_text("");
-}
-
-pub fn scene_notes_scope(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.scope = Scope::Notes;
     state.set_query_text("");
 }
 
@@ -2107,10 +2032,6 @@ pub const SCENES: &[Scene] = &[
     ("commands", scene_commands),
     ("update", scene_update),
     ("alias", scene_alias),
-    ("notes-scope", scene_notes_scope),
-    ("notes", scene_notes),
-    ("note-zoom", scene_note_zoom),
-    ("notes-empty", scene_notes_empty),
     ("plugin-list", scene_plugin_list),
     ("plugin-grid", scene_plugin_grid),
     ("plugin-detail", scene_plugin_detail),

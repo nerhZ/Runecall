@@ -199,7 +199,6 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Windows => crate::ui_icons::icon("windows", TOOL_ICON_SIZE, color),
         Scope::Clipboard => crate::ui_icons::icon("clipboard", TOOL_ICON_SIZE, color),
         Scope::System => crate::ui_icons::icon("sliders", TOOL_ICON_SIZE, color),
-        Scope::Notes => crate::ui_icons::icon("notes", TOOL_ICON_SIZE, color),
         Scope::Commands => crate::ui_icons::icon("terminal", TOOL_ICON_SIZE, color),
         Scope::Emoji => crate::ui_icons::icon("smile", TOOL_ICON_SIZE, color),
         Scope::Files => crate::ui_icons::icon("folder", TOOL_ICON_SIZE, color),
@@ -220,7 +219,6 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
-        Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search Emoji & Symbols...",
         Scope::Files => "Search indexed files...",
@@ -309,7 +307,7 @@ fn brand_mark(s: &AppState) -> El {
                 theme::accent()
             }
         }
-        Scope::Windows | Scope::System | Scope::Notes => theme::green(),
+        Scope::Windows | Scope::System => theme::green(),
         Scope::Clipboard | Scope::Emoji | Scope::Applications | Scope::Files => {
             theme::accent_soft()
         }
@@ -3158,7 +3156,6 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             _ => ("V".into(), theme::amber()),
         },
         RowKind::Media => ("M".into(), theme::accent_soft()),
-        RowKind::Note => ("N".into(), theme::green_soft()),
         RowKind::Generator => ("G".into(), theme::accent_soft()),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
@@ -3179,12 +3176,10 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenGuide) => ("?".into(), theme::green_soft()),
             Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), theme::iris_soft()),
             Some(BuiltinAction::CheckForUpdates) => ("UP".into(), theme::accent_soft()),
-            Some(BuiltinAction::OpenNotes) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Files)) => ("F".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Notes)) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::System)) => ("⚙".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::green_soft()),
@@ -4034,7 +4029,6 @@ fn subview_body(s: &AppState, subview: SubView, gpu_spinner: bool) -> El {
         SubView::EvalHistory => eval_history_view(s),
         SubView::ScriptOutput => script_output_view(s),
         SubView::ScreenOcr => screen_ocr_view(s),
-        SubView::Notes => notes_view(s),
         SubView::ColorPalette => color_palette_view(s),
         SubView::Plugin => crate::plugin_view::plugin_view(s, gpu_spinner),
     }
@@ -4529,383 +4523,6 @@ pub(crate) fn markdown_view(body: &str) -> El {
     markdown_blocks_el(&doc.blocks, 0.0, false)
 }
 
-fn notes_view(s: &AppState) -> El {
-    let visible = s.notes_visible_indices();
-    let has_notes = !s.notes.notes.is_empty();
-    let notes_dir = s
-        .notes
-        .directory()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_else(|| "the Runecall notes folder".to_owned());
-    let status_text = if s.notes.directory().is_some() {
-        "Read-only"
-    } else {
-        "No folder"
-    };
-    let status_color = if s.notes.directory().is_some() {
-        theme::cyan()
-    } else {
-        theme::amber()
-    };
-    let status_badge = row()
-        .key("notes-status")
-        .h(22.0)
-        .px(8.0)
-        .radius(6.0)
-        .center()
-        .fill(theme::alpha(status_color, 0.12))
-        .border(1.0, theme::alpha(status_color, 0.34))
-        .child(text_glow(
-            text(status_text)
-                .font(theme::style(10.0, 620.0))
-                .color(status_color),
-        ));
-
-    let filter_input = text_input(&s.notes_filter, theme::style(12.0, 500.0))
-        .key("notes-filter")
-        .label("Filter notes")
-        .single_line()
-        .w_full()
-        .color(theme::ink())
-        .placeholder("Filter notes...", theme::muted())
-        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.notes_filter)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
-            s.notice = None;
-        })
-        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx));
-    let filter_focused = s.notes_filter.focused;
-    let filter_box = row()
-        .key("notes-filter-box")
-        .grow(1.0)
-        .min_w(0.0)
-        .h(34.0)
-        .px(9.0)
-        .radius(8.0)
-        .center_y()
-        .fill(if filter_focused {
-            theme::alpha(theme::accent(), 0.08)
-        } else {
-            theme::veil(0.03)
-        })
-        .border(
-            1.0,
-            if filter_focused {
-                theme::alpha(theme::accent(), 0.55)
-            } else {
-                theme::border_faint()
-            },
-        )
-        .child(filter_input);
-
-    let mut note_list = col().key("notes-list").w_full().gap(4.0);
-    if !has_notes {
-        note_list = note_list.child(
-            col()
-                .w_full()
-                .py(20.0)
-                .px(8.0)
-                .gap(4.0)
-                .center()
-                .child(
-                    text("No note files yet")
-                        .font(theme::style(12.0, 560.0))
-                        .color(theme::muted()),
-                )
-                .child(
-                    text("Drop .md or .txt files in the notes folder, or use Save as Note.")
-                        .font(theme::style(10.5, 450.0))
-                        .color(theme::faint())
-                        .align(rune::Align::Center)
-                        .wrap(),
-                ),
-        );
-    } else if visible.is_empty() {
-        note_list = note_list.child(
-            col().w_full().py(20.0).center().child(
-                text("No matching notes")
-                    .font(theme::style(11.5, 500.0))
-                    .color(theme::faint()),
-            ),
-        );
-    } else {
-        for index in visible {
-            let Some(note) = s.notes.notes.get(index) else {
-                continue;
-            };
-            let active = s.notes.active_id.as_deref() == Some(note.id.as_str());
-            let note_id = note.id.clone();
-            let title = note.display_title();
-            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-            let snippet = crate::markdown::plain_text_excerpt(&note.body, 44);
-            let snippet = if snippet.is_empty() {
-                "Empty file".to_owned()
-            } else {
-                snippet
-            };
-            note_list = note_list.child(
-                col()
-                    .key(format!("note-item-{}", note.id))
-                    .role("option")
-                    .label(format!("{title}, modified {age}"))
-                    .a11y_selected(active)
-                    .w_full()
-                    .min_h(48.0)
-                    .px(9.0)
-                    .py(5.0)
-                    .gap(2.0)
-                    .radius(8.0)
-                    .justify_center()
-                    .fill(if active {
-                        theme::selection_tint()
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .border(
-                        1.0,
-                        if active {
-                            theme::selection_border()
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )
-                    .hover_fill(if active {
-                        theme::selection_tint()
-                    } else {
-                        theme::veil(0.045)
-                    })
-                    .preserve_focus_on_press(true)
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        let _ = s.select_note(&note_id, tx);
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(6.0)
-                            .center_y()
-                            .child(
-                                text(title)
-                                    .font(theme::style(12.0, 560.0))
-                                    .color(if active {
-                                        theme::selected_ink()
-                                    } else {
-                                        theme::ink()
-                                    })
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(age)
-                                    .font(theme::style(9.0, 560.0))
-                                    .color(theme::faint()),
-                            ),
-                    )
-                    .child(
-                        text(snippet)
-                            .font(theme::style(10.0, 450.0))
-                            .color(if active {
-                                theme::muted()
-                            } else {
-                                theme::faint()
-                            })
-                            .truncate()
-                            .min_w(0.0),
-                    ),
-            );
-        }
-    }
-
-    let left_scroll = col()
-        .key("notes-list-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(4.0)
-        .scroll(ScrollSpec::default())
-        .scroll_margin(SCROLL_END_PAD)
-        .padding(2.0)
-        .pb(SCROLL_END_PAD)
-        .child(note_list);
-    let left_pane = col()
-        .key("notes-left")
-        .w(286.0)
-        .min_w(0.0)
-        .h_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .border(1.0, theme::border_faint())
-        .fill(theme::inset_tint())
-        .child(row().w_full().gap(6.0).center_y().child(filter_box))
-        .child(left_scroll);
-
-    let right_pane = if let Some(note) = s.notes.active() {
-        let title = note.display_title();
-        let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-        let chars = crate::model::format_count(note.body.chars().count());
-        let meta = if note.truncated {
-            format!(
-                "{} · Modified {age} · {chars} chars · preview truncated",
-                note.id
-            )
-        } else {
-            format!("{} · Modified {age} · {chars} chars", note.id)
-        };
-        let header = row()
-            .key("notes-header")
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(title.clone())
-                    .font(theme::style(17.0, 640.0))
-                    .color(theme::ink())
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(
-                small_button("notes-copy", "Copy", true)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_current_note(tx)),
-            )
-            .child(
-                small_button("notes-edit", "Open in Editor", false)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_current_note_in_editor(tx);
-                    }),
-            )
-            .child(
-                small_button("notes-folder", "Folder", false)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_notes_folder(tx);
-                    }),
-            );
-        let body_el = if note.body.trim().is_empty() {
-            text("This file is empty.")
-                .font(theme::style(12.0, 460.0))
-                .color(theme::muted())
-                .wrap()
-        } else {
-            markdown_view(&note.body)
-        };
-        let body_scroll = col()
-            .key("notes-body-scroll")
-            .role("region")
-            .label(format!("Note contents: {}", note.display_title()))
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .radius(10.0)
-            .clip_rounded(10.0)
-            .fill(theme::editor_fill())
-            .border(1.0, theme::border_faint())
-            .scroll(ScrollSpec::default())
-            .scroll_margin(6.0)
-            .child(
-                col()
-                    .w_full()
-                    .padding(14.0)
-                    .pb(18.0)
-                    .pr(16.0)
-                    .child(body_el),
-            );
-        col()
-            .key("notes-right")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .padding(12.0)
-            .gap(9.0)
-            .child(header)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text_glow(
-                        text(meta)
-                            .font(theme::style(9.5, 520.0))
-                            .color(theme::faint())
-                            .truncate()
-                            .min_w(0.0)
-                            .grow(1.0),
-                    ))
-                    .child(text_glow(
-                        text("Read-only file")
-                            .font(theme::style(9.5, 520.0))
-                            .color(theme::faint()),
-                    )),
-            )
-            .child(body_scroll)
-    } else {
-        col()
-            .key("notes-empty")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .center()
-            .gap(8.0)
-            .child(
-                el().size(40.0, 40.0)
-                    .radius(12.0)
-                    .fill(theme::inset_tint())
-                    .border(1.0, theme::border_soft())
-                    .center()
-                    .child(text("N").font(theme::style(16.0, 700.0)).color(theme::cyan())),
-            )
-            .child(
-                text("No note files yet")
-                    .font(theme::style(15.0, 620.0))
-                    .color(theme::ink()),
-            )
-            .child(
-                text(format!(
-                    "Notes are read-only files in {notes_dir}. Add .md or .txt files there, or use Save as Note on a clipboard item."
-                ))
-                .font(theme::style(11.5, 450.0))
-                .color(theme::muted())
-                .wrap()
-                .max_w(420.0)
-                .align(rune::Align::Center),
-            )
-            .child(
-                small_button("notes-empty-folder", "Open Notes Folder", true)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_notes_folder(tx);
-                    }),
-            )
-    };
-
-    col()
-        .key("notes-view")
-        .w_full()
-        .h_full()
-        .padding(14.0)
-        .gap(8.0)
-        .transition(enter_anim(0.0, 8.0))
-        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx))
-        .child(subview_title(
-            SubView::Notes.title(),
-            "notes-back",
-            Some(status_badge),
-        ))
-        .child(
-            row()
-                .key("notes-body-row")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(left_pane)
-                .child(el().w(1.0).h_full().fill(theme::border_faint()))
-                .child(right_pane),
-        )
-}
 fn eval_history_view(s: &AppState) -> El {
     let mut list = col().w_full().gap(4.0);
     if s.eval_history.entries.is_empty() {
@@ -7118,7 +6735,6 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
             "Switch Windows",
             "Summon or hide the open windows switcher.",
         ),
-        (Scope::Notes, "Notes", "Summon or hide the Notes view."),
         (
             Scope::Emoji,
             "Emoji & Symbols",
@@ -7577,11 +7193,10 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row("Ctrl+Enter", "Copy only (no paste)"),
         guide_key_row("Ctrl+Space", "Select multiple files"),
         guide_key_row("Enter / Esc", "Confirm or cancel a dialogue"),
-        guide_key_row("Ctrl+E", "Open note in editor"),
         guide_key_row("→ / Ctrl+K", "Open Actions and type to filter"),
         guide_key_row(
             "Keywords",
-            "Type app, cb, win, note, em, sys, or cmd then Space to open a view",
+            "Type app, cb, win, em, sys, or cmd then Space to open a view",
         ),
         guide_key_row("Tab / Shift+Tab", "Switch controls and dialogue buttons"),
         guide_key_row("↑↓ / ←→", "Move between controls"),
@@ -7613,7 +7228,6 @@ fn settings_guide_tab(s: &AppState) -> El {
         scope_row(Scope::Clipboard, "Open Clipboard History"),
         scope_row(Scope::Files, "Open Files"),
         scope_row(Scope::Windows, "Open Switch Windows"),
-        scope_row(Scope::Notes, "Open Notes"),
         scope_row(
             Scope::Emoji,
             "Open Emoji & Symbols (Enter copies to clipboard)",
@@ -7654,7 +7268,6 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("pick colour", "Eyedropper"),
         ("all colours", "Colour palette"),
         ("gen", "Generators"),
-        ("notes", "Saved notes"),
     ];
     let replay_row = row()
         .key("guide-replay-onboarding")
@@ -11091,12 +10704,6 @@ fn empty_state(s: &AppState) -> El {
         && let Some((title, subtitle)) = file_mode_title(s)
     {
         ("▤", title, subtitle)
-    } else if s.subview.is_none() && s.scope == Scope::Notes && !query.is_empty() {
-        (
-            "N",
-            "No matching notes".to_owned(),
-            "Try fewer words, or press Esc to clear the query and open Notes.".to_owned(),
-        )
     } else if !query.is_empty() {
         (
             "?",
@@ -11180,11 +10787,6 @@ fn empty_state(s: &AppState) -> El {
                 "No matching system command".to_owned(),
                 "Try lock, sleep, hibernate, sign out, keep awake, dark mode, mute, snap, or flush dns."
                     .to_owned(),
-            ),
-            Scope::Notes => (
-                "N",
-                "No notes yet".to_owned(),
-                "Use Save as Note on a clipboard item, or add .md files to the notes folder.".to_owned(),
             ),
             Scope::Commands => (
                 "C",
@@ -11436,14 +11038,6 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                     .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Actions"))
                     .child(footer_hint("Enter", "Activate"));
             }
-        } else if s.subview == Some(SubView::Notes) {
-            hints = hints
-                .child(footer_hint("Esc", "Back"))
-                .child(footer_hint_choices(&["↑↓", "Alt+↑↓"], "Select / Switch"))
-                .child(footer_hint("Enter", "Zoom"))
-                .child(footer_hint_choices(&["←", "→"], "Buttons"))
-                .child(footer_hint("Ctrl+Enter", "Copy contents"))
-                .child(footer_hint("Ctrl+E", "Editor"));
         } else if s.subview == Some(SubView::ColorPalette) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -11831,7 +11425,7 @@ fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
             "import-dialog",
             "Import backup?",
             &format!(
-                "Replace settings, commands, and aliases from {}? Clipboard history, notes, and timers are not changed.",
+                "Replace settings, commands, and aliases from {}? Clipboard history and timers are not changed.",
                 source.display()
             ),
             "modal-import",
@@ -11879,7 +11473,6 @@ fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
         }
         Modal::Onboarding => Some(crate::onboarding::dialog(s, glow)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
-        Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),
     }
 }
@@ -12115,179 +11708,6 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .child(body)
         .child(el().w_full().h(1.0).fill(theme::border_faint()))
         .child(footer_bar);
-
-    el().key("modal-scrim")
-        .pin(
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-        )
-        .radius(CARD_RADIUS)
-        .continuous_corners()
-        .backdrop_blur(8.0)
-        .fill(theme::scrim())
-        .center()
-        .child(dialog)
-}
-
-fn note_zoom_dialog(s: &AppState, id: &str) -> El {
-    let note = s.notes.notes.iter().find(|note| note.id == id);
-    let title = note
-        .map(|note| note.display_title())
-        .unwrap_or_else(|| "Note".to_owned());
-    let meta = note
-        .map(|note| {
-            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-            let chars = crate::model::format_count(note.body.chars().count());
-            if note.truncated {
-                format!(
-                    "{} · Modified {age} · {chars} chars · preview truncated",
-                    note.id
-                )
-            } else {
-                format!("{} · Modified {age} · {chars} chars", note.id)
-            }
-        })
-        .unwrap_or_else(|| "The note is no longer available".to_owned());
-    let body_inner = match note {
-        Some(note) if note.body.trim().is_empty() => text("This file is empty.")
-            .font(theme::style(12.0, 460.0))
-            .color(theme::muted())
-            .wrap(),
-        Some(note) => markdown_view(&note.body),
-        None => text("This note was removed or renamed.")
-            .font(theme::style(12.0, 460.0))
-            .color(theme::muted())
-            .wrap(),
-    };
-    let body_scroll = col()
-        .key("note-zoom-scroll")
-        .role("region")
-        .label(format!("Rendered note: {title}"))
-        .w_full()
-        .h(372.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(theme::editor_fill())
-        .border(1.0, theme::border_faint())
-        .scroll(ScrollSpec::default())
-        .scroll_margin(6.0)
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
-            s.update_note_zoom_scroll(pos.offset[1], pos.max[1], resync_target);
-            tx.live_only();
-        })
-        .child(
-            col()
-                .w_full()
-                .padding(16.0)
-                .pb(20.0)
-                .pr(18.0)
-                .child(body_inner),
-        );
-    let id_copy = id.to_owned();
-    let actions = row()
-        .key("note-zoom-actions")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            small_button("note-zoom-copy", "Copy", true)
-                .preserve_focus_on_press(true)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.copy_note_contents_keep_open(&id_copy);
-                }),
-        )
-        .child(
-            small_button("note-zoom-edit", "Open in Editor", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.open_current_note_in_editor(tx);
-                }),
-        )
-        .child(
-            small_button("note-zoom-folder", "Folder", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.open_notes_folder(tx);
-                }),
-        )
-        .child(
-            small_button("note-zoom-close", "Close", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx)),
-        )
-        .child(el().grow(1.0))
-        .child(footer_hint_choices(&["←", "→"], "Button"))
-        .child(footer_hint("↑↓", "Scroll"))
-        .child(footer_hint("Esc", "Close"));
-
-    let dialog = col()
-        .key("note-zoom-dialog")
-        .role("dialog")
-        .label(format!("Note: {title}"))
-        .focusable(true)
-        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
-        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_note_zoom_key(ev, tx))
-        .w(760.0)
-        .radius(16.0)
-        .clip_rounded(16.0)
-        .fill(theme::dialog_fill())
-        .border(1.0, theme::border_soft())
-        .shadow(18.0, 54.0, theme::shadow())
-        .child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .padding(16.0)
-                .pb(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(title)
-                                .font(theme::style(19.0, 680.0))
-                                .color(theme::ink())
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate(),
-                        )
-                        .child(
-                            row()
-                                .h(22.0)
-                                .px(8.0)
-                                .radius(6.0)
-                                .center()
-                                .fill(theme::alpha(theme::cyan(), 0.12))
-                                .border(1.0, theme::alpha(theme::cyan(), 0.34))
-                                .child(
-                                    text("Read-only")
-                                        .font(theme::style(10.0, 620.0))
-                                        .color(theme::cyan()),
-                                ),
-                        ),
-                )
-                .child(
-                    text(meta)
-                        .font(theme::style(10.0, 500.0))
-                        .color(theme::faint())
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(body_scroll),
-        )
-        .child(el().w_full().h(1.0).fill(theme::border_faint()))
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(4.0)
-                .fill(theme::footer_fill())
-                .child(actions),
-        );
 
     el().key("modal-scrim")
         .pin(

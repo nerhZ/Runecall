@@ -1,4 +1,4 @@
-//! Sanitised Markdown parsing for note previews and the zoom reader.
+//! Sanitised Markdown parsing for plugin-provided content.
 //!
 //! `pulldown-cmark` parses CommonMark/GFM into a small display model that the view layer maps to
 //! plain Rune elements and text spans. Raw HTML is never interpreted, images never load remote
@@ -62,14 +62,6 @@ pub struct MarkdownDoc {
     pub blocks: Vec<Block>,
 }
 
-impl MarkdownDoc {
-    pub fn plain_text(&self) -> String {
-        let mut out = String::new();
-        append_blocks_plain(&self.blocks, &mut out);
-        out.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-}
-
 pub fn parse(source: &str) -> MarkdownDoc {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -81,19 +73,6 @@ pub fn parse(source: &str) -> MarkdownDoc {
         state.event(event);
     }
     state.finish()
-}
-
-/// One-line plain text preview derived from Markdown without loading remote content.
-pub fn plain_text_excerpt(source: &str, max_chars: usize) -> String {
-    let doc = parse(source);
-    let text = doc.plain_text();
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text;
-    }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 struct ListState {
@@ -520,51 +499,45 @@ fn safe_url(raw: &str) -> Option<String> {
     }
 }
 
-fn append_blocks_plain(blocks: &[Block], out: &mut String) {
-    for block in blocks {
-        match block {
-            Block::Heading { inlines, .. } | Block::Paragraph { inlines } => {
-                append_inlines_plain(inlines, out);
-                out.push(' ');
-            }
-            Block::ListItem { inlines, .. } => {
-                append_inlines_plain(inlines, out);
-                out.push(' ');
-            }
-            Block::Quote { blocks } => append_blocks_plain(blocks, out),
-            Block::Code { text, .. } => {
-                out.push_str(text);
-                out.push(' ');
-            }
-            Block::Rule => {}
-            Block::Table { header, rows } => {
-                for cell in header {
-                    append_inlines_plain(cell, out);
-                    out.push(' ');
-                }
-                for row in rows {
-                    for cell in row {
-                        append_inlines_plain(cell, out);
-                        out.push(' ');
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn append_inlines_plain(inlines: &[Inline], out: &mut String) {
-    for inline in inlines {
-        out.push_str(&inline.text);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn inlines_text(inlines: &[Inline]) -> String {
         inlines.iter().map(|inline| inline.text.as_str()).collect()
+    }
+
+    fn flatten(blocks: &[Block]) -> String {
+        let mut out = String::new();
+        for block in blocks {
+            match block {
+                Block::Heading { inlines, .. }
+                | Block::Paragraph { inlines }
+                | Block::ListItem { inlines, .. } => {
+                    out.push_str(&inlines_text(inlines));
+                    out.push(' ');
+                }
+                Block::Quote { blocks } => out.push_str(&flatten(blocks)),
+                Block::Code { text, .. } => {
+                    out.push_str(text);
+                    out.push(' ');
+                }
+                Block::Rule => {}
+                Block::Table { header, rows } => {
+                    for cell in header {
+                        out.push_str(&inlines_text(cell));
+                        out.push(' ');
+                    }
+                    for row in rows {
+                        for cell in row {
+                            out.push_str(&inlines_text(cell));
+                            out.push(' ');
+                        }
+                    }
+                }
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     #[test]
@@ -640,7 +613,7 @@ mod tests {
         let doc = parse(
             "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n![alt text](https://example.com/a.png)\n\nsee [safe](https://example.com) [bad](javascript:alert(1)) [file](file:///C:/secret.txt)\n",
         );
-        let text = doc.plain_text();
+        let text = flatten(&doc.blocks);
         assert!(text.contains("<script>alert(1)</script>"));
         assert!(text.contains("[image: alt text]"));
         assert!(!text.contains("https://example.com/a.png"));
@@ -727,20 +700,11 @@ mod tests {
     }
 
     #[test]
-    fn handles_empty_malformed_unicode_and_plain_excerpt() {
+    fn handles_empty_malformed_and_unicode() {
         assert!(parse("").blocks.is_empty());
         assert!(!parse("***\n\n[broken").blocks.is_empty());
         let doc = parse("Café **日本** `x`");
-        assert!(doc.plain_text().contains("Café 日本 x"));
-        assert!(
-            parse("![only alt]()")
-                .plain_text()
-                .contains("[image: only alt]")
-        );
-        assert_eq!(
-            plain_text_excerpt("# Hi\n\n**there** world", 20),
-            "Hi there world"
-        );
-        assert_eq!(plain_text_excerpt("abcdef", 4), "abc…");
+        assert!(flatten(&doc.blocks).contains("Café 日本 x"));
+        assert!(flatten(&parse("![only alt]()").blocks).contains("[image: only alt]"));
     }
 }
