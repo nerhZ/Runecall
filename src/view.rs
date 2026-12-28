@@ -1782,11 +1782,19 @@ fn emoji_picker_view(s: &AppState) -> El {
     };
     let tabs = row()
         .key("emoji-mode-tabs")
+        .role("tablist")
+        .label("Picker mode")
         .gap(2.0)
         .padding(2.0)
         .radius(9.0)
         .fill(theme::veil(0.04))
         .border(1.0, theme::border_faint())
+        // Roving arrow-key group so Left/Right move between the mode pills once one is
+        // focused (same pattern as the Settings plugin subtabs); perpendicular arrows stay
+        // unconsumed for outer handlers.
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .focus_group_wrap(false)
         .child(tab_pill(
             "emoji-tab-emoji",
             "Emoji",
