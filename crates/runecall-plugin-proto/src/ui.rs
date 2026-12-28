@@ -206,12 +206,37 @@ pub struct DetailView {
     pub actions: Option<ActionPanel>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DetailContent {
     pub markdown: Option<String>,
     pub image: Option<IconRef>,
     pub metadata: Vec<MetadataItem>,
+    /// When true, the split-detail pane renders the markdown block above the
+    /// metadata block instead of below it. Defaults to false so existing
+    /// plugins (for example Spotify) keep their current layout.
+    pub markdown_first: bool,
+    /// When true (the default), the split-detail pane renders the markdown
+    /// and metadata as two separate stacked cards and drops the pane's outer
+    /// container chrome, instead of embedding both inside one bordered
+    /// container. Plugins built against older SDKs omit the field and pick
+    /// up the new default automatically; set false to keep the legacy
+    /// embedded look.
+    pub separate_boxes: bool,
+}
+
+impl Default for DetailContent {
+    fn default() -> Self {
+        Self {
+            markdown: None,
+            image: None,
+            metadata: Vec::new(),
+            markdown_first: false,
+            // The two-card layout is the default so plugins built against
+            // older SDKs (which omit the field) pick it up automatically.
+            separate_boxes: true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -369,6 +394,11 @@ pub struct Action {
     pub title: String,
     pub icon: Option<IconRef>,
     pub shortcut: Option<String>,
+    /// When true, the host renders this action as a `<shortcut> <title>`
+    /// hint in the footer bar, beyond the primary/secondary pair. Only
+    /// actions carrying a shortcut are shown; opt-in so plugin footers
+    /// stay uncluttered by default.
+    pub footer_hint: bool,
     pub tone: Tone,
     pub confirm: Option<ConfirmDialog>,
     pub kind: ActionKind,
@@ -522,6 +552,7 @@ mod tests {
                         rounded: true,
                     }),
                     shortcut: Some("Enter".into()),
+                    footer_hint: false,
                     tone: Tone::Success,
                     confirm: Some(ConfirmDialog {
                         title: "Play track".into(),
@@ -573,6 +604,8 @@ mod tests {
                 },
                 MetadataItem::Separator,
             ],
+            markdown_first: false,
+            separate_boxes: true,
         }
     }
 
@@ -792,6 +825,7 @@ mod tests {
                 title: "Action".into(),
                 icon: None,
                 shortcut: Some("Ctrl+Enter".into()),
+                footer_hint: true,
                 tone: Tone::Danger,
                 confirm: None,
                 kind,
@@ -905,6 +939,8 @@ mod tests {
                 markdown: Some("hi".into()),
                 image: None,
                 metadata: vec![MetadataItem::Separator],
+                markdown_first: false,
+                separate_boxes: true,
             })
         );
     }

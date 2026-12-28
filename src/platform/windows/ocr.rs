@@ -23,9 +23,10 @@ const OCR_MARGIN: u32 = 24;
 const SMALL_IMAGE_LONGEST: u32 = 1_000;
 
 pub fn recognize_file(path: &Path) -> Result<String, String> {
-    let bytes = crate::secure_store::read_bytes(path)
-        .map_err(|err| format!("could not read {}: {err}", path.display()))?
-        .ok_or_else(|| format!("{} no longer exists", path.display()))?;
+    let bytes =
+        crate::secure_store::read_bytes_with_format(path, crate::secure_store::LegacyFormat::Png)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?
+            .ok_or_else(|| format!("{} no longer exists", path.display()))?;
     recognize_image_bytes(&bytes)
 }
 

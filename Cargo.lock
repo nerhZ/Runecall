@@ -1689,6 +1689,7 @@ dependencies = [
  "rune",
  "runecall-plugin-proto",
  "runecall-plugin-sdk",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

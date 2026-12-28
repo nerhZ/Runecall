@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use runecall_plugin_proto::manifest::PluginManifest;
+use runecall_plugin_proto::manifest::{PluginManifest, PreferenceSpec};
 use runecall_plugin_proto::rpc::IndexEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +13,33 @@ pub const MAX_CACHE_ENTRIES: usize = 512;
 pub const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 pub type StoredPluginPreferences = (BTreeMap<String, Value>, BTreeMap<String, String>);
+
+/// Proof that the user explicitly selected a directory preference value in Settings.
+/// Filesystem permission variables are only injected when a grant exists whose `kind`
+/// is `directory` and whose `value` exactly matches the currently stored value, so
+/// manifest defaults, untouched Settings saves, and preference-kind changes can never
+/// silently turn a stored value into a read root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredDirGrant {
+    pub kind: String,
+    pub value: String,
+    /// SHA-256 of the preference's security-relevant schema (key, kind, effective
+    /// secret flag, default) at grant time. Grants whose hash no longer matches the
+    /// current manifest schema are revoked, so kind/secret/default changes - including
+    /// directory -> text -> directory round trips - require fresh explicit selection.
+    /// Grants recorded before this field existed deserialize with an empty hash and
+    /// fail closed.
+    #[serde(default)]
+    pub schema_hash: String,
+}
+
+/// Input for recording a new user-selection grant: the selected value plus the
+/// schema hash of the preference at consent time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryGrantInput {
+    pub value: String,
+    pub schema_hash: String,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -128,9 +155,19 @@ impl PluginStore {
         Ok(self.paths.prefs_dir.join(format!("{plugin_id}.json")))
     }
 
+    fn dir_grants_path(&self, plugin_id: &str) -> Result<PathBuf, String> {
+        validate_plugin_id(plugin_id)?;
+        Ok(self
+            .paths
+            .prefs_dir
+            .join(format!("{plugin_id}.dir-grants.json")))
+    }
+
     fn load_encrypted(&self, plugin_id: &str) -> Result<EncryptedStoreData, String> {
         let path = self.secrets_path(plugin_id)?;
-        let Some(raw) = crate::secure_store::read_to_string(&path)? else {
+        let Some(raw) =
+            crate::secure_store::read_json_to_string_with_prefix(&path, "could not parse")?
+        else {
             return Ok(EncryptedStoreData::default());
         };
         serde_json::from_str(&raw)
@@ -384,6 +421,7 @@ impl PluginStore {
         let files = [
             self.index_path(plugin_id)?,
             self.prefs_path(plugin_id)?,
+            self.dir_grants_path(plugin_id)?,
             self.secrets_path(plugin_id)?,
         ];
         for path in files {
@@ -412,6 +450,126 @@ impl PluginStore {
         };
         serde_json::from_str(&raw)
             .map_err(|err| format!("could not parse {}: {err}", path.display()))
+    }
+
+    /// Stored non-secret preference values only (no manifest defaults), restricted to
+    /// manifest keys that are not effectively secret. Secret preferences are never read
+    /// from the encrypted store here and their keys are excluded even when a plaintext
+    /// value was written to the non-secret prefs file. Used to build filesystem
+    /// permission variables and Settings status displays without touching secret
+    /// material. Manifest defaults are deliberately NOT included: a default alone must
+    /// never become a read root.
+    pub fn load_stored_non_secret_preferences(
+        &self,
+        plugin_id: &str,
+        preferences: &[PreferenceSpec],
+    ) -> Result<BTreeMap<String, Value>, String> {
+        let non_secret_keys: std::collections::HashSet<&str> = preferences
+            .iter()
+            .filter(|preference| !preference.is_effective_secret())
+            .map(|preference| preference.key.as_str())
+            .collect();
+        let mut stored = BTreeMap::new();
+        for (key, value) in self.load_preferences(plugin_id)? {
+            if non_secret_keys.contains(key.as_str()) {
+                stored.insert(key, value);
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Load the explicit user-selection grants for directory preferences. A missing
+    /// file means no grants (fail closed), which is the state of every install that
+    /// predates grant tracking.
+    pub fn load_dir_grants(
+        &self,
+        plugin_id: &str,
+    ) -> Result<BTreeMap<String, StoredDirGrant>, String> {
+        let path = self.dir_grants_path(plugin_id)?;
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(err) => return Err(format!("could not read {}: {err}", path.display())),
+        };
+        serde_json::from_str(&raw)
+            .map_err(|err| format!("could not parse {}: {err}", path.display()))
+    }
+
+    fn save_dir_grants(
+        &self,
+        plugin_id: &str,
+        grants: &BTreeMap<String, StoredDirGrant>,
+    ) -> Result<(), String> {
+        let path = self.dir_grants_path(plugin_id)?;
+        let raw = serde_json::to_vec(grants)
+            .map_err(|err| format!("could not serialize {}: {err}", path.display()))?;
+        crate::config::write_atomic_bytes(&path, &raw)
+    }
+
+    /// Record that the user explicitly selected `value` for the directory preference
+    /// `key` in Settings. Called only for fields the user actually edited.
+    pub fn dir_grant_set(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        value: &str,
+        schema_hash: &str,
+    ) -> Result<(), String> {
+        let _guard = PREFS_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut grants = self.load_dir_grants(plugin_id)?;
+        grants.insert(
+            key.to_owned(),
+            StoredDirGrant {
+                kind: "directory".to_owned(),
+                value: value.to_owned(),
+                schema_hash: schema_hash.to_owned(),
+            },
+        );
+        self.save_dir_grants(plugin_id, &grants)
+    }
+
+    /// Revoke grants that no longer match the plugin's current manifest schema
+    /// (preference removed, kind changed, secret flag or default changed). Called when
+    /// plugins are (re)discovered - at startup and after every install/update - so a
+    /// directory -> text -> directory round trip cannot reactivate a prior grant even
+    /// when no permission check ran while the intermediate schema was installed.
+    /// Returns true when any grant was revoked.
+    pub fn revoke_stale_dir_grants(
+        &self,
+        plugin_id: &str,
+        preferences: &[PreferenceSpec],
+    ) -> Result<bool, String> {
+        let _guard = PREFS_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let grants = self.load_dir_grants(plugin_id)?;
+        let mut kept = grants.clone();
+        let mut revoked = false;
+        for (key, grant) in &grants {
+            let preference = preferences.iter().find(|preference| preference.key == *key);
+            if super::dir_grant_is_stale(grant, preference) {
+                kept.remove(key);
+                revoked = true;
+            }
+        }
+        if revoked {
+            self.save_dir_grants(plugin_id, &kept)?;
+        }
+        Ok(revoked)
+    }
+
+    /// Revoke the grant for `key` (for example when the user clears the field).
+    pub fn dir_grant_delete(&self, plugin_id: &str, key: &str) -> Result<(), String> {
+        let _guard = PREFS_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut grants = self.load_dir_grants(plugin_id)?;
+        if grants.remove(key).is_some() {
+            self.save_dir_grants(plugin_id, &grants)?;
+        }
+        Ok(())
     }
 
     pub fn load_effective_preferences(
@@ -759,5 +917,115 @@ mod tests {
             store.secrets_get("spotify", "api_key").unwrap().as_deref(),
             Some("keep-me")
         );
+    }
+
+    #[test]
+    fn stored_non_secret_preferences_exclude_defaults_and_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PluginStore::new(test_paths(&dir));
+        let plugin = "sample-plugin";
+        let mut manifest = manifest();
+        manifest.preferences.push(PreferenceSpec {
+            key: "vault_path".into(),
+            title: "Vault".into(),
+            description: None,
+            kind: PreferenceKind::Directory,
+            required: false,
+            secret: false,
+            default: Some(json!("/default/vault")),
+            options: Vec::new(),
+        });
+
+        store.prefs_set(plugin, "theme", json!("light")).unwrap();
+        store
+            .prefs_set(plugin, "vault_path", json!("/stored/vault"))
+            .unwrap();
+        // Secret material lives in the encrypted store...
+        store
+            .secret_pref_set(plugin, "token", "secret-value")
+            .unwrap();
+        // ...and a plaintext value under a secret key must still be excluded.
+        store
+            .prefs_set(plugin, "token", json!("plaintext-attempt"))
+            .unwrap();
+        // Keys outside the manifest are ignored.
+        store
+            .prefs_set(plugin, "unknown_key", json!("ignored"))
+            .unwrap();
+
+        let stored = store
+            .load_stored_non_secret_preferences(plugin, &manifest.preferences)
+            .unwrap();
+        assert_eq!(stored.get("theme"), Some(&json!("light")));
+        assert_eq!(stored.get("vault_path"), Some(&json!("/stored/vault")));
+        assert!(
+            !stored.contains_key("market"),
+            "manifest defaults must never be seeded into stored values"
+        );
+        assert!(
+            !stored.contains_key("token"),
+            "secret preference keys are excluded even when present in the plain prefs file"
+        );
+        assert!(!stored.contains_key("unknown_key"));
+
+        // With nothing stored, even a manifest default yields no value.
+        let empty = store
+            .load_stored_non_secret_preferences("other-plugin", &manifest.preferences)
+            .unwrap();
+        assert!(empty.is_empty(), "defaults alone must produce no values");
+    }
+
+    #[test]
+    fn dir_grants_roundtrip_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PluginStore::new(test_paths(&dir));
+        let plugin = "sample-plugin";
+
+        assert!(store.load_dir_grants(plugin).unwrap().is_empty());
+        store
+            .dir_grant_set(plugin, "vault_path", "C:/vault", "hash-1")
+            .unwrap();
+        let grants = store.load_dir_grants(plugin).unwrap();
+        assert_eq!(
+            grants.get("vault_path"),
+            Some(&StoredDirGrant {
+                kind: "directory".to_owned(),
+                value: "C:/vault".to_owned(),
+                schema_hash: "hash-1".to_owned(),
+            })
+        );
+        // Legacy grant records predating schema binding deserialize with an empty
+        // hash and therefore fail closed at injection time.
+        let legacy: StoredDirGrant =
+            serde_json::from_str(r#"{"kind":"directory","value":"C:/vault"}"#).unwrap();
+        assert_eq!(legacy.schema_hash, "");
+        // Updating the selection replaces the grant for that key only.
+        store
+            .dir_grant_set(plugin, "vault_path", "D:/vault2", "hash-2")
+            .unwrap();
+        store
+            .dir_grant_set(plugin, "other_dir", "E:/other", "hash-3")
+            .unwrap();
+        let grants = store.load_dir_grants(plugin).unwrap();
+        assert_eq!(grants.len(), 2);
+        assert_eq!(grants["vault_path"].value, "D:/vault2");
+        assert_eq!(grants["vault_path"].schema_hash, "hash-2");
+        store.dir_grant_delete(plugin, "vault_path").unwrap();
+        let grants = store.load_dir_grants(plugin).unwrap();
+        assert!(!grants.contains_key("vault_path"));
+        assert!(grants.contains_key("other_dir"));
+        // Deleting a missing grant is a no-op.
+        store.dir_grant_delete(plugin, "vault_path").unwrap();
+
+        // Invalid plugin ids are rejected before touching paths.
+        assert!(store.dir_grant_set("../evil", "k", "v", "h").is_err());
+        assert!(store.load_dir_grants("../evil").is_err());
+
+        // Uninstalling clears grants along with the other plugin data.
+        store
+            .dir_grant_set(plugin, "vault_path", "C:/vault", "hash-1")
+            .unwrap();
+        store.clear_plugin_data(plugin).unwrap();
+        assert!(store.load_dir_grants(plugin).unwrap().is_empty());
     }
 }

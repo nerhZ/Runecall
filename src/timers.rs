@@ -1,9 +1,8 @@
 //! Background timers, stopwatch, and Pomodoro state.
 //!
 //! The UI owns a [`TimerState`] snapshot; a lightweight real-host worker ticks it once per
-//! second while the overlay is visible, a timer/stopwatch is running, or notes have a pending
-//! save, and sleeps without waking while hidden and idle. State is persisted to DPAPI-encrypted
-//! `timers.json`.
+//! second while the overlay is visible or a timer/stopwatch is running, and sleeps without
+//! waking while hidden and idle. State is persisted to DPAPI-encrypted `timers.json`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -513,7 +512,7 @@ impl Default for TimerState {
 
 impl TimerState {
     pub fn load_file(path: &Path, now_unix: u64) -> Result<Self, String> {
-        let raw = match crate::secure_store::read_to_string(path)? {
+        let raw = match crate::secure_store::read_json_to_string(path)? {
             Some(raw) => raw,
             None => return Ok(Self::default()),
         };
@@ -1158,11 +1157,10 @@ enum TimerSignal {
     Stop,
 }
 
-/// One-second background pulse for live countdown rows, completion notifications, and the
-/// debounced notes save. The worker sleeps without waking while the overlay is hidden with no
-/// timer running and notes clean; `AppState` wakes it through [`TimerService::set_active`] when
-/// visible or when work appears. Tests drive `AppState::on_background_tick` or `advance_timers`
-/// directly.
+/// One-second background pulse for live countdown rows and completion notifications. The
+/// worker sleeps without waking while the overlay is hidden with no timer running; `AppState`
+/// wakes it through [`TimerService::set_active`] when visible or when work appears. Tests drive
+/// `AppState::on_background_tick` or `advance_timers` directly.
 pub struct TimerService {
     signal: Sender<TimerSignal>,
     active: Arc<AtomicBool>,

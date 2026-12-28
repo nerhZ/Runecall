@@ -29,6 +29,7 @@ $sceneSizes = @{
     "settings-hotkeys" = "1120x740"
     "settings-guide" = "1120x740"
     "settings-appearance" = "1120x740"
+    "settings-plugins" = "1120x740"
     "theme-paper-settings" = "1120x740"
 }
 
@@ -56,6 +57,7 @@ $allScenes = @(
     "settings-hotkeys",
     "settings-guide",
     "settings-appearance",
+    "settings-plugins",
     "theme-paper",
     "theme-blush",
     "theme-aero",
@@ -67,6 +69,7 @@ $allScenes = @(
     "theme-paper-settings",
     "theme-paper-confirm",
     "onboarding",
+    "onboarding-plugins",
     "onboarding-type",
     "onboarding-views",
     "onboarding-actions",
@@ -74,6 +77,8 @@ $allScenes = @(
     "onboarding-settings",
     "emoji",
     "emoji-18",
+    "emoticons",
+    "emoticons-category-menu",
     "applications",
     "hidden-pinned",
     "files",
@@ -100,10 +105,8 @@ $allScenes = @(
     "dependencies",
     "gen",
     "commands",
-    "notes-scope",
-    "notes",
-    "note-zoom",
-    "notes-empty"
+    "update",
+    "alias"
 )
 
 if ($Readme) {

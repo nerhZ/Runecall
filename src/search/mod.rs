@@ -175,7 +175,6 @@ pub struct SearchInput<'a> {
     pub options: &'a SearchOptions,
     pub files: &'a [FileEntry],
     pub timers: &'a TimerState,
-    pub notes: &'a crate::notes::NoteStore,
     pub brightness: &'a BrightnessState,
     pub system_status: &'a SystemStatusInfo,
     pub audio: &'a AudioState,
@@ -213,7 +212,6 @@ pub struct SearchSnapshot {
     pub options: SearchOptions,
     pub files: Arc<Vec<FileEntry>>,
     pub timers: TimerState,
-    pub notes: crate::notes::NoteStore,
     pub brightness: BrightnessState,
     pub system_status: SystemStatusInfo,
     pub audio: AudioState,
@@ -263,7 +261,6 @@ impl SearchSnapshot {
             options: &self.options,
             files: &self.files,
             timers: &self.timers,
-            notes: &self.notes,
             brightness: &self.brightness,
             system_status: &self.system_status,
             audio: &self.audio,
@@ -570,9 +567,6 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         Scope::Emoji => {
             return emoji_search_output(input, raw_query);
         }
-        Scope::Notes => {
-            return notes_scope_output(input, raw_query);
-        }
         Scope::Windows if needle.is_empty() => {
             let mut rows: Vec<ResultRow> = input
                 .windows
@@ -685,8 +679,16 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &app.id) {
                 continue;
             }
-            let exact_alias = is_exact_user_alias(&app.id, needle, input.aliases);
-            if !exact_alias && !needle.is_empty() && !applications_view {
+            let alias_match = user_alias_match(
+                input,
+                &app.id,
+                raw_query,
+                needle,
+                std::iter::once(app.name.as_str()).chain(app.keywords.iter().map(String::as_str)),
+                &mut matcher,
+            );
+            let has_alias_match = alias_match.is_some();
+            if !has_alias_match && !needle.is_empty() && !applications_view {
                 match app.tier {
                     AppTier::App => {}
                     AppTier::Noise => {
@@ -715,13 +717,13 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             }
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias {
-                Some(2_000.0)
+            } else if let Some(alias_match) = alias_match {
+                Some(alias_match.score())
             } else {
                 app_match(app, needle, input, &mut matcher)
             };
             if let Some(base_score) = matched {
-                let score = if app.tier == AppTier::Tool && !exact_alias {
+                let score = if app.tier == AppTier::Tool && !has_alias_match {
                     base_score * 0.85
                 } else {
                     base_score
@@ -729,7 +731,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 let pinned = input.pinned.iter().any(|p| p == &app.id);
                 let mut row = app_row(app, false).with_alias(alias_for(input, &app.id));
                 row.pinned = pinned;
-                row.section = if exact_alias {
+                row.section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -738,7 +740,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !exact_alias {
+                    score: if pinned && !has_alias_match {
                         score * 1.35
                     } else {
                         score
@@ -759,15 +761,25 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &command.id) {
                 continue;
             }
-            let exact_alias = is_exact_user_alias(&command.id, needle, input.aliases);
+            let alias_match = user_alias_match(
+                input,
+                &command.id,
+                raw_query,
+                needle,
+                std::iter::once(command.name.as_str())
+                    .chain(command.keywords.iter().map(String::as_str))
+                    .chain(std::iter::once(command.subtitle.as_str())),
+                &mut matcher,
+            );
+            let has_alias_match = alias_match.is_some();
             let script_pattern = script_pattern_for(command);
             let parsed_input = script_pattern
                 .as_ref()
                 .and_then(|pattern| crate::quicklink::parse_input_with(pattern, raw_query));
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias {
-                Some(2_000.0)
+            } else if let Some(alias_match) = alias_match {
+                Some(alias_match.score())
             } else if let (Some(_), Some(parsed)) = (&script_pattern, &parsed_input) {
                 let weight = if parsed.values.iter().all(|value| value.is_empty()) {
                     0.92
@@ -786,7 +798,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 }
                 .with_alias(alias_for(input, &command.id));
                 row.pinned = pinned;
-                row.section = if exact_alias {
+                row.section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -795,7 +807,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !exact_alias {
+                    score: if pinned && !has_alias_match {
                         score * 1.35
                     } else {
                         score
@@ -813,11 +825,19 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &snippet.id) {
                 continue;
             }
-            let exact_alias = is_exact_user_alias(&snippet.id, needle, input.aliases);
+            let alias_match = user_alias_match(
+                input,
+                &snippet.id,
+                raw_query,
+                needle,
+                std::iter::once(snippet.name.as_str()).chain(snippet_keywords(snippet)),
+                &mut matcher,
+            );
+            let has_alias_match = alias_match.is_some();
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias {
-                Some(2_000.0)
+            } else if let Some(alias_match) = alias_match {
+                Some(alias_match.score())
             } else if let Some(prefix) = snippet_prefix_score(snippet, raw_query) {
                 Some(prefix * input.usage.boost(&snippet.id, input.now))
             } else {
@@ -832,7 +852,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                             snippet_keywords(snippet).first().map(|s| (*s).to_owned())
                         }));
                 row.pinned = pinned;
-                row.section = if exact_alias {
+                row.section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -841,7 +861,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !exact_alias {
+                    score: if pinned && !has_alias_match {
                         score * 1.35
                     } else {
                         score
@@ -863,11 +883,22 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if input.hidden.iter().any(|h| h == &command.id) {
                 continue;
             }
-            let exact_alias = is_exact_user_alias(&command.id, needle, input.aliases);
+            let alias_match = user_alias_match(
+                input,
+                &command.id,
+                raw_query,
+                needle,
+                std::iter::once(command.name.as_str())
+                    .chain(command.keywords.iter().map(String::as_str))
+                    .chain(std::iter::once(command.subtitle.as_str()))
+                    .chain(std::iter::once(link.pattern.as_str())),
+                &mut matcher,
+            );
+            let has_alias_match = alias_match.is_some();
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact_alias {
-                Some(2_000.0)
+            } else if let Some(alias_match) = alias_match {
+                Some(alias_match.score())
             } else {
                 quicklink_match(command, link, needle, raw_query, input, &mut matcher)
             };
@@ -882,7 +913,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 let mut row = quicklink_row(command, link, raw_query, clip_text)
                     .with_alias(alias_for(input, &command.id));
                 row.pinned = pinned;
-                row.section = if exact_alias {
+                row.section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -891,7 +922,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !exact_alias {
+                    score: if pinned && !has_alias_match {
                         score * 1.35
                     } else {
                         score
@@ -967,80 +998,26 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
     }
 
-    // Saved notes are searchable from All alongside apps and commands, instead of being hidden
-    // behind an exact `note`/`notes` alias shortcut. Explicit section aliases such as `app `
-    // stay isolated to their section.
-    if input.scope == Scope::All && alias_kind.is_none() && !needle.is_empty() {
-        let note_tokens: Vec<String> = raw_query
-            .split_whitespace()
-            .map(|token| token.to_lowercase())
-            .collect();
-        for note in &input.notes.notes {
-            let id = format!("note:{}", note.id);
-            if input.hidden.iter().any(|h| h == &id) {
-                continue;
-            }
-            let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
-            if !exact_alias && !input.tokens_match_note(note, &note_tokens) {
-                continue;
-            }
-            let title = note.display_title();
-            let snippet = note_snippet(&note.body, 72);
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            let pinned = input.pinned.iter().any(|p| p == &id);
-            let score = if exact_alias {
-                2_000.0
-            } else {
-                score_fields(
-                    &title,
-                    std::iter::empty::<&str>(),
-                    (!snippet.is_empty()).then_some(snippet.as_str()),
-                    needle,
-                    &mut matcher,
-                )
-                .unwrap_or(45.0)
-            };
-            let mut row = ResultRow::new(
-                id.clone(),
-                RowKind::Note,
-                title,
-                subtitle,
-                Action::OpenNote {
-                    id: note.id.clone(),
-                },
-            )
-            .with_alias(alias_for(input, &id));
-            row.pinned = pinned;
-            row.section = if exact_alias {
-                Section::Top
-            } else if pinned {
-                Section::Pinned
-            } else {
-                Section::Notes
-            };
-            candidates.push(Candidate {
-                row,
-                score: if pinned && !exact_alias {
-                    score * 1.35
-                } else {
-                    score
-                },
-                rank: RowKind::Note.rank(),
-                order,
-                id,
-            });
-            order += 1;
-        }
-    }
-
     if matches!(input.scope, Scope::All | Scope::System) && allow_builtins {
         let needle_lower = needle.to_ascii_lowercase();
         let needle_no_apostrophes = needle_lower.replace(['\'', '\u{2019}'], "");
+        let app_update_query = matches!(
+            needle_lower.as_str(),
+            "update"
+                | "updates"
+                | "checkforupdates"
+                | "checkupdates"
+                | "appupdate"
+                | "runecallupdate"
+        );
+        let patch_notes_query = matches!(
+            needle_no_apostrophes.as_str(),
+            "patchnotes" | "whatsnew" | "whatisnew" | "changelog" | "releasenotes"
+        );
+        let windows_update_query = matches!(
+            needle_lower.as_str(),
+            "windowsupdate" | "systemupdates" | "systemupdate"
+        );
         for builtin in builtin_candidates(input.paused, has_clips) {
             if input.hidden.iter().any(|h| h == &builtin.id) {
                 continue;
@@ -1058,12 +1035,43 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             {
                 continue;
             }
-            let exact_alias = is_exact_user_alias(&builtin.id, needle, input.aliases)
-                || builtin
-                    .alias
-                    .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
-            let exact_notes = builtin.action == BuiltinAction::OpenNotes
-                && matches!(needle, "note" | "notes" | "scratchpad");
+            let alias_match = user_alias_match(
+                input,
+                &builtin.id,
+                raw_query,
+                needle,
+                std::iter::once(builtin.row.title.as_str()).chain(builtin.keywords.iter().copied()),
+                &mut matcher,
+            );
+            let exact_builtin_alias = builtin
+                .alias
+                .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
+            let exact_alias = alias_match == Some(UserAliasMatch::Exact) || exact_builtin_alias;
+            let has_alias_match = alias_match.is_some() || exact_builtin_alias;
+            // Generic app-update words belong to the app updater, not the OS updater or
+            // changelog. Explicit phrases retain their own action; a user's alias still wins
+            // over this built-in disambiguation.
+            let update_collision = !has_alias_match
+                && ((app_update_query
+                    && matches!(
+                        builtin.action,
+                        BuiltinAction::OpenPatchNotes
+                            | BuiltinAction::System(SystemAction::WindowsUpdate)
+                    ))
+                    || (patch_notes_query
+                        && matches!(
+                            builtin.action,
+                            BuiltinAction::CheckForUpdates
+                                | BuiltinAction::System(SystemAction::WindowsUpdate)
+                        ))
+                    || (windows_update_query
+                        && matches!(
+                            builtin.action,
+                            BuiltinAction::CheckForUpdates | BuiltinAction::OpenPatchNotes
+                        )));
+            if update_collision {
+                continue;
+            }
             let exact_settings = builtin.action == BuiltinAction::OpenSettings
                 && needle.eq_ignore_ascii_case("settings");
             let exact_appearance = builtin.action == BuiltinAction::OpenAppearance
@@ -1106,23 +1114,28 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     needle_lower.as_str(),
                     "plugin" | "plugins" | "marketplace" | "pluginmarketplace" | "extensions"
                 );
-            let exact_patch_notes = builtin.action == BuiltinAction::OpenPatchNotes
-                && matches!(
-                    needle_no_apostrophes.as_str(),
-                    "patchnotes" | "whatsnew" | "whatisnew" | "changelog" | "releasenotes"
-                );
+            let exact_patch_notes =
+                builtin.action == BuiltinAction::OpenPatchNotes && patch_notes_query;
+            let exact_app_update =
+                builtin.action == BuiltinAction::CheckForUpdates && app_update_query;
+            let exact_windows_update = builtin.action
+                == BuiltinAction::System(SystemAction::WindowsUpdate)
+                && windows_update_query;
             let exact = exact_alias
-                || exact_notes
                 || exact_settings
                 || exact_appearance
                 || exact_guide
                 || exact_hotkeys
                 || exact_plugins
-                || exact_patch_notes;
+                || exact_patch_notes
+                || exact_app_update
+                || exact_windows_update;
             let matched = if needle.is_empty() {
                 Some(0.0)
             } else if exact {
                 Some(2_000.0)
+            } else if let Some(alias_match) = alias_match {
+                Some(alias_match.score())
             } else {
                 builtin_match(builtin, needle, &mut matcher)
             };
@@ -1132,7 +1145,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 let mut row = builtin.row.clone().with_alias(badge);
                 row.pinned = pinned;
-                row.section = if exact {
+                row.section = if exact || alias_match.is_some() {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -1141,7 +1154,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !exact_alias {
+                    score: if pinned && !has_alias_match {
                         score * 1.35
                     } else {
                         score
@@ -1183,22 +1196,51 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     input.view_keywords,
                     input.plugin_keywords,
                 );
-                let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
+                let mut fields = vec![
+                    plugin_name,
+                    command.title.as_str(),
+                    effective_keyword.as_deref().unwrap_or(""),
+                ];
+                if let Some(subtitle) = &command.subtitle {
+                    fields.push(subtitle.as_str());
+                }
+                fields.extend(command.keywords.iter().map(String::as_str));
+                // The effective keyword at index 2 stays available for ordinary matching and
+                // full-field suppression, but cannot prove relevance for either alias path.
+                let alias_relevance_fields: Vec<&str> = fields
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter_map(|(index, field)| (index != 2).then_some(field))
+                    .collect();
+                let custom_alias_match = user_alias_match(
+                    input,
+                    &id,
+                    raw_query,
+                    needle,
+                    alias_relevance_fields.iter().copied(),
+                    &mut matcher,
+                );
+                // Manifest and Settings plugin keywords share the approximate Top grades.
+                // Exact bare keywords still use the dedicated route prompt above.
+                let keyword_alias_match = effective_keyword.as_deref().and_then(|keyword| {
+                    plugin_keyword_alias_match(
+                        raw_query,
+                        needle,
+                        keyword,
+                        &fields,
+                        &alias_relevance_fields,
+                        &mut matcher,
+                    )
+                });
+                let alias_match = custom_alias_match.max(keyword_alias_match);
+                let has_alias_match = alias_match.is_some();
                 let pinned = input.pinned.iter().any(|p| p == &id);
                 let score = if needle.is_empty() {
                     0.0
-                } else if exact_alias {
-                    2_000.0
+                } else if let Some(alias_match) = alias_match {
+                    alias_match.score()
                 } else {
-                    let mut fields = vec![
-                        plugin_name,
-                        command.title.as_str(),
-                        effective_keyword.as_deref().unwrap_or(""),
-                    ];
-                    if let Some(subtitle) = &command.subtitle {
-                        fields.push(subtitle.as_str());
-                    }
-                    fields.extend(command.keywords.iter().map(String::as_str));
                     let Some(matched) = fields
                         .iter()
                         .filter_map(|field| matcher.fuzzy_match(field, needle))
@@ -1209,7 +1251,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     let boosted = (matched as f32 + 40.0) * input.usage.boost(&id, input.now);
                     if pinned { boosted * 1.35 } else { boosted }
                 };
-                let section = if exact_alias {
+                let section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -1238,16 +1280,24 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 if input.hidden.iter().any(|hidden| hidden == &id) {
                     continue;
                 }
-                let exact_alias = is_exact_user_alias(&id, needle, input.aliases);
+                let mut fields = vec![entry.title.as_str()];
+                if let Some(subtitle) = &entry.subtitle {
+                    fields.push(subtitle.as_str());
+                }
+                fields.extend(entry.keywords.iter().map(String::as_str));
+                let alias_match = user_alias_match(
+                    input,
+                    &id,
+                    raw_query,
+                    needle,
+                    fields.iter().copied(),
+                    &mut matcher,
+                );
+                let has_alias_match = alias_match.is_some();
                 let pinned = input.pinned.iter().any(|p| p == &id);
-                let score = if exact_alias {
-                    2_000.0
+                let score = if let Some(alias_match) = alias_match {
+                    alias_match.score()
                 } else {
-                    let mut fields = vec![entry.title.as_str()];
-                    if let Some(subtitle) = &entry.subtitle {
-                        fields.push(subtitle.as_str());
-                    }
-                    fields.extend(entry.keywords.iter().map(String::as_str));
                     let Some(matched) = fields
                         .iter()
                         .filter_map(|field| matcher.fuzzy_match(field, needle))
@@ -1258,7 +1308,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     let boosted = (matched as f32 + 38.0) * input.usage.boost(&id, input.now);
                     if pinned { boosted * 1.35 } else { boosted }
                 };
-                let section = if exact_alias {
+                let section = if has_alias_match {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -1618,7 +1668,6 @@ fn section_order(section: Section) -> u8 {
         Section::Applications => 4,
         Section::ToolsAndViews => 5,
         Section::Commands => 6,
-        Section::Notes => 7,
         Section::Actions => 8,
         Section::OpenWindows => 9,
         Section::Files => 10,
@@ -1648,6 +1697,265 @@ fn is_exact_user_alias(id: &str, needle: &str, aliases: &BTreeMap<String, String
         && aliases
             .get(id)
             .is_some_and(|a| a.eq_ignore_ascii_case(needle))
+}
+
+/// Deliberate Top-result grades for a user alias. Exact matches retain the historical score;
+/// prefixes and typo/fuzzy matches remain above ordinary local results without tying with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UserAliasMatch {
+    Fuzzy,
+    Prefix,
+    Exact,
+}
+
+impl UserAliasMatch {
+    fn score(self) -> f32 {
+        match self {
+            Self::Exact => 2_000.0,
+            Self::Prefix => 1_700.0,
+            Self::Fuzzy => 1_400.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AliasFieldMatch {
+    Typo,
+    Fuzzy,
+    Prefix,
+    Exact,
+}
+
+/// Normalise only for approximate alias comparisons. Exact aliases still use the original
+/// compact query above, so existing punctuation and whitespace semantics do not change.
+fn alias_search_text(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Optimal-string-alignment distance (insert/delete/substitute plus adjacent transposition).
+/// Inputs are bounded by the caller; three rows keep the per-alias comparison small.
+fn alias_typo_distance(query: &[char], target: &[char]) -> usize {
+    let width = target.len() + 1;
+    let mut previous_previous = vec![0; width];
+    let mut previous: Vec<usize> = (0..width).collect();
+    let mut current = vec![0; width];
+    for (i, query_ch) in query.iter().enumerate() {
+        let i = i + 1;
+        current[0] = i;
+        for (j, target_ch) in target.iter().enumerate() {
+            let j = j + 1;
+            let substitution = previous[j - 1] + usize::from(query_ch != target_ch);
+            current[j] = substitution.min(previous[j] + 1).min(current[j - 1] + 1);
+            if i >= 2 && j >= 2 && query[i - 1] == target[j - 2] && query[i - 2] == target[j - 1] {
+                current[j] = current[j].min(previous_previous[j - 2] + 1);
+            }
+        }
+        std::mem::swap(&mut previous_previous, &mut previous);
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[target.len()]
+}
+
+/// Match likely typos against a nearby prefix as well as the whole target. This covers both
+/// `sptoify` -> `spotify` and the still-being-typed `sptoif` -> `spotif` without allowing a
+/// short, unrelated query to become a match through a large suffix deletion.
+fn alias_typo_match(query: &str, target: &str) -> bool {
+    let query: Vec<char> = query.chars().collect();
+    let target: Vec<char> = target.chars().collect();
+    let query_len = query.len();
+    let target_len = target.len();
+    if !(4..=64).contains(&query_len)
+        || !(4..=64).contains(&target_len)
+        || query.first() != target.first()
+        || query_len > target_len + 1
+    {
+        return false;
+    }
+    let limit = match query_len {
+        4 => 1,
+        5..=8 => 2,
+        _ => 3,
+    };
+    let min_prefix = query_len.saturating_sub(1).max(4);
+    let max_prefix = (query_len + 1).min(target_len);
+    (min_prefix..=max_prefix)
+        .any(|prefix_len| alias_typo_distance(&query, &target[..prefix_len]) <= limit)
+}
+
+fn alias_field_text_match(
+    query: &str,
+    target: &str,
+    matcher: &mut Matcher,
+) -> Option<AliasFieldMatch> {
+    let target = alias_search_text(target);
+    if query.is_empty() || target.is_empty() {
+        return None;
+    }
+    if target == query {
+        return Some(AliasFieldMatch::Exact);
+    }
+    if target.starts_with(query) && target.chars().count() > query.chars().count() {
+        return Some(AliasFieldMatch::Prefix);
+    }
+    let query_chars: Vec<char> = query.chars().collect();
+    let target_chars: Vec<char> = target.chars().collect();
+    if query_chars.len() < 3
+        || query_chars.len() > 64
+        || target_chars.len() > 64
+        || query_chars.first() != target_chars.first()
+    {
+        return None;
+    }
+    if matcher.fuzzy_match(&target, query).is_some() {
+        return Some(AliasFieldMatch::Fuzzy);
+    }
+    alias_typo_match(query, &target).then_some(AliasFieldMatch::Typo)
+}
+
+/// Check the whole field and its individual words, so `Open Spotify` can still be relevant to
+/// an alias extended through `spo` / `sptoif` without making every word in a subtitle eligible.
+fn alias_field_match(query: &str, target: &str, matcher: &mut Matcher) -> Option<AliasFieldMatch> {
+    let mut best = alias_field_text_match(query, target, matcher);
+    for word in target
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 4)
+    {
+        let candidate = alias_field_text_match(query, word, matcher);
+        if candidate > best {
+            best = candidate;
+        }
+    }
+    best
+}
+
+/// Grade an alias string through its approximate search life. A query that merely extends a
+/// short alias must also match the aliased item's fields; this is what prevents `spzzz` or
+/// unrelated prose from inheriting the Top boost merely because it starts with `sp`. Exact
+/// matching remains with the caller because custom aliases and plugin keywords have different
+/// exact-route behavior.
+fn approximate_alias_match<'a>(
+    raw_query: &str,
+    needle: &str,
+    alias: &str,
+    target_fields: impl IntoIterator<Item = &'a str>,
+    matcher: &mut Matcher,
+) -> Option<UserAliasMatch> {
+    let query = raw_query.trim();
+    if query.is_empty() || query.split_whitespace().count() != 1 || needle.is_empty() {
+        // compact_query removes whitespace for ordinary fuzzy search, but an alias boost must
+        // never turn a multi-token query into an exact or approximate alias match.
+        return None;
+    }
+    let alias = alias.trim();
+    if alias.is_empty() {
+        return None;
+    }
+    let query_normalized = alias_search_text(needle);
+    let alias_normalized = alias_search_text(alias);
+    if query_normalized.is_empty() || alias_normalized.is_empty() {
+        return None;
+    }
+    let query_len = query_normalized.chars().count();
+    let alias_len = alias_normalized.chars().count();
+    let mut target_fields = target_fields.into_iter();
+    if alias_normalized.starts_with(&query_normalized) && alias_len > query_len {
+        if query_len > 1 {
+            // Multiple characters are deliberate evidence that the user is typing the alias.
+            return Some(UserAliasMatch::Prefix);
+        }
+        // One keystroke is too weak to pin an unrelated item. Keep the approximate alias alive
+        // only when the target itself is relevant; exact aliases still take the early return.
+        for field in target_fields.by_ref() {
+            if alias_field_match(&query_normalized, field, matcher).is_some() {
+                return Some(UserAliasMatch::Prefix);
+            }
+        }
+        return None;
+    }
+    let alias_prefix = query_normalized.starts_with(&alias_normalized) && query_len > alias_len;
+    let alias_typo = alias_typo_match(&query_normalized, &alias_normalized);
+    if !alias_prefix && !(alias_typo && alias_len >= 4) {
+        return None;
+    }
+    if alias_typo && !alias_prefix && alias_len >= 4 {
+        // Longer aliases have enough signal to tolerate a typo on their own. Short aliases
+        // always need the target-relevance check below.
+        return Some(UserAliasMatch::Fuzzy);
+    }
+    let mut target_match = None;
+    for field in target_fields {
+        let candidate = alias_field_match(&query_normalized, field, matcher);
+        if candidate > target_match {
+            target_match = candidate;
+        }
+    }
+    let target_match = target_match?;
+    if alias_prefix {
+        Some(
+            if matches!(
+                target_match,
+                AliasFieldMatch::Prefix | AliasFieldMatch::Exact
+            ) {
+                UserAliasMatch::Prefix
+            } else {
+                UserAliasMatch::Fuzzy
+            },
+        )
+    } else {
+        alias_typo.then_some(UserAliasMatch::Fuzzy)
+    }
+}
+
+/// Grade a persisted custom alias, retaining its original exact-match semantics.
+fn user_alias_match<'a>(
+    input: &SearchInput<'_>,
+    id: &str,
+    raw_query: &str,
+    needle: &str,
+    target_fields: impl IntoIterator<Item = &'a str>,
+    matcher: &mut Matcher,
+) -> Option<UserAliasMatch> {
+    let query = raw_query.trim();
+    if query.is_empty() || query.split_whitespace().count() != 1 || needle.is_empty() {
+        return None;
+    }
+    if is_exact_user_alias(id, needle, input.aliases) {
+        return Some(UserAliasMatch::Exact);
+    }
+    let alias = input.aliases.get(id)?;
+    approximate_alias_match(raw_query, needle, alias, target_fields, matcher)
+}
+
+/// Grade an effective plugin view keyword through the same approximate life as a custom alias.
+/// Exact bare keywords still use the dedicated route prompt. Full-field plugin searches keep
+/// their established ordinary section placement instead of gaining a new Top boost. Suppression
+/// uses every search field, while relevance excludes the keyword's own field.
+fn plugin_keyword_alias_match(
+    raw_query: &str,
+    needle: &str,
+    keyword: &str,
+    suppression_fields: &[&str],
+    relevance_fields: &[&str],
+    matcher: &mut Matcher,
+) -> Option<UserAliasMatch> {
+    let query_normalized = alias_search_text(needle);
+    if !query_normalized.is_empty()
+        && suppression_fields
+            .iter()
+            .any(|field| alias_search_text(field) == query_normalized)
+    {
+        return None;
+    }
+    approximate_alias_match(
+        raw_query,
+        needle,
+        keyword,
+        relevance_fields.iter().copied(),
+        matcher,
+    )
 }
 
 fn alias_for(input: &SearchInput<'_>, id: &str) -> Option<String> {
@@ -1861,7 +2169,6 @@ fn is_recentable_builtin(action: &Action) -> bool {
             BuiltinAction::SwitchScope(_)
             | BuiltinAction::Quit
             | BuiltinAction::ClearClipboard
-            | BuiltinAction::OpenNotes
             | BuiltinAction::ReloadCatalog,
         ) => false,
         Action::Builtin(BuiltinAction::System(sys)) => !sys.destructive(),
@@ -1872,11 +2179,10 @@ fn is_recentable_builtin(action: &Action) -> bool {
 fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
     const RECENT_LIMIT: usize = 4;
     const COMMAND_LIMIT: usize = 2;
-    const DASHBOARD_SCOPES: [Scope; 7] = [
+    const DASHBOARD_SCOPES: [Scope; 6] = [
         Scope::Clipboard,
         Scope::Files,
         Scope::Windows,
-        Scope::Notes,
         Scope::Emoji,
         Scope::System,
         Scope::Commands,
@@ -1891,7 +2197,7 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
     let mut rows: Vec<ResultRow> = Vec::new();
     let mut included: Vec<String> = Vec::new();
 
-    // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, notes, builtins).
+    // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, builtins).
     for id in input.pinned {
         if included.iter().any(|x| x == id) || input.hidden.iter().any(|h| h == id) {
             continue;
@@ -1985,32 +2291,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
                     .pinned(true)
                     .in_section(Section::Pinned),
             );
-        } else if let Some(note_id) = id.strip_prefix("note:")
-            && let Some(note) = input.notes.notes.iter().find(|note| note.id == note_id)
-        {
-            let title = note.display_title();
-            let snippet = note_snippet(&note.body, 72);
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            included.push(id.clone());
-            rows.push(
-                ResultRow::new(
-                    id.clone(),
-                    RowKind::Note,
-                    title,
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .with_alias(alias_for(input, id))
-                .pinned(true)
-                .in_section(Section::Pinned),
-            );
         } else if let Some(builtin) = builtins.iter().find(|b| &b.id == id) {
             let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
             included.push(id.clone());
@@ -2034,7 +2314,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
         PluginIndex(String, usize),
         View(Scope),
         Builtin(usize),
-        Note(usize),
     }
     let mut recents: Vec<(String, u64, f64, RecentTarget)> = Vec::new();
     for (idx, app) in input.catalog.apps.iter().enumerate() {
@@ -2152,17 +2431,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
             ));
         }
     }
-    for (idx, note) in input.notes.notes.iter().enumerate() {
-        let id = format!("note:{}", note.id);
-        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
-            continue;
-        }
-        let last_used = input.usage.last_used(&id);
-        if last_used > 0 {
-            let heat = input.usage.hotness(&id, input.now);
-            recents.push((id, last_used, heat, RecentTarget::Note(idx)));
-        }
-    }
     recents.sort_by(|a, b| {
         b.1.cmp(&a.1)
             .then_with(|| b.2.total_cmp(&a.2))
@@ -2223,27 +2491,6 @@ fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
                 let badge =
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 builtin.row.clone().with_alias(badge)
-            }
-            RecentTarget::Note(idx) => {
-                let note = &input.notes.notes[idx];
-                let title = note.display_title();
-                let snippet = note_snippet(&note.body, 72);
-                let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-                let subtitle = if snippet.is_empty() {
-                    format!("Updated {age}")
-                } else {
-                    format!("{snippet} - {age}")
-                };
-                ResultRow::new(
-                    id.clone(),
-                    RowKind::Note,
-                    title,
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .with_alias(alias_for(input, &id))
             }
         };
         included.push(id);
@@ -3035,17 +3282,6 @@ fn clipboard_list_output(input: &SearchInput<'_>, paused: bool, has_clips: bool)
     }
 }
 
-fn notes_row() -> ResultRow {
-    ResultRow::new(
-        "builtin:notes",
-        RowKind::Action,
-        "Open Notes",
-        "Read-only notes saved as files in the notes folder",
-        Action::Builtin(BuiltinAction::OpenNotes),
-    )
-    .in_section(Section::Top)
-}
-
 fn generator_catalog_output(input: &SearchInput<'_>, filter: &str) -> SearchOutput {
     let tokens: Vec<String> = filter
         .split_whitespace()
@@ -3081,68 +3317,6 @@ fn generator_catalog_output(input: &SearchInput<'_>, filter: &str) -> SearchOutp
     SearchOutput {
         rows,
         calc_error: None,
-    }
-}
-
-fn note_snippet(body: &str, max_chars: usize) -> String {
-    let text = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= max_chars {
-        return text;
-    }
-    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
-fn notes_scope_output(input: &SearchInput<'_>, raw_query: &str) -> SearchOutput {
-    let query = raw_query.trim();
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|token| token.to_lowercase())
-        .collect();
-    let mut rows = Vec::new();
-    if tokens.is_empty() {
-        rows.push(notes_row());
-    }
-    for note in &input.notes.notes {
-        if input.tokens_match_note(note, &tokens) {
-            let snippet = note_snippet(&note.body, 72);
-            let age = crate::model::format_short_age(input.now.saturating_sub(note.updated_at));
-            let subtitle = if snippet.is_empty() {
-                format!("Updated {age}")
-            } else {
-                format!("{snippet} - {age}")
-            };
-            rows.push(
-                ResultRow::new(
-                    format!("note:{}", note.id),
-                    RowKind::Note,
-                    note.display_title(),
-                    subtitle,
-                    Action::OpenNote {
-                        id: note.id.clone(),
-                    },
-                )
-                .in_section(Section::Top),
-            );
-        }
-        if rows.len() >= input.max_rows {
-            break;
-        }
-    }
-    SearchOutput {
-        rows,
-        calc_error: None,
-    }
-}
-
-impl SearchInput<'_> {
-    fn tokens_match_note(&self, note: &crate::notes::NoteEntry, tokens: &[String]) -> bool {
-        if tokens.is_empty() {
-            return true;
-        }
-        let haystack = format!("{}\n{}", note.title, note.body).to_lowercase();
-        tokens.iter().all(|token| haystack.contains(token))
     }
 }
 
@@ -4033,6 +4207,8 @@ fn quicklink_match(
         && (trimmed.len() == keyword.len()
             || trimmed[keyword.len()..].starts_with(char::is_whitespace));
     if prefix_matches {
+        let pattern = crate::quicklink::parse_pattern(&link.pattern).ok()?;
+        crate::quicklink::parse_input_with(&pattern, raw_query)?;
         let rest = &trimmed[keyword.len()..];
         let weight = if rest.trim().is_empty() { 0.92 } else { 1.0 };
         return Some(1_200.0 * weight * input.usage.boost(&command.id, input.now));
@@ -4476,15 +4652,7 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         system_builtin(
             SystemAction::WindowsUpdate,
             os_text("Open System Updates", "Open Windows Update"),
-            &[
-                "update",
-                "windows",
-                "windows update",
-                "system updates",
-                "patch",
-                "settings",
-                "sys",
-            ],
+            &["windows", "windows update", "system updates", "sys"],
         ),
         system_builtin(
             SystemAction::SnapLeft,
@@ -4900,6 +5068,26 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
         alias: None,
     });
     out.push(BuiltinCandidate {
+        id: "builtin:check-for-updates".into(),
+        row: ResultRow::new(
+            "builtin:check-for-updates",
+            RowKind::Action,
+            "Check for Updates",
+            "Check Runecall and verified plugins for updates",
+            Action::Builtin(BuiltinAction::CheckForUpdates),
+        ),
+        action: BuiltinAction::CheckForUpdates,
+        keywords: &[
+            "update",
+            "updates",
+            "check for updates",
+            "check updates",
+            "app update",
+            "runecall update",
+        ],
+        alias: None,
+    });
+    out.push(BuiltinCandidate {
         id: "builtin:patch-notes".into(),
         row: ResultRow::new(
             "builtin:patch-notes",
@@ -4920,28 +5108,6 @@ fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<BuiltinCandida
             "release notes",
             "releasenotes",
             "what's changed",
-            "updates",
-        ],
-        alias: None,
-    });
-    out.push(BuiltinCandidate {
-        id: "builtin:notes".into(),
-        row: ResultRow::new(
-            "builtin:notes",
-            RowKind::Action,
-            "Open Notes",
-            "Read-only notes saved as files in the notes folder",
-            Action::Builtin(BuiltinAction::OpenNotes),
-        ),
-        action: BuiltinAction::OpenNotes,
-        keywords: &[
-            "note",
-            "notes",
-            "scratchpad",
-            "notepad",
-            "memo",
-            "text",
-            "write",
         ],
         alias: None,
     });
@@ -5501,6 +5667,25 @@ fn clip_match(clip: &ClipEntry, needle: &str, matcher: &mut Matcher) -> Option<f
 }
 
 fn builtin_match(builtin: &BuiltinCandidate, needle: &str, matcher: &mut Matcher) -> Option<f32> {
+    if builtin.action == BuiltinAction::CheckForUpdates {
+        // Update discovery is intentionally prefix-based. Generic subsequence matching made
+        // unrelated queries such as `code` match "Check for Updates" through scattered letters.
+        let needle = needle.to_ascii_lowercase();
+        let query_len = needle.chars().count();
+        if query_len < 3 {
+            return None;
+        }
+        return builtin
+            .keywords
+            .iter()
+            .filter_map(|keyword| {
+                let keyword = compact_query(keyword).to_ascii_lowercase();
+                keyword
+                    .starts_with(&needle)
+                    .then_some(900.0 + query_len as f32)
+            })
+            .max_by(|a, b| a.total_cmp(b));
+    }
     let score = score_fields(
         &builtin.row.title,
         builtin.keywords.iter().copied(),
@@ -5732,7 +5917,6 @@ mod tests {
         options: SearchOptions,
         files: Vec<FileEntry>,
         timers: crate::timers::TimerState,
-        notes: crate::notes::NoteStore,
         brightness: BrightnessState,
         system_status: SystemStatusInfo,
         audio: AudioState,
@@ -5766,7 +5950,6 @@ mod tests {
                 options: SearchOptions::default(),
                 files: vec![],
                 timers: crate::timers::TimerState::default(),
-                notes: crate::notes::NoteStore::default(),
                 brightness: BrightnessState::Supported(crate::brightness::BrightnessInfo {
                     percent: 60,
                     min: 0,
@@ -5842,7 +6025,6 @@ mod tests {
                 options: &self.options,
                 files: &self.files,
                 timers: &self.timers,
-                notes: &self.notes,
                 brightness: &self.brightness,
                 system_status: &self.system_status,
                 audio: &self.audio,
@@ -6168,7 +6350,6 @@ mod tests {
                 "view:clipboard",
                 "view:files",
                 "view:windows",
-                "view:notes",
                 "view:emoji",
                 "view:system",
                 "view:commands"
@@ -6193,7 +6374,7 @@ mod tests {
             .filter(|r| r.id.starts_with("view:"))
             .filter_map(|r| r.alias.as_deref())
             .collect();
-        assert_eq!(view_aliases, ["cb", "f", "win", "note", "em", "sys", "cmd"]);
+        assert_eq!(view_aliases, ["cb", "f", "win", "em", "sys", "cmd"]);
         let tool_ids: Vec<&str> = idle
             .rows
             .iter()
@@ -6856,7 +7037,7 @@ mod tests {
 
         // With web_fallback on, web search appears even alongside a strong local match.
         f.options.web_fallback = true;
-        let strong = f.run("note", Scope::All);
+        let strong = f.run("terminal", Scope::All);
         assert!(strong.rows.iter().any(|r| r.section != Section::Fallbacks));
         assert!(strong.rows.iter().any(
             |r| matches!(r.action, Action::SearchWeb { .. }) && r.section == Section::Fallbacks
@@ -6980,7 +7161,6 @@ mod tests {
             options: &f.options,
             files: &f.files,
             timers: &f.timers,
-            notes: &f.notes,
             brightness: &f.brightness,
             system_status: &f.system_status,
             audio: &f.audio,
@@ -7072,6 +7252,382 @@ mod tests {
         }));
     }
 
+    fn assert_alias_query_life(f: &Fixture, id: &str) {
+        for query in ["sp", "spo", "spot", "spoti", "spotif", "sptoif", "sptoify"] {
+            let out = f.run(query, Scope::All);
+            let row = out
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .unwrap_or_else(|| panic!("missing {id} for alias query {query:?}"));
+            assert_eq!(row.section, Section::Top, "alias query {query:?}");
+            assert_eq!(
+                out.rows[0].id,
+                id,
+                "alias query {query:?} should keep {id} first; got {:?}",
+                out.rows
+                    .iter()
+                    .map(|row| row.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+        for query in [
+            "spzzz",
+            "spaghetti",
+            "s p",
+            "sp o",
+            "sp ot",
+            "sp spotify",
+            "unrelated",
+        ] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows
+                    .iter()
+                    .all(|row| row.id != id || row.section != Section::Top),
+                "unrelated or multi-token query {query:?} must not boost {id}: {:?}",
+                out.rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.section))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn app_alias_stays_top_through_prefixes_and_typos() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Spotify"));
+        f.aliases.insert("app:spotify".into(), "sp".into());
+        assert_alias_query_life(&f, "app:spotify");
+        assert!(
+            UserAliasMatch::Exact.score() > UserAliasMatch::Prefix.score()
+                && UserAliasMatch::Prefix.score() > UserAliasMatch::Fuzzy.score()
+        );
+    }
+
+    #[test]
+    fn single_keystroke_alias_prefix_requires_target_relevance() {
+        let mut f = Fixture::default();
+        f.catalog.apps.push(app("Figma"));
+        f.aliases.insert("app:figma".into(), "sp".into());
+
+        let unrelated = f.run("s", Scope::All);
+        assert!(
+            unrelated
+                .rows
+                .iter()
+                .all(|row| row.id != "app:figma" || row.section != Section::Top),
+            "one keystroke must not pin an unrelated aliased app: {:?}",
+            unrelated
+                .rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.section))
+                .collect::<Vec<_>>()
+        );
+
+        // An exact alias remains an intentional Top match, even for an unrelated target.
+        let exact = f.run("sp", Scope::All);
+        assert_eq!(
+            exact
+                .rows
+                .iter()
+                .find(|row| row.id == "app:figma")
+                .map(|row| row.section),
+            Some(Section::Top)
+        );
+
+        // A relevant target can still use the alias while the user types its first character.
+        f.catalog.apps.push(app("Spotify"));
+        f.aliases.insert("app:spotify".into(), "sp".into());
+        let relevant = f.run("s", Scope::All);
+        assert_eq!(
+            relevant
+                .rows
+                .iter()
+                .find(|row| row.id == "app:spotify")
+                .map(|row| row.section),
+            Some(Section::Top)
+        );
+    }
+
+    #[test]
+    fn command_alias_stays_top_through_prefixes_and_typos() {
+        let mut f = Fixture::default();
+        f.catalog.commands.push(command(
+            "Spotify",
+            "Open Spotify",
+            &["music"],
+            LaunchTarget::Url("https://spotify.com".into()),
+        ));
+        f.aliases.insert("cmd:spotify".into(), "sp".into());
+        assert_alias_query_life(&f, "cmd:spotify");
+    }
+
+    #[test]
+    fn plugin_command_alias_stays_top_through_prefixes_and_typos() {
+        let mut f = Fixture::default();
+        let mut plugin = steam_like_plugin();
+        plugin.manifest.id = "spotify".into();
+        plugin.manifest.name = "Spotify".into();
+        plugin.manifest.commands.truncate(1);
+        plugin.manifest.commands[0].id = "open".into();
+        plugin.manifest.commands[0].title = "Open Spotify".into();
+        plugin.manifest.commands[0].mode = CommandMode::NoView;
+        plugin.manifest.commands[0].keyword = None;
+        plugin.manifest.commands[0].keywords = vec!["music".into()];
+        f.plugins.push(plugin);
+        f.aliases.insert("plugin:spotify:open".into(), "sp".into());
+        assert_alias_query_life(&f, "plugin:spotify:open");
+    }
+
+    #[test]
+    fn plugin_view_keyword_stays_top_through_intermediate_prefixes() {
+        let mut f = Fixture::default();
+        let mut plugin = steam_like_plugin();
+        plugin.manifest.id = "spotify".into();
+        plugin.manifest.name = "Spotify".into();
+        plugin.manifest.commands.truncate(1);
+        plugin.manifest.commands[0].id = "library".into();
+        plugin.manifest.commands[0].title = "Spotify".into();
+        plugin.manifest.commands[0].subtitle =
+            Some("Search, browse, and control Spotify and Spotifast".into());
+        plugin.manifest.commands[0].mode = CommandMode::View;
+        plugin.manifest.commands[0].keyword = Some("sp".into());
+        plugin.manifest.commands[0].keywords =
+            vec!["spotify".into(), "spotifast".into(), "music".into()];
+        f.plugins.push(plugin);
+
+        for query in ["spo", "spot", "spoti", "spotif", "sptoif", "sptoify"] {
+            let out = f.run(query, Scope::All);
+            let row = out
+                .rows
+                .iter()
+                .find(|row| row.id == "plugin:spotify:library")
+                .unwrap_or_else(|| panic!("missing plugin row for keyword query {query:?}"));
+            assert_eq!(row.section, Section::Top, "plugin keyword query {query:?}");
+            assert_eq!(
+                out.rows[0].id, "plugin:spotify:library",
+                "plugin keyword query {query:?} should keep the plugin first"
+            );
+        }
+
+        let exact = f.run("sp", Scope::All);
+        assert_eq!(exact.rows[0].id, "plugin-prompt:spotify:library");
+        assert_eq!(exact.rows[0].section, Section::Top);
+
+        // Full-field searches keep their established ordinary section placement.
+        let full = f.run("spotify", Scope::All);
+        let full_row = full
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:spotify:library")
+            .unwrap();
+        assert_eq!(full_row.section, Section::ToolsAndViews);
+
+        for query in ["spzzz", "spaghetti", "sp spotify"] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows.iter().all(|row| {
+                    row.id != "plugin:spotify:library" || row.section != Section::Top
+                }),
+                "unrelated or multi-token query {query:?} must not boost the plugin"
+            );
+        }
+
+        // An explicit empty override disables both the keyword pill and approximate boost.
+        f.plugin_keywords
+            .insert("spotify:library".into(), String::new());
+        for query in ["spo", "spot"] {
+            let out = f.run(query, Scope::All);
+            let row = out
+                .rows
+                .iter()
+                .find(|row| row.id == "plugin:spotify:library")
+                .unwrap();
+            assert_eq!(row.section, Section::ToolsAndViews);
+            assert_eq!(row.alias, None);
+        }
+    }
+
+    #[test]
+    fn one_character_plugin_keyword_requires_independent_target_relevance() {
+        let mut f = Fixture::default();
+        let mut plugin = steam_like_plugin();
+        plugin.manifest.id = "deezer".into();
+        plugin.manifest.name = "Deezer".into();
+        plugin.manifest.commands.truncate(1);
+        plugin.manifest.commands[0].id = "library".into();
+        plugin.manifest.commands[0].title = "Deezer".into();
+        plugin.manifest.commands[0].subtitle = None;
+        plugin.manifest.commands[0].mode = CommandMode::View;
+        plugin.manifest.commands[0].keyword = Some("sp".into());
+        plugin.manifest.commands[0].keywords = vec!["music".into()];
+        f.plugins.push(plugin);
+
+        for query in ["s", "spo"] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows.iter().all(|row| {
+                    row.id != "plugin:deezer:library" || row.section != Section::Top
+                }),
+                "keyword {query:?} supplied its own relevance evidence"
+            );
+        }
+
+        f.plugins[0].manifest.name = "Spotify".into();
+        f.plugins[0].manifest.commands[0].title = "Spotify".into();
+        f.plugins[0].manifest.commands[0].keywords = vec!["spotify".into()];
+        let relevant = f.run("s", Scope::All);
+        let row = relevant
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:deezer:library")
+            .unwrap();
+        assert_eq!(row.section, Section::Top);
+    }
+
+    #[test]
+    fn plugin_keyword_full_field_suppression_includes_keyword() {
+        let mut f = Fixture::default();
+        let mut plugin = steam_like_plugin();
+        plugin.manifest.id = "deezer".into();
+        plugin.manifest.name = "Deezer".into();
+        plugin.manifest.commands.truncate(1);
+        plugin.manifest.commands[0].id = "library".into();
+        plugin.manifest.commands[0].title = "Deezer Radio".into();
+        plugin.manifest.commands[0].subtitle = None;
+        plugin.manifest.commands[0].mode = CommandMode::View;
+        plugin.manifest.commands[0].keyword = Some("now-playing".into());
+        plugin.manifest.commands[0].keywords = Vec::new();
+        f.plugins.push(plugin);
+
+        for query in ["nowplaying", "now-playing!"] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows.iter().all(|row| {
+                    row.id != "plugin:deezer:library" || row.section != Section::Top
+                }),
+                "normalized exact keyword {query:?} must keep ordinary placement"
+            );
+        }
+
+        f.plugins[0].manifest.commands[0].keyword = Some("music".into());
+        let mut second = f.plugins[0].manifest.commands[0].clone();
+        second.id = "second".into();
+        second.title = "Deezer Second".into();
+        f.plugins[0].manifest.commands.push(second);
+        let duplicate = f.run("music", Scope::All);
+        assert_eq!(duplicate.rows[0].id, "plugin-prompt:deezer:library");
+        assert!(
+            duplicate
+                .rows
+                .iter()
+                .all(|row| { row.id != "plugin:deezer:second" || row.section != Section::Top }),
+            "a duplicate keyword must not boost the non-prompt command"
+        );
+    }
+
+    #[test]
+    fn one_character_custom_alias_ignores_plugin_keyword_field() {
+        let mut f = Fixture::default();
+        let mut plugin = steam_like_plugin();
+        plugin.manifest.id = "deezer".into();
+        plugin.manifest.name = "Deezer".into();
+        plugin.manifest.commands.truncate(1);
+        plugin.manifest.commands[0].id = "library".into();
+        plugin.manifest.commands[0].title = "Deezer".into();
+        plugin.manifest.commands[0].subtitle = None;
+        plugin.manifest.commands[0].mode = CommandMode::View;
+        plugin.manifest.commands[0].keyword = Some("sp".into());
+        plugin.manifest.commands[0].keywords = vec!["music".into()];
+        f.plugins.push(plugin);
+        f.aliases
+            .insert("plugin:deezer:library".into(), "sp".into());
+
+        let unrelated = f.run("s", Scope::All);
+        assert!(
+            unrelated
+                .rows
+                .iter()
+                .all(|row| { row.id != "plugin:deezer:library" || row.section != Section::Top }),
+            "the plugin keyword must not prove a custom alias relevant"
+        );
+
+        f.plugins[0].manifest.name = "Spotify".into();
+        f.plugins[0].manifest.commands[0].title = "Spotify".into();
+        f.plugins[0].manifest.commands[0].keywords = vec!["spotify".into()];
+        let relevant = f.run("s", Scope::All);
+        let row = relevant
+            .rows
+            .iter()
+            .find(|row| row.id == "plugin:deezer:library")
+            .unwrap();
+        assert_eq!(row.section, Section::Top);
+    }
+
+    #[test]
+    fn plugin_index_alias_stays_top_through_prefixes_and_typos() {
+        let mut f = Fixture::default();
+        f.plugin_indices.insert(
+            "spotify".into(),
+            vec![IndexEntry {
+                id: "now-playing".into(),
+                title: "Spotify Now Playing".into(),
+                subtitle: None,
+                keywords: vec!["music".into()],
+                icon: None,
+                action: Default::default(),
+            }],
+        );
+        f.aliases
+            .insert("plugin-index:spotify:now-playing".into(), "sp".into());
+        assert_alias_query_life(&f, "plugin-index:spotify:now-playing");
+    }
+
+    #[test]
+    fn snippet_aliases_use_approximate_grades() {
+        let mut snippets = Fixture::default();
+        snippets.catalog.snippets.push(crate::model::SnippetEntry {
+            id: "snip:spotify".into(),
+            name: "Spotify".into(),
+            keyword: Some("music".into()),
+            pattern: None,
+            text: "Open Spotify".into(),
+            hotkey: String::new(),
+        });
+        snippets.aliases.insert("snip:spotify".into(), "sp".into());
+        assert_alias_query_life(&snippets, "snip:spotify");
+    }
+
+    #[test]
+    fn builtin_alias_uses_prefix_and_typo_grades() {
+        let mut f = Fixture::default();
+        f.aliases.insert("builtin:patch-notes".into(), "pa".into());
+        for query in ["pa", "pat", "patc", "patch", "patdh"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id,
+                "builtin:patch-notes",
+                "query {query:?}: {:?}",
+                out.rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.section))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(out.rows[0].section, Section::Top, "query {query:?}");
+        }
+        for query in ["paaaa", "p a", "pa tch", "patch notes unrelated"] {
+            let out = f.run(query, Scope::All);
+            assert!(
+                out.rows
+                    .iter()
+                    .all(|row| { row.id != "builtin:patch-notes" || row.section != Section::Top }),
+                "query {query:?} must not inherit the alias boost"
+            );
+        }
+    }
+
     #[test]
     fn emoji_calc_history_currency_and_window_snaps() {
         let mut f = Fixture::default();
@@ -7157,7 +7713,6 @@ mod tests {
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
             timers: f.timers.clone(),
-            notes: f.notes.clone(),
             brightness: f.brightness.clone(),
             system_status: f.system_status.clone(),
             audio: f.audio.clone(),
@@ -7372,7 +7927,6 @@ mod tests {
             options: f.options.clone(),
             files: Arc::new(f.files.clone()),
             timers: f.timers.clone(),
-            notes: f.notes.clone(),
             brightness: f.brightness.clone(),
             system_status: f.system_status.clone(),
             audio: f.audio.clone(),
@@ -7611,7 +8165,6 @@ mod tests {
                 Scope::System,
                 Scope::Commands,
                 Scope::Emoji,
-                Scope::Notes,
                 Scope::Files,
             ]
         );
@@ -7636,12 +8189,6 @@ mod tests {
         assert!(!emojis.rows.is_empty());
         assert_eq!(emojis.rows[0].kind, RowKind::Emoji);
         assert!(emojis.rows[0].title.contains('🚀'));
-        let notes = f.run("", Scope::Notes);
-        assert_eq!(notes.rows[0].id, "builtin:notes");
-        assert!(matches!(
-            notes.rows[0].action,
-            Action::Builtin(BuiltinAction::OpenNotes)
-        ));
     }
 
     #[test]
@@ -7764,82 +8311,6 @@ mod tests {
                 .all(|row| row.id != "builtin:color-palette"),
             "hidden built-in must not be resurrected by the early keyword path"
         );
-    }
-
-    #[test]
-    fn notes_query_keeps_apps_and_saved_notes_below_the_builtin() {
-        let mut f = Fixture::default();
-        f.catalog.apps.push(app("Notepad"));
-        f.notes.notes.push(crate::notes::NoteEntry {
-            id: "Release notes.md".into(),
-            title: "Release notes".into(),
-            body: "ship the release notes".into(),
-            created_at: 10,
-            updated_at: 11,
-            truncated: false,
-        });
-        f.notes.active_id = Some("Release notes.md".into());
-        let out = f.run("note", Scope::All);
-        assert_eq!(out.rows[0].id, "view-prompt:notes");
-        assert!(out.rows.iter().any(|row| row.id == "builtin:notes"));
-        assert!(
-            out.rows.iter().any(|row| row.id == "app:notepad"),
-            "Notepad should remain visible for note query"
-        );
-        assert!(
-            out.rows.iter().any(|row| row.kind == RowKind::Note),
-            "matching saved notes should appear in All search"
-        );
-    }
-
-    #[test]
-    fn saved_notes_keep_section_isolation_aliases_and_their_own_section() {
-        let mut f = Fixture::default();
-        f.catalog.apps.push(app("Notepad"));
-        f.notes.notes.push(crate::notes::NoteEntry {
-            id: "Old archive notes.md".into(),
-            title: "Old archive notes".into(),
-            body: "legacy body mentions notepad".into(),
-            created_at: 10,
-            updated_at: 11,
-            truncated: false,
-        });
-        f.notes.active_id = Some("Old archive notes.md".into());
-        let note_id = format!("note:{}", f.notes.notes[0].id);
-
-        let app_only = f.run("notepad", Scope::Applications);
-        assert!(!app_only.rows.is_empty());
-        assert!(
-            app_only.rows.iter().all(|row| row.kind == RowKind::App),
-            "Applications view must not mix saved notes into applications"
-        );
-
-        let normal = f.run("archive", Scope::All);
-        let note = normal
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("saved note matches free-text All search");
-        assert_eq!(note.section, Section::Notes);
-
-        f.aliases.insert(note_id.clone(), "arc".into());
-        let aliased = f.run("arc", Scope::All);
-        let note = aliased
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("exact user alias finds the note");
-        assert_eq!(note.section, Section::Top);
-        assert_eq!(note.alias.as_deref(), Some("arc"));
-
-        f.pinned.push(note_id.clone());
-        let pinned = f.run("archive", Scope::All);
-        let note = pinned
-            .rows
-            .iter()
-            .find(|row| row.id == note_id)
-            .expect("pinned note still matches");
-        assert_eq!(note.section, Section::Pinned);
     }
 
     #[test]
@@ -8061,6 +8532,89 @@ mod tests {
                 .rows
                 .iter()
                 .any(|row| row.id == "builtin:patch-notes")
+        );
+    }
+
+    #[test]
+    fn app_update_queries_are_distinct_from_patch_notes_and_windows_update() {
+        let mut f = Fixture::default();
+        for query in ["update", "updates", "check for updates"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:check-for-updates",
+                "query {query:?} should check Runecall first"
+            );
+            assert_eq!(out.rows[0].section, Section::Top);
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::CheckForUpdates)
+            );
+            assert!(
+                out.rows.iter().all(|row| {
+                    row.id != "builtin:patch-notes" && row.id != "builtin:sys:windows-update"
+                }),
+                "generic app-update query {query:?} must not collide with other update actions"
+            );
+        }
+
+        let patch = f.run("patch notes", Scope::All);
+        assert_eq!(patch.rows[0].id, "builtin:patch-notes");
+        assert_eq!(
+            patch.rows[0].action,
+            Action::Builtin(BuiltinAction::OpenPatchNotes)
+        );
+        assert!(patch.rows.iter().all(|row| {
+            row.id != "builtin:check-for-updates" && row.id != "builtin:sys:windows-update"
+        }));
+        for query in ["windows update", "system updates"] {
+            let out = f.run(query, Scope::All);
+            assert_eq!(
+                out.rows[0].id, "builtin:sys:windows-update",
+                "query {query:?} should keep the OS update action distinct"
+            );
+            assert_eq!(
+                out.rows[0].action,
+                Action::Builtin(BuiltinAction::System(SystemAction::WindowsUpdate))
+            );
+            assert!(
+                out.rows.iter().all(|row| {
+                    row.id != "builtin:check-for-updates" && row.id != "builtin:patch-notes"
+                }),
+                "explicit OS-update query {query:?} must not collide with app updates"
+            );
+        }
+
+        let partial = f.run("upd", Scope::All);
+        assert!(
+            partial
+                .rows
+                .iter()
+                .any(|row| row.id == "builtin:check-for-updates"),
+            "deliberate update prefixes remain discoverable"
+        );
+        let unrelated = f.run("code", Scope::All);
+        assert!(
+            unrelated
+                .rows
+                .iter()
+                .all(|row| row.id != "builtin:check-for-updates"),
+            "scattered letters in the update title must not match unrelated queries"
+        );
+
+        let idle = f.run("", Scope::All);
+        assert!(
+            idle.rows
+                .iter()
+                .all(|row| row.id != "builtin:check-for-updates"),
+            "maintenance actions stay out of the idle dashboard"
+        );
+        f.usage.record("builtin:check-for-updates", NOW);
+        let recent = f.run("", Scope::All);
+        assert!(
+            recent.rows.iter().any(|row| {
+                row.id == "builtin:check-for-updates" && row.section == Section::Recent
+            }),
+            "the action follows the existing recent-search convention"
         );
     }
 
@@ -8346,25 +8900,6 @@ mod tests {
     }
 
     #[test]
-    fn open_notes_builtin_stays_out_of_recent() {
-        let mut f = Fixture::default();
-        f.usage.record("builtin:notes", NOW);
-        f.usage.record("view:notes", NOW - 1);
-
-        let idle = f.run("", Scope::All);
-        assert!(
-            idle.rows.iter().all(|row| row.id != "builtin:notes"),
-            "Open Notes duplicates the Notes view and must not appear in Recent"
-        );
-        assert!(
-            idle.rows
-                .iter()
-                .any(|row| row.id == "view:notes" && row.section == Section::Recent),
-            "the Notes view itself must still appear in Recent"
-        );
-    }
-
-    #[test]
     fn hidden_builtin_ids_hide_tools_and_views_entries() {
         let f = Fixture {
             hidden: vec!["builtin:settings".into(), "builtin:guide".into()],
@@ -8418,5 +8953,23 @@ mod tests {
         }
         assert!(idle.rows.iter().any(|r| r.id == "tool:settings"));
         assert!(idle.rows.iter().any(|r| r.id == "tool:guide"));
+    }
+
+    #[test]
+    fn regression_bare_quicklink_arguments() {
+        let mut f = Fixture::default();
+        f.catalog.commands.push(
+            command(
+                "ZZ Fixed",
+                "",
+                &[],
+                LaunchTarget::Url("https://example.com".into()),
+            )
+            .with_quicklink("zzfixed", "https://example.com"),
+        );
+        let rejected = f.run("zzfixed unrelated", Scope::All);
+        assert!(!rejected.rows.iter().any(|row| row.id == "cmd:zz-fixed"));
+        let exact = f.run("zzfixed", Scope::All);
+        assert!(exact.rows.iter().any(|row| row.id == "cmd:zz-fixed"));
     }
 }

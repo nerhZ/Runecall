@@ -7,6 +7,10 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
   - `cargo test --quiet`
+  - Run tests on Linux if WSL is available:
+    - Keep Windows builds native to Windows. Do not run Cargo or other I/O-intensive builds through WSL on Windows drives (`/mnt/c/...`); performance is poor.
+    - Use a verified-identical temporary copy on the Linux filesystem (excluding `.git` and `target/`) and set `CARGO_TARGET_DIR` to a Linux-native cache. Remove the copy afterward.
+    - Never move the actual checkout for convenience. Report when WSL tested a verified copy rather than the checkout directly.
 - On Windows, stop any running `runecall.exe` before running `cargo build --release` (executable file lock).
 - Never commit temporary scratch outputs in `target/`.
 
@@ -25,6 +29,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Preserve `build.rs`'s `/STACK:8388608` stack size for Rune on Windows.
 - All instant evaluation (maths, units/CSS/PPI, FX/crypto, dates/TZ, colours/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
 - Keep `config.toml` backwards-compatible using `#[serde(default)]` and keep legacy migration from prior names working in `src/config.rs`.
+- Plugin key convention: `Right` opens the plugin action drawer on list views only for plugins that did not declare the `grid` capability at handshake (host: `plugin_declares_grid` + the `Key::Right` arm in `handle_plugin_key`, src/app.rs; capabilities are declared by the plugin in its `initialize` reply and reach the host via `PluginHostEvent::Capabilities`). When adding any new plugin view component or framework change, explicitly decide whether it requires `Right` for its own navigation; if so, it must be covered by a declared capability (today `grid`; constants in crates/runecall-plugin-proto/src/lib.rs) so the key stays reserved plugin-wide and the drawer stays on `Ctrl+K` for that plugin. Never leave this implicit: an uncovered navigation component silently inherits Right-opens-drawer on list screens.
 
 ## Rune UI Gotchas
 - `on_input_change` forces instant commits and background worker `handle.update(...)` callbacks skip transitions by default; call `self.animate_if_enabled(tx)` in `src/app.rs` when typing or async results should animate.

@@ -239,8 +239,25 @@ fn inches_per_print_unit(u: &str) -> Option<f64> {
         .find_map(|(group, factor)| alias_matches(group, cleaned).then_some(*factor))
 }
 
+fn split_unit_conversion(input: &str) -> Option<(&str, &str)> {
+    let lower = input.to_ascii_lowercase();
+    for needle in [" to ", " in "] {
+        let mut search_from = 0;
+        while let Some(offset) = lower[search_from..].find(needle) {
+            let pos = search_from + offset;
+            let left = input[..pos].trim();
+            let right = input[pos + needle.len()..].trim();
+            if !right.is_empty() && split_num_unit(left).is_some() {
+                return Some((left, right));
+            }
+            search_from = pos + 1;
+        }
+    }
+    None
+}
+
 pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
-    let (left, right_full) = split_ci(input, " to ").or_else(|| split_ci(input, " in "))?;
+    let (left, right_full) = split_unit_conversion(input)?;
 
     // Check optional ` at <N> ppi|dpi|px` suffix for print sizing or CSS base override.
     let (right, at_clause) = if let Some((r, at)) = split_ci(right_full, " at ") {
@@ -281,9 +298,13 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
                 let inches = value * inches_per_print_unit(&from_unit)?;
                 inches / inches_per_print_unit(to_unit)?
             };
+            if !result.is_finite() {
+                return None;
+            }
+            let plain = ctx.locale.format_plain(result, 4);
             let formatted = format!("{} {to_unit}", ctx.locale.format_number(result, 4));
-            let copy = format!("{} {to_unit}", ctx.locale.format_plain(result, 4));
-            let swap = format!("{value} {to_unit} in {from_unit} at {ppi} ppi");
+            let copy = format!("{plain} {to_unit}");
+            let swap = format!("{plain} {to_unit} in {from_unit} at {at}");
             return Some(EvaluationResult::new(
                 EvalModule::Unit,
                 input,
@@ -314,9 +335,17 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         let tl = to_unit.to_ascii_lowercase();
         let px = if fl == "px" { value } else { value * base_px };
         let result = if tl == "px" { px } else { px / base_px };
+        if !result.is_finite() {
+            return None;
+        }
+        let plain = ctx.locale.format_plain(result, 4);
         let formatted = format!("{} {tl}", ctx.locale.format_number(result, 4));
-        let copy = format!("{} {tl}", ctx.locale.format_plain(result, 4));
-        let swap = format!("{} {tl} in {fl}", ctx.locale.format_plain(result, 4));
+        let copy = format!("{plain} {tl}");
+        let swap = if let Some(at) = at_clause {
+            format!("{plain} {tl} in {fl} at {at}")
+        } else {
+            format!("{plain} {tl} in {fl}")
+        };
         return Some(EvaluationResult::new(
             EvalModule::Unit,
             input,
@@ -330,6 +359,11 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
         ));
     }
 
+    // An `at` clause is only valid for the print/PPI and CSS branches above.
+    if at_clause.is_some() {
+        return None;
+    }
+
     // 3. Temperature (affine).
     if let (Some(from_temp), Some(to_temp)) = (canonical_temp(&from_unit), canonical_temp(to_unit))
     {
@@ -338,9 +372,10 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             return None;
         }
         let unit_label = to_unit.to_owned();
+        let plain = ctx.locale.format_plain(result, 4);
         let formatted = format!("{} {unit_label}", ctx.locale.format_number(result, 4));
-        let copy = format!("{} {unit_label}", ctx.locale.format_plain(result, 4));
-        let swap = format!("{value} {to_unit} in {from_unit}");
+        let copy = format!("{plain} {unit_label}");
+        let swap = format!("{plain} {to_unit} in {from_unit}");
         return Some(EvaluationResult::new(
             EvalModule::Unit,
             input,
@@ -364,14 +399,15 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
     if !result.is_finite() {
         return None;
     }
-    let unit_label = to_unit.split_whitespace().last().unwrap_or(to_unit);
+    let unit_label = to_unit;
     let decimals = if result.abs() >= 1.0 { 4 } else { 6 };
+    let plain = ctx.locale.format_plain(result, decimals);
     let formatted = format!(
         "{} {unit_label}",
         ctx.locale.format_number(result, decimals)
     );
-    let copy = format!("{} {unit_label}", ctx.locale.format_plain(result, decimals));
-    let swap = format!("{value} {unit_label} in {from_unit}");
+    let copy = format!("{plain} {unit_label}");
+    let swap = format!("{plain} {to_unit} in {from_unit}");
     Some(EvaluationResult::new(
         EvalModule::Unit,
         input,
@@ -543,6 +579,31 @@ mod tests {
         evaluate(q, &ctx).unwrap().formatted_output
     }
 
+    fn regression_linux_eval(q: &str) -> Option<EvaluationResult> {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        evaluate(q, &ctx)
+    }
+
+    #[test]
+    fn regression_linux_invalid_at_clause_is_rejected() {
+        assert!(regression_linux_eval("10 km to m at banana").is_none());
+        assert!(regression_linux_eval("23C to F at 72").is_none());
+    }
+
+    #[test]
+    fn regression_linux_nonfinite_ppi_results_are_rejected() {
+        assert!(regression_linux_eval("2 inches in px at 1e308 ppi").is_none());
+        assert!(regression_linux_eval("2em in px at 1e308px").is_none());
+    }
+
     #[test]
     fn physical_css_and_print_ppi_conversions() {
         assert_eq!(run("10ft in m"), "3.048 m");
@@ -632,5 +693,46 @@ mod tests {
         assert!(incomplete("10 km to m at 72 ppi", &ctx).is_none());
         assert!(evaluate("2rem in px at 18p", &ctx).is_none());
         assert!(evaluate("2rem in px at banana", &ctx).is_none());
+    }
+
+    #[test]
+    fn regression_unit_print_and_css_swaps_roundtrip() {
+        for (query, expected) in [
+            ("10 cm in inches at 96 ppi", "10 cm"),
+            ("2 inches in px at 72 ppi", "2 inches"),
+            ("2em in px at 18px", "2 em"),
+            ("36 px in em at 18px", "36 px"),
+        ] {
+            let result = regression_linux_eval(query).unwrap();
+            let swap = result.swapped_query().unwrap().to_owned();
+            let roundtrip = regression_linux_eval(&swap).unwrap();
+            assert_eq!(
+                roundtrip.formatted_output, expected,
+                "query {query:?} produced swap {swap:?}"
+            );
+        }
+        let css = regression_linux_eval("2em in px at 18px").unwrap();
+        assert!(css.swapped_query().unwrap().contains(" at 18px"));
+    }
+
+    #[test]
+    fn regression_unit_connectors_labels_and_swaps() {
+        let cfg = EngineConfig::default();
+        let rates = CurrencyRates::default();
+        let locale = LocaleFormat::for_tag("en-US");
+        let ctx = EngineContext {
+            config: &cfg,
+            now_unix: 1_800_000_000,
+            currency: &rates,
+            locale: &locale,
+        };
+        let inch = evaluate("10 in in cm", &ctx).unwrap();
+        assert_eq!(inch.formatted_output, "25.4 cm");
+        let nautical = evaluate("1 nmi to nautical miles", &ctx).unwrap();
+        assert_eq!(nautical.formatted_output, "1 nautical miles");
+        let temp = evaluate("23C to F", &ctx).unwrap();
+        let swapped_query = temp.swapped_query().expect("expected unit swap");
+        let roundtrip = evaluate(swapped_query, &ctx).unwrap();
+        assert_eq!(roundtrip.formatted_output, "23 C");
     }
 }

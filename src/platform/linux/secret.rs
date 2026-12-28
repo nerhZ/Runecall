@@ -222,14 +222,18 @@ pub fn protect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, Str
     Ok(out)
 }
 
-pub fn unprotect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, String> {
+fn ciphertext_body(data: &[u8]) -> Result<&[u8], String> {
     let Some(rest) = data.strip_prefix(HEADER) else {
         return Err("Unrecognised Linux local storage ciphertext header".to_owned());
     };
     if rest.len() < NONCE_LEN + 16 {
         return Err("Truncated local storage ciphertext".to_owned());
     }
-    let (nonce_bytes, ciphertext) = rest.split_at(NONCE_LEN);
+    Ok(rest)
+}
+
+fn decrypt_body_with_key(key: &[u8; KEY_LEN], body: &[u8]) -> Result<Vec<u8>, String> {
+    let (nonce_bytes, ciphertext) = body.split_at(NONCE_LEN);
     let cipher = ChaCha20Poly1305::new(key.into());
     let nonce = Nonce::from_slice(nonce_bytes);
     cipher
@@ -243,14 +247,33 @@ pub fn unprotect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, S
         .map_err(|_| "Local storage authentication failed".to_owned())
 }
 
+pub fn unprotect_with_key(key: &[u8; KEY_LEN], data: &[u8]) -> Result<Vec<u8>, String> {
+    let body = ciphertext_body(data)?;
+    decrypt_body_with_key(key, body)
+}
+
+fn unprotect_with_loader<F>(data: &[u8], load_key: F) -> Result<Vec<u8>, String>
+where
+    F: FnOnce() -> Result<[u8; KEY_LEN], String>,
+{
+    ciphertext_body(data)?;
+    let key = load_key()?;
+    unprotect_with_key(&key, data)
+}
+
 pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
     let key = load_or_create_key()?;
     protect_with_key(&key, data)
 }
 
 pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
-    let key = load_or_create_key()?;
-    unprotect_with_key(&key, data)
+    unprotect_with_loader(data, load_or_create_key)
+}
+
+/// Whether bytes have the complete `LC1 || nonce || ciphertext || tag` envelope shape.
+/// Authentication is separate: a damaged tag still has a recognizable structure.
+pub fn has_ciphertext_structure(data: &[u8]) -> bool {
+    data.starts_with(HEADER) && data.len() >= HEADER.len() + NONCE_LEN + 16
 }
 
 #[cfg(test)]
@@ -274,6 +297,33 @@ mod tests {
             )))
         );
         assert_eq!(state_keyfile_path(None, None), None);
+    }
+
+    #[test]
+    fn regression_linux_unprotect_validates_before_loading_key() {
+        for data in [
+            b"ordinary legacy payload".as_slice(),
+            b"LC1short".as_slice(),
+        ] {
+            let loaded = std::cell::Cell::new(false);
+            let result = unprotect_with_loader(data, || {
+                loaded.set(true);
+                Ok([0x42u8; KEY_LEN])
+            });
+            assert!(result.is_err());
+            assert!(!loaded.get(), "key loader called for {data:?}");
+        }
+
+        let key = [0x42u8; KEY_LEN];
+        let encrypted = protect_with_key(&key, b"secret").unwrap();
+        let loaded = std::cell::Cell::new(false);
+        let decrypted = unprotect_with_loader(&encrypted, || {
+            loaded.set(true);
+            Ok(key)
+        })
+        .unwrap();
+        assert!(loaded.get());
+        assert_eq!(decrypted, b"secret");
     }
 
     #[test]

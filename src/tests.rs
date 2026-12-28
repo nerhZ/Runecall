@@ -22,6 +22,14 @@ use crate::usage::Usage;
 use crate::view;
 
 fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost) {
+    state_with_paths(host, windows, StatePaths::default())
+}
+
+fn state_with_paths(
+    host: FakeHost,
+    windows: Vec<WindowEntry>,
+    paths: StatePaths,
+) -> (AppState, FakeHost) {
     let store = Arc::new(ClipboardStore::new(Vec::new()));
     let paused_signal = Arc::new(AtomicBool::new(false));
     let visible_signal = Arc::new(AtomicBool::new(false));
@@ -32,7 +40,7 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         visible_signal,
         catalog: Catalog::default(),
         usage: Usage::default(),
-        paths: StatePaths::default(),
+        paths,
         paused: false,
         startup_warning: None,
         config_issues: Vec::new(),
@@ -41,7 +49,6 @@ fn state_with(host: FakeHost, windows: Vec<WindowEntry>) -> (AppState, FakeHost)
         search_service: None,
         live_eval_service: None,
         icons: HashMap::new(),
-        notes: crate::notes::NoteStore::default(),
         timers: crate::timers::TimerState::default(),
         timer_service: None,
         settings_window: None,
@@ -136,6 +143,14 @@ fn tap_key(rt: &mut Runtime<AppState>, name: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
+}
+
+fn element_paths_for_key(rt: &Runtime<AppState>, key: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+        .map(|element| element.path)
+        .collect()
 }
 
 fn result_row_layout_key(rt: &Runtime<AppState>, row_id: &str) -> String {
@@ -2119,6 +2134,455 @@ fn poll_app_registers_both_hotkeys_independently_with_raw_chords() {
             .startup_warning
             .as_deref()
             .is_some_and(|warning| warning.contains("not a chord"))
+    );
+}
+
+#[test]
+fn startup_hotkey_conflict_warns_with_rebind_hint_and_keeps_other_bindings() {
+    use crate::model::HotkeyTarget;
+    use crate::platform::HotkeyErrorKind;
+
+    // Main hotkey conflicts with another app: distinct message + rebind CTA, clipboard
+    // unaffected. Injection is chord-keyed like a real OS conflict: only attempts at that
+    // chord fail, whatever the target.
+    let (mut rt, host) = runtime();
+    host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::Conflict));
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(s.shortcuts_ready, "a conflict must not retry forever");
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains("Alt+Space is already registered by another app"),
+        "distinct conflict message, got: {warning}"
+    );
+    assert!(
+        warning.contains("Open Settings to choose another hotkey"),
+        "rebind call-to-action, got: {warning}"
+    );
+    let updates = host.hotkey_updates();
+    assert!(
+        !updates
+            .iter()
+            .any(|(target, _)| *target == HotkeyTarget::Main),
+        "conflicting main hotkey must not register"
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|(target, chord)| { *target == HotkeyTarget::Clipboard && chord == "ctrl+alt+j" }),
+        "clipboard hotkey still registers independently"
+    );
+
+    // Clipboard hotkey conflicts: distinct message + rebind CTA, main unaffected.
+    let (mut rt, host) = runtime();
+    host.set_hotkey_error("ctrl+alt+j", Some(HotkeyErrorKind::Conflict));
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(s.shortcuts_ready);
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains("Clipboard hotkey: Ctrl+Alt+J is already registered by another app"),
+        "distinct clipboard conflict message, got: {warning}"
+    );
+    assert!(
+        warning.contains("Open Settings to choose another hotkey"),
+        "rebind call-to-action, got: {warning}"
+    );
+    let updates = host.hotkey_updates();
+    assert!(
+        updates
+            .iter()
+            .any(|(target, chord)| { *target == HotkeyTarget::Main && chord == "alt+space" }),
+        "main hotkey still registers independently"
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|(target, _)| *target == HotkeyTarget::Clipboard),
+        "conflicting clipboard hotkey must not register"
+    );
+}
+
+#[test]
+fn startup_hotkey_not_running_retries_on_typed_error_before_warning() {
+    use crate::model::HotkeyTarget;
+
+    // The shortcut-service condition is global (rune-wide), so while it is down nothing
+    // registers and no warning fires yet; the retry loop keeps polling.
+    let (mut rt, host) = runtime();
+    host.set_shortcut_service_down(true);
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(!s.shortcuts_ready, "NotRunning keeps the retry loop alive");
+        assert_eq!(s.shortcut_attempts, 1);
+        assert!(
+            s.startup_warning.is_none(),
+            "no warning while the retry loop is still running"
+        );
+    });
+    assert!(
+        host.hotkey_updates().is_empty(),
+        "nothing registers while the shortcut service is down"
+    );
+
+    // Once the service is back, the same poll registers both hotkeys without any warning.
+    host.set_shortcut_service_down(false);
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(s.shortcuts_ready);
+        assert!(s.startup_warning.is_none());
+    });
+    let updates = host.hotkey_updates();
+    assert!(
+        updates
+            .iter()
+            .any(|(target, chord)| { *target == HotkeyTarget::Main && chord == "alt+space" }),
+        "main hotkey registers once the service is back"
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|(target, chord)| { *target == HotkeyTarget::Clipboard && chord == "ctrl+alt+j" }),
+        "clipboard hotkey registers once the service is back"
+    );
+}
+
+#[test]
+fn startup_hotkey_persistent_not_running_warns_with_service_guidance() {
+    // Retry exhaustion: the service never came up, so both hotkeys warn with chord context
+    // and service guidance instead of a rebind hint that could not fix anything.
+    let (mut rt, host) = runtime();
+    host.set_shortcut_service_down(true);
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = u8::MAX; // retry budget already exhausted
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+        assert!(s.shortcuts_ready, "exhausted retries stop retrying");
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains("Could not register Alt+Space: the shortcut service is not running yet"),
+        "main warning names its chord, got: {warning}"
+    );
+    assert!(
+        warning.contains(
+            "Clipboard hotkey: Could not register Ctrl+Alt+J: the shortcut service is not running yet"
+        ),
+        "clipboard warning names its chord, got: {warning}"
+    );
+    assert!(
+        warning.contains("retries automatically on the next launch"),
+        "service guidance, got: {warning}"
+    );
+    assert!(
+        !warning.contains("Open Settings"),
+        "rebinding cannot fix a stopped service, got: {warning}"
+    );
+}
+
+#[test]
+fn startup_hotkey_non_chord_failures_use_variant_guidance() {
+    use crate::platform::HotkeyErrorKind;
+
+    // Permission denied: chord context plus permission guidance, not a rebind hint.
+    let (mut rt, host) = runtime();
+    host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::PermissionDenied));
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = String::new();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains("Could not register Alt+Space: shortcut permission was declined"),
+        "chord context, got: {warning}"
+    );
+    assert!(warning.contains("permission prompt"), "got: {warning}");
+    assert!(!warning.contains("Open Settings"), "got: {warning}");
+
+    // Unsupported session: chord context plus tray guidance, not a rebind hint.
+    let (mut rt, host) = runtime();
+    host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::Unsupported));
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = String::new();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains(
+            "Could not register Alt+Space: global shortcuts are unsupported in this desktop session"
+        ),
+        "chord context, got: {warning}"
+    );
+    assert!(warning.contains("tray icon"), "got: {warning}");
+    assert!(!warning.contains("Open Settings"), "got: {warning}");
+}
+
+#[test]
+fn startup_hotkey_backend_failure_names_chord_with_rebind_hint() {
+    use crate::platform::HotkeyErrorKind;
+
+    // Raw backend details gain chord context on both main and clipboard and keep the rebind
+    // hint, because a backend refusal is often chord-specific (for example a Windows
+    // RegisterHotKey access-denied when another app holds the chord).
+    let (mut rt, host) = runtime();
+    host.set_hotkey_error(
+        "alt+space",
+        Some(HotkeyErrorKind::Backend("native status 5".into())),
+    );
+    host.set_hotkey_error(
+        "ctrl+alt+j",
+        Some(HotkeyErrorKind::Backend("native status 5".into())),
+    );
+    rt.update(|s, _| {
+        s.shortcuts_ready = false;
+        s.shortcut_attempts = 0;
+        s.startup_warning = None;
+        s.settings.hotkey = "alt+space".into();
+        s.settings.clipboard_hotkey = "ctrl+alt+j".into();
+    });
+    rt.update(|s, tx| {
+        let _ = crate::app::poll_app(s, 0.0, tx);
+    });
+    let warning = rt.state.startup_warning.clone().unwrap_or_default();
+    assert!(
+        warning.contains("Could not register Alt+Space: native status 5"),
+        "main chord context, got: {warning}"
+    );
+    assert!(
+        warning.contains("Clipboard hotkey: Could not register Ctrl+Alt+J: native status 5"),
+        "clipboard chord context, got: {warning}"
+    );
+    assert!(
+        warning.contains("Open Settings to choose another hotkey"),
+        "rebind hint, got: {warning}"
+    );
+}
+
+#[test]
+fn live_rebind_conflict_shows_distinct_error_and_recovers() {
+    use crate::model::HotkeyTarget;
+    use crate::platform::HotkeyErrorKind;
+
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert!(rt.state.settings_window_open);
+
+    host.set_hotkey_error("ctrl+shift+v", Some(HotkeyErrorKind::Conflict));
+    rt.update(|s, tx| s.start_recording_hotkey(HotkeyTarget::Clipboard, tx));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        ),
+    );
+
+    // The conflict is distinct from an invalid chord and keeps the recorder open for a retry.
+    let notice = rt.state.settings_notice.clone().unwrap_or_else(|| {
+        panic!("expected a settings notice after the conflicting rebind");
+    });
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(
+        notice
+            .text
+            .contains("Ctrl+Shift+V is already registered by another app"),
+        "distinct conflict message, got: {}",
+        notice.text
+    );
+    assert!(
+        notice.text.contains("try another combination"),
+        "rebind call-to-action, got: {}",
+        notice.text
+    );
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(HotkeyTarget::Clipboard),
+        "recording stays open so another chord can be pressed immediately"
+    );
+    assert!(
+        rt.state.settings.clipboard_hotkey.is_empty(),
+        "a conflicting rebind must not persist"
+    );
+    assert!(
+        !host.hotkey_updates().iter().any(|(target, chord)| {
+            *target == HotkeyTarget::Clipboard && chord == "ctrl+shift+v"
+        }),
+        "the conflicting chord must not reach the host log as registered"
+    );
+
+    // Clearing the conflict lets the very next recorded chord succeed.
+    host.set_hotkey_error("ctrl+shift+v", None);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("b".into()),
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        ),
+    );
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+b");
+    assert!(
+        host.hotkey_updates().iter().any(|(target, chord)| {
+            *target == HotkeyTarget::Clipboard && chord == "ctrl+shift+b"
+        }),
+        "the follow-up chord registers after the conflict clears"
+    );
+}
+
+#[test]
+fn live_rebind_service_down_uses_service_guidance() {
+    use crate::model::HotkeyTarget;
+
+    let (mut rt, host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert!(rt.state.settings_window_open);
+
+    host.set_shortcut_service_down(true);
+    rt.update(|s, tx| s.start_recording_hotkey(HotkeyTarget::Clipboard, tx));
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("v".into()),
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        ),
+    );
+
+    let notice = rt.state.settings_notice.clone().unwrap_or_else(|| {
+        panic!("expected a settings notice after the failed rebind");
+    });
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(
+        notice
+            .text
+            .contains("Could not register Ctrl+Shift+V: the shortcut service is not running yet"),
+        "chord context, got: {}",
+        notice.text
+    );
+    assert!(
+        notice.text.contains("try again shortly"),
+        "service guidance, got: {}",
+        notice.text
+    );
+    assert!(
+        !notice.text.contains("try another combination"),
+        "rebinding cannot fix a stopped service, got: {}",
+        notice.text
+    );
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(HotkeyTarget::Clipboard),
+        "recording stays open so the chord can be retried"
+    );
+
+    // Service recovery lets the very next recorded chord succeed.
+    host.set_shortcut_service_down(false);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("b".into()),
+            Mods {
+                ctrl: true,
+                shift: true,
+                ..Mods::default()
+            },
+        ),
+    );
+    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+b");
+}
+
+#[test]
+fn entry_hotkey_conflict_reports_issue_and_keeps_other_entries() {
+    use crate::model::HotkeyTarget;
+    use crate::platform::HotkeyErrorKind;
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.local
+            .app_hotkeys
+            .insert("app:visual-studio-code".into(), "ctrl+alt+v".into());
+        s.local
+            .app_hotkeys
+            .insert("app:microsoft-edge".into(), "ctrl+alt+m".into());
+    });
+    // Chord-keyed like a real OS conflict: only the entry attempting ctrl+alt+v fails.
+    host.set_hotkey_error("ctrl+alt+v", Some(HotkeyErrorKind::Conflict));
+    rt.update(|s, _| s.sync_entry_hotkeys());
+
+    assert!(
+        rt.state.entry_hotkey_issues.iter().any(|issue| {
+            issue.contains("app:visual-studio-code")
+                && issue.contains("Ctrl+Alt+V is already registered by another app")
+        }),
+        "distinct conflict issue for the failing entry, got: {:?}",
+        rt.state.entry_hotkey_issues
+    );
+    let updates = host.hotkey_updates();
+    assert!(
+        !updates.iter().any(|(target, _)| matches!(
+            target,
+            HotkeyTarget::Entry(id) if id == "app:visual-studio-code"
+        )),
+        "the conflicting entry must not register"
+    );
+    assert!(
+        updates.iter().any(|(target, chord)| {
+            matches!(target, HotkeyTarget::Entry(id) if id == "app:microsoft-edge")
+                && chord == "ctrl+alt+m"
+        }),
+        "other entry hotkeys still register independently"
     );
 }
 
@@ -4625,7 +5089,7 @@ fn file_search_triggers_from_f_keyword_only_without_files_scope_tab() {
         "the launcher has no Files scope tab"
     );
     assert!(
-        rt.find("scope-all").is_none() && rt.find("scope-notes").is_none(),
+        rt.find("scope-all").is_none(),
         "the launcher has no permanent scope rail"
     );
     rt.update(|s, _| {
@@ -5746,33 +6210,53 @@ fn settings_clear_clipboard_modal_survives_launcher_overlay() {
 }
 
 #[test]
-fn alt_s_opens_settings_window_from_query_and_action_panel() {
+fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert!(!rt.state.visible);
-    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-    // A second shortcut keeps the single Settings window open and focused.
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
-
-    // Command-form Alt+S (platform key event variant) works too.
-    rt.update(|s, tx| s.show(tx));
-    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.settings_window_open);
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
-    assert!(rt.state.settings_window_open);
-    assert!(!rt.state.visible);
+    assert!(!rt.state.settings_window_open);
 
-    // From the focused Action Panel filter, Alt+S closes the panel and opens Settings.
-    rt.update(|s, tx| s.show(tx));
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Right));
+    rt.update(|s, _| s.subview = Some(SubView::HiddenPinned));
+    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(!rt.state.settings_window_open);
+    // Ctrl+, still opens Settings while a subview is active.
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    assert!(rt.state.settings_window_open);
+
+    rt.update(|s, tx| {
+        s.close_settings_window(tx);
+        s.subview = None;
+        s.show(tx);
+        let _ = s.open_panel(tx);
+    });
     assert!(rt.state.panel_open);
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    assert!(!rt.state.settings_window_open);
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_window_open);
+    // Opening Settings from the panel closes the panel and hides the launcher.
     assert!(!rt.state.panel_open);
     assert!(!rt.state.visible);
+
+    rt.update(|s, tx| {
+        s.close_settings_window(tx);
+        s.show(tx);
+        s.panel_open = false;
+        s.subview = None;
+        s.modal = Modal::None;
+    });
+    rt.update(|s, tx| {
+        let handled =
+            crate::app::handle_app_key(s, &with_mods(Key::Text("s".into()), Mods::ALT), tx);
+        assert!(!handled);
+        assert!(!s.settings_window_open);
+    });
+    rt.update(|s, tx| {
+        let handled = crate::app::handle_app_key(s, &with_mods(Key::Command(','), ctrl()), tx);
+        assert!(handled);
+        assert!(s.settings_window_open);
+    });
 }
 
 #[test]
@@ -6271,7 +6755,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     // Backspace on a non-text Settings control never leaks into the hidden launcher query.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cod");
-    send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
@@ -6382,10 +6866,12 @@ fn guide_initial_focus_follows_custom_clipboard_keyword() {
 }
 
 #[test]
-fn settings_hotkeys_plugins_link_opens_plugins_tab() {
+fn settings_hotkeys_plugins_link_opens_installed_subtab() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
-        s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx);
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+        s.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Marketplace, tx);
+        s.open_settings_tab(crate::model::SettingsTab::Hotkeys, tx);
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("hotkeys-plugins-card").is_some());
@@ -6395,6 +6881,10 @@ fn settings_hotkeys_plugins_link_opens_plugins_tab() {
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Installed
+    );
 }
 
 #[test]
@@ -7752,7 +8242,7 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     assert_eq!(rt.state.clipboard_count, 7);
 }
 
-// ---- Phase A: generators, timers, notes, system extras ---------------------------------------
+// ---- Phase A: generators, timers, system extras ----------------------------------------------
 
 #[test]
 fn generator_results_regenerate_from_action_panel() {
@@ -7857,81 +8347,6 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
 }
 
 #[test]
-fn notes_view_browses_read_only_files_and_copies_only_contents() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Groceries.md"), "oat milk\nlemons").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(notes_dir.join("Ideas.md"), "build a launcher").unwrap();
-    let (mut rt, host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-
-    paste(&mut rt, "notes ");
-    assert_eq!(rt.state.scope, Scope::Notes);
-    assert_eq!(rt.state.results[0].id, "builtin:notes");
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    assert!(rt.find("notes-view").is_some());
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-    assert_eq!(rt.state.notes.notes.len(), 2);
-    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
-
-    // Ctrl+Enter copies only the body, never the file-name title, and closes the overlay.
-    send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert_eq!(
-        host.copied().last().map(String::as_str),
-        Some("build a launcher")
-    );
-    assert!(!rt.state.visible);
-
-    // Reopen, switch notes with Alt+Up, and copy the new body.
-    rt.update(|s, tx| {
-        s.show(tx);
-        s.enter_view(Scope::Notes, "", tx);
-    });
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-    send(&mut rt, with_mods(Key::Up, Mods::ALT));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-    send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert_eq!(
-        host.copied().last().map(String::as_str),
-        Some("oat milk\nlemons")
-    );
-
-    // Typing filters the list and arrows select a matching file.
-    rt.update(|s, tx| {
-        s.show(tx);
-        s.enter_view(Scope::Notes, "", tx);
-    });
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Enter));
-    paste(&mut rt, "ideas");
-    assert_eq!(rt.state.notes_visible_indices().len(), 1);
-    send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
-
-    // External edits are picked up the next time the view opens.
-    std::fs::write(notes_dir.join("Ideas.md"), "changed outside").unwrap();
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.notes.active().unwrap().body, "changed outside");
-
-    // Esc leaves the notes view and returns focus to the search field.
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    assert!(rt.state.visible);
-    assert_eq!(rt.presented_focus_key(), Some("query"));
-}
-
-#[test]
 fn system_extras_confirm_and_execute_through_fake_host() {
     // Hibernate asks for confirmation before calling the host.
     let (mut rt, host) = runtime();
@@ -7980,201 +8395,6 @@ fn system_extras_confirm_and_execute_through_fake_host() {
 }
 
 #[test]
-fn notes_buttons_are_reachable_with_arrows_including_folder_and_empty_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Groceries.md"), "oat milk").unwrap();
-    let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-
-    // Right at the end of the empty filter enters the action row.
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-copy"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-edit"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-folder"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-copy"));
-    send(&mut rt, key(Key::Left));
-    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
-    send(&mut rt, key(Key::Up));
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-
-    // Empty-state Open Notes Folder is reachable and activates.
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore {
-            dir: Some(notes_dir.clone()),
-            ..Default::default()
-        };
-    });
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-empty-folder"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("notes-back"));
-    send(&mut rt, key(Key::Left));
-    assert_eq!(rt.presented_focus_key(), Some("notes-empty-folder"));
-}
-
-#[test]
-fn note_zoom_renders_markdown_cycles_buttons_scrolls_and_copies_without_closing() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    let body = format!(
-        "# Long note\n\n**Bold** and *italic* and `code` with [safe](https://example.com).\n\n- one\n- two\n\n{}\n",
-        (1..=40)
-            .map(|i| format!(
-                "Paragraph {i} with enough text to wrap across several lines in the zoom reader."
-            ))
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    );
-    std::fs::write(notes_dir.join("Long note.md"), &body).unwrap();
-    let (mut rt, host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-
-    // Enter zooms the highlighted note into the scrollable modal.
-    send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
-    assert!(rt.find("note-zoom-dialog").is_some());
-    assert!(rt.find("note-zoom-scroll").is_some());
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
-    assert!(
-        rt.state.note_zoom_scroll_max > 0.0,
-        "rendered markdown should be scrollable"
-    );
-
-    // Left/Right cycle every action button and wrap.
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-edit"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-folder"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-close"));
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
-    send(&mut rt, key(Key::Left));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-close"));
-
-    // Scrolling works while a button is focused.
-    send(&mut rt, key(Key::Down));
-    settle(&mut rt);
-    assert!(
-        rt.state.note_zoom_scroll_offset > 0.5,
-        "Down should scroll the note body even with an action button focused"
-    );
-    send(&mut rt, key(Key::Home));
-    settle(&mut rt);
-    assert!(rt.state.note_zoom_scroll_offset < 0.5);
-
-    // Enter on the focused Copy button copies and also keeps the modal open.
-    send(&mut rt, key(Key::Right));
-    assert_eq!(rt.presented_focus_key(), Some("note-zoom-copy"));
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(
-        host.copied().last().map(String::as_str),
-        Some(body.as_str())
-    );
-    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
-
-    // Ctrl+Enter copies the raw body only and keeps the modal open.
-    send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert_eq!(
-        host.copied().last().map(String::as_str),
-        Some(body.as_str())
-    );
-    assert!(rt.state.visible);
-    assert!(matches!(rt.state.modal, Modal::NoteZoom { .. }));
-    assert!(rt.find("note-zoom-dialog").is_some());
-    assert!(
-        host.huds()
-            .iter()
-            .any(|(title, _)| title == "Copied note contents")
-    );
-
-    // Esc closes only the zoom modal and restores focus to the filter.
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-    // A second Esc leaves Notes.
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-}
-
-#[test]
-fn note_zoom_opens_first_visible_filtered_note_and_ignores_empty_matches() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Alpha.md"), "alpha body").unwrap();
-    std::fs::write(notes_dir.join("Beta.md"), "beta body").unwrap();
-    let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.notes.set_active("Alpha.md");
-        s.invalidate_snapshot();
-    });
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    paste(&mut rt, "beta");
-    assert_eq!(rt.state.notes.active().unwrap().id, "Alpha.md");
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(
-        rt.state.modal,
-        Modal::NoteZoom {
-            id: "Beta.md".into()
-        }
-    );
-
-    send(&mut rt, key(Key::Escape));
-    rt.update(|s, _| s.notes_filter = rune::TextEdit::new("zzzz"));
-    rt.frame(1.0 / 60.0);
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
-    send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-}
-
-#[test]
-fn refresh_notes_clears_cache_when_folder_disappears() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Alpha.md"), "alpha body").unwrap();
-    let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.modal = Modal::NoteZoom {
-            id: "Alpha.md".into(),
-        };
-    });
-    std::fs::remove_dir_all(&notes_dir).unwrap();
-    rt.update(|s, _| {
-        assert!(s.refresh_notes());
-    });
-    assert!(rt.state.notes.notes.is_empty());
-    assert_eq!(rt.state.modal, Modal::None);
-}
-
-#[test]
 fn markdown_links_only_launch_safe_urls() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| s.open_markdown_link("javascript:alert(1)", tx));
@@ -8186,49 +8406,6 @@ fn markdown_links_only_launch_safe_urls() {
         host.launches().last(),
         Some(crate::model::LaunchTarget::Url(url)) if url == "https://example.com/docs"
     ));
-}
-
-#[test]
-fn notes_open_in_editor_and_show_folder_use_host_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Groceries.md"), "oat milk").unwrap();
-    let (mut rt, host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-    rt.update(|s, tx| s.open_subview(SubView::Notes, tx));
-    rt.frame(1.0 / 60.0);
-    assert!(rt.find("notes-copy").is_some());
-    assert!(rt.find("notes-edit").is_some());
-    assert!(rt.find("notes-folder").is_some());
-
-    send(&mut rt, with_mods(Key::Command('e'), ctrl()));
-    assert!(
-        host.opened_editors()
-            .last()
-            .is_some_and(|path| path.ends_with("Groceries.md")),
-        "{:?}",
-        host.opened_editors()
-    );
-    assert!(!rt.state.visible);
-
-    rt.update(|s, tx| {
-        s.show(tx);
-        s.open_subview(SubView::Notes, tx);
-    });
-    rt.frame(1.0 / 60.0);
-    tap_key(&mut rt, "notes-folder");
-    assert!(
-        host.opened_folders()
-            .iter()
-            .any(|path| std::path::Path::new(path) == notes_dir),
-        "{:?}",
-        host.opened_folders()
-    );
-    assert!(!rt.state.visible);
 }
 
 #[test]
@@ -8391,51 +8568,6 @@ fn url_action_panel_inspects_typed_urls_and_date_extras_evaluate() {
         .set_query_text("workdays between 2026-01-01 and 2026-01-31");
     assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
     assert_eq!(rt.state.results[0].title, "22 workdays");
-}
-
-#[test]
-fn notes_scope_after_files_lists_searches_and_opens_notes() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    std::fs::write(notes_dir.join("Groceries.md"), "oat milk\nlemons").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    std::fs::write(notes_dir.join("Ideas.md"), "build a launcher").unwrap();
-    let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-
-    // The `note` keyword opens the Notes view from the dashboard.
-    paste(&mut rt, "note ");
-    assert_eq!(rt.state.scope, Scope::Notes);
-    assert!(rt.find("view-breadcrumb").is_some());
-    assert!(rt.find("scope-notes").is_none());
-    assert_eq!(rt.state.results[0].id, "builtin:notes");
-    assert_eq!(rt.state.results[1].kind, RowKind::Note);
-    assert_eq!(rt.state.results[1].title, "Ideas");
-    assert_eq!(rt.state.results[2].title, "Groceries");
-
-    // Enter on a note opens the read-only Notes viewer with the filter focused.
-    send(&mut rt, key(Key::Down));
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Ideas");
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
-
-    // Esc returns to the Notes scope; searching filters its notes.
-    send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.scope, Scope::Notes);
-    paste(&mut rt, "groceries");
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].kind, RowKind::Note);
-    assert_eq!(rt.state.results[0].title, "Groceries");
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    assert_eq!(rt.state.notes.active().unwrap().title, "Groceries");
-    assert_eq!(rt.presented_focus_key(), Some("notes-filter"));
 }
 
 #[test]
@@ -10943,38 +11075,6 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
 }
 
 #[test]
-fn notes_refresh_invalidates_search_results_when_returning_to_all() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    std::fs::create_dir_all(&notes_dir).unwrap();
-    let (mut rt, _host) = runtime();
-    rt.update(|s, _| {
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.invalidate_snapshot();
-    });
-    paste(&mut rt, "notes ");
-    send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Notes));
-    std::fs::write(notes_dir.join("Alpha.md"), "unique body text").unwrap();
-    rt.update(|s, _| {
-        assert!(s.refresh_notes());
-    });
-    send(&mut rt, key(Key::Escape));
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.scope, Scope::Notes);
-    rt.update(|s, _| s.set_query_text("unique body"));
-    rt.frame(1.0 / 60.0);
-    assert!(
-        rt.state
-            .results
-            .iter()
-            .any(|row| row.kind == RowKind::Note && row.title == "Alpha"),
-        "refreshed note file should be searchable immediately after closing Notes"
-    );
-}
-
-#[test]
 fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
@@ -11042,8 +11142,8 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("emoji-picker").is_some());
-    assert!(rt.find("emoji-grid").is_some());
-    assert!(rt.find("emoji-cell-0").is_some());
+    assert!(rt.find("emoji-grid-emoji-0").is_some());
+    assert!(rt.find("emoji-cell-emoji-1f680").is_some());
     assert!(rt.find("emoji-category-button").is_some());
     assert!(rt.find("emoji-tone-button").is_some());
     assert!(rt.find("action-panel").is_none());
@@ -11097,7 +11197,7 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     assert_eq!(rt.state.selected, rt.state.results.len() - 1);
     send(&mut rt, key(Key::Home));
     assert_eq!(rt.state.selected, 0);
-    let grid_y = rt.find("emoji-grid").unwrap().1;
+    let grid_y = rt.find("emoji-grid-emoji-0").unwrap().1;
 
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert_eq!(
@@ -11106,9 +11206,12 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     );
     assert!(rt.find("emoji-category-menu").is_some());
     assert!(rt.find("emoji-category-8").is_some());
-    assert!(rt.find("emoji-grid").is_some(), "grid stays mounted");
+    assert!(
+        rt.find("emoji-grid-emoji-0").is_some(),
+        "grid stays mounted"
+    );
     assert_eq!(
-        rt.find("emoji-grid").unwrap().1,
+        rt.find("emoji-grid-emoji-0").unwrap().1,
         grid_y,
         "dropdown overlays the grid without pushing it down"
     );
@@ -11594,38 +11697,6 @@ fn empty_clipboard_keeps_filter_bar_and_returns_to_all() {
     );
     tap_key(&mut rt, "clip-filter-all");
     assert_eq!(rt.state.clip_filter, crate::model::ClipFilter::All);
-}
-
-#[test]
-fn save_as_note_without_notes_folder_reports_error() {
-    let (mut rt, _host) = runtime();
-    rt.update(|s, tx| {
-        s.clipboard
-            .replace_all(vec![crate::model::ClipEntry::from_text(
-                "clip-note".into(),
-                "Meeting notes".into(),
-                s.now,
-            )]);
-        s.set_scope(Scope::Clipboard, tx);
-        s.set_query_text("");
-    });
-    rt.frame(1.0 / 60.0);
-    rt.update(|s, tx| {
-        assert!(s.open_panel(tx));
-    });
-    rt.frame(1.0 / 60.0);
-    let action = rt
-        .state
-        .panel_actions
-        .iter()
-        .position(|action| *action == PanelAction::SaveAsNote)
-        .expect("Save as Note action");
-    rt.update(|s, tx| s.activate_panel_index(action, tx));
-    rt.frame(1.0 / 60.0);
-    assert!(rt.state.notes.notes.is_empty());
-    let notice = rt.state.notice.as_ref().expect("save error notice");
-    assert_eq!(notice.tone, NoticeTone::Error);
-    assert!(notice.text.contains("Could not save note"));
 }
 
 #[test]
@@ -12611,58 +12682,6 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
             .unwrap()
             .text
             .contains("Saved image to")
-    );
-}
-
-#[test]
-fn save_clipboard_as_note_creates_titled_file_with_raw_contents() {
-    let dir = tempfile::tempdir().unwrap();
-    let notes_dir = dir.path().join("notes");
-    let (mut rt, _host) = runtime();
-    rt.update(|s, tx| {
-        s.paths.notes_dir = Some(notes_dir.clone());
-        s.notes = crate::notes::NoteStore::load_dir(&notes_dir).unwrap();
-        s.clipboard
-            .replace_all(vec![crate::model::ClipEntry::from_text(
-                "clip-note".into(),
-                "Meeting notes\nLine two".into(),
-                s.now,
-            )]);
-        s.set_scope(Scope::Clipboard, tx);
-        s.set_query_text("");
-    });
-    rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].id, "clip-note");
-    rt.update(|s, tx| {
-        assert!(s.open_panel(tx));
-    });
-    rt.frame(1.0 / 60.0);
-    let action = rt
-        .state
-        .panel_actions
-        .iter()
-        .position(|action| *action == PanelAction::SaveAsNote)
-        .expect("Save as Note action");
-    rt.update(|s, tx| s.activate_panel_index(action, tx));
-    rt.frame(1.0 / 60.0);
-    assert!(!rt.state.panel_open);
-    assert_eq!(rt.state.notes.notes.len(), 1);
-    let note = &rt.state.notes.notes[0];
-    assert_eq!(note.id, "Meeting notes.md");
-    assert_eq!(note.title, "Meeting notes");
-    assert_eq!(note.body, "Meeting notes\nLine two");
-    assert_eq!(rt.state.notes.active_id.as_deref(), Some(note.id.as_str()));
-    assert_eq!(
-        std::fs::read_to_string(notes_dir.join("Meeting notes.md")).unwrap(),
-        "Meeting notes\nLine two"
-    );
-    assert!(
-        rt.state
-            .notice
-            .as_ref()
-            .unwrap()
-            .text
-            .contains("Saved note")
     );
 }
 
@@ -13775,8 +13794,8 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     assert_eq!(rt.state.onboarding_slide, 4);
     tap_key(&mut rt, "onboarding-back");
     assert_eq!(rt.state.onboarding_slide, 3);
-    tap_key(&mut rt, "onboarding-dot-6");
-    assert_eq!(rt.state.onboarding_slide, 6);
+    tap_key(&mut rt, "onboarding-dot-7");
+    assert_eq!(rt.state.onboarding_slide, 7);
     assert!(
         rt.state.onboarding_slide + 1 == crate::onboarding::SLIDE_COUNT,
         "last slide reached"
@@ -13787,7 +13806,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 6);
+    assert_eq!(rt.state.onboarding_slide, 7);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
 
     // Enter on the dialog advances; on the last slide it finishes and persists completion.
@@ -13852,7 +13871,6 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
         search_service: None,
         live_eval_service: None,
         icons: HashMap::new(),
-        notes: crate::notes::NoteStore::default(),
         timers: crate::timers::TimerState::default(),
         timer_service: None,
         settings_window: None,
@@ -14415,7 +14433,11 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
         "patch notes",
         Action::Builtin(BuiltinAction::OpenPatchNotes),
     );
-    check(&mut rt, "notes", Action::Builtin(BuiltinAction::OpenNotes));
+    check(
+        &mut rt,
+        "update",
+        Action::Builtin(BuiltinAction::CheckForUpdates),
+    );
     for (query, action) in [
         ("snap left", SystemAction::SnapLeft),
         ("snap right", SystemAction::SnapRight),
@@ -14910,6 +14932,8 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
                     value: "Value".into(),
                     tone: runecall_plugin_proto::ui::Tone::Accent,
                 }],
+                markdown_first: false,
+                separate_boxes: false,
             },
             actions: None,
             ..DetailView::default()
@@ -15544,6 +15568,123 @@ fn plugin_keyword_query_prefills_search_and_command_open_query() {
 }
 
 #[test]
+fn plugin_footer_shows_opted_in_shortcut_hints_only() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView, View,
+    };
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+
+    let action = |id: &str, title: &str, shortcut: Option<&str>, footer_hint: bool| Action {
+        id: id.into(),
+        title: title.into(),
+        shortcut: shortcut.map(str::to_owned),
+        footer_hint,
+        kind: ActionKind::Callback {
+            payload: serde_json::Value::Null,
+        },
+        ..Default::default()
+    };
+    let frame = runecall_plugin_proto::ui::RenderFrame {
+        nav: runecall_plugin_proto::ui::NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: "root".into(),
+            title: "Notes".into(),
+            sections: vec![ListSection {
+                title: None,
+                subtitle: None,
+                items: vec![ListItem {
+                    id: "alpha".into(),
+                    title: "Alpha".into(),
+                    actions: Some(ActionPanel {
+                        sections: vec![ActionSection {
+                            title: None,
+                            actions: vec![
+                                action("open-note", "Open in Obsidian", None, false),
+                                action("preview-note", "Preview Note", Some("Ctrl+P"), false),
+                                action("toggle-star", "Star Note", Some("Ctrl+S"), true),
+                                action("refresh", "Refresh Vault", Some("Ctrl+R"), false),
+                                action("no-key", "No Key Hint", None, true),
+                            ],
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame);
+
+    // The opted-in action carrying a shortcut renders as a footer hint.
+    assert!(rt.find("footer-plugin-hint-toggle-star").is_some());
+    // Actions without the opt-in, or without a shortcut, never render,
+    // and the primary/secondary pair keeps its standard Enter/Ctrl+Enter hints.
+    assert!(rt.find("footer-plugin-hint-refresh").is_none());
+    assert!(rt.find("footer-plugin-hint-no-key").is_none());
+    assert!(rt.find("footer-plugin-hint-open-note").is_none());
+    assert!(rt.find("footer-plugin-hint-preview-note").is_none());
+    assert!(rt.find("footer-actions-button").is_some());
+}
+
+#[test]
+fn plugin_split_detail_separate_boxes_renders_preview_card() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, ListItem, ListSection, ListView, MetadataItem, Tone, View,
+    };
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+
+    let frame_with = |separate_boxes: bool| runecall_plugin_proto::ui::RenderFrame {
+        nav: runecall_plugin_proto::ui::NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: "root".into(),
+            title: "Notes".into(),
+            showing_detail: true,
+            sections: vec![ListSection {
+                title: None,
+                subtitle: None,
+                items: vec![ListItem {
+                    id: "alpha".into(),
+                    title: "Alpha".into(),
+                    detail: Some(DetailContent {
+                        markdown: Some("# Alpha\n\nBody".into()),
+                        metadata: vec![MetadataItem::Label {
+                            title: "Word Count".into(),
+                            value: "2".into(),
+                            tone: Tone::Neutral,
+                        }],
+                        markdown_first: true,
+                        separate_boxes,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame_with(true));
+    assert!(
+        rt.find("plugin-split-markdown-card").is_some(),
+        "separate_boxes should render the preview as its own card"
+    );
+
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame_with(false));
+    assert!(
+        rt.find("plugin-split-markdown-card").is_none(),
+        "opting out should restore the embedded container look"
+    );
+}
+
+#[test]
 fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
     for (keyword, expected_scope) in [
         ("cb", Scope::Clipboard),
@@ -15761,10 +15902,84 @@ fn plain_view_plugin_discovered() -> crate::plugins::DiscoveredPlugin {
     plugin
 }
 
+/// Plugin with a directory preference carrying an author default and a declared
+/// `$PREF_` fs_read root, used for grant-consent tests.
+fn dir_pref_plugin_discovered() -> crate::plugins::DiscoveredPlugin {
+    use runecall_plugin_proto::manifest::{
+        CommandMode, CommandSpec, ExecutableSpec, PermissionsSpec, PluginManifest, PreferenceKind,
+        PreferenceSpec,
+    };
+    crate::plugins::DiscoveredPlugin {
+        manifest: PluginManifest {
+            id: "dir-pref-demo".into(),
+            name: "Dir Pref Demo".into(),
+            version: "0.1.0".into(),
+            protocol: runecall_plugin_proto::PROTOCOL_VERSION,
+            description: "Directory preference demo".into(),
+            author: "Tester".into(),
+            homepage: None,
+            icon: None,
+            executable: ExecutableSpec::Single("dir-pref-demo.exe".into()),
+            commands: vec![CommandSpec {
+                id: "run".into(),
+                title: "Run".into(),
+                subtitle: None,
+                mode: CommandMode::View,
+                keyword: None,
+                keywords: Vec::new(),
+                placeholder: None,
+                icon: None,
+                default_hotkey: None,
+            }],
+            preferences: vec![PreferenceSpec {
+                key: "vault_path".into(),
+                title: "Vault Folder".into(),
+                description: None,
+                kind: PreferenceKind::Directory,
+                required: false,
+                secret: false,
+                default: Some(serde_json::Value::String("C:/author-default".into())),
+                options: Vec::new(),
+            }],
+            permissions: PermissionsSpec {
+                fs_read: vec!["$PREF_VAULT_PATH".into()],
+                ..PermissionsSpec::default()
+            },
+        },
+        plugin_dir: std::path::PathBuf::from("C:/plugins/dir-pref-demo"),
+        executable_path: std::path::PathBuf::from("C:/plugins/dir-pref-demo/dir-pref-demo.exe"),
+        is_dev: false,
+    }
+}
+
 fn runtime_with_discovered(
     plugins: Vec<crate::plugins::DiscoveredPlugin>,
 ) -> (Runtime<AppState>, FakeHost) {
     let (mut rt, host) = runtime();
+    host.set_discovered_plugins(plugins, Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    rt.frame(1.0 / 60.0);
+    (rt, host)
+}
+
+/// Runtime whose plugin paths point at real (temp) directories, so the PluginStore
+/// that `reload_plugins` builds sees grants seeded on disk exactly like production.
+fn runtime_with_paths_and_discovered(
+    paths: StatePaths,
+    plugins: Vec<crate::plugins::DiscoveredPlugin>,
+) -> (Runtime<AppState>, FakeHost) {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (state, host) = state_with_paths(host, fixtures::demo_windows(), paths);
+    let mut rt = Runtime::new(
+        state,
+        view::view,
+        theme::WINDOW_SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.on_key = Some(crate::app::handle_app_key);
     host.set_discovered_plugins(plugins, Vec::new());
     rt.update(|s, _tx| s.reload_plugins());
     rt.frame(1.0 / 60.0);
@@ -15934,6 +16149,30 @@ fn marketplace_registry_two_plugins(first_version: &str, first_zip_hash: &str) -
                 "artifacts": {}
             }
         ]
+    })
+    .to_string()
+}
+
+fn marketplace_registry_with_icons(entries: &[(&str, Option<&str>)]) -> String {
+    let plugins: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(id, icon_url)| {
+            serde_json::json!({
+                "id": id,
+                "name": format!("Market {id}"),
+                "version": "1.0.0",
+                "author": "Runecall",
+                "verified": false,
+                "description": "Marketplace icon test",
+                "icon_url": icon_url,
+                "permissions": {},
+                "artifacts": {},
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "schema_version": 1,
+        "plugins": plugins,
     })
     .to_string()
 }
@@ -16364,8 +16603,12 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
         s.save_plugin_preferences("demo-ui");
     });
     let writes = host.plugin_preference_writes();
-    let (written_id, values, secret_keys) = writes.last().expect("preference write");
+    let (written_id, values, secret_keys, dir_grants) = writes.last().expect("preference write");
     assert_eq!(written_id, "demo-ui");
+    assert!(
+        dir_grants.is_empty(),
+        "no directory preferences exist, so no grants are recorded"
+    );
     assert_eq!(
         values.get("api_base"),
         Some(&serde_json::Value::String("https://changed.example".into()))
@@ -16399,6 +16642,1021 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     rt.update(|s, tx| s.remove_plugin_dev_folder("C:/dev/demo-plugin", tx));
     assert!(rt.state.settings.plugin_dev_paths.is_empty());
     assert!(host.plugin_dev_paths().is_empty());
+}
+
+fn shortcut_badge_collision_plugin(
+    plugin_id: &str,
+    command_id: &str,
+    keyword: &str,
+    hotkey: &str,
+) -> crate::plugins::DiscoveredPlugin {
+    let mut plugin = settings_plugin_discovered();
+    let mut command = plugin.manifest.commands[0].clone();
+    command.id = command_id.into();
+    command.title = format!("Command {command_id}");
+    command.keyword = Some(keyword.into());
+    command.default_hotkey = Some(hotkey.into());
+    plugin.manifest.id = plugin_id.into();
+    plugin.manifest.name = format!("Plugin {plugin_id}");
+    plugin.manifest.commands = vec![command];
+    plugin.manifest.preferences.clear();
+    plugin.plugin_dir = std::path::PathBuf::from(format!("C:/plugins/{plugin_id}"));
+    plugin.executable_path = std::path::PathBuf::from(format!("C:/plugins/{plugin_id}/plugin.exe"));
+    plugin
+}
+
+#[test]
+fn settings_plugin_badge_focus_is_scoped_when_leaf_keys_collide() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut rt, _host) = runtime_with_discovered(vec![
+        shortcut_badge_collision_plugin("ab", "c-de", "aa", "Alt+A"),
+        shortcut_badge_collision_plugin("ab-c", "de", "bb", "Alt+B"),
+    ]);
+    rt.update(|s, _tx| {
+        s.paths.state = Some(dir.path().join("state.json"));
+        s.paths.settings = Some(dir.path().join("config.toml"));
+        s.local_writable = true;
+    });
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    // A is expanded and B is collapsed, so only B's badge has the colliding leaf key.
+    tap_key(&mut rt, "plugin-expand-ab");
+    tap_key(&mut rt, "plugin-keyword-badge-ab-c-de");
+    settle(&mut rt);
+
+    let keyword_paths = element_paths_for_key(&rt, "plugin-keyword-input-ab-c-de");
+    println!("expanded: {:?}", rt.state.expanded_plugin_cards);
+    println!("keyword input paths: {keyword_paths:#?}");
+    assert_eq!(keyword_paths.len(), 2, "both colliding editors must mount");
+    assert!(
+        keyword_paths
+            .iter()
+            .any(|path| path.split('/').any(|segment| segment == "plugin-card-ab"))
+    );
+    assert!(
+        keyword_paths
+            .iter()
+            .any(|path| path.split('/').any(|segment| segment == "plugin-card-ab-c"))
+    );
+
+    paste(&mut rt, "zz");
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state
+            .local
+            .plugin_keywords
+            .get("ab-c:de")
+            .map(String::as_str),
+        Some("bbzz"),
+        "typing and Enter must append to B's draft and save through B's callbacks"
+    );
+    assert!(!rt.state.local.plugin_keywords.contains_key("ab:c-de"));
+    assert_eq!(
+        rt.state
+            .plugin_keyword_edits
+            .get("ab:c-de")
+            .map(|edit| edit.text.as_str()),
+        Some("aa"),
+        "A's draft must remain untouched"
+    );
+
+    // Repeat with A expanded and B collapsed for the analogous hotkey record key.
+    rt.update(|s, _tx| {
+        s.expanded_plugin_cards.clear();
+        s.expanded_plugin_cards.insert("ab".into());
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|_, tx| tx.focus("plugin-hotkey-ab-c-de-record", true));
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "plugin-hotkey-badge-ab-c-de");
+    settle(&mut rt);
+
+    let hotkey_paths = element_paths_for_key(&rt, "plugin-hotkey-ab-c-de-record");
+    println!("hotkey record paths: {hotkey_paths:#?}");
+    assert_eq!(
+        hotkey_paths.len(),
+        2,
+        "both colliding record buttons must mount"
+    );
+    assert!(
+        hotkey_paths
+            .iter()
+            .any(|path| path.split('/').any(|segment| segment == "plugin-card-ab"))
+    );
+    assert!(
+        hotkey_paths
+            .iter()
+            .any(|path| path.split('/').any(|segment| segment == "plugin-card-ab-c"))
+    );
+    assert!(rt.state.recording_hotkey.is_none());
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.recording_hotkey,
+        Some(crate::model::HotkeyTarget::Entry(
+            crate::plugins::plugin_entry_id("ab-c", "de")
+        )),
+        "Enter must start recording for B, not A"
+    );
+}
+
+#[test]
+fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
+    let (mut rt, _host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("plugin-keyword-badge-demo-ui-search").is_some());
+    assert!(rt.find("plugin-hotkey-badge-demo-ui-search").is_some());
+    assert!(
+        rt.find("plugin-keyword-badge-demo-ui-connect").is_none(),
+        "only the primary keyword is shown while collapsed"
+    );
+    assert!(
+        rt.find("plugin-hotkey-badge-demo-ui-toggle").is_none(),
+        "only the primary hotkey is shown while collapsed"
+    );
+
+    tap_key(&mut rt, "plugin-keyword-badge-demo-ui-search");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
+    assert!(
+        rt.find("plugin-keyword-badge-demo-ui-search").is_none(),
+        "expanded cards show the editors instead of duplicate badges"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-keyword-input-demo-ui-search")
+    );
+
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(!rt.state.expanded_plugin_cards.contains("demo-ui"));
+    tap_key(&mut rt, "plugin-hotkey-badge-demo-ui-search");
+    settle(&mut rt);
+    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.find("plugin-hotkey-demo-ui-search-record").is_some());
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-hotkey-demo-ui-search-record")
+    );
+    assert!(
+        rt.state.recording_hotkey.is_none(),
+        "focusing the hotkey editor must not start recording implicitly"
+    );
+
+    // Clearing the first command's overrides moves each badge independently to the next
+    // effective command in manifest order: connect for keyword, toggle for hotkey.
+    rt.update(|s, _tx| {
+        s.local
+            .plugin_keywords
+            .insert("demo-ui:search".into(), String::new());
+        s.local
+            .plugin_hotkeys
+            .insert("demo-ui:search".into(), String::new());
+    });
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(rt.find("plugin-keyword-badge-demo-ui-connect").is_some());
+    assert!(rt.find("plugin-hotkey-badge-demo-ui-toggle").is_some());
+    assert!(rt.find("plugin-keyword-badge-demo-ui-search").is_none());
+    assert!(rt.find("plugin-hotkey-badge-demo-ui-search").is_none());
+
+    tap_key(&mut rt, "plugin-keyword-badge-demo-ui-connect");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-keyword-input-demo-ui-connect")
+    );
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    tap_key(&mut rt, "plugin-hotkey-badge-demo-ui-toggle");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-hotkey-demo-ui-toggle-record")
+    );
+
+    // The app method is insert-only even if called for an already expanded card.
+    rt.update(|s, tx| s.record_plugin_hotkey_from_card("demo-ui", "toggle", tx));
+    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+}
+
+#[test]
+fn settings_directory_preference_grants_require_explicit_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let vault_text = vault.display().to_string();
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "plugin-expand-dir-pref-demo");
+
+    // Untouched save: the author default is persisted as a stored value (existing
+    // draft-or-default behavior) but NO grant is recorded, so it cannot become a root.
+    rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
+    let writes = host.plugin_preference_writes();
+    let (_, values, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        values.get("vault_path"),
+        Some(&serde_json::Value::String("C:/author-default".into())),
+        "untouched saves still persist the draft-or-default value"
+    );
+    assert!(
+        dir_grants.is_empty(),
+        "untouched save must record no directory grants"
+    );
+    assert!(host.plugin_dir_grants("dir-pref-demo").is_empty());
+
+    // Explicit edit + save records the grant for exactly the edited key.
+    rt.update(|s, _tx| {
+        s.plugin_pref_text_mut("dir-pref-demo", "vault_path").text = vault_text.clone();
+        s.save_plugin_preferences("dir-pref-demo");
+    });
+    let writes = host.plugin_preference_writes();
+    let (_, _, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        dir_grants
+            .get("vault_path")
+            .map(|grant| grant.value.as_str()),
+        Some(vault_text.as_str())
+    );
+    assert_eq!(
+        dir_grants
+            .get("vault_path")
+            .map(|grant| grant.schema_hash.as_str()),
+        Some(
+            crate::plugins::directory_preference_schema_hash(
+                &dir_pref_plugin_discovered().manifest.preferences[0]
+            )
+            .as_str()
+        ),
+        "the grant must be bound to the preference's current schema"
+    );
+    assert_eq!(
+        host.plugin_dir_grants("dir-pref-demo").get("vault_path"),
+        Some(&vault_text)
+    );
+
+    // A second untouched save records no new grant: the baseline moved to the saved
+    // text, so re-saving without edits cannot re-launder anything.
+    rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
+    let writes = host.plugin_preference_writes();
+    let (_, _, _, dir_grants) = writes.last().expect("preference write");
+    assert!(
+        dir_grants.is_empty(),
+        "baseline updated after save; an untouched re-save records no grants"
+    );
+
+    // Clearing the field and saving revokes the grant.
+    rt.update(|s, _tx| {
+        s.plugin_pref_text_mut("dir-pref-demo", "vault_path").text = String::new();
+        s.save_plugin_preferences("dir-pref-demo");
+    });
+    let writes = host.plugin_preference_writes();
+    let (_, _, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        dir_grants
+            .get("vault_path")
+            .map(|grant| grant.value.as_str()),
+        Some("")
+    );
+    assert!(
+        !host
+            .plugin_dir_grants("dir-pref-demo")
+            .contains_key("vault_path"),
+        "clearing the field revokes the grant"
+    );
+}
+
+#[test]
+fn settings_save_without_draft_records_no_grants() {
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+    // No Settings session and no refreshed draft: saving persists the author default
+    // as a value but must record no grant (there is no baseline to diff against).
+    rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
+    let writes = host.plugin_preference_writes();
+    let (_, values, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        values.get("vault_path"),
+        Some(&serde_json::Value::String("C:/author-default".into()))
+    );
+    assert!(
+        dir_grants.is_empty(),
+        "no draft means no edits, so no grants can be recorded"
+    );
+    assert!(host.plugin_dir_grants("dir-pref-demo").is_empty());
+}
+
+/// Variant of the directory-preference fixture with an additional unrelated text
+/// preference, used to prove that mutating one field cannot launder another field's
+/// author default into a grant.
+fn dir_pref_with_unrelated_field_plugin_discovered() -> crate::plugins::DiscoveredPlugin {
+    let mut plugin = dir_pref_plugin_discovered();
+    plugin.manifest.id = "dir-pref-multi".into();
+    plugin
+        .manifest
+        .preferences
+        .push(runecall_plugin_proto::manifest::PreferenceSpec {
+            key: "note".into(),
+            title: "Note".into(),
+            description: None,
+            kind: runecall_plugin_proto::manifest::PreferenceKind::Text,
+            required: false,
+            secret: false,
+            default: None,
+            options: Vec::new(),
+        });
+    plugin
+}
+
+#[test]
+fn settings_mutation_created_draft_cannot_launder_author_default_into_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let vault_text = vault.display().to_string();
+    // The author default points at an EXISTING directory (the round-3 review repro
+    // condition): if provenance were based on map presence, saving would record this
+    // default as a user-selection grant.
+    let mut plugin = dir_pref_with_unrelated_field_plugin_discovered();
+    plugin.manifest.preferences[0].default = Some(serde_json::Value::String(vault_text.clone()));
+    let (mut rt, host) = runtime_with_discovered(vec![plugin]);
+
+    // No Settings session: mutating an UNRELATED field creates a baseline-less draft
+    // through or_default; saving must not grant the directory preference.
+    rt.update(|s, _tx| {
+        s.plugin_pref_text_mut("dir-pref-multi", "note").text = "hello".into();
+        s.save_plugin_preferences("dir-pref-multi");
+    });
+    let writes = host.plugin_preference_writes();
+    let (_, values, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        values.get("note"),
+        Some(&serde_json::Value::String("hello".into())),
+        "the unrelated edit is persisted"
+    );
+    assert_eq!(
+        values.get("vault_path"),
+        Some(&serde_json::Value::String(vault_text.clone())),
+        "draft-or-default persistence is unchanged"
+    );
+    assert!(
+        dir_grants.is_empty(),
+        "a mutation-created draft has no refreshed baseline, so no grant can be recorded"
+    );
+    assert!(host.plugin_dir_grants("dir-pref-multi").is_empty());
+
+    // The explicit confirm action must also refuse without a refreshed baseline, even
+    // when the root status says a confirmation is awaited.
+    rt.update(|s, _tx| {
+        s.plugin_fs_root_statuses.insert(
+            "dir-pref-multi".into(),
+            vec![crate::plugins::PluginFsRootStatus {
+                variable: "PREF_VAULT_PATH".into(),
+                preference_key: Some("vault_path".into()),
+                status: crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation,
+            }],
+        );
+        s.confirm_plugin_directory_preference("dir-pref-multi", "vault_path");
+    });
+    assert!(
+        host.plugin_dir_grants("dir-pref-multi").is_empty(),
+        "confirming from a baseline-less draft must refuse"
+    );
+    assert!(
+        rt.state
+            .settings_notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("Open the plugin's Preferences")),
+        "the refusal must be actionable: {:?}",
+        rt.state.settings_notice
+    );
+}
+
+#[test]
+fn settings_confirm_access_completes_prefilled_value_reconsent() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let vault_text = vault.display().to_string();
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+
+    // Stage the post-kind-change state: a stored value V exists but no grant (the
+    // prior grant was revoked by the schema change). Saving without a Settings
+    // session persists V but records no grant.
+    rt.update(|s, _tx| {
+        s.plugin_pref_text_mut("dir-pref-demo", "vault_path").text = vault_text.clone();
+        s.save_plugin_preferences("dir-pref-demo");
+    });
+    assert!(
+        host.plugin_dir_grants("dir-pref-demo").is_empty(),
+        "staging save has no refreshed baseline, so it records no grant"
+    );
+
+    // The host reports the root as awaiting confirmation (stored value, no grant).
+    host.set_plugin_fs_root_statuses(
+        "dir-pref-demo",
+        vec![crate::plugins::PluginFsRootStatus {
+            variable: "PREF_VAULT_PATH".into(),
+            preference_key: Some("vault_path".into()),
+            status: crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation,
+        }],
+    );
+
+    // Opening Settings refreshes the draft: baseline = V and the field is pre-filled
+    // with V, exactly the state after an approved kind change.
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    // An untouched save still records no grant (fail closed): the pre-filled value
+    // equals the refreshed baseline.
+    rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
+    let writes = host.plugin_preference_writes();
+    let (_, _, _, dir_grants) = writes.last().expect("preference write");
+    assert!(
+        dir_grants.is_empty(),
+        "re-saving the pre-filled value without editing must not grant"
+    );
+
+    // The explicit Confirm access action completes the re-consent for exactly the
+    // pre-filled value, without requiring a meaningless edit.
+    rt.update(|s, _tx| s.confirm_plugin_directory_preference("dir-pref-demo", "vault_path"));
+    let writes = host.plugin_preference_writes();
+    let (_, values, _, dir_grants) = writes.last().expect("preference write");
+    assert_eq!(
+        values.get("vault_path"),
+        Some(&serde_json::Value::String(vault_text.clone()))
+    );
+    assert_eq!(
+        dir_grants
+            .get("vault_path")
+            .map(|grant| grant.value.as_str()),
+        Some(vault_text.as_str()),
+        "confirm records a grant for the pre-filled value"
+    );
+    assert_eq!(
+        host.plugin_dir_grants("dir-pref-demo").get("vault_path"),
+        Some(&vault_text)
+    );
+
+    // Once the root is configured, a second confirm click is a no-op rather than a
+    // re-grant path.
+    rt.update(|s, _tx| {
+        s.plugin_fs_root_statuses.insert(
+            "dir-pref-demo".into(),
+            vec![crate::plugins::PluginFsRootStatus {
+                variable: "PREF_VAULT_PATH".into(),
+                preference_key: Some("vault_path".into()),
+                status: crate::plugins::PluginFsRootStatusKind::Configured(
+                    std::fs::canonicalize(&vault).unwrap(),
+                ),
+            }],
+        );
+    });
+    let writes_before = host.plugin_preference_writes().len();
+    rt.update(|s, _tx| s.confirm_plugin_directory_preference("dir-pref-demo", "vault_path"));
+    assert_eq!(
+        host.plugin_preference_writes().len(),
+        writes_before,
+        "confirm is only offered for roots awaiting confirmation"
+    );
+}
+
+#[test]
+fn reload_plugins_revokes_grants_when_manifest_schema_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let vault_text = vault.display().to_string();
+    let paths = StatePaths {
+        plugins_dir: Some(dir.path().join("plugins")),
+        plugin_cache_dir: Some(dir.path().join("cache")),
+        plugin_secrets_dir: Some(dir.path().join("secrets")),
+        plugin_index_dir: Some(dir.path().join("index")),
+        plugin_prefs_dir: Some(dir.path().join("prefs")),
+        ..StatePaths::default()
+    };
+    let v1 = dir_pref_plugin_discovered();
+    let (mut rt, host) = runtime_with_paths_and_discovered(paths, vec![v1.clone()]);
+    let store = crate::plugins::store::PluginStore::new(
+        crate::plugins::PluginPaths::from_state_paths(&rt.state.paths),
+    );
+    let plugin_id = "dir-pref-demo";
+    let v1_hash = crate::plugins::directory_preference_schema_hash(&v1.manifest.preferences[0]);
+
+    // Seed a stored value and a schema-bound grant in the real store, as an explicit
+    // user selection under v1 would.
+    store
+        .prefs_set(
+            plugin_id,
+            "vault_path",
+            serde_json::json!(vault_text.clone()),
+        )
+        .unwrap();
+    store
+        .dir_grant_set(plugin_id, "vault_path", &vault_text, &v1_hash)
+        .unwrap();
+    assert_eq!(store.load_dir_grants(plugin_id).unwrap().len(), 1);
+
+    // v2 changes the kind to text. Reloading - which happens at startup and after
+    // every approved install/update - must revoke the grant even though no permission
+    // check ran under v2.
+    let mut v2 = v1.clone();
+    v2.manifest.preferences[0].kind = runecall_plugin_proto::manifest::PreferenceKind::Text;
+    host.set_discovered_plugins(vec![v2], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(
+        store.load_dir_grants(plugin_id).unwrap().is_empty(),
+        "reload under a changed schema must revoke the prior grant"
+    );
+
+    // v3 restores the original directory schema: the directory -> text -> directory
+    // round trip must not reactivate the old grant.
+    host.set_discovered_plugins(vec![v1.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(
+        store.load_dir_grants(plugin_id).unwrap().is_empty(),
+        "a kind round trip across reloads must not reactivate the old grant"
+    );
+
+    // A secret-flag change revokes on reload as well, and flipping back stays closed.
+    store
+        .dir_grant_set(plugin_id, "vault_path", &vault_text, &v1_hash)
+        .unwrap();
+    let mut v2_secret = v1.clone();
+    v2_secret.manifest.preferences[0].secret = true;
+    host.set_discovered_plugins(vec![v2_secret], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(
+        store.load_dir_grants(plugin_id).unwrap().is_empty(),
+        "reload under a secret-flag change must revoke the prior grant"
+    );
+    host.set_discovered_plugins(vec![v1.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(
+        store.load_dir_grants(plugin_id).unwrap().is_empty(),
+        "a secret-flag round trip across reloads must not reactivate the old grant"
+    );
+
+    // A reload under the UNCHANGED schema keeps a matching grant (no false revocation).
+    store
+        .dir_grant_set(plugin_id, "vault_path", &vault_text, &v1_hash)
+        .unwrap();
+    host.set_discovered_plugins(vec![v1.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert_eq!(
+        store.load_dir_grants(plugin_id).unwrap().len(),
+        1,
+        "an unchanged schema must keep the grant"
+    );
+}
+/// Count of PluginHostRequest::Reload requests recorded by the fake host.
+fn reload_request_count(host: &FakeHost) -> usize {
+    host.plugin_requests()
+        .iter()
+        .filter(|request| matches!(request, crate::plugins::PluginHostRequest::Reload))
+        .count()
+}
+
+/// Build a real fs_read_text host request for worker-session tests.
+fn host_fs_read_request(id: i64, path: &str) -> runecall_plugin_proto::rpc::RpcRequest {
+    runecall_plugin_proto::rpc::RpcRequest::new(
+        id,
+        runecall_plugin_proto::rpc::methods::HOST_FS_READ_TEXT,
+        serde_json::to_value(runecall_plugin_proto::rpc::FsReadTextParams {
+            path: path.into(),
+            max_bytes: 4096,
+        })
+        .unwrap(),
+    )
+}
+
+/// Build a worker session around a discovered plugin manifest, backed by the real
+/// store at `paths` (no child process; host requests are dispatched in-process).
+fn worker_session(
+    plugin: &crate::plugins::DiscoveredPlugin,
+    paths: &crate::plugins::PluginPaths,
+) -> crate::plugins::host::PluginSession {
+    crate::plugins::host::PluginSession::from_transport(
+        plugin.clone(),
+        paths.clone(),
+        Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+        Box::new(Vec::<u8>::new()),
+        None,
+    )
+}
+
+/// Minimal PluginHostServices stub: only fs_vars/now_unix are exercised by the
+/// fs_read dispatch path under test; everything else fails loudly or no-ops.
+struct StubPluginServices;
+
+impl crate::plugins::host::PluginHostServices for StubPluginServices {
+    fn http_fetch(
+        &self,
+        _params: &runecall_plugin_proto::rpc::HttpFetchParams,
+    ) -> Result<runecall_plugin_proto::rpc::HttpFetchResult, String> {
+        Err("http_fetch unavailable in tests".to_owned())
+    }
+    fn oauth_authorize(
+        &self,
+        _plugin_id: &str,
+        _params: &runecall_plugin_proto::rpc::OAuthAuthorizeParams,
+    ) -> Result<runecall_plugin_proto::rpc::OAuthTokenResult, String> {
+        Err("oauth unavailable in tests".to_owned())
+    }
+    fn oauth_token(
+        &self,
+        _plugin_id: &str,
+        _params: &runecall_plugin_proto::rpc::OAuthTokenParams,
+    ) -> Result<Option<runecall_plugin_proto::rpc::OAuthTokenResult>, String> {
+        Err("oauth unavailable in tests".to_owned())
+    }
+    fn open_uri(&self, _uri: &str) -> Result<(), String> {
+        Err("open_uri unavailable in tests".to_owned())
+    }
+    fn clipboard_copy(&self, _text: &str, _conceal: bool) -> Result<(), String> {
+        Err("clipboard unavailable in tests".to_owned())
+    }
+    fn clipboard_paste(&self, _text: &str) -> Result<(), String> {
+        Err("clipboard unavailable in tests".to_owned())
+    }
+    fn clipboard_read(&self) -> Result<Option<String>, String> {
+        Err("clipboard unavailable in tests".to_owned())
+    }
+    fn hud_show(&self, _title: &str, _body: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn registry_read(&self, _key: &str, _value_name: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn on_ui_render(&self, _plugin_id: &str, _frame: runecall_plugin_proto::ui::RenderFrame) {}
+    fn on_index_replaced(
+        &self,
+        _plugin_id: &str,
+        _entries: Vec<runecall_plugin_proto::rpc::IndexEntry>,
+    ) {
+    }
+    fn fs_vars(&self) -> HashMap<String, std::path::PathBuf> {
+        HashMap::new()
+    }
+    fn now_unix(&self) -> u64 {
+        0
+    }
+}
+
+#[test]
+fn reload_plugins_signature_covers_preference_only_changes() {
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+    let base = dir_pref_plugin_discovered();
+    let before = reload_request_count(&host);
+    let mut reload_with = |plugin: crate::plugins::DiscoveredPlugin| {
+        host.set_discovered_plugins(vec![plugin], Vec::new());
+        rt.update(|s, _tx| s.reload_plugins());
+    };
+
+    // Unchanged manifest (preferences identical): no Reload.
+    reload_with(base.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before,
+        "unchanged preferences must not reload workers"
+    );
+
+    // Default-only change: Reload sent (round-5 residual L-1 fix).
+    let mut default_only = base.clone();
+    default_only.manifest.preferences[0].default =
+        Some(serde_json::Value::String("C:/new-default".into()));
+    reload_with(default_only.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 1,
+        "a default-only preference change must reload the worker"
+    );
+
+    // Re-applying the identical manifest: no additional Reload.
+    reload_with(default_only.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 1,
+        "identical preferences must not cause repeated reloads"
+    );
+
+    // Secret-flag-only change (still a directory preference).
+    let mut secret_only = default_only.clone();
+    secret_only.manifest.preferences[0].secret = true;
+    reload_with(secret_only.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 2,
+        "a secret-flag-only preference change must reload the worker"
+    );
+
+    // Kind-only change.
+    let mut kind_only = secret_only.clone();
+    kind_only.manifest.preferences[0].kind = runecall_plugin_proto::manifest::PreferenceKind::Text;
+    reload_with(kind_only.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 3,
+        "a kind-only preference change must reload the worker"
+    );
+
+    // Existing signature behavior intact: version, permissions, command count.
+    let mut version_bump = kind_only.clone();
+    version_bump.manifest.version = "0.2.0".into();
+    reload_with(version_bump.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 4,
+        "version changes must still reload"
+    );
+
+    let mut perms = version_bump.clone();
+    perms.manifest.permissions.fs_read.push("$HOME".into());
+    reload_with(perms.clone());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 5,
+        "permission changes must still reload"
+    );
+
+    let mut cmds = perms.clone();
+    let mut extra = cmds.manifest.commands[0].clone();
+    extra.id = "run2".into();
+    cmds.manifest.commands.push(extra);
+    reload_with(cmds);
+    assert_eq!(
+        reload_request_count(&host),
+        before + 6,
+        "command count changes must still reload"
+    );
+}
+
+#[test]
+fn dev_folder_default_only_change_reload_honors_reconsent() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(vault.join("note.md"), "alpha").unwrap();
+    let vault_text = vault.display().to_string();
+    let paths = StatePaths {
+        plugins_dir: Some(dir.path().join("plugins")),
+        plugin_cache_dir: Some(dir.path().join("cache")),
+        plugin_secrets_dir: Some(dir.path().join("secrets")),
+        plugin_index_dir: Some(dir.path().join("index")),
+        plugin_prefs_dir: Some(dir.path().join("prefs")),
+        ..StatePaths::default()
+    };
+    let plugin_id = "dir-pref-demo";
+    // M1: dev plugin with a directory preference (default D1), version 0.1.0.
+    let m1 = dir_pref_plugin_discovered();
+    let (mut rt, host) = runtime_with_paths_and_discovered(paths, vec![m1.clone()]);
+    let plugin_paths = crate::plugins::PluginPaths::from_state_paths(&rt.state.paths);
+    let store = crate::plugins::store::PluginStore::new(plugin_paths.clone());
+    let services = StubPluginServices;
+    let h_m1 = crate::plugins::directory_preference_schema_hash(&m1.manifest.preferences[0]);
+
+    // 1. Initial explicit consent under M1 (modeled as persisted by RealHost):
+    //    a worker session carrying M1 honors it with a real fs_read request.
+    store
+        .prefs_set(
+            plugin_id,
+            "vault_path",
+            serde_json::json!(vault_text.clone()),
+        )
+        .unwrap();
+    store
+        .dir_grant_set(plugin_id, "vault_path", &vault_text, &h_m1)
+        .unwrap();
+    let session_m1 = worker_session(&m1, &plugin_paths);
+    let ok = session_m1.handle_host_request(
+        host_fs_read_request(1, "$PREF_VAULT_PATH/note.md"),
+        &services,
+    );
+    assert!(
+        ok.error.is_none(),
+        "the M1-bound grant must allow reads under M1: {:?}",
+        ok.error
+    );
+
+    // 2. Dev-folder iteration: edit ONLY the preference default (M2); version,
+    //    permissions, and commands are unchanged. Reload Plugins must notify workers.
+    let mut m2 = m1.clone();
+    m2.manifest.preferences[0].default = Some(serde_json::Value::String("C:/new-default".into()));
+    let h_m2 = crate::plugins::directory_preference_schema_hash(&m2.manifest.preferences[0]);
+    assert_ne!(h_m1, h_m2);
+    let before = reload_request_count(&host);
+    host.set_discovered_plugins(vec![m2.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert_eq!(
+        reload_request_count(&host),
+        before + 1,
+        "a default-only preference change must send Reload so workers drop the stale M1 manifest"
+    );
+    // Reload-driven revocation removed the M1-bound grant from the store:
+    assert!(store.load_dir_grants(plugin_id).unwrap().is_empty());
+
+    // 3. Re-consent under M2 through the real Confirm access code path. The fake
+    //    host reports the stored value and an AwaitingConfirmation status.
+    host.set_plugin_preferences(
+        plugin_id,
+        std::collections::BTreeMap::from([(
+            "vault_path".to_owned(),
+            serde_json::json!(vault_text.clone()),
+        )]),
+    );
+    host.set_plugin_fs_root_statuses(
+        plugin_id,
+        vec![crate::plugins::PluginFsRootStatus {
+            variable: "PREF_VAULT_PATH".into(),
+            preference_key: Some("vault_path".into()),
+            status: crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation,
+        }],
+    );
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _tx| s.confirm_plugin_directory_preference(plugin_id, "vault_path"));
+    let writes = host.plugin_preference_writes();
+    let (_, values, _, grants) = writes.last().expect("confirm write");
+    assert_eq!(
+        values.get("vault_path"),
+        Some(&serde_json::json!(vault_text.clone()))
+    );
+    assert_eq!(
+        grants
+            .get("vault_path")
+            .map(|grant| grant.schema_hash.as_str()),
+        Some(h_m2.as_str()),
+        "Confirm access must bind the grant to the CURRENT (M2) schema"
+    );
+    assert_eq!(
+        host.plugin_dir_grants(plugin_id).get("vault_path"),
+        Some(&vault_text)
+    );
+
+    // 4. Persist the confirmed grant exactly as RealHost.write_plugin_preferences
+    //    does, and verify the shared status computation shows Configured.
+    store
+        .dir_grant_set(plugin_id, "vault_path", &vault_text, &h_m2)
+        .unwrap();
+    let stored = store
+        .load_stored_non_secret_preferences(plugin_id, &m2.manifest.preferences)
+        .unwrap();
+    let grants_now = store.load_dir_grants(plugin_id).unwrap();
+    let statuses = crate::plugins::preference_fs_root_statuses(
+        &m2.manifest.preferences,
+        &m2.manifest.permissions.fs_read,
+        &stored,
+        &grants_now,
+    );
+    assert_eq!(
+        statuses[0].status,
+        crate::plugins::PluginFsRootStatusKind::Configured(std::fs::canonicalize(&vault).unwrap()),
+        "Settings must show the re-consented root as Configured"
+    );
+
+    // 5. The reloaded worker (session built from the CURRENT app-state manifest,
+    //    which is M2 after the Reload) honors the re-consent with a real fs_read.
+    let current = rt
+        .state
+        .plugins
+        .iter()
+        .find(|plugin| plugin.manifest.id == plugin_id)
+        .expect("plugin discovered")
+        .clone();
+    assert_eq!(
+        current.manifest.preferences[0].default, m2.manifest.preferences[0].default,
+        "app state must carry the M2 manifest after reload"
+    );
+    let session_m2 = worker_session(&current, &plugin_paths);
+    let ok = session_m2.handle_host_request(
+        host_fs_read_request(2, "$PREF_VAULT_PATH/note.md"),
+        &services,
+    );
+    assert!(
+        ok.error.is_none(),
+        "the reloaded worker must honor the M2 re-consent: {:?}",
+        ok.error
+    );
+    let content: runecall_plugin_proto::rpc::FsReadTextResult =
+        serde_json::from_value(ok.result.expect("result")).unwrap();
+    assert_eq!(content.content, "alpha");
+
+    // 6. A worker still holding the stale M1 manifest denies the same request
+    //    (fail closed) - the pre-fix behavior that the Reload in step 2 prevents.
+    let stale = worker_session(&m1, &plugin_paths);
+    let denied = stale.handle_host_request(
+        host_fs_read_request(3, "$PREF_VAULT_PATH/note.md"),
+        &services,
+    );
+    assert!(
+        denied.error.is_some(),
+        "a stale M1 worker must fail closed against the M2-bound grant"
+    );
+}
+
+#[test]
+fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+        // Simulate cached, pending, and failed artwork plus preserved view state.
+        s.plugin_artwork.insert(
+            "cached".into(),
+            rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
+        );
+        s.plugin_artwork_pending.insert("pending".into());
+        s.plugin_artwork_failed.insert("failed".into());
+        s.marketplace_icons.insert(
+            "market-cached".into(),
+            rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
+        );
+        s.marketplace_icon_pending.insert("market-pending".into());
+        s.marketplace_icon_failed.insert("market-failed".into());
+        s.marketplace_icon_monochrome.insert("market-cached".into());
+        s.plugin_form_edits
+            .insert("field".into(), rune::TextEdit::new("draft text"));
+        s.plugin_view = Some(crate::plugins::ui_state::PluginViewState::default());
+    });
+    let generation_before = rt.state.plugin_artwork_generation;
+
+    rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
+
+    assert!(rt.state.plugin_artwork.is_empty(), "success cache cleared");
+    assert!(
+        rt.state.plugin_artwork_pending.is_empty(),
+        "pending cleared"
+    );
+    assert!(
+        rt.state.plugin_artwork_failed.is_empty(),
+        "failure cache cleared"
+    );
+    assert!(
+        rt.state.marketplace_icons.contains_key("market-cached")
+            && rt
+                .state
+                .marketplace_icon_monochrome
+                .contains("market-cached")
+            && rt.state.marketplace_icon_pending.contains("market-pending")
+            && rt.state.marketplace_icon_failed.contains("market-failed"),
+        "plugin preference invalidation must not erase independent Marketplace artwork"
+    );
+    assert_eq!(
+        rt.state.plugin_artwork_generation,
+        generation_before.wrapping_add(1),
+        "generation bumped so in-flight results are discarded"
+    );
+    assert_eq!(
+        host.plugin_artwork_cancels().last(),
+        Some(&generation_before.wrapping_add(1)),
+        "in-flight artwork loads cancelled with the new generation"
+    );
+    // Preserved forms and view state survive the invalidation.
+    assert_eq!(
+        rt.state
+            .plugin_form_edits
+            .get("field")
+            .map(|edit| edit.text.as_str()),
+        Some("draft text"),
+        "form drafts are preserved across preference saves"
+    );
+    assert!(
+        rt.state.plugin_view.is_some(),
+        "plugin view state preserved"
+    );
+}
+
+#[test]
+fn settings_shows_pref_root_resolution_status() {
+    let (mut rt, host) = runtime_with_discovered(vec![dir_pref_plugin_discovered()]);
+    host.set_plugin_fs_root_statuses(
+        "dir-pref-demo",
+        vec![crate::plugins::PluginFsRootStatus {
+            variable: "PREF_VAULT_PATH".into(),
+            preference_key: Some("vault_path".into()),
+            status: crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation,
+        }],
+    );
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    tap_key(&mut rt, "plugin-expand-dir-pref-demo");
+    assert!(
+        rt.find("plugin-fs-root-dir-pref-demo-PREF_VAULT_PATH")
+            .is_some(),
+        "Settings shows the $PREF_ root status row"
+    );
 }
 
 #[test]
@@ -16612,6 +17870,341 @@ fn settings_marketplace_offline_fetch_uses_cached_catalog() {
     );
     assert!(rt.find("marketplace-error").is_some());
     assert!(rt.find("marketplace-card-market-one").is_some());
+}
+
+#[test]
+fn marketplace_icons_load_only_for_mounted_cards_and_deduplicate() {
+    use crate::plugins::artwork::{
+        ArtworkLifecycle, MARKETPLACE_ARTWORK_GENERATION, MARKETPLACE_ICON_SIZE,
+        marketplace_icon_cache_key,
+    };
+    use runecall_plugin_proto::ui::IconSource;
+
+    let dir = tempfile::tempdir().unwrap();
+    let first_url = "https://raw.githubusercontent.com/nerhZ/Runecall-Steam/main/assets/steam.svg";
+    let second_url = "https://cdn.example.com/spotify.png";
+    let registry = marketplace_registry_with_icons(&[
+        ("market-one", Some(first_url)),
+        ("market-two", Some(second_url)),
+    ]);
+    let (mut rt, host) = runtime();
+    rt.update(|s, _tx| {
+        s.paths.plugin_cache_dir = Some(dir.path().join("plugin-cache"));
+    });
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    rt.update(|s, _tx| s.marketplace_search.text = "one".into());
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("marketplace-card-market-one").is_some());
+    assert!(rt.find("marketplace-card-market-two").is_none());
+    let requests = host.plugin_artwork_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "only the mounted, filtered card may request artwork"
+    );
+    let first = &requests[0];
+    assert_eq!(first.lifecycle, ArtworkLifecycle::Marketplace);
+    assert_eq!(first.generation, MARKETPLACE_ARTWORK_GENERATION);
+    assert_eq!(first.plugin_id, "market-one");
+    assert_eq!(
+        first.key,
+        marketplace_icon_cache_key("market-one", first_url)
+    );
+    assert_eq!(first.source, IconSource::Url(first_url.to_owned()));
+    assert_eq!(first.max_width, MARKETPLACE_ICON_SIZE);
+    assert_eq!(first.max_height, MARKETPLACE_ICON_SIZE);
+    assert_eq!(
+        first.permissions.network,
+        vec!["raw.githubusercontent.com".to_owned()]
+    );
+    assert!(first.permissions.fs_read.is_empty());
+    assert!(first.fs_vars.is_empty());
+    assert!(first.preferences.is_empty());
+    assert_eq!(
+        first.cache_dir,
+        dir.path().join("plugin-cache").join("marketplace-icons")
+    );
+
+    rt.update(|s, _tx| s.queue_marketplace_icon("market-one"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        host.plugin_artwork_requests().len(),
+        1,
+        "pending cards must not enqueue duplicates"
+    );
+
+    rt.update(|s, _tx| s.marketplace_search.text.clear());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("marketplace-card-market-two").is_some());
+    let requests = host.plugin_artwork_requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the newly mounted second card loads once"
+    );
+    let second = requests
+        .iter()
+        .find(|request| request.plugin_id == "market-two")
+        .expect("second icon request");
+    assert_eq!(second.source, IconSource::Url(second_url.to_owned()));
+    assert_eq!(
+        second.permissions.network,
+        vec!["cdn.example.com".to_owned()]
+    );
+
+    tap_key(&mut rt, "settings-plugin-subtab-installed");
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        host.plugin_artwork_requests().len(),
+        2,
+        "remounting cards deduplicates requests that are still pending"
+    );
+}
+
+#[test]
+fn marketplace_icons_mount_in_shared_settings_window() {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (state, host) = state_with(host, fixtures::demo_windows());
+    let mut rt = Runtime::new(
+        state,
+        view::settings_window_view,
+        crate::settings_window::SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.update(|s, _tx| {
+        s.settings_window_open = true;
+        s.settings_tab = crate::model::SettingsTab::Plugins;
+        s.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Marketplace;
+        s.marketplace_plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
+            id: "market-one".into(),
+            name: "Market One".into(),
+            icon_url: Some("https://cdn.example.com/market-one.svg".into()),
+            ..crate::plugins::marketplace::MarketplacePlugin::default()
+        }];
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("marketplace-card-market-one").is_some());
+    let requests = host.plugin_artwork_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].plugin_id, "market-one");
+    assert_eq!(
+        requests[0].permissions.network,
+        vec!["cdn.example.com".to_owned()]
+    );
+}
+
+#[test]
+fn marketplace_icons_are_limited_to_the_mounted_scroll_window() {
+    let host = FakeHost::with_windows(fixtures::demo_windows());
+    let (state, host) = state_with(host, fixtures::demo_windows());
+    let mut rt = Runtime::new(
+        state,
+        view::settings_window_view,
+        crate::settings_window::SIZE,
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+    );
+    rt.update(|s, _tx| {
+        s.settings_window_open = true;
+        s.settings_tab = crate::model::SettingsTab::Plugins;
+        s.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Marketplace;
+        s.marketplace_plugins = (0..24)
+            .map(|index| {
+                let id = format!("market-{index:02}");
+                crate::plugins::marketplace::MarketplacePlugin {
+                    name: format!("Market {index:02}"),
+                    icon_url: Some(format!("https://cdn.example.com/{id}.svg")),
+                    id,
+                    ..crate::plugins::marketplace::MarketplacePlugin::default()
+                }
+            })
+            .collect();
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    let initial = host.plugin_artwork_requests();
+    assert!(!initial.is_empty(), "visible cards should request icons");
+    assert!(
+        initial.len() < 24,
+        "offscreen cards must not all mount and fetch: {} requests",
+        initial.len()
+    );
+    assert!(
+        !initial
+            .iter()
+            .any(|request| request.plugin_id == "market-23"),
+        "the last offscreen card must not fetch initially"
+    );
+    assert!(rt.find("marketplace-card-market-23").is_none());
+
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 9999.0));
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    let scrolled = host.plugin_artwork_requests();
+    assert!(
+        scrolled
+            .iter()
+            .any(|request| request.plugin_id == "market-23"),
+        "scrolling to the bottom should mount and fetch the last card"
+    );
+    assert!(rt.find("marketplace-card-market-23").is_some());
+    assert!(scrolled.len() <= 24);
+
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 0.0));
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        host.plugin_artwork_requests().len(),
+        scrolled.len(),
+        "scrolling back must not duplicate pending icon requests"
+    );
+}
+
+#[test]
+fn marketplace_icon_invalid_urls_fail_closed_without_host_requests() {
+    let invalid = "https://user@example.com/icon.png";
+    let registry =
+        marketplace_registry_with_icons(&[("market-bad", Some(invalid)), ("market-plain", None)]);
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    tap_key(&mut rt, "settings-plugin-subtab-marketplace");
+    rt.frame(1.0 / 60.0);
+
+    assert!(host.plugin_artwork_requests().is_empty());
+    let key = crate::plugins::artwork::marketplace_icon_cache_key("market-bad", invalid);
+    assert!(rt.state.marketplace_icon_failed.contains(&key));
+    assert!(!rt.state.marketplace_icon_pending.contains(&key));
+    assert_eq!(rt.state.marketplace_icon_failed.len(), 1);
+    rt.update(|s, _tx| s.queue_marketplace_icon("market-bad"));
+    assert!(host.plugin_artwork_requests().is_empty());
+    assert_eq!(
+        rt.state.marketplace_icon_failed.len(),
+        1,
+        "invalid URLs are negatively cached instead of retried on every mount"
+    );
+}
+
+#[test]
+fn marketplace_icon_fallback_cache_and_launcher_hide_are_independent() {
+    use crate::plugins::artwork::{
+        ArtworkLifecycle, MARKETPLACE_ARTWORK_GENERATION, PluginArtworkResult,
+        marketplace_icon_cache_key,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let plugin_dir = plugins_dir.join("market-one");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    let png = crate::platform::png_util::encode_png(1, 1, &[0, 255, 0, 255]).unwrap();
+    std::fs::write(plugin_dir.join("icon.png"), png).unwrap();
+    let mut installed = installed_marketplace_plugin("market-one", "1.0.0", &plugins_dir);
+    installed.manifest.icon = Some("icon.png".into());
+    let (mut rt, _host) = runtime_with_discovered(vec![installed]);
+    let icon_url = "https://cdn.example.com/market-one.png";
+    let key = marketplace_icon_cache_key("market-one", icon_url);
+
+    assert!(
+        rt.state
+            .marketplace_icon_for("market-one", Some(icon_url), false)
+            .is_none(),
+        "no registry or installed artwork means the monogram fallback"
+    );
+    assert!(
+        std::ptr::eq(
+            rt.state
+                .marketplace_icon_for("market-one", Some(icon_url), true)
+                .expect("installed fallback")
+                .0,
+            rt.state
+                .plugin_icon_for("market-one", None)
+                .expect("installed icon")
+                .0,
+        ),
+        "installed artwork is used while the registry icon is absent"
+    );
+
+    rt.update(|s, tx| {
+        s.marketplace_icon_pending.insert(key.clone());
+        s.marketplace_icon_failed.insert(key.clone());
+        s.finish_plugin_artwork(
+            PluginArtworkResult {
+                generation: MARKETPLACE_ARTWORK_GENERATION,
+                lifecycle: ArtworkLifecycle::Marketplace,
+                key: key.clone(),
+                pixels: Some((1, 1, vec![255, 0, 0, 255])),
+            },
+            tx,
+        );
+    });
+    assert!(rt.state.marketplace_icons.contains_key(&key));
+    assert!(!rt.state.marketplace_icon_pending.contains(&key));
+    assert!(!rt.state.marketplace_icon_failed.contains(&key));
+    assert!(!rt.state.plugin_artwork.contains_key(&key));
+    assert!(
+        std::ptr::eq(
+            rt.state
+                .marketplace_icon_for("market-one", Some(icon_url), true)
+                .expect("registry icon")
+                .0,
+            rt.state.marketplace_icons.get(&key).unwrap(),
+        ),
+        "loaded registry artwork wins over the installed fallback"
+    );
+
+    rt.update(|s, _tx| {
+        s.plugin_artwork.insert(
+            "plugin-view-art".into(),
+            rune::Pixels::from_rgba(1, 1, vec![0, 0, 255, 255]),
+        );
+    });
+    rt.update(|s, tx| s.hide(tx));
+    assert!(
+        rt.state.plugin_artwork.is_empty(),
+        "launcher hide still clears plugin-view artwork"
+    );
+    assert!(
+        rt.state.marketplace_icons.contains_key(&key),
+        "launcher hide must not erase Marketplace icons while Settings remains open"
+    );
+
+    let later_key = marketplace_icon_cache_key("market-one", "https://cdn.example.com/later.png");
+    rt.update(|s, tx| {
+        s.finish_plugin_artwork(
+            PluginArtworkResult {
+                generation: MARKETPLACE_ARTWORK_GENERATION,
+                lifecycle: ArtworkLifecycle::Marketplace,
+                key: later_key.clone(),
+                pixels: Some((1, 1, vec![255, 0, 0, 255])),
+            },
+            tx,
+        );
+    });
+    assert!(
+        rt.state.marketplace_icons.contains_key(&later_key),
+        "Marketplace completion remains valid after a plugin-view generation bump"
+    );
 }
 
 #[test]
@@ -17989,6 +19582,716 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
 }
 
 #[test]
+fn plugin_list_right_arrow_opens_action_drawer_without_grid_capability() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "right-list".into(),
+                title: "Right".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Empty query, no grid capability declared: Right opens the drawer,
+    // mirroring built-in rows.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // While the drawer is open it keeps key routing: Right must not toggle
+    // it closed behind the filter input.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_list_right_arrow_preserves_caret_movement_mid_query() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "caret-list".into(),
+                title: "Caret".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Type a query, then move the caret into the middle of the text.
+    send(&mut rt, key(Key::Text("ab".into())));
+    assert_eq!(rt.state.query.text, "ab");
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.query.focus, 1);
+
+    // Right with the caret mid-text must move the caret, not open the drawer.
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.state.query.focus, 2);
+
+    // Caret back at the end: Right now opens the drawer.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_grid_capability_reserves_right_arrow_plugin_wide() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    // The plugin declared the grid capability at handshake: Right stays
+    // reserved for navigation plugin-wide, even on list screens.
+    rt.update(|s, tx| {
+        s.finish_plugin_event(
+            crate::plugins::PluginHostEvent::Capabilities {
+                plugin_id: "demo".into(),
+                capabilities: vec!["list".into(), "grid".into()],
+            },
+            tx,
+        );
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "grid-list".into(),
+                title: "Grid plugin list".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Ctrl+K remains the drawer shortcut for grid-capable plugins.
+    send(&mut rt, with_mods(Key::Text("k".into()), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, ListItem, ListSection, ListView, MetadataItem, NavDirective, RenderFrame,
+        Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    // Instant scrolls so the measured offset reflects each key immediately.
+    rt.update(|s, _| s.settings.reduced_motion = true);
+    open_demo_plugin(&mut rt);
+    let long_markdown = (0..80)
+        .map(|i| format!("Line {i} of the note body."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "pane-list".into(),
+                title: "Pane".into(),
+                showing_detail: true,
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        detail: Some(DetailContent {
+                            markdown: Some(long_markdown),
+                            metadata: vec![MetadataItem::Label {
+                                title: "Words".into(),
+                                value: "640".into(),
+                                tone: Tone::Neutral,
+                            }],
+                            ..DetailContent::default()
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    let focused = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .is_some_and(|entry| entry.split_detail_focused)
+    };
+    let scroll_offset = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .map(|entry| entry.split_detail_scroll_offset)
+            .unwrap_or(0.0)
+    };
+
+    // The pane measured its scroll range during the renders above.
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .split_detail_scroll_max
+            > 0.0,
+        "split detail pane should overflow"
+    );
+
+    // Right arrow moves keyboard focus into the split detail pane.
+    assert!(!focused(&rt));
+    send(&mut rt, key(Key::Right));
+    assert!(focused(&rt), "Right should focus the split detail pane");
+    assert_eq!(rt.state.esc_layer(), EscLayer::PluginSplitDetail);
+
+    // Home/End scroll the pane while it holds focus.
+    send(&mut rt, key(Key::End));
+    assert!(
+        scroll_offset(&rt) > 0.0,
+        "End should scroll the pane to its bottom"
+    );
+    send(&mut rt, key(Key::Home));
+    assert_eq!(scroll_offset(&rt), 0.0);
+
+    // Left arrow returns focus to the list.
+    send(&mut rt, key(Key::Left));
+    assert!(!focused(&rt), "Left should return focus to the list");
+
+    // Right focuses again; Escape unwinds the pane focus before the query.
+    send(&mut rt, key(Key::Right));
+    assert!(focused(&rt));
+    send(&mut rt, key(Key::Escape));
+    assert!(
+        !focused(&rt),
+        "Escape should return focus to the list before clearing the query"
+    );
+}
+
+#[test]
+fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "drawer-focus-list".into(),
+                title: "Drawer".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Ctrl+K from the query draws focus into the drawer.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-action-drawer"),
+        "drawer should take keyboard focus when it opens"
+    );
+
+    // Escape closes the drawer and returns focus to the query.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Footer button opens the drawer; Ctrl+K closes it and restores query focus.
+    tap_key(&mut rt, "footer-actions-button");
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        let mut p = settings_plugin_discovered();
+        p.manifest.id = "demo".into();
+        p.manifest.permissions.clipboard = true;
+        s.plugins.push(p);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "drawer-form".into(),
+                title: "Setup".into(),
+                fields: vec![
+                    FormField {
+                        id: "token".into(),
+                        label: "Token".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "note".into(),
+                        label: "Note".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "copy".into(),
+                            title: "Copy".into(),
+                            kind: ActionKind::CopyText {
+                                text: "d1".into(),
+                                conceal: false,
+                            },
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Focus the second text field and type into it.
+    rt.update(|_, tx| tx.focus("plugin-form-input-note", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-note"));
+    paste(&mut rt, "hi");
+    let value = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_values["note"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(value(&rt), "hi");
+
+    // Ctrl+K from the focused field opens the drawer and moves focus into it.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-action-drawer"),
+        "drawer should take focus from the form field"
+    );
+
+    // Typing while the drawer is open must not reach the form field.
+    send(&mut rt, key(Key::Text("x".into())));
+    assert_eq!(value(&rt), "hi", "drawer must block form field typing");
+
+    // Escape restores focus to the exact field that held it, not the first field.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-note"));
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_focus_index,
+        1,
+        "the exact edited field should be tracked for hide/show restoration"
+    );
+
+    // Hide and re-show: the preserved form restores the same exact field.
+    // Frames run between hide and show, mirroring the real app where the launcher
+    // keeps committing frames while hidden.
+    rt.update(|s, tx| s.hide(tx));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-note"),
+        "re-show should restore the exact edited field"
+    );
+    assert_eq!(value(&rt), "hi", "form values survive hide/show");
+}
+
+#[test]
+fn plugin_action_drawer_preserves_oauth_in_flight() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "oauth-form".into(),
+                title: "Connect".into(),
+                fields: vec![FormField {
+                    id: "token".into(),
+                    label: "Token".into(),
+                    kind: FormFieldKind::Text {
+                        value: String::new(),
+                        placeholder: None,
+                    },
+                    ..FormField::default()
+                }],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "copy".into(),
+                            title: "Copy".into(),
+                            kind: ActionKind::CopyText {
+                                text: "d1".into(),
+                                conceal: false,
+                            },
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    rt.update(|_, tx| tx.focus("plugin-form-input-token", true));
+    rt.frame(1.0 / 60.0);
+    paste(&mut rt, "abc");
+
+    // An OAuth flow starts while the user has the form open.
+    rt.update(|s, tx| s.set_plugin_oauth_in_flight(true, tx));
+
+    // Opening the drawer mid-flow must not disturb the flow or the form.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+
+    // Focus loss mid-flow (browser window) must not tear the app down.
+    rt.update(|s, tx| s.on_window_focus(false, tx));
+    assert!(
+        rt.state.visible,
+        "OAuth in flight suppresses focus-loss hide"
+    );
+    assert!(rt.state.plugin_view.is_some());
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Closing the drawer mid-flow restores the exact field and keeps the flow alive.
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+    let values = &rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .form_values;
+    assert_eq!(values["token"], serde_json::json!("abc"));
+
+    // Flow completion re-shows only when the app was hidden mid-flow.
+    rt.update(|s, tx| s.set_plugin_oauth_in_flight(false, tx));
+    assert!(rt.state.visible);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+}
+
+#[test]
+fn plugin_action_drawer_activation_restores_focus_only_when_view_unchanged() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "drawer-activate-list".into(),
+                title: "Drawer".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![
+                                    Action {
+                                        id: "copy".into(),
+                                        title: "Copy ID".into(),
+                                        kind: ActionKind::CopyText {
+                                            text: "d1".into(),
+                                            conceal: false,
+                                        },
+                                        ..Action::default()
+                                    },
+                                    Action {
+                                        id: "pop".into(),
+                                        title: "Back".into(),
+                                        kind: ActionKind::Pop,
+                                        ..Action::default()
+                                    },
+                                ],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Activating a local action leaves the view unchanged: focus returns to the query.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "local action should restore the pre-drawer focus"
+    );
+
+    // Push a second level so the Pop action navigates instead of exiting the plugin.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "drawer-activate-level2".into(),
+                title: "Level 2".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d2".into(),
+                        title: "Two".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "pop".into(),
+                                    title: "Back".into(),
+                                    kind: ActionKind::Pop,
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        2,
+        "push should stack a second level"
+    );
+
+    // Activating a navigation action moves to a new view: no stale focus restore.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        1,
+        "Pop should return to the first level"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "navigation action should land on the pop path focus, not a stale restore"
+    );
+}
+
+#[test]
 fn plugin_grid_left_right_navigates_with_non_empty_query() {
     use runecall_plugin_proto::ui::{
         GridItem, GridSection, GridView, NavDirective, RenderFrame, View,
@@ -18139,6 +20442,7 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
         s.finish_plugin_artwork(
             PluginArtworkResult {
                 generation: s.plugin_artwork_generation,
+                lifecycle: crate::plugins::artwork::ArtworkLifecycle::Plugin,
                 key: "missing-art".into(),
                 pixels: None,
             },
@@ -18150,6 +20454,7 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
             s.finish_plugin_artwork(
                 PluginArtworkResult {
                     generation: s.plugin_artwork_generation,
+                    lifecycle: crate::plugins::artwork::ArtworkLifecycle::Plugin,
                     key: format!("art-{i}"),
                     pixels: Some((1, 1, vec![255, 0, 0, 255])),
                 },
@@ -19020,7 +21325,8 @@ fn emoticon_category_end_key_and_shift_tab_behavior() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
 
-    // Open category dropdown, press End, and confirm the last valid category (index 7).
+    // Open category dropdown, press End, and confirm the last valid category (index 7),
+    // which is now Classic ASCII Emoticons (demoted to least significant).
     rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::End));
@@ -19029,9 +21335,227 @@ fn emoticon_category_end_key_and_shift_tab_behavior() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.emoticon_category,
-        crate::kaomoji::EmoticonCategory::Surprise
+        crate::kaomoji::EmoticonCategory::ClassicAscii
     );
     assert_eq!(rt.state.emoji_menu, None);
+}
+
+#[test]
+fn emoticon_category_dropdown_order_puts_classic_ascii_last() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+
+    // Position 1 in the dropdown is now Happy (Classic ASCII moved to the end).
+    rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_menu_index, 0, "dropdown opens on All");
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::Happy
+    );
+
+    // Reopening places the highlight at the current category's display position (Happy = 1),
+    // and End lands on the last entry, Classic ASCII Emoticons.
+    rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_menu_index, 1);
+    send(&mut rt, key(Key::End));
+    assert_eq!(rt.state.emoji_menu_index, 7);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::ClassicAscii
+    );
+}
+
+#[test]
+fn emoticon_all_results_demote_classic_ascii_to_the_end() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::All
+    );
+
+    let classic: std::collections::HashSet<&str> = crate::kaomoji::EMOTICONS
+        .iter()
+        .filter(|e| e.category == crate::kaomoji::EmoticonCategory::ClassicAscii)
+        .map(|e| e.id)
+        .collect();
+    assert!(!classic.is_empty());
+    let results = &rt.state.results;
+    assert_eq!(results.len(), crate::kaomoji::EMOTICONS.len());
+    let is_classic = |row: &crate::model::ResultRow| {
+        row.id
+            .strip_prefix("emoticon:")
+            .is_some_and(|id| classic.contains(id))
+    };
+    assert!(
+        !is_classic(&results[0]),
+        "first result is not classic ASCII"
+    );
+    assert!(
+        is_classic(results.last().expect("nonempty results")),
+        "last result is classic ASCII"
+    );
+    let first_classic = results.iter().position(&is_classic).unwrap();
+    assert!(
+        results[..first_classic].iter().all(|row| !is_classic(row)),
+        "no classic entry before the classic block"
+    );
+    assert!(
+        results[first_classic..].iter().all(&is_classic),
+        "classic entries form one trailing block"
+    );
+}
+
+#[test]
+fn emoji_tab_and_category_switches_apply_results_synchronously() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.visible = true;
+        s.set_scope(Scope::Emoji, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    let emoji_len = rt.state.results.len();
+    assert!(emoji_len > 100, "emoji catalogue loaded");
+
+    // Attach a search service that never delivers: any async recompute would leave the results
+    // stale, so this proves the switches compute inline (the real app has a live worker).
+    rt.update(|s, _| {
+        s.search_service = Some(crate::search::worker::SearchService::detached());
+    });
+
+    // Simulate an in-flight async recompute(false) (the pin / skin-tone path): request_async
+    // records the current row id as pending_selection and marks the search pending. A reset
+    // recompute must drop that bookkeeping so a later non-reset recompute cannot resurrect a
+    // stale row id.
+    rt.update(|s, _| s.recompute(false));
+    assert!(rt.state.search_pending, "async recompute is in flight");
+    assert!(
+        rt.state.pending_selection.is_some(),
+        "pending selection recorded by the in-flight async recompute"
+    );
+
+    rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoticons, tx));
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert!(
+        rt.state.pending_selection.is_none(),
+        "reset recompute clears the interrupted async search's pending selection"
+    );
+    assert!(
+        !rt.state.search_pending,
+        "sync recompute clears the pending flag"
+    );
+    assert_eq!(
+        rt.state.results.len(),
+        crate::kaomoji::EMOTICONS.len(),
+        "tab switch applies emoticon results in the same update"
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|r| r.id.starts_with("emoticon:")),
+        "no stale emoji rows after the switch"
+    );
+
+    rt.update(|s, tx| s.set_emoticon_category(crate::kaomoji::EmoticonCategory::Happy, tx));
+    let happy: std::collections::HashSet<&str> = crate::kaomoji::EMOTICONS
+        .iter()
+        .filter(|e| e.category == crate::kaomoji::EmoticonCategory::Happy)
+        .map(|e| e.id)
+        .collect();
+    assert!(!rt.state.results.is_empty());
+    assert!(
+        rt.state.results.len() < crate::kaomoji::EMOTICONS.len(),
+        "category filter narrows results inline"
+    );
+    assert!(
+        rt.state.results.iter().all(|r| r
+            .id
+            .strip_prefix("emoticon:")
+            .is_some_and(|id| happy.contains(id))),
+        "every result belongs to the newly selected category"
+    );
+
+    rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoji, tx));
+    assert_eq!(
+        rt.state.results.len(),
+        emoji_len,
+        "switching back restores the emoji catalogue inline"
+    );
+}
+
+#[test]
+fn emoji_scroll_metrics_use_active_tab_geometry() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+
+    // Emoji tab: estimate must use 9 columns of 64 px tiles.
+    rt.update(|s, _| s.list_scroll_measured = false);
+    let (emoji_max, emoji_viewport) = view::list_scroll_metrics(&rt.state);
+    let emoji_rows = crate::emoji::grid_rows(
+        rt.state.results.len(),
+        rt.state.emoji_pinned_count(),
+        crate::emoji::GRID_COLUMNS,
+    );
+    let emoji_content: f32 = emoji_rows
+        .iter()
+        .map(|row| {
+            if row.header.is_some() {
+                crate::emoji::GRID_HEADER_HEIGHT
+            } else {
+                crate::emoji::GRID_TILE_HEIGHT
+            }
+        })
+        .sum::<f32>()
+        + 12.0;
+    assert!(
+        (emoji_max - (emoji_content - emoji_viewport).max(0.0)).abs() < 0.01,
+        "emoji tab estimate uses emoji grid geometry"
+    );
+
+    // Emoticons tab: same estimate path must use 3 columns of 48 px tiles.
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    rt.update(|s, _| s.list_scroll_measured = false);
+    let (emoticon_max, emoticon_viewport) = view::list_scroll_metrics(&rt.state);
+    let emoticon_rows = crate::emoji::grid_rows(
+        rt.state.results.len(),
+        rt.state.emoji_pinned_count(),
+        crate::emoji::EMOTICON_GRID_COLUMNS,
+    );
+    let emoticon_content: f32 = emoticon_rows
+        .iter()
+        .map(|row| {
+            if row.header.is_some() {
+                crate::emoji::GRID_HEADER_HEIGHT
+            } else {
+                crate::emoji::EMOTICON_TILE_HEIGHT
+            }
+        })
+        .sum::<f32>()
+        + 12.0;
+    assert!(
+        (emoticon_max - (emoticon_content - emoticon_viewport).max(0.0)).abs() < 0.01,
+        "emoticon tab estimate uses emoticon grid geometry, not the emoji constants"
+    );
 }
 
 #[test]
@@ -19539,6 +22063,73 @@ fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
 }
 
 #[test]
+fn plugin_auto_update_blocks_directory_preference_kind_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let target = crate::plugins::marketplace::current_target_key();
+    // Registry candidate: same version bump, but vault_path flips from text to
+    // directory and a $PREF_ fs_read root appears.
+    let registry = serde_json::json!({
+        "schema_version": 1,
+        "plugins": [
+            {
+                "id": "dir-pref-demo",
+                "name": "Dir Pref Demo",
+                "version": "1.2.0",
+                "author": "Runecall / Nerhz",
+                "verified": true,
+                "permissions": { "fs_read": ["$PREF_VAULT_PATH"] },
+                "preferences": [
+                    { "key": "vault_path", "title": "Vault", "kind": "directory" }
+                ],
+                "artifacts": {
+                    target: {
+                        "url": "https://example.com/dir-pref-demo-1.2.0.zip",
+                        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                    }
+                }
+            }
+        ]
+    })
+    .to_string();
+
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        // Installed v1.0.0: vault_path was a plain text preference, no fs_read root.
+        let mut installed = dir_pref_plugin_discovered();
+        installed.manifest.version = "1.0.0".into();
+        installed.manifest.permissions.fs_read = Vec::new();
+        installed.manifest.preferences[0].kind =
+            runecall_plugin_proto::manifest::PreferenceKind::Text;
+        installed.manifest.preferences[0].default = None;
+        s.plugins = vec![installed];
+        s.show(tx);
+        s.start_plugin_auto_update_check();
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    rt.frame(1.0 / 60.0);
+
+    // The kind change plus new root must hold back the auto-update and show a banner.
+    assert!(
+        host.marketplace_install_requests().is_empty(),
+        "directory-preference kind change must not auto-install"
+    );
+    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    let labels = &rt.state.plugin_permission_updates[0].added_permissions;
+    assert!(
+        labels.iter().any(|label| label.contains("Files read")),
+        "{labels:?}"
+    );
+    assert!(
+        labels.iter().any(|label| label.contains("kind changed")),
+        "{labels:?}"
+    );
+    assert!(rt.find("plugin-permission-update-banner").is_some());
+}
+
+#[test]
 fn plugin_auto_update_respects_disabled_setting() {
     let (mut rt, host) = runtime();
     rt.update(|s, _tx| {
@@ -19745,4 +22336,1287 @@ fn plugin_auto_update_offline_startup_uses_cache_and_retries_marketplace() {
         s.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Marketplace, tx);
     });
     assert_eq!(host.marketplace_registry_requests().len(), 2);
+}
+
+fn manual_update_registry(
+    id: &str,
+    version: &str,
+    verified: bool,
+    permissions: runecall_plugin_proto::manifest::PermissionsSpec,
+) -> String {
+    let target = crate::plugins::marketplace::current_target_key();
+    serde_json::json!({
+        "schema_version": 1,
+        "plugins": [{
+            "id": id,
+            "name": id,
+            "version": version,
+            "author": if verified { "Runecall / Nerhz" } else { "Unknown Author" },
+            "verified": verified,
+            "permissions": permissions,
+            "artifacts": {
+                target: {
+                    "url": format!("https://example.com/{id}-{version}.zip"),
+                    "sha256": "a".repeat(64)
+                }
+            }
+        }]
+    })
+    .to_string()
+}
+
+fn manual_update_registry_pair(first_id: &str, second_id: &str, version: &str) -> String {
+    let target = crate::plugins::marketplace::current_target_key();
+    let entry = |id: &str| {
+        serde_json::json!({
+            "id": id,
+            "name": id,
+            "version": version,
+            "author": "Runecall / Nerhz",
+            "verified": true,
+            "permissions": {},
+            "artifacts": {
+                target: {
+                    "url": format!("https://example.com/{id}-{version}.zip"),
+                    "sha256": "a".repeat(64)
+                }
+            }
+        })
+    };
+    serde_json::json!({
+        "schema_version": 1,
+        "plugins": [entry(first_id), entry(second_id)]
+    })
+    .to_string()
+}
+
+#[test]
+fn manual_update_check_overrides_disabled_auto_update_for_verified_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let permissions = runecall_plugin_proto::manifest::PermissionsSpec {
+        network: vec!["api.example.com".into()],
+        clipboard: true,
+        ..Default::default()
+    };
+    let registry = manual_update_registry("demo-manual", "1.1.0", true, permissions.clone());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![test_installed_plugin(
+            "demo-manual",
+            "Demo Manual",
+            "1.0.0",
+            false,
+            permissions.clone(),
+        )];
+        s.check_for_updates(tx);
+        // Repeating the explicit action must not issue another registry request.
+        s.check_for_updates(tx);
+    });
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    let requests = host.marketplace_install_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].plugin_id, "demo-manual");
+    let allowed = requests[0].max_allowed_surface.as_ref().unwrap();
+    assert_eq!(allowed.permissions, permissions);
+    assert_eq!(allowed.preferences, Some(Default::default()));
+    assert_eq!(
+        rt.state.plugin_auto_update_active.as_deref(),
+        Some("demo-manual")
+    );
+    assert!(rt.state.plugin_permission_updates.is_empty());
+
+    rt.update(|s, tx| {
+        s.finish_marketplace_install(
+            "demo-manual".into(),
+            Ok(plugins_dir.join("demo-manual")),
+            tx,
+        );
+    });
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+}
+
+#[test]
+fn manual_update_check_never_installs_permission_increases_or_unverified_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let installed_permissions = runecall_plugin_proto::manifest::PermissionsSpec {
+        network: vec!["api.example.com".into()],
+        ..Default::default()
+    };
+    let mut candidate_permissions = installed_permissions.clone();
+    candidate_permissions.fs_read.push("~/Documents".into());
+    let registry = manual_update_registry("demo-permission", "1.2.0", true, candidate_permissions);
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![test_installed_plugin(
+            "demo-permission",
+            "Demo Permission",
+            "1.0.0",
+            false,
+            installed_permissions,
+        )];
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert!(host.marketplace_install_requests().is_empty());
+    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(
+        rt.state.plugin_permission_updates[0].added_permissions,
+        vec!["Files read (~/Documents)"]
+    );
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Plugin review required")
+    );
+
+    let registry = manual_update_registry("demo-unverified", "1.1.0", false, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![test_installed_plugin(
+            "demo-unverified",
+            "Demo Unverified",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert!(host.marketplace_install_requests().is_empty());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert_eq!(
+        host.huds().last().map(|(title, _)| title.as_str()),
+        Some("Plugin update check complete")
+    );
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("No verified plugin updates to install")
+    );
+}
+
+#[test]
+fn manual_update_check_attaches_to_an_in_flight_auto_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let registry = manual_update_registry("demo-attached", "1.1.0", true, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![test_installed_plugin(
+            "demo-attached",
+            "Demo Attached",
+            "1.0.0",
+            false,
+            Default::default(),
+        )];
+        s.start_plugin_auto_update_check();
+        s.settings.auto_update_plugins = false;
+        s.check_for_updates(tx);
+    });
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+    assert!(rt.state.plugin_manual_update_check_active);
+
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+    assert_eq!(
+        host.marketplace_install_requests()[0].plugin_id,
+        "demo-attached"
+    );
+}
+
+#[test]
+fn manual_update_check_during_install_fetches_and_queues_until_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let registry = manual_update_registry("demo-manual", "1.1.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let other = test_installed_plugin("other", "Other", "1.0.0", false, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed.clone(), other.clone()];
+        s.marketplace_busy_plugin = Some("other".into());
+        s.check_for_updates(tx);
+        // A repeated explicit action coalesces with the same in-flight manual check.
+        s.check_for_updates(tx);
+    });
+
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+    assert!(rt.state.marketplace_status.is_some());
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+
+    // The registry can finish while the unrelated install is still running. Authorization is
+    // retained, but the existing queue must not start a second install concurrently.
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert!(host.marketplace_install_requests().is_empty());
+    assert!(rt.state.plugin_manual_update_ids.contains("demo-manual"));
+    assert_eq!(rt.state.plugin_auto_update_queue.len(), 1);
+
+    host.set_discovered_plugins(vec![installed.clone(), other.clone()], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("other".into(), Ok(plugins_dir.join("other")), tx);
+    });
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+    let requests = host.marketplace_install_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].plugin_id, "demo-manual");
+    assert_eq!(
+        rt.state.marketplace_busy_plugin.as_deref(),
+        Some("demo-manual")
+    );
+
+    let updated = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.1.0",
+        false,
+        Default::default(),
+    );
+    host.set_discovered_plugins(vec![updated, other.clone()], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install(
+            "demo-manual".into(),
+            Ok(plugins_dir.join("demo-manual")),
+            tx,
+        );
+    });
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(rt.state.plugins.iter().any(|plugin| {
+        plugin.manifest.id == "demo-manual" && plugin.manifest.version == "1.1.0"
+    }));
+    assert!(rt.state.marketplace_status.is_none());
+}
+
+#[test]
+fn manual_update_check_completes_when_install_finishes_before_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let registry = manual_update_registry("demo-manual", "1.1.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let other = test_installed_plugin("other", "Other", "1.0.0", false, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed.clone(), other.clone()];
+        s.marketplace_busy_plugin = Some("other".into());
+        s.check_for_updates(tx);
+    });
+
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+    assert!(rt.state.marketplace_status.is_some());
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+
+    // Finishing the install first must not cancel or consume the pending registry intent.
+    host.set_discovered_plugins(vec![installed.clone(), other.clone()], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("other".into(), Ok(plugins_dir.join("other")), tx);
+    });
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+    assert!(host.marketplace_install_requests().is_empty());
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    let requests = host.marketplace_install_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].plugin_id, "demo-manual");
+    assert_eq!(
+        rt.state.marketplace_busy_plugin.as_deref(),
+        Some("demo-manual")
+    );
+
+    let updated = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.1.0",
+        false,
+        Default::default(),
+    );
+    host.set_discovered_plugins(vec![updated, other.clone()], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install(
+            "demo-manual".into(),
+            Ok(plugins_dir.join("demo-manual")),
+            tx,
+        );
+    });
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(rt.state.marketplace_status.is_none());
+}
+
+#[test]
+fn manual_update_status_drains_after_auto_queue_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let registry = manual_update_registry_pair("demo-a", "demo-b", "1.1.0");
+    let first = test_installed_plugin("demo-a", "Demo A", "1.0.0", false, Default::default());
+    let second = test_installed_plugin("demo-b", "Demo B", "1.0.0", false, Default::default());
+    let (mut rt, host) = runtime();
+
+    // Start the ordinary automatic queue: A is active and B is waiting.
+    rt.update(|s, _tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = true;
+        s.plugins = vec![first.clone(), second.clone()];
+        s.start_plugin_auto_update_check();
+    });
+    assert_eq!(host.marketplace_registry_requests().len(), 1);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry.clone()), tx));
+    assert_eq!(rt.state.marketplace_busy_plugin.as_deref(), Some("demo-a"));
+    assert_eq!(rt.state.plugin_auto_update_queue.len(), 1);
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+
+    // The explicit check overlaps A and attaches a second registry fetch.
+    rt.update(|s, tx| s.check_for_updates(tx));
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 2);
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+    assert!(rt.state.plugin_manual_update_ids.contains("demo-a"));
+    assert!(rt.state.plugin_manual_update_ids.contains("demo-b"));
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+
+    // A completes as an automatic/manual-authorized install; B must remain pending and the
+    // in-progress notice must remain until B drains.
+    let first_updated =
+        test_installed_plugin("demo-a", "Demo A", "1.1.0", false, Default::default());
+    host.set_discovered_plugins(vec![first_updated.clone(), second.clone()], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("demo-a".into(), Ok(plugins_dir.join("demo-a")), tx);
+    });
+    assert_eq!(host.marketplace_install_requests().len(), 2);
+    assert_eq!(rt.state.marketplace_busy_plugin.as_deref(), Some("demo-b"));
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+
+    let second_updated =
+        test_installed_plugin("demo-b", "Demo B", "1.1.0", false, Default::default());
+    host.set_discovered_plugins(vec![first_updated, second_updated], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("demo-b".into(), Ok(plugins_dir.join("demo-b")), tx);
+    });
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(rt.state.marketplace_status.is_none());
+}
+
+#[test]
+fn manual_update_check_error_clears_busy_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let other = test_installed_plugin("other", "Other", "1.0.0", false, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed, other];
+        s.marketplace_busy_plugin = Some("other".into());
+        s.check_for_updates(tx);
+    });
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Checking verified plugin updates...")
+    );
+
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Err("offline".into()), tx));
+    assert!(rt.state.marketplace_error.is_some());
+    assert!(rt.state.marketplace_status.is_none());
+    assert!(host.marketplace_install_requests().is_empty());
+}
+
+#[test]
+fn manual_update_check_no_updates_replaces_busy_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let registry = manual_update_registry("demo-manual", "1.0.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let other = test_installed_plugin("other", "Other", "1.0.0", false, Default::default());
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed, other];
+        s.marketplace_busy_plugin = Some("other".into());
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("No verified plugin updates to install")
+    );
+    assert!(host.marketplace_install_requests().is_empty());
+}
+
+#[test]
+fn no_update_notice_does_not_survive_into_a_later_check_that_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let no_updates = manual_update_registry("demo-manual", "1.0.0", true, Default::default());
+    let found_update = manual_update_registry("demo-manual", "1.1.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed];
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("No verified plugin updates to install")
+    );
+
+    // Start a later check and capture each status before asserting the whole sequence. This
+    // keeps the before-fix evidence for the start, registry, and final install states together.
+    rt.update(|s, tx| s.check_for_updates(tx));
+    let after_start = rt.state.marketplace_status.clone();
+    assert!(rt.state.plugin_manual_update_check_active);
+    assert_eq!(host.marketplace_registry_requests().len(), 2);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(found_update), tx));
+    let after_registry = rt.state.marketplace_status.clone();
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+    assert_eq!(
+        host.marketplace_install_requests()[0].plugin_id,
+        "demo-manual"
+    );
+
+    let updated = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.1.0",
+        false,
+        Default::default(),
+    );
+    host.set_discovered_plugins(vec![updated], Vec::new());
+    rt.update(|s, tx| {
+        s.finish_marketplace_install(
+            "demo-manual".into(),
+            Ok(plugins_dir.join("demo-manual")),
+            tx,
+        );
+    });
+    let after_install = rt.state.marketplace_status.clone();
+    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert_eq!(
+        (after_start, after_registry, after_install),
+        (None, None, None),
+        "a prior no-update notice must be retired when a later check finds and installs an update"
+    );
+}
+
+#[test]
+fn manual_terminal_error_is_retired_by_a_later_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let found_update = manual_update_registry("demo-manual", "1.1.0", true, Default::default());
+    let no_updates = manual_update_registry("demo-manual", "1.0.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let (mut rt, host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed];
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(found_update), tx));
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+    rt.update(|s, tx| {
+        s.finish_marketplace_install("demo-manual".into(), Err("boom".into()), tx);
+    });
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("Could not install demo-manual: boom")
+    );
+
+    rt.update(|s, tx| s.check_for_updates(tx));
+    let after_start = rt.state.marketplace_status.clone();
+    assert!(rt.state.plugin_manual_update_check_active);
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
+    let after_no_update = rt.state.marketplace_status.clone();
+    assert_eq!(host.marketplace_install_requests().len(), 1);
+    assert_eq!(after_start, None, "the prior manual error must be retired");
+    assert_eq!(
+        after_no_update.as_ref().map(|notice| notice.text.as_str()),
+        Some("No verified plugin updates to install"),
+        "the current check must keep its own no-update success notice"
+    );
+}
+
+#[test]
+fn new_manual_check_preserves_newer_unrelated_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugins_dir = dir.path().join("plugins");
+    let no_updates = manual_update_registry("demo-manual", "1.0.0", true, Default::default());
+    let installed = test_installed_plugin(
+        "demo-manual",
+        "Demo Manual",
+        "1.0.0",
+        false,
+        Default::default(),
+    );
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.paths.plugins_dir = Some(plugins_dir.clone());
+        s.settings.auto_update_plugins = false;
+        s.plugins = vec![installed];
+        s.check_for_updates(tx);
+    });
+    rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
+    assert_eq!(
+        rt.state
+            .marketplace_status
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
+        Some("No verified plugin updates to install")
+    );
+
+    let unrelated = crate::model::Notice::info("Unrelated Marketplace notice");
+    rt.update(|s, _tx| s.marketplace_status = Some(unrelated.clone()));
+    rt.update(|s, tx| s.check_for_updates(tx));
+    assert_eq!(
+        rt.state.marketplace_status,
+        Some(unrelated),
+        "retiring an older manual notice must not erase a newer unrelated notice"
+    );
+}
+
+#[test]
+fn emoji_dropdown_arrow_keys_close_without_moving_grid_selection() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.selected, 1);
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert_eq!(
+        rt.state.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Category)
+    );
+    let selected_before = rt.state.selected;
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.emoji_menu, None, "Right closes the open dropdown");
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "closing the dropdown must not also move the grid selection"
+    );
+    send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+    assert!(rt.state.emoji_menu.is_some());
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.emoji_menu, None, "Left closes the open dropdown");
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "closing the dropdown must not also move the grid selection"
+    );
+    for page_key in [Key::PageDown, Key::PageUp] {
+        send(&mut rt, with_mods(Key::Command('t'), ctrl()));
+        assert!(rt.state.emoji_menu.is_some());
+        send(&mut rt, key(page_key.clone()));
+        assert_eq!(
+            rt.state.emoji_menu, None,
+            "{page_key:?} closes the open dropdown"
+        );
+        assert_eq!(
+            rt.state.selected, selected_before,
+            "closing the dropdown must not also move the grid selection"
+        );
+    }
+}
+
+#[test]
+fn onboarding_tab_key_keeps_focus_inside_the_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.paths.state = Some(state_path.clone());
+        s.local_writable = true;
+        s.local.onboarding_complete = Some(false);
+        s.show_onboarding = true;
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| s.show(tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("onboarding-dialog"),
+        "Tab must not move focus behind the modal scrim"
+    );
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+    send(&mut rt, shift_tab());
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("onboarding-dialog"),
+        "Shift+Tab must not move focus behind the modal scrim"
+    );
+    assert_eq!(rt.state.modal, Modal::Onboarding);
+}
+
+#[test]
+fn settings_plugin_subtab_strip_supports_keyboard_activation() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    rt.update(|s, tx| s.open_settings_tab(crate::model::SettingsTab::Plugins, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-installed"),
+        "Plugins tab initial focus is the Installed subtab"
+    );
+    // Right arrow moves focus along the tab strip.
+    send(&mut rt, key(Key::Right));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-marketplace"),
+        "Right arrow should move focus to the Marketplace tab"
+    );
+    // Enter activates the focused tab.
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Marketplace,
+        "Enter should activate the focused subtab"
+    );
+    // Left arrow returns focus, Enter re-activates Installed.
+    send(&mut rt, key(Key::Left));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("settings-plugin-subtab-installed")
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(
+        rt.state.plugin_settings_subtab,
+        crate::model::PluginSettingsSubTab::Installed,
+        "Enter should reactivate the Installed subtab"
+    );
+}
+
+#[test]
+fn eval_history_down_arrow_traverses_rows() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.eval_history
+            .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
+        s.eval_history.record_raw(
+            crate::eval::EvalModule::Math,
+            "3*3",
+            "3*3",
+            "9",
+            "9",
+            s.now + 1,
+        );
+        s.eval_history.record_raw(
+            crate::eval::EvalModule::Math,
+            "4*4",
+            "4*4",
+            "16",
+            "16",
+            s.now + 2,
+        );
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("eval-hist-1"),
+        "Down should move focus to the next history row"
+    );
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-2"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-1"));
+}
+
+#[test]
+fn dynamic_badges_and_status_bars_produce_no_unkeyed_sibling_warnings() {
+    use runecall_plugin_proto::ui::{
+        Accessory, Action, ActionKind, IconRef, IconSource, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, StatusActivity, StatusBar, StatusBarUpdate, Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.enable_key_warnings();
+
+    // Result rows gain and lose alias badges as the query and selection change.
+    // Type character by character so each keystroke commits an intermediate result set,
+    // mirroring real typing (an atomic paste commits only the final state).
+    for ch in ['s', 'p', 'o', 't'] {
+        send(&mut rt, key(Key::Text(ch.to_string())));
+    }
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Up));
+    send(&mut rt, key(Key::Escape));
+    for ch in ['s', 'p'] {
+        send(&mut rt, key(Key::Text(ch.to_string())));
+    }
+    send(&mut rt, key(Key::Down));
+
+    // Plugin status bar toggles activity, badge, subtitle, and progress across frames.
+    open_demo_plugin(&mut rt);
+    let frame_with =
+        |activity: Option<StatusActivity>, badge: bool, interactive: bool| RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "warn-list".into(),
+                title: "Warn".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "w1".into(),
+                        title: "One".into(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                title: "Playing".into(),
+                subtitle: Some("Track".into()),
+                badge: badge.then(|| Accessory {
+                    text: Some("LIVE".into()),
+                    tone: Tone::Success,
+                    ..Accessory::default()
+                }),
+                progress: Some(0.4),
+                activity,
+                icon: interactive.then(|| IconRef {
+                    source: IconSource::Emoji("OK".into()),
+                    ..IconRef::default()
+                }),
+                // The actions tray always stays mounted so the toggling icon ahead of it
+                // shifts an input-taking reused sibling (the warning trigger condition).
+                actions: vec![Action {
+                    id: "play".into(),
+                    title: "Play".into(),
+                    kind: ActionKind::CopyText {
+                        text: "d1".into(),
+                        conceal: false,
+                    },
+                    shortcut: Some("Alt+1".into()),
+                    ..Action::default()
+                }],
+                ..StatusBar::default()
+            })),
+        };
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(Some(StatusActivity::Equalizer { active: true }), true, true),
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(
+            Some(StatusActivity::Dot { tone: Tone::Accent }),
+            false,
+            false,
+        ),
+    );
+    send_demo_frame(&mut rt, 0, frame_with(None, true, true));
+    send_demo_frame(
+        &mut rt,
+        0,
+        frame_with(
+            Some(StatusActivity::Equalizer { active: false }),
+            false,
+            false,
+        ),
+    );
+    send_demo_frame(&mut rt, 0, frame_with(None, true, true));
+    rt.frame(1.0 / 60.0);
+
+    let warnings = rt.key_warnings().unwrap_or(&[]);
+    assert!(
+        warnings.is_empty(),
+        "dynamic siblings must be keyed; warnings: {warnings:?}"
+    );
+}
+
+#[test]
+fn plugin_frame_arriving_while_drawer_open_restores_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let form_frame = |value: &str| RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::Form(FormView {
+            id: "async-form".into(),
+            title: "Setup".into(),
+            fields: vec![FormField {
+                id: "token".into(),
+                label: "Token".into(),
+                kind: FormFieldKind::Text {
+                    value: value.into(),
+                    placeholder: None,
+                },
+                ..FormField::default()
+            }],
+            actions: Some(ActionPanel {
+                sections: vec![ActionSection {
+                    title: None,
+                    actions: vec![Action {
+                        id: "copy".into(),
+                        title: "Copy".into(),
+                        kind: ActionKind::CopyText {
+                            text: "d1".into(),
+                            conceal: false,
+                        },
+                        ..Action::default()
+                    }],
+                }],
+            }),
+            ..FormView::default()
+        })),
+        toast: None,
+        search_text: None,
+        status_bar: None,
+    };
+    send_demo_frame(&mut rt, 0, form_frame(""));
+
+    // Focus the field and open the drawer.
+    rt.update(|_, tx| tx.focus("plugin-form-input-token", true));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+
+    // An async frame arrives while the drawer is open (same form id, server refresh).
+    send_demo_frame(&mut rt, 0, form_frame("server-value"));
+    assert!(
+        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        "the frame closes the drawer"
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-token"),
+        "focus must return to the pre-drawer field, not be orphaned"
+    );
+
+    // The next keystroke must edit the field, not tear down the plugin session.
+    send(&mut rt, key(Key::Text("x".into())));
+    assert!(
+        rt.state.plugin_view.is_some(),
+        "typing after an async frame must not close the plugin"
+    );
+    assert_eq!(rt.state.query.text, "");
+    let values = &rt
+        .state
+        .plugin_view
+        .as_ref()
+        .unwrap()
+        .top()
+        .unwrap()
+        .form_values;
+    assert_eq!(
+        values["token"],
+        serde_json::json!("x"),
+        "the keystroke lands in the restored field (same-form refresh preserves user values)"
+    );
+}
+
+#[test]
+fn plugin_drawer_submit_action_keeps_validation_error_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, FormField, FormFieldKind, FormView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "submit-form".into(),
+                title: "Setup".into(),
+                fields: vec![
+                    FormField {
+                        id: "token".into(),
+                        label: "Token".into(),
+                        required: true,
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "note".into(),
+                        label: "Note".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                actions: Some(ActionPanel {
+                    sections: vec![ActionSection {
+                        title: None,
+                        actions: vec![Action {
+                            id: "submit".into(),
+                            title: "Submit".into(),
+                            kind: ActionKind::SubmitForm,
+                            ..Action::default()
+                        }],
+                    }],
+                }),
+                ..FormView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Focus the second field, open the drawer, and activate the Submit action.
+    rt.update(|_, tx| tx.focus("plugin-form-input-note", true));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send(&mut rt, key(Key::Enter));
+
+    // Validation fails on the required empty token field: focus must stay on the
+    // error field, not jump back to the pre-drawer control.
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("plugin-form-input-token"),
+        "validation error focus must not be overridden by the drawer restore"
+    );
+    assert_eq!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .form_focus_index,
+        0
+    );
+}
+
+#[test]
+fn plugin_list_nav_frame_while_drawer_open_restores_query_focus() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let list_frame = |nav: NavDirective, id: &str| RenderFrame {
+        nav,
+        view: Some(View::List(ListView {
+            id: id.into(),
+            title: "List".into(),
+            sections: vec![ListSection {
+                items: vec![ListItem {
+                    id: "i1".into(),
+                    title: "One".into(),
+                    actions: Some(ActionPanel {
+                        sections: vec![ActionSection {
+                            title: None,
+                            actions: vec![Action {
+                                id: "copy".into(),
+                                title: "Copy".into(),
+                                kind: ActionKind::CopyText {
+                                    text: "d1".into(),
+                                    conceal: false,
+                                },
+                                ..Action::default()
+                            }],
+                        }],
+                    }),
+                    ..ListItem::default()
+                }],
+                ..ListSection::default()
+            }],
+            ..ListView::default()
+        })),
+        toast: None,
+        search_text: None,
+        status_bar: None,
+    };
+    send_demo_frame(&mut rt, 0, list_frame(NavDirective::Replace, "level-1"));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Open the drawer from the query, then an async navigation frame arrives.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
+    send_demo_frame(&mut rt, 0, list_frame(NavDirective::Push, "level-2"));
+    assert!(
+        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        "the navigation frame closes the drawer"
+    );
+    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("query"),
+        "list-to-list navigation must restore the pre-drawer query focus, not orphan it"
+    );
+
+    // Typing reaches the query, matching pre-drawer behavior.
+    send(&mut rt, key(Key::Text("a".into())));
+    assert_eq!(rt.state.query.text, "a");
+    assert!(rt.state.plugin_view.is_some());
+}
+
+// === Item 10 navigation audit: regression tests for probed arrow behavior ===
+
+#[test]
+fn emoji_mode_tabs_arrow_keys_switch_tabs() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    // Roving arrow movement on the mode tab strip auto-activates the focused tab
+    // (framework default for role="tab" items) and set_emoji_tab returns focus to the query.
+    rt.update(|_, tx| tx.focus("emoji-tab-emoji", false));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("emoji-tab-emoji"));
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    rt.update(|_, tx| tx.focus("emoji-tab-emoticons", false));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    // Manual activation: Enter on a focused inactive pill switches the tab.
+    rt.update(|_, tx| tx.focus("emoji-tab-emoticons", false));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn eval_history_arrow_keys_move_between_entries() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        for (i, q) in ["2+2", "3*3", "4*4"].iter().enumerate() {
+            s.eval_history.record_raw(
+                crate::eval::EvalModule::Math,
+                q,
+                q,
+                "4",
+                "4",
+                s.now + i as u64,
+            );
+        }
+    });
+    rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-1"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-2"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.presented_focus_key(), Some("eval-hist-1"));
+}
+
+#[test]
+fn emoticon_grid_arrow_keys_move_by_row() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    rt.update(|s, _| s.emoji_tab = crate::emoji::EmojiTab::Emoticons);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    assert_eq!(rt.state.selected, 0);
+    send(&mut rt, key(Key::Right));
+    assert_eq!(rt.state.selected, 1);
+    // Emoticon grids render 3 columns, so Down moves by one row of three.
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.selected, 4);
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.selected, 7);
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.selected, 4);
+}
+
+#[test]
+fn action_panel_arrow_keys_move_selection() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual code");
+    rt.update(|s, _| {
+        let end = s.query.text.len();
+        s.query.anchor = end;
+        s.query.focus = end;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    // The panel is a combobox: the filter keeps focus while arrows move the selection.
+    let start = rt.state.panel_selected;
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.panel_selected, start + 1);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.panel_selected, start + 2);
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.panel_selected, start + 1);
+}
+
+#[test]
+fn settings_overlay_arrow_keys_move_through_controls() {
+    let (mut rt, _host) = runtime();
+    send(&mut rt, with_mods(Key::Command(','), ctrl()));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-ocr-images"));
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
+}
+
+#[test]
+fn clipboard_scope_arrow_keys_move_selection() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cargo");
+    rt.update(|s, tx| s.set_scope(Scope::Clipboard, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.results.is_empty());
+    let start = rt.state.selected;
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.selected, start + 1);
+    send(&mut rt, key(Key::Up));
+    assert_eq!(rt.state.selected, start);
 }

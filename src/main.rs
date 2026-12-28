@@ -24,7 +24,6 @@ mod kaomoji;
 mod markdown;
 mod media;
 mod model;
-mod notes;
 mod onboarding;
 mod paste_stack;
 mod patch_notes;
@@ -112,11 +111,18 @@ fn main() {
         && let Some(arg) = cli_arg
         && let Some(cmd) = platform::linux::ipc::IpcCommand::parse(&arg)
     {
-        if let Ok(reply) = platform::linux::ipc::send_command(&cmd) {
-            if cmd == platform::linux::ipc::IpcCommand::State {
-                println!("{reply}");
+        match platform::linux::ipc::send_command(&cmd) {
+            Ok(reply) => {
+                if cmd == platform::linux::ipc::IpcCommand::State {
+                    println!("{reply}");
+                }
+                return;
             }
-            return;
+            Err(platform::linux::ipc::IpcSendError::Unavailable(_)) => {}
+            Err(err) => {
+                eprintln!("runecall: IPC command failed: {err}");
+                std::process::exit(1);
+            }
         }
         // No running daemon: exit cleanly for close/quit/state, otherwise boot with that action.
         if matches!(
@@ -261,19 +267,34 @@ fn main() {
         let mut issues = config_issues;
         let now = now_unix();
         if !headless {
-            // Proactively migrate legacy plaintext local data files to DPAPI encryption.
+            // Proactively migrate only complete legacy documents. A damaged or
+            // unrecognized file is left byte-for-byte untouched for diagnosis.
             for (label, path) in [
                 ("state", paths.state.as_deref()),
                 ("usage", paths.usage.as_deref()),
                 ("eval history", paths.eval_history.as_deref()),
-                ("file index", paths.file_index.as_deref()),
                 ("timers", paths.timers.as_deref()),
                 ("clipboard", paths.clipboard.as_deref()),
             ] {
                 if let Some(path) = path
-                    && let Err(err) = crate::secure_store::migrate_file_if_plaintext(path)
+                    && let Err(err) = crate::secure_store::migrate_file_if_plaintext_with_format(
+                        path,
+                        crate::secure_store::LegacyFormat::Json,
+                    )
                 {
                     eprintln!("runecall: {label} encryption migration: {err}");
+                }
+            }
+            if let Some(path) = paths.file_index.as_deref() {
+                let roots = crate::file_index::configured_roots_with_drives(
+                    &init_settings,
+                    &crate::platform::system_index_roots(),
+                );
+                let options = crate::file_index::FileScanOptions::from_settings(&init_settings);
+                if let Err(err) =
+                    crate::file_index::migrate_cache_if_plaintext(path, &roots, &options)
+                {
+                    eprintln!("runecall: file index encryption migration: {err}");
                 }
             }
         }
@@ -375,19 +396,6 @@ fn main() {
             eval::live::LiveEvalService::spawn(me.clone()).ok()
         };
 
-        let notes = if headless {
-            notes::NoteStore::default()
-        } else if let Some(notes_dir) = &paths.notes_dir {
-            match notes::NoteStore::load_or_migrate(notes_dir, paths.notes.as_deref()) {
-                Ok(store) => store,
-                Err(err) => {
-                    issues.push(format!("{err} (notes folder left untouched)"));
-                    notes::NoteStore::default()
-                }
-            }
-        } else {
-            notes::NoteStore::default()
-        };
         let mut timers_writable = true;
         let timers = if headless {
             timers::TimerState::default()
@@ -452,7 +460,6 @@ fn main() {
             search_service,
             live_eval_service,
             icons: std::collections::HashMap::new(),
-            notes,
             timers,
             timer_service,
             settings_window: Some(init_settings_window),

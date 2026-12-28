@@ -65,6 +65,9 @@ pub struct PluginNavEntry {
     pub split_detail_scroll_max: f32,
     pub split_detail_scroll_measured: bool,
     pub split_detail_scroll_fades: ScrollFades,
+    /// Whether keyboard focus sits in the split detail pane (Right arrow
+    /// from the list, Left arrow returns) instead of the list itself.
+    pub split_detail_focused: bool,
     pub detail_meta_focused: bool,
     pub detail_meta_scroll_offset: f32,
     pub detail_meta_scroll_max: f32,
@@ -106,6 +109,8 @@ pub struct PluginViewState {
     pub action_panel_open: bool,
     pub action_panel_index: usize,
     pub action_panel_scroll_fades: ScrollFades,
+    /// Focus key to restore when the drawer closes (the control that held focus before it opened).
+    pub action_panel_return_focus: Option<String>,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
     pub pending_status_action_id: Option<String>,
@@ -316,6 +321,7 @@ fn new_entry(view: View) -> PluginNavEntry {
         split_detail_scroll_max: 0.0,
         split_detail_scroll_measured: false,
         split_detail_scroll_fades: ScrollFades::default(),
+        split_detail_focused: false,
         detail_meta_focused: false,
         detail_meta_scroll_offset: 0.0,
         detail_meta_scroll_max: 0.0,
@@ -418,6 +424,7 @@ impl PluginViewState {
             action_panel_open: false,
             action_panel_index: 0,
             action_panel_scroll_fades: ScrollFades::default(),
+            action_panel_return_focus: None,
             pending_confirm: None,
             loading: true,
             pending_status_action_id: None,
@@ -579,6 +586,7 @@ impl PluginViewState {
                     let split_detail_scroll_max = entry.split_detail_scroll_max;
                     let split_detail_scroll_measured = entry.split_detail_scroll_measured;
                     let split_detail_scroll_fades = entry.split_detail_scroll_fades;
+                    let split_detail_focused = entry.split_detail_focused;
                     let detail_meta_focused = entry.detail_meta_focused;
                     let detail_meta_scroll_offset = entry.detail_meta_scroll_offset;
                     let detail_meta_scroll_max = entry.detail_meta_scroll_max;
@@ -601,6 +609,7 @@ impl PluginViewState {
                         entry.split_detail_scroll_max = split_detail_scroll_max;
                         entry.split_detail_scroll_measured = split_detail_scroll_measured;
                         entry.split_detail_scroll_fades = split_detail_scroll_fades;
+                        entry.split_detail_focused = split_detail_focused;
                         entry.detail_meta_focused = detail_meta_focused;
                         entry.detail_meta_scroll_offset = detail_meta_scroll_offset;
                         entry.detail_meta_scroll_max = detail_meta_scroll_max;
@@ -637,6 +646,7 @@ impl PluginViewState {
                         entry.split_detail_scroll_max = 0.0;
                         entry.split_detail_scroll_measured = false;
                         entry.split_detail_scroll_fades = ScrollFades::default();
+                        entry.split_detail_focused = false;
                         entry.detail_meta_focused = false;
                         entry.detail_meta_scroll_offset = 0.0;
                         entry.detail_meta_scroll_max = 0.0;
@@ -753,6 +763,7 @@ impl PluginViewState {
         self.action_panel_open = false;
         self.action_panel_index = 0;
         self.action_panel_scroll_fades = ScrollFades::default();
+        self.action_panel_return_focus = None;
         self.pending_confirm = None;
     }
 
@@ -1090,6 +1101,7 @@ impl PluginViewState {
                 title: form.submit_label.clone(),
                 icon: None,
                 shortcut: None,
+                footer_hint: false,
                 tone: Tone::Neutral,
                 confirm: None,
                 kind: ActionKind::SubmitForm,

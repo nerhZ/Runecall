@@ -199,7 +199,6 @@ fn scope_icon(scope: Scope, color: Color) -> El {
         Scope::Windows => crate::ui_icons::icon("windows", TOOL_ICON_SIZE, color),
         Scope::Clipboard => crate::ui_icons::icon("clipboard", TOOL_ICON_SIZE, color),
         Scope::System => crate::ui_icons::icon("sliders", TOOL_ICON_SIZE, color),
-        Scope::Notes => crate::ui_icons::icon("notes", TOOL_ICON_SIZE, color),
         Scope::Commands => crate::ui_icons::icon("terminal", TOOL_ICON_SIZE, color),
         Scope::Emoji => crate::ui_icons::icon("smile", TOOL_ICON_SIZE, color),
         Scope::Files => crate::ui_icons::icon("folder", TOOL_ICON_SIZE, color),
@@ -220,7 +219,6 @@ pub fn placeholder_for(scope: Scope) -> &'static str {
         Scope::Windows => "Search open windows...",
         Scope::Clipboard => "Search clipboard history...",
         Scope::System => "Search system commands & window snapping...",
-        Scope::Notes => "Search note files or press Enter to open Notes...",
         Scope::Commands => "Search custom commands, quicklinks & snippets...",
         Scope::Emoji => "Search Emoji & Symbols...",
         Scope::Files => "Search indexed files...",
@@ -309,7 +307,7 @@ fn brand_mark(s: &AppState) -> El {
                 theme::accent()
             }
         }
-        Scope::Windows | Scope::System | Scope::Notes => theme::green(),
+        Scope::Windows | Scope::System => theme::green(),
         Scope::Clipboard | Scope::Emoji | Scope::Applications | Scope::Files => {
             theme::accent_soft()
         }
@@ -506,7 +504,7 @@ fn header(s: &AppState) -> El {
     let settings_btn = row()
         .key("settings-button")
         .role("button")
-        .label("Settings and guide (Ctrl+, or Alt+S)")
+        .label("Settings and guide (Ctrl+,)")
         .size(32.0, 32.0)
         .radius(9.0)
         .center()
@@ -878,9 +876,9 @@ fn issue_banners(s: &AppState) -> Vec<El> {
     let first = &issues[0];
     let extra = issues.len().saturating_sub(1);
     let message = if extra > 0 {
-        format!("{first}  (+{extra} more · Alt+S for diagnostics)")
+        format!("{first}  (+{extra} more · Ctrl+, for diagnostics)")
     } else {
-        format!("{first}  · Alt+S for diagnostics")
+        format!("{first}  · Ctrl+, for diagnostics")
     };
     vec![
         row()
@@ -1458,10 +1456,17 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         return (s.list_scroll_max, s.list_scroll_viewport);
     }
     if s.scope == Scope::Emoji && s.subview.is_none() {
+        // Match the picker geometry for the active tab: emoticons use 3 columns and shorter
+        // tiles, so estimating with the emoji grid constants misreports overflow and scroll range.
+        let tile_h = if s.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+            crate::emoji::EMOTICON_TILE_HEIGHT
+        } else {
+            crate::emoji::GRID_TILE_HEIGHT
+        };
         let rows = crate::emoji::grid_rows(
             s.results.len(),
             s.emoji_pinned_count(),
-            crate::emoji::GRID_COLUMNS,
+            s.emoji_grid_columns(),
         );
         let content: f32 = rows
             .iter()
@@ -1469,7 +1474,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
                 if row.header.is_some() {
                     crate::emoji::GRID_HEADER_HEIGHT
                 } else {
-                    crate::emoji::GRID_TILE_HEIGHT
+                    tile_h
                 }
             })
             .sum::<f32>()
@@ -1775,11 +1780,19 @@ fn emoji_picker_view(s: &AppState) -> El {
     };
     let tabs = row()
         .key("emoji-mode-tabs")
+        .role("tablist")
+        .label("Picker mode")
         .gap(2.0)
         .padding(2.0)
         .radius(9.0)
         .fill(theme::veil(0.04))
         .border(1.0, theme::border_faint())
+        // Roving arrow-key group so Left/Right move between the mode pills once one is
+        // focused (same pattern as the Settings plugin subtabs); perpendicular arrows stay
+        // unconsumed for outer handlers.
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .focus_group_wrap(false)
         .child(tab_pill(
             "emoji-tab-emoji",
             "Emoji",
@@ -1969,8 +1982,21 @@ fn emoji_picker_view(s: &AppState) -> El {
         crate::emoji::GRID_TILE_HEIGHT
     };
     let row_count = crate::emoji::grid_rows(total, pinned, cols).len();
+    // Keyed per tab+category so a switch remounts the grid cleanly instead of reusing elements
+    // across the 9-column emoji and 3-column emoticon geometries. The switch itself is landed
+    // instantly by the tab/category handlers (tx.instant): the two layouts share no geometry,
+    // so animating between them only superimposes two unrelated grids.
+    let grid_page_key = format!(
+        "emoji-grid-{}-{}",
+        if is_emoticons { "emoticons" } else { "emoji" },
+        if is_emoticons {
+            s.emoticon_category.index()
+        } else {
+            s.emoji_category.index()
+        },
+    );
     let list = col()
-        .key("emoji-grid")
+        .key(grid_page_key)
         .w_full()
         .role("listbox")
         .label(if is_emoticons { "Emoticons" } else { "Emoji" })
@@ -2108,8 +2134,10 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
         } else {
             text(ch).font(theme::style(30.0, 400.0)).color(theme::ink())
         };
+        // Identity key (stable result id, not list position) so content changes never reuse a
+        // tile element for a different emoticon; no geometry motion, so nothing can morph.
         let mut tile = row()
-            .key(format!("emoji-cell-{index}"))
+            .key(format!("emoji-cell-{}", result.id.replace(':', "-")))
             .role("option")
             .label(format!(
                 "{name}{}",
@@ -2139,7 +2167,6 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
             } else {
                 theme::veil(0.065)
             })
-            .motion(spring_or_none(theme::ROW_MOTION))
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_index(index))
             .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
@@ -2341,6 +2368,7 @@ fn section_header(s: &AppState, section: crate::model::Section) -> El {
 
 fn alias_badge(alias: &str) -> El {
     row()
+        .key("alias-badge")
         .h(14.0)
         .px(4.5)
         .radius(3.5)
@@ -2585,6 +2613,7 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
         return None;
     }
     let number = index + 1;
+    let light = theme::theme_is_light();
     Some(
         row()
             .key(format!("result-alt-{number}"))
@@ -2601,7 +2630,10 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
             .border(
                 1.0,
                 if selected {
-                    theme::alpha(theme::accent(), 0.38)
+                    theme::alpha(theme::accent(), if light { 0.55 } else { 0.38 })
+                } else if light {
+                    // border_faint is ink at 0.10 alpha, nearly invisible on light panels.
+                    theme::alpha(theme::ink(), 0.32)
                 } else {
                     theme::border_faint()
                 },
@@ -3124,7 +3156,6 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             _ => ("V".into(), theme::amber()),
         },
         RowKind::Media => ("M".into(), theme::accent_soft()),
-        RowKind::Note => ("N".into(), theme::green_soft()),
         RowKind::Generator => ("G".into(), theme::accent_soft()),
         RowKind::Action => match row_data.action.builtin() {
             Some(BuiltinAction::ToggleClipboard) => {
@@ -3144,12 +3175,11 @@ fn icon_glyph(row_data: &ResultRow) -> (String, Color) {
             Some(BuiltinAction::OpenPlugins) => ("PL".into(), theme::green_soft()),
             Some(BuiltinAction::OpenGuide) => ("?".into(), theme::green_soft()),
             Some(BuiltinAction::OpenPatchNotes) => ("PN".into(), theme::iris_soft()),
-            Some(BuiltinAction::OpenNotes) => ("N".into(), theme::green_soft()),
+            Some(BuiltinAction::CheckForUpdates) => ("UP".into(), theme::accent_soft()),
             Some(BuiltinAction::ReloadCatalog) => ("R".into(), theme::violet()),
             Some(BuiltinAction::SwitchScope(Scope::Clipboard)) => ("≡".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Files)) => ("F".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Windows)) => ("▣".into(), theme::green_soft()),
-            Some(BuiltinAction::SwitchScope(Scope::Notes)) => ("N".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Emoji)) => ("☺".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::System)) => ("⚙".into(), theme::green_soft()),
             Some(BuiltinAction::SwitchScope(Scope::Commands)) => (">_".into(), theme::green_soft()),
@@ -3579,6 +3609,7 @@ pub(crate) fn action_glow_layer_with_key(
         return None;
     }
     let accent = theme::accent();
+    let glow_color = theme::actions_glow_color();
     let is_light = if theme::theme_is_light() { 1.0 } else { 0.0 };
     let shader = ElementShader::new(action_glow_shader_spec())
         .clock(!rune::is_headless() && glow.ready)
@@ -3586,7 +3617,10 @@ pub(crate) fn action_glow_layer_with_key(
         .uniform_f32(accent.r)
         .uniform_f32(accent.g)
         .uniform_f32(accent.b)
-        .uniform_f32(is_light);
+        .uniform_f32(is_light)
+        .uniform_f32(glow_color.r)
+        .uniform_f32(glow_color.g)
+        .uniform_f32(glow_color.b);
     Some(
         el().key(key)
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -3617,13 +3651,22 @@ fn row_action_cue(trigger: &'static str) -> El {
         .radius(5.0)
         .center()
         .shrink_by(0.0)
-        .fill(theme::alpha(theme::accent(), 0.15))
-        .border(1.0, theme::alpha(theme::accent(), 0.48))
-        .hover_fill(theme::alpha(theme::accent(), 0.25))
+        .fill(theme::alpha(
+            theme::accent(),
+            if light { 0.20 } else { 0.15 },
+        ))
+        .border(
+            1.0,
+            theme::alpha(theme::accent(), if light { 0.62 } else { 0.48 }),
+        )
+        .hover_fill(theme::alpha(
+            theme::accent(),
+            if light { 0.32 } else { 0.25 },
+        ))
         .shadow(
             0.0,
             4.0,
-            theme::alpha(theme::accent(), if light { 0.12 } else { 0.18 }),
+            theme::alpha(theme::accent(), if light { 0.20 } else { 0.18 }),
         )
         .preserve_focus_on_press(true)
         .on_press(|s: &mut AppState, tx: &mut Tx| {
@@ -3663,26 +3706,37 @@ fn footer_actions_button_with_handler(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let light = theme::theme_is_light();
+    // Translucent accent fill on every theme. Light themes keep the same see-through style but
+    // carry prominence through a thicker, brighter static border plus the boosted animated ring
+    // in action_glow.wgsl, instead of a solid fill that washed out the panel.
     let label_fg = if light {
         theme::ink()
     } else {
         theme::selected_ink()
     };
-    let accent_fg = if light {
-        theme::accent()
-    } else {
-        theme::accent_soft()
-    };
+    let count_fg = theme::actions_button_count_fg();
     let glow_layer = action_glow_layer(glow);
     let shader_active = glow_layer.is_some() && (rune::is_headless() || glow.ready);
-    let border_w = if shader_active { 1.0 } else { 1.25 };
-    let border_alpha = if shader_active {
-        if light { 0.34 } else { 0.36 }
-    } else if light {
-        0.62
+    let border_w = if light {
+        2.0
+    } else if shader_active {
+        1.0
+    } else {
+        1.25
+    };
+    let border_alpha = if light {
+        if shader_active {
+            theme::LIGHT_ACTIONS_BORDER_ALPHA
+        } else {
+            theme::LIGHT_ACTIONS_BORDER_ALPHA_FALLBACK
+        }
+    } else if shader_active {
+        0.36
     } else {
         0.68
     };
+    let fill_alpha = if light { 0.20 } else { 0.16 };
+    let hover_alpha = if light { 0.32 } else { 0.26 };
     let mut btn = row()
         .key("footer-actions-button")
         .role("button")
@@ -3693,20 +3747,10 @@ fn footer_actions_button_with_handler(
         .radius(6.5)
         .center_y()
         .shrink_by(0.0)
-        .fill(theme::alpha(
-            theme::accent(),
-            if light { 0.14 } else { 0.16 },
-        ))
+        .fill(theme::alpha(theme::accent(), fill_alpha))
         .border(border_w, theme::alpha(theme::accent(), border_alpha))
-        .hover_fill(theme::alpha(
-            theme::accent(),
-            if light { 0.24 } else { 0.26 },
-        ))
-        .shadow(
-            0.0,
-            8.0,
-            theme::alpha(theme::accent(), if light { 0.14 } else { 0.22 }),
-        )
+        .hover_fill(theme::alpha(theme::accent(), hover_alpha))
+        .shadow(0.0, 8.0, theme::alpha(theme::accent(), 0.22))
         .preserve_focus_on_press(true)
         .on_press(on_press)
         .children(glow_layer)
@@ -3719,7 +3763,7 @@ fn footer_actions_button_with_handler(
         btn = btn.child(
             text(format!("· {action_count}"))
                 .font(theme::style(10.0, 600.0))
-                .color(accent_fg),
+                .color(count_fg),
         );
     }
     btn.child(
@@ -3985,7 +4029,6 @@ fn subview_body(s: &AppState, subview: SubView, gpu_spinner: bool) -> El {
         SubView::EvalHistory => eval_history_view(s),
         SubView::ScriptOutput => script_output_view(s),
         SubView::ScreenOcr => screen_ocr_view(s),
-        SubView::Notes => notes_view(s),
         SubView::ColorPalette => color_palette_view(s),
         SubView::Plugin => crate::plugin_view::plugin_view(s, gpu_spinner),
     }
@@ -4480,383 +4523,6 @@ pub(crate) fn markdown_view(body: &str) -> El {
     markdown_blocks_el(&doc.blocks, 0.0, false)
 }
 
-fn notes_view(s: &AppState) -> El {
-    let visible = s.notes_visible_indices();
-    let has_notes = !s.notes.notes.is_empty();
-    let notes_dir = s
-        .notes
-        .directory()
-        .map(|dir| dir.display().to_string())
-        .unwrap_or_else(|| "the Runecall notes folder".to_owned());
-    let status_text = if s.notes.directory().is_some() {
-        "Read-only"
-    } else {
-        "No folder"
-    };
-    let status_color = if s.notes.directory().is_some() {
-        theme::cyan()
-    } else {
-        theme::amber()
-    };
-    let status_badge = row()
-        .key("notes-status")
-        .h(22.0)
-        .px(8.0)
-        .radius(6.0)
-        .center()
-        .fill(theme::alpha(status_color, 0.12))
-        .border(1.0, theme::alpha(status_color, 0.34))
-        .child(text_glow(
-            text(status_text)
-                .font(theme::style(10.0, 620.0))
-                .color(status_color),
-        ));
-
-    let filter_input = text_input(&s.notes_filter, theme::style(12.0, 500.0))
-        .key("notes-filter")
-        .label("Filter notes")
-        .single_line()
-        .w_full()
-        .color(theme::ink())
-        .placeholder("Filter notes...", theme::muted())
-        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.notes_filter)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| {
-            s.notice = None;
-        })
-        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx));
-    let filter_focused = s.notes_filter.focused;
-    let filter_box = row()
-        .key("notes-filter-box")
-        .grow(1.0)
-        .min_w(0.0)
-        .h(34.0)
-        .px(9.0)
-        .radius(8.0)
-        .center_y()
-        .fill(if filter_focused {
-            theme::alpha(theme::accent(), 0.08)
-        } else {
-            theme::veil(0.03)
-        })
-        .border(
-            1.0,
-            if filter_focused {
-                theme::alpha(theme::accent(), 0.55)
-            } else {
-                theme::border_faint()
-            },
-        )
-        .child(filter_input);
-
-    let mut note_list = col().key("notes-list").w_full().gap(4.0);
-    if !has_notes {
-        note_list = note_list.child(
-            col()
-                .w_full()
-                .py(20.0)
-                .px(8.0)
-                .gap(4.0)
-                .center()
-                .child(
-                    text("No note files yet")
-                        .font(theme::style(12.0, 560.0))
-                        .color(theme::muted()),
-                )
-                .child(
-                    text("Drop .md or .txt files in the notes folder, or use Save as Note.")
-                        .font(theme::style(10.5, 450.0))
-                        .color(theme::faint())
-                        .align(rune::Align::Center)
-                        .wrap(),
-                ),
-        );
-    } else if visible.is_empty() {
-        note_list = note_list.child(
-            col().w_full().py(20.0).center().child(
-                text("No matching notes")
-                    .font(theme::style(11.5, 500.0))
-                    .color(theme::faint()),
-            ),
-        );
-    } else {
-        for index in visible {
-            let Some(note) = s.notes.notes.get(index) else {
-                continue;
-            };
-            let active = s.notes.active_id.as_deref() == Some(note.id.as_str());
-            let note_id = note.id.clone();
-            let title = note.display_title();
-            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-            let snippet = crate::markdown::plain_text_excerpt(&note.body, 44);
-            let snippet = if snippet.is_empty() {
-                "Empty file".to_owned()
-            } else {
-                snippet
-            };
-            note_list = note_list.child(
-                col()
-                    .key(format!("note-item-{}", note.id))
-                    .role("option")
-                    .label(format!("{title}, modified {age}"))
-                    .a11y_selected(active)
-                    .w_full()
-                    .min_h(48.0)
-                    .px(9.0)
-                    .py(5.0)
-                    .gap(2.0)
-                    .radius(8.0)
-                    .justify_center()
-                    .fill(if active {
-                        theme::selection_tint()
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .border(
-                        1.0,
-                        if active {
-                            theme::selection_border()
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                    )
-                    .hover_fill(if active {
-                        theme::selection_tint()
-                    } else {
-                        theme::veil(0.045)
-                    })
-                    .preserve_focus_on_press(true)
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        let _ = s.select_note(&note_id, tx);
-                    })
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(6.0)
-                            .center_y()
-                            .child(
-                                text(title)
-                                    .font(theme::style(12.0, 560.0))
-                                    .color(if active {
-                                        theme::selected_ink()
-                                    } else {
-                                        theme::ink()
-                                    })
-                                    .grow(1.0)
-                                    .min_w(0.0)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(age)
-                                    .font(theme::style(9.0, 560.0))
-                                    .color(theme::faint()),
-                            ),
-                    )
-                    .child(
-                        text(snippet)
-                            .font(theme::style(10.0, 450.0))
-                            .color(if active {
-                                theme::muted()
-                            } else {
-                                theme::faint()
-                            })
-                            .truncate()
-                            .min_w(0.0),
-                    ),
-            );
-        }
-    }
-
-    let left_scroll = col()
-        .key("notes-list-scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(4.0)
-        .scroll(ScrollSpec::default())
-        .scroll_margin(SCROLL_END_PAD)
-        .padding(2.0)
-        .pb(SCROLL_END_PAD)
-        .child(note_list);
-    let left_pane = col()
-        .key("notes-left")
-        .w(286.0)
-        .min_w(0.0)
-        .h_full()
-        .padding(10.0)
-        .gap(8.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .border(1.0, theme::border_faint())
-        .fill(theme::inset_tint())
-        .child(row().w_full().gap(6.0).center_y().child(filter_box))
-        .child(left_scroll);
-
-    let right_pane = if let Some(note) = s.notes.active() {
-        let title = note.display_title();
-        let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-        let chars = crate::model::format_count(note.body.chars().count());
-        let meta = if note.truncated {
-            format!(
-                "{} · Modified {age} · {chars} chars · preview truncated",
-                note.id
-            )
-        } else {
-            format!("{} · Modified {age} · {chars} chars", note.id)
-        };
-        let header = row()
-            .key("notes-header")
-            .w_full()
-            .gap(6.0)
-            .center_y()
-            .child(
-                text(title.clone())
-                    .font(theme::style(17.0, 640.0))
-                    .color(theme::ink())
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
-            )
-            .child(
-                small_button("notes-copy", "Copy", true)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| s.copy_current_note(tx)),
-            )
-            .child(
-                small_button("notes-edit", "Open in Editor", false)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_current_note_in_editor(tx);
-                    }),
-            )
-            .child(
-                small_button("notes-folder", "Folder", false)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_notes_folder(tx);
-                    }),
-            );
-        let body_el = if note.body.trim().is_empty() {
-            text("This file is empty.")
-                .font(theme::style(12.0, 460.0))
-                .color(theme::muted())
-                .wrap()
-        } else {
-            markdown_view(&note.body)
-        };
-        let body_scroll = col()
-            .key("notes-body-scroll")
-            .role("region")
-            .label(format!("Note contents: {}", note.display_title()))
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .radius(10.0)
-            .clip_rounded(10.0)
-            .fill(theme::editor_fill())
-            .border(1.0, theme::border_faint())
-            .scroll(ScrollSpec::default())
-            .scroll_margin(6.0)
-            .child(
-                col()
-                    .w_full()
-                    .padding(14.0)
-                    .pb(18.0)
-                    .pr(16.0)
-                    .child(body_el),
-            );
-        col()
-            .key("notes-right")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .padding(12.0)
-            .gap(9.0)
-            .child(header)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(text_glow(
-                        text(meta)
-                            .font(theme::style(9.5, 520.0))
-                            .color(theme::faint())
-                            .truncate()
-                            .min_w(0.0)
-                            .grow(1.0),
-                    ))
-                    .child(text_glow(
-                        text("Read-only file")
-                            .font(theme::style(9.5, 520.0))
-                            .color(theme::faint()),
-                    )),
-            )
-            .child(body_scroll)
-    } else {
-        col()
-            .key("notes-empty")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .center()
-            .gap(8.0)
-            .child(
-                el().size(40.0, 40.0)
-                    .radius(12.0)
-                    .fill(theme::inset_tint())
-                    .border(1.0, theme::border_soft())
-                    .center()
-                    .child(text("N").font(theme::style(16.0, 700.0)).color(theme::cyan())),
-            )
-            .child(
-                text("No note files yet")
-                    .font(theme::style(15.0, 620.0))
-                    .color(theme::ink()),
-            )
-            .child(
-                text(format!(
-                    "Notes are read-only files in {notes_dir}. Add .md or .txt files there, or use Save as Note on a clipboard item."
-                ))
-                .font(theme::style(11.5, 450.0))
-                .color(theme::muted())
-                .wrap()
-                .max_w(420.0)
-                .align(rune::Align::Center),
-            )
-            .child(
-                small_button("notes-empty-folder", "Open Notes Folder", true)
-                    .preserve_focus_on_press(true)
-                    .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_notes_folder(tx);
-                    }),
-            )
-    };
-
-    col()
-        .key("notes-view")
-        .w_full()
-        .h_full()
-        .padding(14.0)
-        .gap(8.0)
-        .transition(enter_anim(0.0, 8.0))
-        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_notes_key(ev, tx))
-        .child(subview_title(
-            SubView::Notes.title(),
-            "notes-back",
-            Some(status_badge),
-        ))
-        .child(
-            row()
-                .key("notes-body-row")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(left_pane)
-                .child(el().w(1.0).h_full().fill(theme::border_faint()))
-                .child(right_pane),
-        )
-}
 fn eval_history_view(s: &AppState) -> El {
     let mut list = col().w_full().gap(4.0);
     if s.eval_history.entries.is_empty() {
@@ -7069,7 +6735,6 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
             "Switch Windows",
             "Summon or hide the open windows switcher.",
         ),
-        (Scope::Notes, "Notes", "Summon or hide the Notes view."),
         (
             Scope::Emoji,
             "Emoji & Symbols",
@@ -7248,7 +6913,7 @@ fn settings_hotkeys_tab(s: &AppState) -> El {
                     .focus_border(theme::alpha(theme::accent(), 0.50))
                     .focus_visible_within_ring(1.0, -1.0, theme::alpha(theme::accent(), 0.42))
                     .on_press(|s: &mut AppState, tx: &mut Tx| {
-                        s.open_settings_tab(crate::model::SettingsTab::Plugins, tx)
+                        s.open_installed_plugins(tx)
                     })
                     .child(
                         col()
@@ -7528,11 +7193,10 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row("Ctrl+Enter", "Copy only (no paste)"),
         guide_key_row("Ctrl+Space", "Select multiple files"),
         guide_key_row("Enter / Esc", "Confirm or cancel a dialogue"),
-        guide_key_row("Ctrl+E", "Open note in editor"),
         guide_key_row("→ / Ctrl+K", "Open Actions and type to filter"),
         guide_key_row(
             "Keywords",
-            "Type app, cb, win, note, em, sys, or cmd then Space to open a view",
+            "Type app, cb, win, em, sys, or cmd then Space to open a view",
         ),
         guide_key_row("Tab / Shift+Tab", "Switch controls and dialogue buttons"),
         guide_key_row("↑↓ / ←→", "Move between controls"),
@@ -7551,7 +7215,7 @@ fn settings_guide_tab(s: &AppState) -> El {
         guide_key_row("Ctrl+Del", "Delete clipboard item"),
         guide_key_row("Ctrl+Shift+N", "New folder"),
         guide_key_row("Ctrl+Alt+N", "New file"),
-        guide_key_row("Alt+S / Ctrl+,", "Open Settings"),
+        guide_key_row("Ctrl+,", "Open Settings"),
         guide_key_row("Ctrl+/", "Open the Settings Guide"),
         guide_key_row("Esc", "Back, close a panel, or hide Runecall"),
     ];
@@ -7564,7 +7228,6 @@ fn settings_guide_tab(s: &AppState) -> El {
         scope_row(Scope::Clipboard, "Open Clipboard History"),
         scope_row(Scope::Files, "Open Files"),
         scope_row(Scope::Windows, "Open Switch Windows"),
-        scope_row(Scope::Notes, "Open Notes"),
         scope_row(
             Scope::Emoji,
             "Open Emoji & Symbols (Enter copies to clipboard)",
@@ -7605,7 +7268,6 @@ fn settings_guide_tab(s: &AppState) -> El {
         ("pick colour", "Eyedropper"),
         ("all colours", "Colour palette"),
         ("gen", "Generators"),
-        ("notes", "Saved notes"),
     ];
     let replay_row = row()
         .key("guide-replay-onboarding")
@@ -7639,7 +7301,7 @@ fn settings_guide_tab(s: &AppState) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Walk through the seven-slide Runecall tour again.")
+                    text("Walk through the eight-slide Runecall tour again.")
                         .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),
@@ -8739,6 +8401,32 @@ fn settings_meta_pill(label: impl Into<String>, color: Color, fill: Color, borde
         .child(text(label).font(theme::style(11.0, 540.0)).color(color))
 }
 
+fn settings_plugin_shortcut_badge(
+    key: String,
+    label: String,
+    accessible_label: String,
+    action: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(accessible_label)
+        .focusable(true)
+        .min_h(24.0)
+        .center_y()
+        .radius(6.0)
+        .shrink_by(0.0)
+        .hover_fill(theme::alpha(theme::accent(), 0.08))
+        .focus_border(theme::alpha(theme::accent(), 0.72))
+        .on_press(action)
+        .child(settings_meta_pill(
+            label,
+            theme::accent_soft(),
+            theme::alpha(theme::accent(), 0.14),
+            theme::alpha(theme::accent(), 0.36),
+        ))
+}
+
 fn settings_plugin_verified_pill() -> El {
     settings_plugin_pill(
         "VERIFIED",
@@ -8819,6 +8507,29 @@ fn settings_permission_summary(
     } else {
         labels.join(", ")
     }
+}
+
+/// Summary of the directory preferences a registry entry advertises, shown on the
+/// marketplace confirm card so folder-access grants are visible before install.
+fn directory_preference_note(
+    plugin: &crate::plugins::marketplace::MarketplacePlugin,
+) -> Option<String> {
+    let preferences = plugin.preferences.as_deref()?;
+    let keys: Vec<&str> = preferences
+        .iter()
+        .filter(|preference| {
+            preference.kind == runecall_plugin_proto::manifest::PreferenceKind::Directory
+                && !preference.is_effective_secret()
+        })
+        .map(|preference| preference.key.as_str())
+        .collect();
+    if keys.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Directory preferences: {} (read access activates only after you select a folder in Settings -> Plugins)",
+        keys.join(", ")
+    ))
 }
 
 fn settings_plugin_subtabs(s: &AppState) -> El {
@@ -9228,14 +8939,47 @@ fn settings_plugin_preference_row(
                         .border(1.0, theme::selection_border())
                         .child(input),
                 );
+                // Explicit consent action for directory roots awaiting confirmation
+                // (stored value present, grant missing or stale after a schema change).
+                // Offered only in that state, so the button can never grant an author
+                // default: it confirms a value the user already has stored.
+                if preference.kind == PreferenceKind::Directory {
+                    let awaiting_confirmation = s
+                        .plugin_fs_root_statuses
+                        .get(plugin_id)
+                        .is_some_and(|statuses| {
+                            statuses.iter().any(|status| {
+                                status.preference_key.as_deref() == Some(preference.key.as_str())
+                                    && status.status
+                                        == crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation
+                            })
+                        });
+                    if awaiting_confirmation {
+                        let confirm_plugin = plugin_id.to_owned();
+                        let confirm_key = preference.key.clone();
+                        col =
+                            col.child(row().w_full().justify_end().child(settings_action_button(
+                                format!("plugin-pref-confirm-{plugin_id}-{}", preference.key),
+                                "Confirm access",
+                                true,
+                                move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.confirm_plugin_directory_preference(
+                                        &confirm_plugin,
+                                        &confirm_key,
+                                    );
+                                },
+                            )));
+                    }
+                }
             }
         }
     }
     col
 }
 
-fn settings_plugin_permissions(plugin: &crate::plugins::DiscoveredPlugin) -> El {
-    col()
+fn settings_plugin_permissions(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
+    let plugin_id = plugin.manifest.id.as_str();
+    let mut col = col()
         .w_full()
         .gap(7.0)
         .px(16.0)
@@ -9245,7 +8989,61 @@ fn settings_plugin_permissions(plugin: &crate::plugins::DiscoveredPlugin) -> El 
                 .font(theme::style(12.0, 580.0))
                 .color(theme::ink()),
         )
-        .child(settings_permission_pills(&plugin.manifest.permissions))
+        .child(settings_permission_pills(&plugin.manifest.permissions));
+    // Show each declared $PREF_... root with its current resolution status so the
+    // user-selected directory grant is transparent (configured path, unset, awaiting
+    // confirmation, or invalid).
+    if let Some(statuses) = s.plugin_fs_root_statuses.get(plugin_id) {
+        for status in statuses {
+            let (detail, color) = match &status.status {
+                crate::plugins::PluginFsRootStatusKind::Configured(path) => (
+                    format!("→ {} (confirmed user selection)", path.display()),
+                    theme::muted(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Unset => (
+                    "→ unset (choose a folder in Preferences and save)".to_owned(),
+                    theme::warning_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::AwaitingConfirmation => (
+                    "→ not confirmed (press Confirm access in Preferences, or edit the path and save)".to_owned(),
+                    theme::warning_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Invalid(reason) => {
+                    (format!("→ invalid: {reason}"), theme::error_text())
+                }
+                crate::plugins::PluginFsRootStatusKind::NotDirectoryPreference => (
+                    "→ backing preference is not a directory kind".to_owned(),
+                    theme::error_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::UnknownVariable => (
+                    "→ no matching directory preference in the manifest".to_owned(),
+                    theme::error_text(),
+                ),
+                crate::plugins::PluginFsRootStatusKind::Ambiguous => (
+                    "→ ambiguous preference keys; none is used".to_owned(),
+                    theme::error_text(),
+                ),
+            };
+            col = col.child(
+                row()
+                    .key(format!("plugin-fs-root-{plugin_id}-{}", status.variable))
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        text(format!("${}", status.variable))
+                            .font(theme::style(11.5, 560.0))
+                            .color(theme::ink()),
+                    )
+                    .child(
+                        text(detail)
+                            .font(theme::style(11.0, 460.0))
+                            .color(color)
+                            .wrap(),
+                    ),
+            );
+        }
+    }
+    col
 }
 
 fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
@@ -9346,48 +9144,106 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
                 .color(theme::faint()),
         );
     }
+    let mut shortcut_badges = row()
+        .key(format!("plugin-shortcut-badges-{plugin_id}"))
+        .gap(6.0)
+        .flex_wrap();
+    let mut has_shortcut_badges = false;
+    if !expanded {
+        let shortcuts = crate::plugins::primary_plugin_shortcuts(
+            plugin,
+            &s.local.view_keywords,
+            &s.local.plugin_keywords,
+            &s.local.plugin_hotkeys,
+        );
+        if let Some((command_id, keyword)) = shortcuts.keyword {
+            let command_title = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == command_id)
+                .map(|command| command.title.clone())
+                .unwrap_or_else(|| command_id.clone());
+            let badge_plugin_id = plugin_id.clone();
+            let badge_command_id = command_id.clone();
+            shortcut_badges = shortcut_badges.child(settings_plugin_shortcut_badge(
+                format!("plugin-keyword-badge-{plugin_id}-{command_id}"),
+                format!("keyword: {keyword}"),
+                format!("Edit keyword for {command_title} (currently {keyword})"),
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.edit_plugin_keyword_from_card(&badge_plugin_id, &badge_command_id, tx);
+                },
+            ));
+            has_shortcut_badges = true;
+        }
+        if let Some((command_id, hotkey)) = shortcuts.hotkey {
+            let command_title = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.id == command_id)
+                .map(|command| command.title.clone())
+                .unwrap_or_else(|| command_id.clone());
+            let badge_plugin_id = plugin_id.clone();
+            let badge_command_id = command_id.clone();
+            shortcut_badges = shortcut_badges.child(settings_plugin_shortcut_badge(
+                format!("plugin-hotkey-badge-{plugin_id}-{command_id}"),
+                format!("hotkey: {hotkey}"),
+                format!("Edit hotkey for {command_title} (currently {hotkey})"),
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.record_plugin_hotkey_from_card(&badge_plugin_id, &badge_command_id, tx);
+                },
+            ));
+            has_shortcut_badges = true;
+        }
+    }
     let toggle_id = plugin_id.clone();
+    let mut header_info = col()
+        .key(format!("plugin-header-info-{plugin_id}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .child(
+            row()
+                .key(format!("plugin-title-row-{plugin_id}"))
+                .gap(7.0)
+                .center_y()
+                .child(
+                    text(plugin.manifest.name.clone())
+                        .font(theme::style(14.0, 640.0))
+                        .color(theme::ink())
+                        .truncate(),
+                )
+                .child(
+                    text(format!("v{}", plugin.manifest.version))
+                        .font(theme::style(11.0, 540.0))
+                        .color(theme::muted()),
+                )
+                .child(source_pill),
+        )
+        .child(
+            settings_plugin_author_row(&plugin_id, &plugin.manifest.author, verified)
+                .key(format!("plugin-author-row-{plugin_id}")),
+        );
+    if has_shortcut_badges {
+        header_info = header_info.child(shortcut_badges);
+    }
+    header_info = header_info.child(
+        text(plugin.manifest.description.clone())
+            .key(format!("plugin-description-{plugin_id}"))
+            .font(theme::style(11.5, 450.0).lh(16.0))
+            .color(theme::muted())
+            .wrap(),
+    );
     let header = row()
+        .key(format!("plugin-header-{plugin_id}"))
         .w_full()
         .gap(12.0)
         .center_y()
         .px(16.0)
         .py(12.0)
         .child(settings_plugin_icon(s, plugin))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(
-                    row()
-                        .gap(7.0)
-                        .center_y()
-                        .child(
-                            text(plugin.manifest.name.clone())
-                                .font(theme::style(14.0, 640.0))
-                                .color(theme::ink())
-                                .truncate(),
-                        )
-                        .child(
-                            text(format!("v{}", plugin.manifest.version))
-                                .font(theme::style(11.0, 540.0))
-                                .color(theme::muted()),
-                        )
-                        .child(source_pill),
-                )
-                .child(settings_plugin_author_row(
-                    &plugin_id,
-                    &plugin.manifest.author,
-                    verified,
-                ))
-                .child(
-                    text(plugin.manifest.description.clone())
-                        .font(theme::style(11.5, 450.0).lh(16.0))
-                        .color(theme::muted())
-                        .wrap(),
-                ),
-        )
+        .child(header_info)
         .child(actions);
     let mut blocks = vec![header, settings_separator(), expand_strip];
     if expanded {
@@ -9459,7 +9315,7 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
             );
         }
         blocks.push(settings_separator());
-        blocks.push(settings_plugin_permissions(plugin));
+        blocks.push(settings_plugin_permissions(s, plugin));
     }
     col()
         .key(format!("plugin-card-{plugin_id}"))
@@ -9770,6 +9626,60 @@ fn marketplace_status_banner(s: &AppState) -> Option<El> {
     )
 }
 
+fn settings_marketplace_icon(
+    s: &AppState,
+    plugin: &crate::plugins::marketplace::MarketplacePlugin,
+    installed: Option<&crate::plugins::DiscoveredPlugin>,
+) -> El {
+    let icon_key = plugin
+        .icon_url
+        .as_deref()
+        .map(|icon_url| crate::plugins::artwork::marketplace_icon_cache_key(&plugin.id, icon_url));
+    let artwork =
+        s.marketplace_icon_for(&plugin.id, plugin.icon_url.as_deref(), installed.is_some());
+    let has_artwork = artwork.is_some();
+    let content = if let Some((pixels, monochrome)) = artwork {
+        let image = el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit);
+        if monochrome {
+            image.pixels_tint(theme::ink())
+        } else {
+            image
+        }
+    } else {
+        text(theme::monogram(&plugin.name))
+            .font(theme::style(13.5, 720.0))
+            .color(theme::accent_soft())
+    };
+    let mount_id = plugin.id.clone();
+    row()
+        .key(format!(
+            "marketplace-icon-{}-{}",
+            plugin.id,
+            icon_key.as_deref().unwrap_or("none")
+        ))
+        .size(34.0, 34.0)
+        .radius(10.0)
+        .shrink_by(0.0)
+        .center()
+        .fill(if has_artwork {
+            theme::surface_raised()
+        } else {
+            theme::alpha(theme::accent(), 0.13)
+        })
+        .border(
+            1.0,
+            if has_artwork {
+                theme::selection_border()
+            } else {
+                theme::alpha(theme::accent(), 0.34)
+            },
+        )
+        .on_mount(move |s: &mut AppState, _tx: &mut Tx| {
+            s.queue_marketplace_icon(&mount_id);
+        })
+        .child(content)
+}
+
 fn settings_marketplace_card(
     s: &AppState,
     plugin: &crate::plugins::marketplace::MarketplacePlugin,
@@ -9817,20 +9727,7 @@ fn settings_marketplace_card(
             row()
                 .gap(7.0)
                 .center_y()
-                .child(
-                    row()
-                        .size(34.0, 34.0)
-                        .radius(10.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .fill(theme::alpha(theme::accent(), 0.13))
-                        .border(1.0, theme::alpha(theme::accent(), 0.34))
-                        .child(
-                            text(theme::monogram(&plugin.name))
-                                .font(theme::style(13.5, 720.0))
-                                .color(theme::accent_soft()),
-                        ),
-                )
+                .child(settings_marketplace_icon(s, plugin, installed))
                 .child(
                     row()
                         .gap(7.0)
@@ -9960,6 +9857,12 @@ fn settings_marketplace_card(
                         .color(theme::muted())
                         .wrap(),
                 )
+                .children(directory_preference_note(plugin).map(|note| {
+                    text(note)
+                        .font(theme::style(11.5, 460.0).lh(16.0))
+                        .color(theme::muted())
+                        .wrap()
+                }))
                 .children(
                     s.plugin_permission_updates
                         .iter()
@@ -10109,6 +10012,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         .w_full()
         .gap(0.0)
         .growth(GrowthSpec::default())
+        .virtualize(180.0)
         .child(section_label("Plugin Marketplace").key("plugins-label-marketplace"))
         .child(topbar);
     if let Some(error) = &s.marketplace_error {
@@ -10134,43 +10038,50 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         body = body.child(banner);
     }
     if s.marketplace_loading && s.marketplace_plugins.is_empty() {
-        body = body.child(el().h(14.0)).child(settings_card(
-            "marketplace-loading-card",
-            vec![
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
+        body = body
+            .child(el().key("marketplace-loading-spacer").h(14.0))
+            .child(settings_card(
+                "marketplace-loading-card",
+                vec![
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .px(16.0)
+                        .py(14.0)
+                        .child(el().size(8.0, 8.0).radius(4.0).fill(theme::accent()))
+                        .child(
+                            text("Loading plugin catalog...")
+                                .font(theme::style(12.5, 500.0))
+                                .color(theme::muted()),
+                        ),
+                ],
+            ));
+    } else if filtered.is_empty() {
+        body = body
+            .child(el().key("marketplace-empty-spacer").h(14.0))
+            .child(settings_card(
+                "marketplace-empty-card",
+                vec![
+                    text(if query.is_empty() {
+                        "No plugins are available in the registry yet."
+                    } else {
+                        "No plugins match your search."
+                    })
+                    .font(theme::style(12.5, 500.0).lh(17.0))
+                    .color(theme::muted())
                     .px(16.0)
                     .py(14.0)
-                    .child(el().size(8.0, 8.0).radius(4.0).fill(theme::accent()))
-                    .child(
-                        text("Loading plugin catalog...")
-                            .font(theme::style(12.5, 500.0))
-                            .color(theme::muted()),
-                    ),
-            ],
-        ));
-    } else if filtered.is_empty() {
-        body = body.child(el().h(14.0)).child(settings_card(
-            "marketplace-empty-card",
-            vec![
-                text(if query.is_empty() {
-                    "No plugins are available in the registry yet."
-                } else {
-                    "No plugins match your search."
-                })
-                .font(theme::style(12.5, 500.0).lh(17.0))
-                .color(theme::muted())
-                .px(16.0)
-                .py(14.0)
-                .wrap(),
-            ],
-        ));
+                    .wrap(),
+                ],
+            ));
     } else {
         for plugin in filtered {
             body = body
-                .child(el().h(14.0))
+                .child(
+                    el().key(format!("marketplace-spacer-{}", plugin.id))
+                        .h(14.0),
+                )
                 .child(settings_marketplace_card(s, plugin));
         }
     }
@@ -10793,12 +10704,6 @@ fn empty_state(s: &AppState) -> El {
         && let Some((title, subtitle)) = file_mode_title(s)
     {
         ("▤", title, subtitle)
-    } else if s.subview.is_none() && s.scope == Scope::Notes && !query.is_empty() {
-        (
-            "N",
-            "No matching notes".to_owned(),
-            "Try fewer words, or press Esc to clear the query and open Notes.".to_owned(),
-        )
     } else if !query.is_empty() {
         (
             "?",
@@ -10882,11 +10787,6 @@ fn empty_state(s: &AppState) -> El {
                 "No matching system command".to_owned(),
                 "Try lock, sleep, hibernate, sign out, keep awake, dark mode, mute, snap, or flush dns."
                     .to_owned(),
-            ),
-            Scope::Notes => (
-                "N",
-                "No notes yet".to_owned(),
-                "Use Save as Note on a clipboard item, or add .md files to the notes folder.".to_owned(),
             ),
             Scope::Commands => (
                 "C",
@@ -10980,7 +10880,16 @@ fn footer_keycap(key: &str) -> El {
         .radius(4.0)
         .center()
         .fill(theme::surface_raised())
-        .border(1.0, theme::selection_border())
+        .border(
+            1.0,
+            if theme::theme_is_light() {
+                // selection_border alone measures ~1.8-2.0:1 on light panels; mix toward ink so
+                // the keycap shape stays visible.
+                theme::mix(theme::selection_border(), theme::ink(), 0.45)
+            } else {
+                theme::selection_border()
+            },
+        )
         .child(
             text(key.to_owned())
                 .font(theme::style(9.5, 650.0))
@@ -11017,6 +10926,7 @@ fn esc_label(s: &AppState) -> &'static str {
         crate::app::EscLayer::ActionPanel => "Close panel",
         crate::app::EscLayer::PluginConfirm => "Cancel",
         crate::app::EscLayer::PluginActionPanel => "Close panel",
+        crate::app::EscLayer::PluginSplitDetail => "Back",
         crate::app::EscLayer::PluginQuery => "Clear",
         crate::app::EscLayer::PluginPop => "Back",
         crate::app::EscLayer::PluginExit => "Back",
@@ -11129,14 +11039,6 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                     .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Actions"))
                     .child(footer_hint("Enter", "Activate"));
             }
-        } else if s.subview == Some(SubView::Notes) {
-            hints = hints
-                .child(footer_hint("Esc", "Back"))
-                .child(footer_hint_choices(&["↑↓", "Alt+↑↓"], "Select / Switch"))
-                .child(footer_hint("Enter", "Zoom"))
-                .child(footer_hint_choices(&["←", "→"], "Buttons"))
-                .child(footer_hint("Ctrl+Enter", "Copy contents"))
-                .child(footer_hint("Ctrl+E", "Editor"));
         } else if s.subview == Some(SubView::ColorPalette) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
@@ -11177,11 +11079,19 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 | runecall_plugin_proto::ui::View::Form(_) => false,
             });
             // Left: default framework navigation hints.
+            let split_focused = top.is_some_and(|entry| entry.split_detail_focused);
             hints = hints.child(footer_hint("Esc", "Back"));
             if is_grid {
                 hints = hints.child(footer_hint("Arrows", "Select"));
+            } else if is_list && split_focused {
+                hints = hints
+                    .child(footer_hint("Up/Down", "Scroll"))
+                    .child(footer_hint("Left", "List"));
             } else if is_list {
                 hints = hints.child(footer_hint("Up/Down", "Select"));
+                if top.is_some_and(|entry| entry.showing_detail) {
+                    hints = hints.child(footer_hint("Right", "Pane"));
+                }
             } else if is_form {
                 hints = hints.child(footer_hint("Tab", "Next field"));
             } else if is_detail {
@@ -11225,6 +11135,43 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                         .transition(enter_anim(0.0, 4.0))
                         .child(footer_hint("Ctrl+Enter", &secondary_label)),
                 );
+            }
+            // Opt-in footer hints (Action::footer_hint): actions beyond the
+            // primary/secondary pair that carry a shortcut can ask to be
+            // shown here, capped so the bar never overflows.
+            if !is_form {
+                let mut shown = 0;
+                for row in plugin
+                    .map_or_else(Vec::new, |view| view.flattened_actions())
+                    .into_iter()
+                    .skip(2)
+                {
+                    if shown >= 2 {
+                        break;
+                    }
+                    let action = row.action;
+                    if !action.footer_hint {
+                        continue;
+                    }
+                    let Some(shortcut) = action
+                        .shortcut
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|shortcut| !shortcut.is_empty())
+                    else {
+                        continue;
+                    };
+                    let title = action.title.trim();
+                    if title.is_empty() || title.chars().count() > 22 {
+                        continue;
+                    }
+                    right = right.child(
+                        el().key(format!("footer-plugin-hint-{}", action.id))
+                            .transition(enter_anim(0.0, 4.0))
+                            .child(footer_hint(shortcut, title)),
+                    );
+                    shown += 1;
+                }
             }
             let action_count = plugin.map_or(0, |view| view.flattened_actions().len());
             if action_count > 0 {
@@ -11524,7 +11471,7 @@ fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
             "import-dialog",
             "Import backup?",
             &format!(
-                "Replace settings, commands, and aliases from {}? Clipboard history, notes, and timers are not changed.",
+                "Replace settings, commands, and aliases from {}? Clipboard history and timers are not changed.",
                 source.display()
             ),
             "modal-import",
@@ -11572,7 +11519,6 @@ fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
         }
         Modal::Onboarding => Some(crate::onboarding::dialog(s, glow)),
         Modal::PatchNotes => Some(patch_notes_dialog()),
-        Modal::NoteZoom { id } => Some(note_zoom_dialog(s, id)),
         Modal::MissingDependencies(prompt) => Some(dependency_dialog(prompt)),
     }
 }
@@ -11808,179 +11754,6 @@ fn dependency_dialog(prompt: &crate::model::DependencyPrompt) -> El {
         .child(body)
         .child(el().w_full().h(1.0).fill(theme::border_faint()))
         .child(footer_bar);
-
-    el().key("modal-scrim")
-        .pin(
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-            Some(PANEL_INSET),
-        )
-        .radius(CARD_RADIUS)
-        .continuous_corners()
-        .backdrop_blur(8.0)
-        .fill(theme::scrim())
-        .center()
-        .child(dialog)
-}
-
-fn note_zoom_dialog(s: &AppState, id: &str) -> El {
-    let note = s.notes.notes.iter().find(|note| note.id == id);
-    let title = note
-        .map(|note| note.display_title())
-        .unwrap_or_else(|| "Note".to_owned());
-    let meta = note
-        .map(|note| {
-            let age = crate::model::format_short_age(s.now.saturating_sub(note.updated_at));
-            let chars = crate::model::format_count(note.body.chars().count());
-            if note.truncated {
-                format!(
-                    "{} · Modified {age} · {chars} chars · preview truncated",
-                    note.id
-                )
-            } else {
-                format!("{} · Modified {age} · {chars} chars", note.id)
-            }
-        })
-        .unwrap_or_else(|| "The note is no longer available".to_owned());
-    let body_inner = match note {
-        Some(note) if note.body.trim().is_empty() => text("This file is empty.")
-            .font(theme::style(12.0, 460.0))
-            .color(theme::muted())
-            .wrap(),
-        Some(note) => markdown_view(&note.body),
-        None => text("This note was removed or renamed.")
-            .font(theme::style(12.0, 460.0))
-            .color(theme::muted())
-            .wrap(),
-    };
-    let body_scroll = col()
-        .key("note-zoom-scroll")
-        .role("region")
-        .label(format!("Rendered note: {title}"))
-        .w_full()
-        .h(372.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(theme::editor_fill())
-        .border(1.0, theme::border_faint())
-        .scroll(ScrollSpec::default())
-        .scroll_margin(6.0)
-        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
-            s.update_note_zoom_scroll(pos.offset[1], pos.max[1], resync_target);
-            tx.live_only();
-        })
-        .child(
-            col()
-                .w_full()
-                .padding(16.0)
-                .pb(20.0)
-                .pr(18.0)
-                .child(body_inner),
-        );
-    let id_copy = id.to_owned();
-    let actions = row()
-        .key("note-zoom-actions")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            small_button("note-zoom-copy", "Copy", true)
-                .preserve_focus_on_press(true)
-                .on_press(move |s: &mut AppState, _tx: &mut Tx| {
-                    s.copy_note_contents_keep_open(&id_copy);
-                }),
-        )
-        .child(
-            small_button("note-zoom-edit", "Open in Editor", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.open_current_note_in_editor(tx);
-                }),
-        )
-        .child(
-            small_button("note-zoom-folder", "Folder", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.open_notes_folder(tx);
-                }),
-        )
-        .child(
-            small_button("note-zoom-close", "Close", false)
-                .preserve_focus_on_press(true)
-                .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx)),
-        )
-        .child(el().grow(1.0))
-        .child(footer_hint_choices(&["←", "→"], "Button"))
-        .child(footer_hint("↑↓", "Scroll"))
-        .child(footer_hint("Esc", "Close"));
-
-    let dialog = col()
-        .key("note-zoom-dialog")
-        .role("dialog")
-        .label(format!("Note: {title}"))
-        .focusable(true)
-        .modal_tx(true, |s: &mut AppState, tx: &mut Tx| s.cancel_modal(tx))
-        .on_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.handle_note_zoom_key(ev, tx))
-        .w(760.0)
-        .radius(16.0)
-        .clip_rounded(16.0)
-        .fill(theme::dialog_fill())
-        .border(1.0, theme::border_soft())
-        .shadow(18.0, 54.0, theme::shadow())
-        .child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .padding(16.0)
-                .pb(10.0)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(title)
-                                .font(theme::style(19.0, 680.0))
-                                .color(theme::ink())
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate(),
-                        )
-                        .child(
-                            row()
-                                .h(22.0)
-                                .px(8.0)
-                                .radius(6.0)
-                                .center()
-                                .fill(theme::alpha(theme::cyan(), 0.12))
-                                .border(1.0, theme::alpha(theme::cyan(), 0.34))
-                                .child(
-                                    text("Read-only")
-                                        .font(theme::style(10.0, 620.0))
-                                        .color(theme::cyan()),
-                                ),
-                        ),
-                )
-                .child(
-                    text(meta)
-                        .font(theme::style(10.0, 500.0))
-                        .color(theme::faint())
-                        .truncate()
-                        .min_w(0.0),
-                )
-                .child(body_scroll),
-        )
-        .child(el().w_full().h(1.0).fill(theme::border_faint()))
-        .child(
-            col()
-                .w_full()
-                .padding(10.0)
-                .gap(4.0)
-                .fill(theme::footer_fill())
-                .child(actions),
-        );
 
     el().key("modal-scrim")
         .pin(

@@ -872,9 +872,10 @@ fn build_dibv5(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
 /// Write a PNG image file back to the clipboard as CF_DIBV5 plus a PNG format for modern apps.
 pub fn copy_image_file(path: &Path) -> Result<(), String> {
-    let bytes = crate::secure_store::read_bytes(path)
-        .map_err(|err| format!("could not read {}: {err}", path.display()))?
-        .ok_or_else(|| format!("{} no longer exists", path.display()))?;
+    let bytes =
+        crate::secure_store::read_bytes_with_format(path, crate::secure_store::LegacyFormat::Png)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?
+            .ok_or_else(|| format!("{} no longer exists", path.display()))?;
     let (width, height, rgba) = icons::decode_png(&bytes)?;
     if width == 0 || height == 0 || width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION {
         return Err("image dimensions are out of range".to_owned());
@@ -1064,11 +1065,11 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
     if !store.is_persist_enabled() {
         return;
     }
-    if crate::secure_store::needs_plaintext_migration(path).unwrap_or(false) {
-        let entries = store.read().entries.clone();
-        if let Err(err) = save_file(path, &entries) {
-            eprintln!("runecall: clipboard migration: {err}");
-        }
+    if let Err(err) = crate::secure_store::migrate_file_if_plaintext_with_format(
+        path,
+        crate::secure_store::LegacyFormat::Json,
+    ) {
+        eprintln!("runecall: clipboard migration: {err}");
     }
     let images_dir = images_dir_for(path);
     let entries = store.read().entries.clone();
@@ -1080,10 +1081,10 @@ fn migrate_plaintext_storage(store: &ClipboardStore, path: Option<&PathBuf>) {
             continue;
         }
         let image_path = images_dir.join(file);
-        if crate::secure_store::needs_plaintext_migration(&image_path).unwrap_or(false)
-            && let Ok(bytes) = std::fs::read(&image_path)
-            && let Err(err) = crate::secure_store::write_encrypted(&image_path, &bytes)
-        {
+        if let Err(err) = crate::secure_store::migrate_file_if_plaintext_with_format(
+            &image_path,
+            crate::secure_store::LegacyFormat::Png,
+        ) {
             eprintln!("runecall: clipboard image migration: {err}");
         }
     }
@@ -1119,12 +1120,17 @@ fn store_image_capture(
     if !target.exists() {
         crate::secure_store::write_encrypted(&target, &png)
             .map_err(|err| format!("could not store image: {err}"))?;
-    } else if let Ok(raw) = std::fs::read(&target)
-        && !crate::secure_store::is_encrypted(&raw)
-    {
-        // A legacy plaintext image with the same content hash must still be migrated.
-        crate::secure_store::write_encrypted(&target, &png)
-            .map_err(|err| format!("could not migrate stored image: {err}"))?;
+    } else {
+        crate::platform::validate_png_capture_file(&target, width, height, rgba)
+            .map_err(|err| format!("could not validate stored image: {err}"))?;
+        if let Err(err) = crate::secure_store::migrate_file_if_plaintext_with_format(
+            &target,
+            crate::secure_store::LegacyFormat::Png,
+        ) {
+            return Err(format!("could not migrate stored image: {err}"));
+        }
+        crate::platform::validate_png_capture_file(&target, width, height, rgba)
+            .map_err(|err| format!("could not validate stored image: {err}"))?;
     }
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1575,5 +1581,47 @@ mod tests {
         let (w, h, decoded) = icons::decode_png(&png).unwrap();
         assert_eq!((w, h), (2, 1));
         assert_eq!(decoded, rgba);
+    }
+
+    #[test]
+    fn regression_image_capture_preserves_damaged_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("clipboard-images");
+        let store = ClipboardStore::new(Vec::new());
+        let rgba = vec![255u8, 0, 0, 255, 0, 255, 0, 255];
+        store_image_capture(&store, &images, 2, 1, &rgba, None).unwrap();
+        let file = store.read().entries[0].image_file.clone().unwrap();
+        let target = images.join(file);
+        let assert_rejected = |bytes: &[u8]| {
+            std::fs::write(&target, bytes).unwrap();
+            let before = std::fs::read(&target).unwrap();
+            assert!(store_image_capture(&store, &images, 2, 1, &rgba, None).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), before);
+            assert_eq!(store.len(), 1);
+        };
+
+        let mut damaged_header = crate::secure_store::encrypt_bytes(b"not a png").unwrap();
+        damaged_header[0] ^= 0x01;
+        assert_rejected(&damaged_header);
+
+        let mut damaged_tag = crate::secure_store::encrypt_bytes(b"not a png").unwrap();
+        let last = damaged_tag.len() - 1;
+        damaged_tag[last] ^= 0x01;
+        assert_rejected(&damaged_tag);
+        assert_rejected(b"");
+
+        let different = icons::encode_png(2, 1, &[0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
+        assert_rejected(&different);
+
+        let matching = icons::encode_png(2, 1, &rgba).unwrap();
+        std::fs::write(&target, &matching).unwrap();
+        assert!(matches!(
+            store_image_capture(&store, &images, 2, 1, &rgba, None).unwrap(),
+            UpsertOutcome::Deduped(_)
+        ));
+        assert!(crate::secure_store::is_encrypted(
+            &std::fs::read(&target).unwrap()
+        ));
+        assert_eq!(store.len(), 1);
     }
 }

@@ -45,6 +45,18 @@ impl SearchService {
         self.latest.fetch_max(request.generation, Ordering::AcqRel);
         let _ = self.tx.send(request);
     }
+
+    /// Test-only service whose requests go nowhere and which never delivers: attaches the async
+    /// search path so tests can prove picker switches still apply results synchronously.
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        let (tx, rx) = mpsc::channel::<SearchRequest>();
+        drop(rx);
+        Self {
+            tx,
+            latest: Arc::new(AtomicU64::new(0)),
+        }
+    }
 }
 
 fn worker_loop(rx: Receiver<SearchRequest>, latest: Arc<AtomicU64>, handle: AppHandle<AppState>) {

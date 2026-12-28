@@ -102,6 +102,22 @@ fn parse_plugin_dir(
             ),
         ));
     }
+    #[cfg(target_os = "linux")]
+    if platform == "linux" {
+        // Use the OS access check directly. A subprocess such as `test -x` would
+        // make plugin validation depend on the caller's PATH and helper binaries.
+        let executable = rustix::fs::access(&canonical_exe, rustix::fs::Access::EXEC_OK).is_ok();
+        if !executable {
+            return Err(issue(
+                &manifest_path,
+                plugin_id,
+                format!(
+                    "executable lacks execute permission: {}",
+                    canonical_exe.display()
+                ),
+            ));
+        }
+    }
     Ok(DiscoveredPlugin {
         manifest,
         plugin_dir: crate::plugins::clean_display_path(&canonical_dir),
@@ -223,6 +239,43 @@ mod tests {
 
     fn write_plugin(root: &Path, id: &str, exe: &str, manifest_extra: &str) -> PathBuf {
         write_plugin_at(&root.join(id), id, exe, manifest_extra)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn regression_linux_rejects_nonexecutable_plugin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugin_dir = dir.path().join("plugin");
+        fs::create_dir_all(&plugin_dir).unwrap();
+        let manifest_text = r#"id = "demo"
+name = "Demo"
+version = "0.1.0"
+protocol = 1
+description = "test"
+author = "tester"
+[executable]
+linux = "demo"
+[[commands]]
+id = "run"
+title = "Run"
+mode = "view"
+"#;
+        let manifest: PluginManifest = toml::from_str(manifest_text).unwrap();
+        assert!(manifest.validate().is_ok());
+        fs::write(plugin_dir.join("plugin.toml"), manifest_text).unwrap();
+        fs::write(plugin_dir.join("demo"), b"fake executable").unwrap();
+        fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_err());
+        if rustix::process::getuid().as_raw() != 0 {
+            // Owner permissions take precedence over group/other bits on Unix.
+            fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o001))
+                .unwrap();
+            assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_err());
+        }
+        fs::set_permissions(plugin_dir.join("demo"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(parse_plugin_dir(&plugin_dir, "linux", true).is_ok());
     }
 
     #[test]

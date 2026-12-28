@@ -98,7 +98,7 @@ impl EvalHistory {
 }
 
 pub fn load_file(path: &Path, now_unix: u64) -> Result<EvalHistory, String> {
-    let raw = match crate::secure_store::read_to_string(path)? {
+    let raw = match crate::secure_store::read_json_to_string(path)? {
         Some(raw) => raw,
         None => return Ok(EvalHistory::default()),
     };

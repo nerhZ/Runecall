@@ -125,6 +125,11 @@ fn validate_settings(settings: &Settings) -> Result<(), String> {
             .require_modifier()
             .map_err(|err| format!("Backup clipboard_hotkey is invalid: {err}"))?;
     }
+    let registry = settings.plugin_registry_url.trim();
+    if !registry.is_empty() {
+        crate::plugins::marketplace::validate_marketplace_url(registry)
+            .map_err(|err| format!("Backup settings plugin_registry_url is invalid: {err}"))?;
+    }
     let rem = settings.evaluation.rem_base_px;
     if !rem.is_finite() || !(4.0..=128.0).contains(&rem) {
         return Err("Backup evaluation.rem_base_px must be between 4 and 128".to_owned());

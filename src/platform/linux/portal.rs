@@ -335,13 +335,23 @@ fn screenshot_cleanup_eligible(path: &Path, home: &Path, pictures: &Path) -> boo
     !pictures.is_dir() && path.parent() == Some(home)
 }
 
+fn canonical_existing(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    std::fs::canonicalize(path).ok()
+}
+
 fn is_temp_or_runtime_path(path: &Path, temp: &Path, runtime: Option<&Path>) -> bool {
-    if path.starts_with(temp) {
+    if !temp.as_os_str().is_empty() && path.starts_with(temp) {
         return true;
     }
     runtime.is_some_and(|dir| {
         // Keep files exposed through the Documents portal (`$XDG_RUNTIME_DIR/doc`).
-        path.starts_with(dir) && !path.starts_with(dir.join("doc"))
+        // The cleanup caller supplies canonical paths; resolve `doc` as well when
+        // it exists so a symlinked Documents directory cannot bypass the exclusion.
+        let doc = canonical_existing(&dir.join("doc")).unwrap_or_else(|| dir.join("doc"));
+        !dir.as_os_str().is_empty() && path.starts_with(dir) && !path.starts_with(doc)
     })
 }
 
@@ -356,14 +366,42 @@ fn is_recent_regular_file(path: &Path) -> bool {
 
 fn cleanup_portal_screenshot(path: &Path) {
     let temp = std::env::temp_dir();
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let in_desktop_pictures = home.as_deref().is_some_and(|home| {
+    cleanup_portal_screenshot_with_context(path, &temp, runtime.as_deref(), home.as_deref());
+}
+
+fn cleanup_portal_screenshot_with_context(
+    path: &Path,
+    temp: &Path,
+    runtime: Option<&Path>,
+    home: Option<&Path>,
+) {
+    // Resolve both the candidate and every containment root before comparing
+    // them. In particular, lexical `root/../outside` must never make an
+    // outside file eligible for deletion. Failure to resolve is fail-closed.
+    let Some(path) = canonical_existing(path) else {
+        return;
+    };
+    let temp = canonical_existing(temp);
+    let runtime = runtime.and_then(canonical_existing);
+    let in_desktop_pictures = home.and_then(|home| {
+        let canonical_home = canonical_existing(home)?;
         let pictures = configured_pictures_dir(home);
-        screenshot_cleanup_eligible(path, home, &pictures)
+        let canonical_pictures = canonical_existing(&pictures).unwrap_or(pictures);
+        Some(screenshot_cleanup_eligible(
+            &path,
+            &canonical_home,
+            &canonical_pictures,
+        ))
     });
-    if is_temp_or_runtime_path(path, &temp, runtime.as_deref())
-        || (in_desktop_pictures && is_recent_regular_file(path))
+    if is_temp_or_runtime_path(
+        &path,
+        temp.as_deref().unwrap_or_else(|| Path::new("")),
+        runtime.as_deref(),
+    ) || (in_desktop_pictures.unwrap_or(false) && is_recent_regular_file(&path))
     {
         let _ = std::fs::remove_file(path);
     }
@@ -426,6 +464,76 @@ pub fn pick_color(cancel: &CaptureCancel, epoch: u64) -> Result<Option<(u8, u8, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regression_linux_empty_runtime_dir_does_not_match_every_path() {
+        assert!(!is_temp_or_runtime_path(
+            Path::new("/home/alice/important.png"),
+            Path::new("/tmp"),
+            Some(Path::new(""))
+        ));
+    }
+
+    #[test]
+    fn regression_linux_empty_temp_dir_does_not_match_every_path() {
+        assert!(!is_temp_or_runtime_path(
+            Path::new("/home/alice/important.png"),
+            Path::new(""),
+            None,
+        ));
+    }
+
+    #[test]
+    fn regression_linux_empty_temp_dir_preserves_unrelated_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let important = dir.path().join("important.png");
+        std::fs::write(&important, b"important").unwrap();
+        cleanup_portal_screenshot_with_context(&important, Path::new(""), None, None);
+        assert!(important.exists());
+
+        let cleaned = dir.path().join("cleaned.png");
+        std::fs::write(&cleaned, b"screenshot").unwrap();
+        cleanup_portal_screenshot_with_context(&cleaned, dir.path(), None, None);
+        assert!(!cleaned.exists());
+    }
+
+    #[test]
+    fn regression_linux_temp_parent_alias_preserves_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("tmp");
+        std::fs::create_dir(&temp).unwrap();
+        let important = dir.path().join("important.png");
+        std::fs::write(&important, b"important").unwrap();
+        let alias = temp.join("..").join("important.png");
+
+        cleanup_portal_screenshot_with_context(&alias, &temp, None, None);
+        assert!(important.exists());
+    }
+
+    #[test]
+    fn regression_linux_runtime_parent_alias_and_doc_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir(&runtime).unwrap();
+        let important = dir.path().join("important.png");
+        std::fs::write(&important, b"important").unwrap();
+        let alias = runtime.join("..").join("important.png");
+        cleanup_portal_screenshot_with_context(&alias, Path::new(""), Some(&runtime), None);
+        assert!(important.exists());
+
+        let doc = runtime.join("doc");
+        std::fs::create_dir(&doc).unwrap();
+        let document = doc.join("photo.png");
+        std::fs::write(&document, b"document").unwrap();
+        let doc_alias = runtime.join("doc").join("..").join("doc").join("photo.png");
+        cleanup_portal_screenshot_with_context(&doc_alias, Path::new(""), Some(&runtime), None);
+        assert!(document.exists());
+
+        let cleaned = runtime.join("cleaned.png");
+        std::fs::write(&cleaned, b"screenshot").unwrap();
+        cleanup_portal_screenshot_with_context(&cleaned, Path::new(""), Some(&runtime), None);
+        assert!(!cleaned.exists());
+    }
 
     #[test]
     fn converts_unique_names_to_request_paths() {

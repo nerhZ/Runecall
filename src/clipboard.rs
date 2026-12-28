@@ -472,7 +472,7 @@ pub fn load_file_with_pins(
     now: u64,
     pinned: &[String],
 ) -> Result<Vec<ClipEntry>, String> {
-    let raw = match crate::secure_store::read_to_string(path)? {
+    let raw = match crate::secure_store::read_json_to_string(path)? {
         Some(raw) => raw,
         None => return Ok(Vec::new()),
     };

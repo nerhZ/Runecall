@@ -206,10 +206,104 @@ registry_read = []
 **Permissions (`PermissionsSpec`)**
 - `network`: `Vec<String>` allowed hostnames (lowercase ASCII hostnames or `*.domain.com` wildcards; no schemes, paths, whitespace, or ports).
 - `oauth`: `Vec<String>` declared OAuth provider identifiers (non-empty strings).
-- `fs_read`: `Vec<String>` declared read-only path/variable roots (e.g. `"$STEAM_DIR"`, `"$HOME"`). In addition to single-path variables, hosts may resolve the multi-root `"$STEAM_LIBRARIES"` variable to every Steam library folder listed in `<STEAM_DIR>/steamapps/libraryfolders.vdf` (modern `"path"` entries and legacy numeric entries); unreadable or missing VDF files yield no extra roots.
+- `fs_read`: `Vec<String>` declared read-only path/variable roots (e.g. `"$STEAM_DIR"`, `"$HOME"`, `"$PREF_VAULT_PATH"`). In addition to single-path variables, hosts may resolve the multi-root `"$STEAM_LIBRARIES"` variable to every Steam library folder listed in `<STEAM_DIR>/steamapps/libraryfolders.vdf` (modern `"path"` entries and legacy numeric entries); unreadable or missing VDF files yield no extra roots. Hosts may similarly resolve the multi-root `"$OBSIDIAN_VAULTS"` variable to every vault registered in Obsidian's `obsidian.json` (`%APPDATA%\Obsidian\obsidian.json` on Windows, `~/.config/obsidian/obsidian.json` on Linux, `~/Library/Application Support/obsidian/obsidian.json` on macOS), keeping only absolute paths to directories that contain a `.obsidian` folder; unreadable, missing, or marker-less entries yield no roots. Roots may also reference directory-preference variables (`$PREF_<KEY>`, see below).
 - `open_uri`: `Vec<String>` allowed URI schemes (lowercase ASCII scheme chars `[a-z0-9+.-]`, starting with `[a-z]`, no trailing `:` or `://`).
 - `clipboard`: `bool` (default `false`).
 - `registry_read`: `Vec<String>` Windows registry key prefixes (e.g. `"HKCU\\Software\\Valve\\Steam"`).
+
+### Directory preference variables (`$PREF_<KEY>`)
+
+A manifest can grant read access to a **user-selected directory** without hardcoding a
+path or requesting a broad root such as `$HOME`:
+
+```toml
+[[preferences]]
+key = "vault_path"
+title = "Vault Folder"
+kind = "directory"
+
+[permissions]
+fs_read = ["$PREF_VAULT_PATH"]
+```
+
+Semantics (enforced by the host at every permission check):
+
+- **Eligibility.** Only preferences whose manifest `kind` is `"directory"` and that are
+  not effectively secret (`secret = true`, or `kind = "password"`) can produce a
+  variable. Text, password, checkbox, dropdown, and file preferences never become path
+  roots, even when their value looks like a directory path.
+- **Explicit user selection required (consent).** A variable is defined only when ALL
+  of the following hold: (1) a **stored** value exists for the key (manifest `default`
+  values are never used), and (2) a **user-selection grant** recorded by the host
+  matches it exactly. Grants are written only when the user actually edits a directory
+  field in a refreshed Settings session and saves, or explicitly presses **Confirm
+  access** on a root whose status is `not confirmed`
+  (`plugin-prefs/<id>.dir-grants.json`, binding the key, the kind `directory`, the
+  exact value, and a schema hash - see below). Grant provenance requires a refreshed
+  baseline for the field, so drafts created programmatically (for example by mutating
+  an unrelated field) can never launder an author default into a grant. Consequently:
+  an author `default` alone never becomes a root; merely opening Settings and saving
+  without editing the field records no grant (the persisted draft-or-default value
+  stays inert); records that predate grant tracking, values changed outside Settings,
+  and preference-schema changes (for example `text` → `directory`) all fail closed
+  until the user re-selects or explicitly confirms the folder. Clearing the field and
+  saving revokes the grant.
+- **Schema binding and revocation.** Every grant records a SHA-256 hash of the
+  preference's security-relevant schema (key, kind, effective secret flag, default) at
+  consent time. A grant only applies while the current manifest schema hashes to the
+  same value; grants recorded before schema binding existed (empty hash) fail closed.
+  Stale grants are **revoked persistently** when plugins are (re)discovered (at
+  startup and after every install/update, against the on-disk manifest), so
+  `directory` → `text` → `directory` round trips and secret-flag or default changes
+  cannot reactivate a prior grant - fresh explicit selection is required even if no
+  permission check ran while the intermediate schema was installed. A reload under an
+  unchanged schema keeps the grant. Permission checks themselves never delete grants:
+  they fail closed in memory against the caller's manifest slice, which may be a stale
+  snapshot (for example an artwork request queued before an update), and deleting
+  against a stale slice could destroy a fresh re-consent bound to a newer schema.
+  The worker reload signature includes a deterministic hash of the preference list,
+  so preference-only manifest edits (default, kind, secret flag) also send
+  `PluginHostRequest::Reload`: a re-consent under the new schema is honored
+  immediately instead of being denied by a worker still holding the old manifest.
+- **Name normalization.** The variable name is `PREF_` plus the preference key with
+  ASCII alphanumerics uppercased and every other character replaced by `_`
+  (`vault_path` and `vault-path` both normalize to `PREF_VAULT_PATH`). The `PREF_`
+  prefix keeps these names disjoint from the built-in variables (`$HOME`,
+  `$USERPROFILE`, `$LOCALAPPDATA`, `$APPDATA`, `$STEAM_DIR`, `$PLUGIN_DIR`).
+- **Value validation (fail closed).** The granted value must be a non-empty string
+  containing an absolute path that canonicalizes to an existing directory. Empty,
+  relative, nonexistent, non-directory, or non-string values define **no** variable;
+  there is no fallback to `$HOME`, a filesystem root, or any other broad directory, and
+  checks against an undefined variable are denied exactly like any unknown variable.
+- **No implicit grant.** A defined variable grants nothing by itself: the manifest must
+  still explicitly declare the corresponding `$PREF_<KEY>` root in `permissions.fs_read`.
+  Reads are allowed only inside the declared, canonicalized root (component-wise
+  containment after canonicalization, so `..` traversal and symlink escapes are denied).
+- **Collisions.** If two eligible preference keys normalize to the same variable name,
+  that name is skipped entirely rather than silently overwriting one root with another.
+- **Freshness.** Variables are re-resolved from the store at each permission check
+  (`host.fs_read_text`, `host.fs_list_dir`) and at artwork execution time, so preference
+  edits affect subsequent checks immediately; saving preferences in Settings also
+  restarts the plugin, bumps the artwork generation, and clears cached/pending/failed
+  artwork so stale images and stale failures cannot survive a folder change. No secret
+  material is read to build these variables.
+- **Review and hold-back.** Marketplace install/update reviews and the auto-update
+  hold-back compare the full permission surface, not just `PermissionsSpec` strings:
+  new directory preferences, kind changes, secret-flag changes, and default changes on
+  directory preferences produce review labels and block silent auto-updates (enforced
+  again at archive extraction against the approved surface). Registry entries may
+  declare `preferences` so reviews can display them; entries that omit preferences skip
+  the schema comparison at review time, while the grant requirement above remains the
+  enforcement backstop.
+- **Transparency.** Settings -> Plugins shows each declared `$PREF_...` root with its
+  live status: the confirmed canonical directory, `unset`, `not confirmed` (press
+  **Confirm access** to grant the shown path, or edit the path and save), or
+  `invalid: <reason>`. Confirm access is offered only for roots awaiting confirmation
+  and only inside a refreshed Settings session; it grants exactly the path shown in
+  the field and is the consent-safe way to complete re-selection after an approved
+  schema change without a meaningless edit. Marketplace confirm cards list advertised
+  directory preferences and annotate `$PREF_...` roots as directory preference
+  variables that activate only after user selection.
 
 ---
 
@@ -268,6 +362,17 @@ Runecall plugin error codes (application range):
    ```
    Plugin replies with `{ "protocol_version": 1, "capabilities": [...] }`.
    If `protocol_version` is incompatible, the host closes the process and surfaces a clear error.
+   The host persists the declared capabilities for the session: a plugin declaring `grid` keeps
+   `Right` arrow reserved for navigation plugin-wide (its action drawer stays on `Ctrl+K` even on
+   list screens), while plugins without `grid` open the action drawer with `Right` at the end of
+   the query on list views, mirroring built-in rows.
+   **Split detail pane navigation**: when a list view sets `showing_detail`, `Right` at the end of
+   the query moves keyboard focus into the detail pane (its card borders pick up the selection
+   color and the footer hints switch to `Up/Down Scroll` / `Left List`); `Up`/`Down`/`PageUp`/
+   `PageDown`/`Home`/`End` scroll it, `Left` or `Escape` returns focus to the list, and `Right`
+   again opens the action drawer for plugins without `grid` (list -> pane -> drawer). Grid views
+   keep `Right` for column navigation. This takes priority over the drawer-on-`Right` behavior
+   above whenever a pane is showing.
 3. **Command invocation (Host -> Plugin requests)**:
    - `command.open`: `{ command_id, query, arguments }` -> `RenderFrame` (for `view` commands)
    - `command.no_view`: `{ command_id, arguments }` -> `CommandOutcome` (`{ toast, close_overlay }`)
@@ -366,7 +471,7 @@ pub struct RenderFrame {
    - `actions: Option<ActionPanel>`
 
 ### Shared Supporting UI Types
-- **`DetailContent`**: `markdown: Option<String>`, `image: Option<IconRef>`, `metadata: Vec<MetadataItem>`
+- **`DetailContent`**: `markdown: Option<String>`, `image: Option<IconRef>`, `metadata: Vec<MetadataItem>`, `markdown_first: bool` (default false), `separate_boxes: bool` (default **true**). In the split-detail pane the host renders the image hero first, then the metadata card, then the markdown block; when `markdown_first` is true the markdown block renders above the metadata card instead (used by the Obsidian plugin to keep its note preview on top with the details below). Plugins that omit the field keep the historical order. With `separate_boxes` true (the default, and what plugins built against older SDKs get since they omit the field) the markdown renders inside its own card and the pane's outer container chrome is dropped, so the preview and the metadata read as two separate stacked boxes; set it false to keep the legacy single embedded container.
 - **`MetadataItem`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
   - `label { title: String, value: String, tone: Tone }`
   - `tag_list { title: String, tags: Vec<Accessory> }`
@@ -375,7 +480,7 @@ pub struct RenderFrame {
 - **`FilterDropdown`**: `id: String`, `placeholder: Option<String>`, `value: Option<String>`, `options: Vec<FilterOption>` (`{ id: String, label: String }`)
 - **`EmptyState`**: `title: String`, `description: Option<String>`, `icon: Option<IconRef>`
 - **`ActionPanel`**: `sections: Vec<ActionSection>` (`{ title: Option<String>, actions: Vec<Action> }`)
-- **`Action`**: `id: String`, `title: String`, `icon: Option<IconRef>`, `shortcut: Option<String>`, `tone: Tone`, `confirm: Option<ConfirmDialog>`, `kind: ActionKind`
+- **`Action`**: `id: String`, `title: String`, `icon: Option<IconRef>`, `shortcut: Option<String>`, `footer_hint: bool` (default false), `tone: Tone`, `confirm: Option<ConfirmDialog>`, `kind: ActionKind`. The footer bar always shows the first two actions of the active panel as `Enter <title>` / `Ctrl+Enter <title>`; an action beyond that pair with `footer_hint: true` and a non-empty `shortcut` additionally renders as a `<shortcut> <title>` hint (up to 2, titles over 22 chars skipped), so plugins opt in explicitly instead of every shortcut action flooding the bar. The Obsidian plugin uses this for its Ctrl+P Pin Note toggle.
 - **`ConfirmDialog`**: `title: String`, `message: Option<String>`, `confirm_label: String` (default `"Confirm"`), `cancel_label: String` (default `"Cancel"`), `destructive: bool` (default `false`)
 - **`ActionKind`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
   - `callback { payload: serde_json::Value }` (default null)
@@ -483,6 +588,7 @@ Registry structs use `#[serde(default)]`: `RegistryIndex` contains `schema_versi
 
 Security invariants:
 - Marketplace registry and archive URLs require HTTPS; `http://127.0.0.1` and `http://localhost` are allowed only for local testing. Registry responses are capped at 2 MiB with a 15s timeout; archives at 64 MiB with a 60s timeout.
+- Registry `icon_url` artwork always requires HTTPS, including loopback, and rejects embedded userinfo. A mounted card derives a one-entry exact-host network allowlist from its validated icon URL; installed plugin permissions are not inherited. Downloads reuse the artwork worker's size, timeout, decode, and cache limits under `plugin-cache/marketplace-icons/artwork`. Cards render registry artwork first, installed artwork second, and a monogram last. Marketplace icons use an independent bounded cache/lifecycle, so launcher hides and plugin-preference changes do not invalidate them; failed loads are deduplicated and retried on deliberate Marketplace re-entry.
 - Confirm the SHA-256 of the downloaded ZIP before parsing any ZIP bytes. Expected digests must be exactly 64 hexadecimal characters; mismatches abort installation.
 - Display declared permissions, the artifact SHA-256 prefix, and an explicit **Confirm Install** / **Cancel** review before downloading.
 - Stop the plugin worker before replacing an installed executable so Windows file locks are released.
@@ -492,7 +598,7 @@ Security invariants:
 
 ### Installed plugin cards
 
-`Settings -> Plugins -> Installed` uses collapsible cards stored in memory (`expanded_plugin_cards`), starting collapsed so the list stays compact. A collapsed card shows only its header: icon, name, version, source badge, author plus a green `VERIFIED` pill for verified authors (`Runecall`, `Nerhz`, `Runecall / Nerhz`; display maps `Runecall` to `Runecall / Nerhz`), description, stacked right-side actions (Restart, Uninstall or `Managed via Dev Folders`, and the expand/collapse chevron). Expanding reveals the enabled toggle, command keyword/alias and summon-hotkey rows, preferences, and permission pills.
+`Settings -> Plugins -> Installed` uses collapsible cards stored in memory (`expanded_plugin_cards`), starting collapsed so the list stays compact. A collapsed card shows its header: icon, name, version, source badge, author plus a green `VERIFIED` pill for verified authors (`Runecall`, `Nerhz`, `Runecall / Nerhz`; display maps `Runecall` to `Runecall / Nerhz`), primary shortcut badges, description, and stacked right-side actions (Restart, Uninstall or `Managed via Dev Folders`, and the expand/collapse chevron). The keyword badge comes from the first View command with an effective keyword and the hotkey badge from the first command of any mode with an effective hotkey that passes the same Rune shortcut parsing and modifier validation used for registration, both in manifest order and including Settings overrides or explicit clears; invalid hotkey chords are skipped and the two badges may belong to different commands. Activating either badge inserts the plugin into `expanded_plugin_cards` and defers focus within the owning plugin card to that command's existing editor rather than toggling the card closed, preventing hyphen-ambiguous leaf keys from focusing another plugin's editor. Expanding reveals the enabled toggle, command keyword/alias and summon-hotkey rows, preferences, and permission pills, while the collapsed shortcut badges disappear.
 
 ---
 

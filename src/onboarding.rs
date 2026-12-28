@@ -1,4 +1,4 @@
-//! First-run animated walkthrough: seven slides with progress dots, keyboard navigation, and a
+//! First-run animated walkthrough: eight slides with progress dots, keyboard navigation, and a
 //! reduced-motion-safe static presentation.
 
 use rune::{Color, El, Spring, Transition, Tx, col, el, row, text};
@@ -6,9 +6,9 @@ use rune::{Color, El, Spring, Transition, Tx, col, el, row, text};
 use crate::app::AppState;
 use crate::theme;
 
-pub const SLIDE_COUNT: usize = 7;
+pub const SLIDE_COUNT: usize = 8;
 /// Bump when onboarding changes materially so both new and upgrading users see it once.
-pub const CURRENT_ONBOARDING_VERSION: u32 = 2;
+pub const CURRENT_ONBOARDING_VERSION: u32 = 3;
 
 pub struct SlideCopy {
     pub title: &'static str,
@@ -22,7 +22,11 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
     },
     SlideCopy {
         title: "The Actions button works everywhere",
-        body: "Almost every row in Runecall has extra actions behind the glowing Actions button. Press →, Ctrl+K, or click Actions on any app, file, clipboard item, window, note, or calculation to see what you can do next - no shortcuts to memorize.",
+        body: "Almost every row in Runecall has extra actions behind the glowing Actions button. Press →, Ctrl+K, or click Actions on any app, file, clipboard item, window, or calculation to see what you can do next - no shortcuts to memorize.",
+    },
+    SlideCopy {
+        title: "Plugins bring their own hotkeys",
+        body: "Install plugins from the marketplace, such as Spotify, Steam, or Obsidian, and each plugin command can be assigned its own summoning hotkey. Assign Alt+S to Spotify Search and summon it from anywhere, or type its sp keyword.",
     },
     SlideCopy {
         title: "Just start typing",
@@ -30,19 +34,19 @@ pub const SLIDES: [SlideCopy; SLIDE_COUNT] = [
     },
     SlideCopy {
         title: "Jump straight to a view",
-        body: "Type a keyword then Space to open its full view: app, cb, f, win, note, em, sys, or cmd. Bare keywords show an Open view row. Esc or the header breadcrumb returns to the dashboard.",
+        body: "Type a keyword then Space to open its full view: app, cb, f, win, em, sys, or cmd. Bare keywords show an Open view row. Esc or the header breadcrumb returns to the dashboard.",
     },
     SlideCopy {
         title: "Clipboard and actions",
         body: "Press → or Ctrl+K (or click Actions) for the overlay Action Drawer on any result: copy, paste plain text, pin, transform, or set an alias. Clipboard History gives you a clean 2-column preview with Ctrl+T type filters.",
     },
     SlideCopy {
-        title: "Emoji, notes, and quick tools",
-        body: "Open Emoji with em to search every emoji, pick categories and skin tones, then copy or paste instantly. Notes lists Markdown files with read-only zoom and copy. Timers, brightness, volume, media, colour tools, and more are one phrase away.",
+        title: "Emoji and quick tools",
+        body: "Open Emoji with em to search every emoji, pick categories and skin tones, then copy or paste instantly. Timers, brightness, volume, media, colour tools, and more are one phrase away.",
     },
     SlideCopy {
         title: "Make it yours",
-        body: "Open Settings with Alt+S or Ctrl+, to rebind hotkeys, edit section aliases, choose themes, configure file search, manage apps and commands, and review pinned or hidden items. The Guide (Ctrl+/) is always there, including a replay of this tour.",
+        body: "Open Settings with Ctrl+, to rebind hotkeys, edit section aliases, choose themes, configure file search, manage apps and commands, and review pinned or hidden items. The Guide (Ctrl+/) is always there, including a replay of this tour.",
     },
 ];
 
@@ -446,7 +450,6 @@ fn slide_views_art(s: &AppState) -> El {
     let view_rows = [
         ("clipboard", "Clipboard History", "cb", true),
         ("windows", "Switch Windows", "win", false),
-        ("notes", "Notes", "note", false),
         ("smile", "Emoji & Symbols", "em", false),
     ];
     let mut list = col().w_full().gap(4.0);
@@ -519,7 +522,7 @@ fn slide_views_art(s: &AppState) -> El {
         list = list.child(if selected { pulse(item, s) } else { item });
     }
 
-    let keywords = ["app", "cb", "win", "note", "em", "sys", "cmd"];
+    let keywords = ["app", "cb", "win", "em", "sys", "cmd"];
     let mut chips = row().w_full().gap(5.0).center_y();
     for keyword in keywords {
         let active = keyword == "cb";
@@ -814,7 +817,7 @@ fn slide_actions_art(s: &AppState) -> El {
         .child(mini_footer)
 }
 
-fn slide_emoji_notes_art(s: &AppState) -> El {
+fn slide_emoji_art(s: &AppState) -> El {
     let ids = [
         "1f600", "1f680", "1f496", "1f389", "1f44d", "1f525", "2728", "1f3af", "1f9e9", "1f31f",
     ];
@@ -878,61 +881,6 @@ fn slide_emoji_notes_art(s: &AppState) -> El {
                         .color(theme::faint()),
                 ),
         );
-    let note = col()
-        .w(190.0)
-        .shrink_by(0.0)
-        .h(128.0)
-        .px(11.0)
-        .py(9.0)
-        .gap(6.0)
-        .radius(10.0)
-        .fill(theme::surface_raised())
-        .border(1.0, theme::border_faint())
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .center_y()
-                .child(crate::ui_icons::icon("notes", 14.0, theme::green_soft()))
-                .child(
-                    text("Release notes.md".to_owned())
-                        .font(theme::style(10.5, 620.0))
-                        .color(theme::ink())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                ),
-        )
-        .child(
-            text("Release notes".to_owned())
-                .font(theme::style(12.0, 680.0))
-                .color(theme::ink())
-                .truncate(),
-        )
-        .child(el().w(132.0).h(4.0).radius(2.0).fill(theme::veil(0.09)))
-        .child(el().w(158.0).h(4.0).radius(2.0).fill(theme::veil(0.07)))
-        .child(
-            row()
-                .w_full()
-                .h(26.0)
-                .px(7.0)
-                .radius(6.0)
-                .center_y()
-                .fill(theme::inset_tint())
-                .child(
-                    text("cargo test --quiet".to_owned())
-                        .font(theme::style(8.5, 500.0))
-                        .color(theme::muted())
-                        .truncate(),
-                ),
-        )
-        .child(
-            row().gap(5.0).center_y().child(
-                text("Read-only · Enter to zoom".to_owned())
-                    .font(theme::style(9.0, 470.0))
-                    .color(theme::faint()),
-            ),
-        );
     let emoji_toolbar = row()
         .w_full()
         .gap(6.0)
@@ -975,14 +923,11 @@ fn slide_emoji_notes_art(s: &AppState) -> El {
                         .color(theme::ink()),
                 ),
         );
-    col().w_full().gap(8.0).child(emoji_toolbar).child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .center_y()
-            .child(emoji_pane)
-            .child(note),
-    )
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(emoji_toolbar)
+        .child(emoji_pane)
 }
 
 fn slide_settings_art(s: &AppState) -> El {
@@ -1043,7 +988,7 @@ fn slide_settings_art(s: &AppState) -> El {
                         .color(theme::ink())
                         .grow(1.0),
                 )
-                .child(keycap("Alt+S", theme::accent_soft())),
+                .child(keycap("Ctrl+,", theme::accent_soft())),
         )
         .child(
             row()
@@ -1267,7 +1212,7 @@ fn slide_action_button_art(s: &AppState, glow: crate::view::ActionGlowEnv) -> El
                 .child(action_scope_card(
                     "clipboard",
                     "Clipboard",
-                    "Paste Plain · Save Note · Transform",
+                    "Paste Plain · Transform",
                 ))
                 .child(action_scope_card(
                     "sliders",
@@ -1277,14 +1222,98 @@ fn slide_action_button_art(s: &AppState, glow: crate::view::ActionGlowEnv) -> El
         )
 }
 
+fn slide_plugins_art(s: &AppState) -> El {
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("Plugins".to_owned())
+                .font(theme::style(14.0, 680.0))
+                .color(theme::ink())
+                .grow(1.0),
+        )
+        .child(chip("Marketplace", theme::accent_soft()));
+
+    let commands = [
+        ("music", "Spotify Search", "sp", Some("Alt+S"), true),
+        ("plug", "Spotify Connect", "con", None, false),
+        ("pause", "Play/Pause", "", Some("Alt+P"), false),
+    ];
+    let mut list = col().w_full().gap(5.0);
+    for (icon_name, title, keyword, hotkey, selected) in commands {
+        let mut item = row()
+            .w_full()
+            .h(32.0)
+            .px(9.0)
+            .gap(8.0)
+            .radius(8.0)
+            .center_y()
+            .fill(if selected {
+                theme::selection_tint()
+            } else {
+                theme::surface_raised()
+            })
+            .border(
+                1.0,
+                if selected {
+                    theme::selection_border()
+                } else {
+                    theme::border_faint()
+                },
+            )
+            .child(el().w(2.0).h(14.0).radius(1.0).fill(if selected {
+                theme::accent()
+            } else {
+                Color::TRANSPARENT
+            }))
+            .child(crate::ui_icons::icon(
+                icon_name,
+                13.0,
+                if selected {
+                    theme::green_soft()
+                } else {
+                    theme::muted()
+                },
+            ))
+            .child(
+                text(title.to_owned())
+                    .font(theme::style(10.5, if selected { 620.0 } else { 520.0 }))
+                    .color(if selected {
+                        theme::selected_ink()
+                    } else {
+                        theme::ink()
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if !keyword.is_empty() {
+            item = item.child(chip(keyword, theme::green_soft()));
+        }
+        if let Some(hotkey) = hotkey {
+            item = item.child(keycap(hotkey, theme::accent_soft()));
+        }
+        list = list.child(if selected { pulse(item, s) } else { item });
+    }
+
+    col().w_full().gap(7.0).child(header).child(list).child(
+        text("Each plugin command can be assigned its own summoning hotkey".to_owned())
+            .font(theme::style(9.5, 470.0))
+            .color(theme::faint())
+            .truncate(),
+    )
+}
+
 fn slide_art(s: &AppState, index: usize, glow: crate::view::ActionGlowEnv) -> El {
     let content = match index {
         0 => slide_welcome_art(s),
         1 => slide_action_button_art(s, glow),
-        2 => slide_type_art(s),
-        3 => slide_views_art(s),
-        4 => slide_actions_art(s),
-        5 => slide_emoji_notes_art(s),
+        2 => slide_plugins_art(s),
+        3 => slide_type_art(s),
+        4 => slide_views_art(s),
+        5 => slide_actions_art(s),
+        6 => slide_emoji_art(s),
         _ => slide_settings_art(s),
     };
     illustration(content)
@@ -1344,22 +1373,27 @@ fn slide_extra(s: &AppState, index: usize) -> El {
             ("Type", "Filter actions"),
         ]),
         2 => hint_row(&[
+            ("Alt+S", "Summon Spotify Search"),
+            ("sp", "Spotify keyword"),
+            ("plugin", "Marketplace"),
+        ]),
+        3 => hint_row(&[
             ("f", "Files"),
             ("cb", "Clipboard History"),
             ("Enter", "Open or paste"),
         ]),
-        3 => hint_row(&[("Space", "Open view"), ("Esc", "Back to dashboard")]),
-        4 => hint_row(&[
+        4 => hint_row(&[("Space", "Open view"), ("Esc", "Back to dashboard")]),
+        5 => hint_row(&[
             ("→ / Ctrl+K", "Actions"),
             ("Ctrl+Enter", "Copy only"),
             ("Ctrl+T", "Clipboard filter"),
         ]),
-        5 => hint_row(&[
+        6 => hint_row(&[
             ("Enter", "Copy emoji"),
             ("Ctrl+Shift+V", "Paste emoji"),
             ("Ctrl+Shift+P", "Pin"),
         ]),
-        _ => hint_row(&[("Alt+S", "Settings"), ("Ctrl+/", "Guide & replay")]),
+        _ => hint_row(&[("Ctrl+,", "Settings"), ("Ctrl+/", "Guide & replay")]),
     }
 }
 

@@ -14,15 +14,17 @@ pub enum EmoticonCategory {
 }
 
 impl EmoticonCategory {
+    /// Display and cycling order, least significant last: Classic ASCII emoticons sit at the
+    /// bottom of the category list and of unfiltered "All" results.
     pub const ALL: [Self; 8] = [
         Self::All,
-        Self::ClassicAscii,
         Self::Happy,
         Self::Greeting,
         Self::Cute,
         Self::Sad,
         Self::Angry,
         Self::Surprise,
+        Self::ClassicAscii,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -38,28 +40,30 @@ impl EmoticonCategory {
         }
     }
 
+    /// Position in [`Self::ALL`]. The emoticon category is session state (never persisted), so
+    /// these indices only map dropdown rows to categories.
     pub const fn index(self) -> usize {
         match self {
             Self::All => 0,
-            Self::ClassicAscii => 1,
-            Self::Happy => 2,
-            Self::Greeting => 3,
-            Self::Cute => 4,
-            Self::Sad => 5,
-            Self::Angry => 6,
-            Self::Surprise => 7,
+            Self::Happy => 1,
+            Self::Greeting => 2,
+            Self::Cute => 3,
+            Self::Sad => 4,
+            Self::Angry => 5,
+            Self::Surprise => 6,
+            Self::ClassicAscii => 7,
         }
     }
 
     pub const fn from_index(index: usize) -> Self {
         match index {
-            1 => Self::ClassicAscii,
-            2 => Self::Happy,
-            3 => Self::Greeting,
-            4 => Self::Cute,
-            5 => Self::Sad,
-            6 => Self::Angry,
-            7 => Self::Surprise,
+            1 => Self::Happy,
+            2 => Self::Greeting,
+            3 => Self::Cute,
+            4 => Self::Sad,
+            5 => Self::Angry,
+            6 => Self::Surprise,
+            7 => Self::ClassicAscii,
             _ => Self::All,
         }
     }
@@ -1191,7 +1195,7 @@ pub const EMOTICONS: &[EmoticonItem] = &[
 pub fn query(category: EmoticonCategory, query: &str) -> Vec<&'static EmoticonItem> {
     let trimmed = query.trim().to_lowercase();
     let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    EMOTICONS
+    let mut matches: Vec<&'static EmoticonItem> = EMOTICONS
         .iter()
         .filter(|entry| category == EmoticonCategory::All || entry.category == category)
         .filter(|entry| {
@@ -1206,7 +1210,14 @@ pub fn query(category: EmoticonCategory, query: &str) -> Vec<&'static EmoticonIt
                 ch.contains(tok) || name.contains(tok) || kw.contains(tok) || cat.contains(tok)
             })
         })
-        .collect()
+        .collect();
+    if category == EmoticonCategory::All {
+        // Classic ASCII emoticons are the least significant entries: keep them after every other
+        // category in unfiltered browsing and search alike. The stable sort preserves catalog
+        // order within each group.
+        matches.sort_by_key(|entry| entry.category == EmoticonCategory::ClassicAscii);
+    }
+    matches
 }
 
 #[cfg(test)]
@@ -1243,5 +1254,70 @@ mod tests {
 
         let stare = query(EmoticonCategory::All, "disapproval");
         assert!(stare.iter().any(|e| e.ch == "ಠ_ಠ"));
+    }
+
+    #[test]
+    fn classic_ascii_category_is_last_in_display_order() {
+        let all = EmoticonCategory::ALL;
+        assert_eq!(all.first(), Some(&EmoticonCategory::All));
+        assert_eq!(all.last(), Some(&EmoticonCategory::ClassicAscii));
+        for (position, category) in all.iter().enumerate() {
+            assert_eq!(
+                category.index(),
+                position,
+                "index() must match ALL position"
+            );
+            assert_eq!(
+                EmoticonCategory::from_index(position),
+                *category,
+                "from_index() must invert index()"
+            );
+        }
+    }
+
+    #[test]
+    fn all_category_query_demotes_classic_ascii_to_the_end() {
+        let results = query(EmoticonCategory::All, "");
+        assert_eq!(results.len(), EMOTICONS.len());
+        let first_classic = results
+            .iter()
+            .position(|e| e.category == EmoticonCategory::ClassicAscii)
+            .expect("classic entries exist");
+        assert!(
+            results[..first_classic]
+                .iter()
+                .all(|e| e.category != EmoticonCategory::ClassicAscii),
+            "no classic entry before the classic block"
+        );
+        assert!(
+            results[first_classic..]
+                .iter()
+                .all(|e| e.category == EmoticonCategory::ClassicAscii),
+            "classic entries form one trailing block"
+        );
+
+        // A specific category filter is unaffected by the demotion.
+        let happy = query(EmoticonCategory::Happy, "");
+        assert!(!happy.is_empty());
+        assert!(happy.iter().all(|e| e.category == EmoticonCategory::Happy));
+
+        // Search under All demotes classic matches too, keeping relative order otherwise.
+        let searched = query(EmoticonCategory::All, "smile");
+        assert!(!searched.is_empty());
+        if let Some(pos) = searched
+            .iter()
+            .position(|e| e.category == EmoticonCategory::ClassicAscii)
+        {
+            assert!(
+                searched[..pos]
+                    .iter()
+                    .all(|e| e.category != EmoticonCategory::ClassicAscii)
+            );
+            assert!(
+                searched[pos..]
+                    .iter()
+                    .all(|e| e.category == EmoticonCategory::ClassicAscii)
+            );
+        }
     }
 }

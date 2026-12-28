@@ -101,7 +101,9 @@ impl LocaleFormat {
     fn apply_tag(&mut self, tag: &str) {
         self.tag = tag.to_owned();
         let lower = tag.to_ascii_lowercase();
-        let (dec, grp) = if lower.starts_with("de")
+        let (dec, grp) = if lower.starts_with("de-ch") || lower.starts_with("fr-ch") {
+            (".", "'")
+        } else if lower.starts_with("de")
             || lower.starts_with("es")
             || lower.starts_with("it")
             || lower.starts_with("nl")
@@ -122,8 +124,6 @@ impl LocaleFormat {
             || lower.starts_with("uk")
         {
             (",", "\u{202f}")
-        } else if lower.starts_with("de-ch") || lower.starts_with("fr-ch") {
-            (".", "'")
         } else {
             (".", ",")
         };
@@ -322,5 +322,9 @@ mod tests {
         assert_eq!(de.format_number(1234567.5, 10), "1.234.567,5");
         assert_eq!(de.format_fixed(1234.5, 2), "1.234,50");
         assert_eq!(de.currency_code, "EUR");
+
+        let ch = LocaleFormat::for_tag("de-CH");
+        assert_eq!(ch.decimal_sep, ".");
+        assert_eq!(ch.group_sep, "'");
     }
 }

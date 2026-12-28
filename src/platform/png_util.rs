@@ -341,6 +341,17 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((info.width, info.height, rgba))
 }
 
+/// Whether a PNG decodes to exactly the supplied RGBA capture.
+pub fn png_matches_rgba(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<bool, String> {
+    let (actual_width, actual_height, actual) = decode_png(bytes)?;
+    Ok(actual_width == width && actual_height == height && actual.as_slice() == rgba)
+}
+
 /// Stable cache file name for an icon source (versioned so old flattened-alpha cache entries
 /// are ignored).
 pub fn cache_path(cache_dir: &Path, source: &str) -> PathBuf {

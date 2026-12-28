@@ -5,8 +5,9 @@
 // Samples the pre-baked static panorama (`src/aero_base.png` bound on `t_tex0`) and composites
 // only the animated elements with zero multi-octave noise loops so GPU compilation finishes
 // almost instantaneously: gentle water wave distortion, perspective caustics, sun-path sparkles,
-// falling waterfall foam streaks, subtle god-ray and meadow-breeze shimmer, frosted readability
-// veil, 8 mirror-reflective 3D soap bubbles, Vista header gloss, and inner white glass rim.
+// falling waterfall foam streaks, subtle god-ray and meadow-breeze shimmer, 8 mirror-reflective
+// 3D soap bubbles drifting behind the frosted readability veil, Vista header gloss, and inner
+// white glass rim.
 
 // Sweeping diagonal left bank sloping down into the lower-right foreground.
 fn aero_hill_y(x: f32) -> f32 {
@@ -274,17 +275,23 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
         color = mix(color, color + vec3<f32>(0.16, 0.22, 0.03), in_meadow * breeze * 0.16);
     }
 
-    // Layer 9: smart frosted glass readability veil keeping dark navy rows crisp.
-    let in_content = smoothstep(0.088, 0.130, uv.y) * (1.0 - smoothstep(0.916, 0.946, uv.y));
-    let left_text_zone = smoothstep(0.025, 0.075, uv.x) * (1.0 - smoothstep(0.28, 0.56, uv.x))
-        * smoothstep(0.58, 0.66, uv.y) * (1.0 - smoothstep(0.905, 0.940, uv.y));
-    let veil_strength = 0.03 + in_content * 0.17 + left_text_zone * 0.17;
-    let glass_tint = mix(vec3<f32>(0.92, 0.985, 1.0), vec3<f32>(0.97, 0.995, 1.0), smoothstep(0.0, 1.0, uv.y));
-    color = mix(color, glass_tint, clamp(veil_strength, 0.0, 0.38));
-
-    // Layer 10: mirror-reflective iridescent 3D soap bubbles floating above the frosted glass.
+    // Layer 9: mirror-reflective iridescent 3D soap bubbles drifting BEHIND the frosted glass.
+    // They used to float on top of the veil and punched through at full brightness right over
+    // text; behind the frost they dim while crossing text zones and stay crisp near the
+    // header/footer where there is no text.
     let bubbles = aero_bubbles(p, time, aspect);
     color = color * (1.0 - bubbles.a) + bubbles.rgb;
+
+    // Layer 10: smart frosted glass readability veil keeping dark navy rows crisp. The frost
+    // fades in gradually from the top edge through the header and back out toward the bottom
+    // edge (wide ~150px smoothstep ramps) so there is no visible boundary line between
+    // header/footer and content; general content sits at a uniform 0.60 (user-requested test
+    // value). The old lower-left boost zone was removed: at uniform 0.60 it was fully clamped
+    // away and its own ramps only produced boundary artifacts inside the fade regions.
+    let in_content = smoothstep(0.0, 0.25, uv.y) * (1.0 - smoothstep(0.75, 1.0, uv.y));
+    let veil_strength = 0.03 + in_content * 0.57;
+    let glass_tint = mix(vec3<f32>(0.92, 0.985, 1.0), vec3<f32>(0.97, 0.995, 1.0), smoothstep(0.0, 1.0, uv.y));
+    color = mix(color, glass_tint, clamp(veil_strength, 0.0, 0.60));
 
     // Classic glossy Windows Vista / 7 glass highlight arc along the header strip.
     let header_curve = 0.072 + 0.022 * sin(uv.x * 3.14159 - 0.35);

@@ -326,8 +326,6 @@ pub fn apply_demo(state: &mut AppState) {
     state.reset_file_preview();
     state.ocr_pending.clear();
     state.ocr_failed.clear();
-    state.notes = crate::notes::NoteStore::default();
-    state.notes_filter = rune::TextEdit::new("");
     state.timers = crate::timers::TimerState::default();
     state.timers_writable = true;
     state.timer_last_tick = NOW;
@@ -605,6 +603,50 @@ pub fn scene_settings_guide(state: &mut AppState) {
     open_settings_scene(state, crate::model::SettingsTab::Guide);
 }
 
+pub fn scene_settings_plugins(state: &mut AppState) {
+    apply_demo(state);
+    let manifest: runecall_plugin_proto::manifest::PluginManifest = toml::from_str(&format!(
+        r#"
+id = "demo-ui"
+name = "Demo UI"
+version = "1.2.3"
+protocol = {}
+description = "Search and control demo playback from Runecall."
+author = "Runecall"
+executable = "demo-ui.exe"
+
+[[commands]]
+id = "search"
+title = "Spotify Search"
+mode = "view"
+keyword = "sp"
+default_hotkey = "Alt+S"
+
+[[commands]]
+id = "connect"
+title = "Spotify Connect"
+mode = "view"
+keyword = "con"
+
+[[commands]]
+id = "toggle"
+title = "Play Pause"
+mode = "no-view"
+default_hotkey = "Alt+P"
+"#,
+        runecall_plugin_proto::PROTOCOL_VERSION
+    ))
+    .expect("settings plugin snapshot manifest");
+    state.plugins = vec![crate::plugins::DiscoveredPlugin {
+        manifest,
+        plugin_dir: std::path::PathBuf::from("C:/plugins/demo-ui"),
+        executable_path: std::path::PathBuf::from("C:/plugins/demo-ui/demo-ui.exe"),
+        is_dev: false,
+    }];
+    state.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Installed;
+    open_settings_scene(state, crate::model::SettingsTab::Plugins);
+}
+
 fn scene_theme(state: &mut AppState, key: &str) {
     apply_demo(state);
     state.settings.theme = key.into();
@@ -720,6 +762,28 @@ pub fn scene_emoji_18(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_emoticons(state: &mut AppState) {
+    apply_demo(state);
+    state.emoji_tab = crate::emoji::EmojiTab::Emoticons;
+    state.emoticon_category = crate::kaomoji::EmoticonCategory::All;
+    state.emoji_menu = None;
+    state.emoji_menu_index = 0;
+    state.panel_open = false;
+    state.scope = Scope::Emoji;
+    state.selected = 0;
+    state.invalidate_snapshot();
+    state.set_query_text("");
+    state.refresh_overlays();
+}
+
+/// Emoticons tab with the category dropdown open, showing the display order (Classic ASCII last).
+pub fn scene_emoticons_category_menu(state: &mut AppState) {
+    scene_emoticons(state);
+    state.emoji_menu = Some(crate::emoji::EmojiDropdown::Category);
+    state.emoji_menu_index = 0;
+    state.refresh_overlays();
+}
+
 fn scene_onboarding_slide(state: &mut AppState, slide: usize) {
     apply_demo(state);
     state.local.onboarding_complete = Some(false);
@@ -741,24 +805,28 @@ pub fn scene_onboarding_action_button(state: &mut AppState) {
     scene_onboarding_slide(state, 1);
 }
 
-pub fn scene_onboarding_type(state: &mut AppState) {
+pub fn scene_onboarding_plugins(state: &mut AppState) {
     scene_onboarding_slide(state, 2);
 }
 
-pub fn scene_onboarding_views(state: &mut AppState) {
+pub fn scene_onboarding_type(state: &mut AppState) {
     scene_onboarding_slide(state, 3);
 }
 
-pub fn scene_onboarding_actions(state: &mut AppState) {
+pub fn scene_onboarding_views(state: &mut AppState) {
     scene_onboarding_slide(state, 4);
 }
 
-pub fn scene_onboarding_emoji(state: &mut AppState) {
+pub fn scene_onboarding_actions(state: &mut AppState) {
     scene_onboarding_slide(state, 5);
 }
 
-pub fn scene_onboarding_settings(state: &mut AppState) {
+pub fn scene_onboarding_emoji(state: &mut AppState) {
     scene_onboarding_slide(state, 6);
+}
+
+pub fn scene_onboarding_settings(state: &mut AppState) {
+    scene_onboarding_slide(state, 7);
 }
 
 pub fn scene_hidden_pinned(state: &mut AppState) {
@@ -898,72 +966,6 @@ pub fn scene_error_notice(state: &mut AppState) {
     ));
 }
 
-pub fn demo_notes() -> crate::notes::NoteStore {
-    use crate::notes::{NoteEntry, NoteStore};
-    NoteStore {
-        dir: Some(std::path::PathBuf::from(r"C:\Users\you\AppData\Local\Runecall\notes")),
-        active_id: Some("Release checklist.md".into()),
-        notes: vec![
-            NoteEntry {
-                id: "Release checklist.md".into(),
-                title: "Release checklist".into(),
-                body: "# Release checklist\n\nShip **Phase A** with:\n\n- [x] Timers and Pomodoro\n- [x] Read-only notes in `notes\\`\n- [ ] Developer generators\n\n> Run `cargo test` before tagging.\n\n```powershell\ncargo test --quiet\n```\n\nOpen [release docs](https://example.com/docs).".into(),
-                created_at: NOW - 7_200,
-                updated_at: NOW - 120,
-                truncated: false,
-            },
-            NoteEntry {
-                id: "Ideas.md".into(),
-                title: "Ideas".into(),
-                body: "Try a **notes hotkey** in Settings next.\n\nAdd *quick capture* later.".into(),
-                created_at: NOW - 30_000,
-                updated_at: NOW - 43_200,
-                truncated: false,
-            },
-            NoteEntry {
-                id: "Groceries.md".into(),
-                title: "Groceries".into(),
-                body: "- [ ] oat milk\n- [ ] lemons\n- [x] coffee beans".into(),
-                created_at: NOW - 86_400,
-                updated_at: NOW - 90_000,
-                truncated: false,
-            },
-        ],
-    }
-}
-
-pub fn scene_notes(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.refresh_overlays();
-}
-
-pub fn scene_note_zoom(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.modal = Modal::NoteZoom {
-        id: "Release checklist.md".into(),
-    };
-    state.refresh_overlays();
-}
-
-pub fn scene_notes_empty(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = crate::notes::NoteStore {
-        dir: Some(std::path::PathBuf::from(
-            r"C:\Users\you\AppData\Local\Runecall\notes",
-        )),
-        ..Default::default()
-    };
-    state.subview = Some(SubView::Notes);
-    state.notes_filter = rune::TextEdit::new("");
-    state.refresh_overlays();
-}
-
 pub fn scene_gen(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("gen");
@@ -976,16 +978,23 @@ pub fn scene_commands(state: &mut AppState) {
     state.set_query_text("my");
 }
 
+pub fn scene_update(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("update");
+}
+
+pub fn scene_alias(state: &mut AppState) {
+    apply_demo(state);
+    state
+        .local
+        .aliases
+        .insert("app:spotify".into(), "sp".into());
+    state.set_query_text("sptoif");
+}
+
 pub fn scene_applications(state: &mut AppState) {
     apply_demo(state);
     state.scope = Scope::Applications;
-    state.set_query_text("");
-}
-
-pub fn scene_notes_scope(state: &mut AppState) {
-    apply_demo(state);
-    state.notes = demo_notes();
-    state.scope = Scope::Notes;
     state.set_query_text("");
 }
 
@@ -1187,6 +1196,7 @@ fn action(
         title: title.to_owned(),
         icon: None,
         shortcut: None,
+        footer_hint: false,
         tone,
         confirm,
         kind,
@@ -1281,6 +1291,8 @@ fn spotify_track(state: &mut AppState, track: DemoTrack<'_>) -> ListItem {
                     }],
                 },
             ],
+            markdown_first: false,
+            separate_boxes: true,
         }),
         actions: Some(ActionPanel {
             sections: vec![ActionSection {
@@ -1401,6 +1413,8 @@ pub fn scene_plugin_list(state: &mut AppState) {
                 value: "Every Monday".into(),
                 tone: Tone::Success,
             }],
+            markdown_first: false,
+            separate_boxes: true,
         }),
         actions: None,
         keywords: vec!["playlist".into(), "mix".into()],
@@ -1790,6 +1804,8 @@ pub fn scene_plugin_detail(state: &mut AppState) {
                     tone: Tone::Warning,
                 },
             ],
+            markdown_first: false,
+            separate_boxes: true,
         },
         actions: Some(ActionPanel {
             sections: vec![ActionSection {
@@ -1976,6 +1992,7 @@ pub const SCENES: &[Scene] = &[
     ("settings-hotkeys", scene_settings_hotkeys),
     ("settings-guide", scene_settings_guide),
     ("settings-appearance", scene_settings_appearance),
+    ("settings-plugins", scene_settings_plugins),
     ("theme-paper", scene_theme_paper),
     ("theme-blush", scene_theme_blush),
     ("theme-aero", scene_theme_aero),
@@ -1990,6 +2007,7 @@ pub const SCENES: &[Scene] = &[
     ("theme-paper-confirm", scene_theme_paper_confirm),
     ("onboarding", scene_onboarding),
     ("onboarding-action-button", scene_onboarding_action_button),
+    ("onboarding-plugins", scene_onboarding_plugins),
     ("onboarding-type", scene_onboarding_type),
     ("onboarding-views", scene_onboarding_views),
     ("onboarding-actions", scene_onboarding_actions),
@@ -1997,6 +2015,8 @@ pub const SCENES: &[Scene] = &[
     ("onboarding-settings", scene_onboarding_settings),
     ("emoji", scene_emoji),
     ("emoji-18", scene_emoji_18),
+    ("emoticons", scene_emoticons),
+    ("emoticons-category-menu", scene_emoticons_category_menu),
     ("applications", scene_applications),
     ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),
@@ -2022,10 +2042,8 @@ pub const SCENES: &[Scene] = &[
     ("dependencies", scene_dependencies),
     ("gen", scene_gen),
     ("commands", scene_commands),
-    ("notes-scope", scene_notes_scope),
-    ("notes", scene_notes),
-    ("note-zoom", scene_note_zoom),
-    ("notes-empty", scene_notes_empty),
+    ("update", scene_update),
+    ("alias", scene_alias),
     ("plugin-list", scene_plugin_list),
     ("plugin-grid", scene_plugin_grid),
     ("plugin-detail", scene_plugin_detail),
