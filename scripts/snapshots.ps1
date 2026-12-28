@@ -69,6 +69,7 @@ $allScenes = @(
     "theme-paper-settings",
     "theme-paper-confirm",
     "onboarding",
+    "onboarding-plugins",
     "onboarding-type",
     "onboarding-views",
     "onboarding-actions",

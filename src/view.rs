@@ -7301,7 +7301,7 @@ fn settings_guide_tab(s: &AppState) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Walk through the seven-slide Runecall tour again.")
+                    text("Walk through the eight-slide Runecall tour again.")
                         .font(theme::style(11.5, 450.0).lh(16.0))
                         .color(theme::muted())
                         .wrap(),

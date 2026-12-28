@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- First-run onboarding: added a plugins slide (third in the now eight-slide **Runecall tour**) explaining that marketplace plugins such as Spotify, Steam, or Obsidian extend Runecall and that each plugin command can be assigned its own summoning hotkey, using Alt+S for Spotify Search as the example. The onboarding version bumped to 3 so existing users see the expanded tour once.
 - Built-in Notes removed: the scratchpad Notes feature (the `note `/`notes ` view, Save as Note, and the note zoom modal) has been removed in favor of the Obsidian plugin. Existing note files in the `%LOCALAPPDATA%\runecall\notes` folder are left untouched on disk and are no longer loaded or migrated. Patch notes (What's new) are unaffected.
 - Settings stabilization: removed the hardcoded Alt+S Settings binding so app, command, and plugin hotkeys can use that chord, while Ctrl+, and the existing Settings access paths remain. The Hotkeys plugin card now opens Installed even after Marketplace was selected.
 - File search user content: images, documents, media, data files, archives, and docs/tests/examples/notebooks content remain searchable instead of being removed by built-in content filters. Generated build/cache/VCS noise remains excluded.

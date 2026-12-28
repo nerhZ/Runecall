@@ -13794,8 +13794,8 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     assert_eq!(rt.state.onboarding_slide, 4);
     tap_key(&mut rt, "onboarding-back");
     assert_eq!(rt.state.onboarding_slide, 3);
-    tap_key(&mut rt, "onboarding-dot-6");
-    assert_eq!(rt.state.onboarding_slide, 6);
+    tap_key(&mut rt, "onboarding-dot-7");
+    assert_eq!(rt.state.onboarding_slide, 7);
     assert!(
         rt.state.onboarding_slide + 1 == crate::onboarding::SLIDE_COUNT,
         "last slide reached"
@@ -13806,7 +13806,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 6);
+    assert_eq!(rt.state.onboarding_slide, 7);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
 
     // Enter on the dialog advances; on the last slide it finishes and persists completion.
