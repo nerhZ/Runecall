@@ -1,6 +1,11 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.15.0
+
+- Plugin keyboard navigation: plugins declaring the `grid` capability keep `Right` reserved for navigation plugin-wide and use `Ctrl+K` for the action drawer, while other list plugins open the drawer with `Right` at the end of the query. Split detail panes now support `Right` to focus the pane, `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End` to scroll, and `Left` or `Escape` to return, with focused card borders and a dimmed list selection.
+- Plugin detail layouts: `DetailContent.separate_boxes` now defaults to true so markdown previews and metadata render as separate stacked cards; setting it to false restores the legacy embedded container. Actions can also opt into compact footer shortcut hints with `Action.footer_hint`.
+- Obsidian host support: vault roots can be auto-detected from standard `obsidian.json` locations and directory-preference variables, and filesystem directory listings now include entry size plus creation and modification timestamps for plugin detail panels.
+- Plugin icons: added a Lucide pin icon for plugin pin actions, including the Obsidian plugin's `Ctrl+P` Pin Note and Unpin Note action.
 
 - First-run onboarding: added a plugins slide (third in the now eight-slide **Runecall tour**) explaining that marketplace plugins such as Spotify, Steam, or Obsidian extend Runecall and that each plugin command can be assigned its own summoning hotkey, using Alt+S for Spotify Search as the example. The onboarding version bumped to 3 so existing users see the expanded tour once.
 - Built-in Notes removed: the scratchpad Notes feature (the `note `/`notes ` view, Save as Note, and the note zoom modal) has been removed in favor of the Obsidian plugin. Existing note files in the `%LOCALAPPDATA%\runecall\notes` folder are left untouched on disk and are no longer loaded or migrated. Patch notes (What's new) are unaffected.
