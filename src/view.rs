@@ -11127,6 +11127,43 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                         .child(footer_hint("Ctrl+Enter", &secondary_label)),
                 );
             }
+            // Opt-in footer hints (Action::footer_hint): actions beyond the
+            // primary/secondary pair that carry a shortcut can ask to be
+            // shown here, capped so the bar never overflows.
+            if !is_form {
+                let mut shown = 0;
+                for row in plugin
+                    .map_or_else(Vec::new, |view| view.flattened_actions())
+                    .into_iter()
+                    .skip(2)
+                {
+                    if shown >= 2 {
+                        break;
+                    }
+                    let action = row.action;
+                    if !action.footer_hint {
+                        continue;
+                    }
+                    let Some(shortcut) = action
+                        .shortcut
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|shortcut| !shortcut.is_empty())
+                    else {
+                        continue;
+                    };
+                    let title = action.title.trim();
+                    if title.is_empty() || title.chars().count() > 22 {
+                        continue;
+                    }
+                    right = right.child(
+                        el().key(format!("footer-plugin-hint-{}", action.id))
+                            .transition(enter_anim(0.0, 4.0))
+                            .child(footer_hint(shortcut, title)),
+                    );
+                    shown += 1;
+                }
+            }
             let action_count = plugin.map_or(0, |view| view.flattened_actions().len());
             if action_count > 0 {
                 right = right.child(plugin_footer_actions_button(action_count, glow));

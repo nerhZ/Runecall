@@ -641,6 +641,9 @@ pub trait ActionBuilder: Sized {
     fn submit_form(id: impl Into<String>, title: impl Into<String>) -> Self;
     fn icon(self, icon: IconRef) -> Self;
     fn shortcut(self, shortcut: impl Into<String>) -> Self;
+    /// Opt in to a `<shortcut> <title>` hint in the host footer bar for
+    /// this action (shown beyond the primary/secondary pair).
+    fn footer_hint(self, show: bool) -> Self;
     fn tone(self, tone: Tone) -> Self;
     fn confirm(self, dialog: ConfirmDialog) -> Self;
 }
@@ -720,6 +723,11 @@ impl ActionBuilder for Action {
 
     fn shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    fn footer_hint(mut self, show: bool) -> Self {
+        self.footer_hint = show;
         self
     }
 

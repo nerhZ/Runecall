@@ -1196,6 +1196,7 @@ fn action(
         title: title.to_owned(),
         icon: None,
         shortcut: None,
+        footer_hint: false,
         tone,
         confirm,
         kind,
@@ -1290,6 +1291,8 @@ fn spotify_track(state: &mut AppState, track: DemoTrack<'_>) -> ListItem {
                     }],
                 },
             ],
+            markdown_first: false,
+            separate_boxes: true,
         }),
         actions: Some(ActionPanel {
             sections: vec![ActionSection {
@@ -1410,6 +1413,8 @@ pub fn scene_plugin_list(state: &mut AppState) {
                 value: "Every Monday".into(),
                 tone: Tone::Success,
             }],
+            markdown_first: false,
+            separate_boxes: true,
         }),
         actions: None,
         keywords: vec!["playlist".into(), "mix".into()],
@@ -1799,6 +1804,8 @@ pub fn scene_plugin_detail(state: &mut AppState) {
                     tone: Tone::Warning,
                 },
             ],
+            markdown_first: false,
+            separate_boxes: true,
         },
         actions: Some(ActionPanel {
             sections: vec![ActionSection {

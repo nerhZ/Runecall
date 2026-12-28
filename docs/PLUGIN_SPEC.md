@@ -464,7 +464,7 @@ pub struct RenderFrame {
    - `actions: Option<ActionPanel>`
 
 ### Shared Supporting UI Types
-- **`DetailContent`**: `markdown: Option<String>`, `image: Option<IconRef>`, `metadata: Vec<MetadataItem>`
+- **`DetailContent`**: `markdown: Option<String>`, `image: Option<IconRef>`, `metadata: Vec<MetadataItem>`, `markdown_first: bool` (default false), `separate_boxes: bool` (default **true**). In the split-detail pane the host renders the image hero first, then the metadata card, then the markdown block; when `markdown_first` is true the markdown block renders above the metadata card instead (used by the Obsidian plugin to keep its note preview on top with the details below). Plugins that omit the field keep the historical order. With `separate_boxes` true (the default, and what plugins built against older SDKs get since they omit the field) the markdown renders inside its own card and the pane's outer container chrome is dropped, so the preview and the metadata read as two separate stacked boxes; set it false to keep the legacy single embedded container.
 - **`MetadataItem`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
   - `label { title: String, value: String, tone: Tone }`
   - `tag_list { title: String, tags: Vec<Accessory> }`
@@ -473,7 +473,7 @@ pub struct RenderFrame {
 - **`FilterDropdown`**: `id: String`, `placeholder: Option<String>`, `value: Option<String>`, `options: Vec<FilterOption>` (`{ id: String, label: String }`)
 - **`EmptyState`**: `title: String`, `description: Option<String>`, `icon: Option<IconRef>`
 - **`ActionPanel`**: `sections: Vec<ActionSection>` (`{ title: Option<String>, actions: Vec<Action> }`)
-- **`Action`**: `id: String`, `title: String`, `icon: Option<IconRef>`, `shortcut: Option<String>`, `tone: Tone`, `confirm: Option<ConfirmDialog>`, `kind: ActionKind`
+- **`Action`**: `id: String`, `title: String`, `icon: Option<IconRef>`, `shortcut: Option<String>`, `footer_hint: bool` (default false), `tone: Tone`, `confirm: Option<ConfirmDialog>`, `kind: ActionKind`. The footer bar always shows the first two actions of the active panel as `Enter <title>` / `Ctrl+Enter <title>`; an action beyond that pair with `footer_hint: true` and a non-empty `shortcut` additionally renders as a `<shortcut> <title>` hint (up to 2, titles over 22 chars skipped), so plugins opt in explicitly instead of every shortcut action flooding the bar. The Obsidian plugin uses this for its Ctrl+P Pin Note toggle.
 - **`ConfirmDialog`**: `title: String`, `message: Option<String>`, `confirm_label: String` (default `"Confirm"`), `cancel_label: String` (default `"Cancel"`), `destructive: bool` (default `false`)
 - **`ActionKind`** (`#[serde(tag = "type", rename_all = "snake_case")]`):
   - `callback { payload: serde_json::Value }` (default null)

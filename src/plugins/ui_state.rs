@@ -1094,6 +1094,7 @@ impl PluginViewState {
                 title: form.submit_label.clone(),
                 icon: None,
                 shortcut: None,
+                footer_hint: false,
                 tone: Tone::Neutral,
                 confirm: None,
                 kind: ActionKind::SubmitForm,

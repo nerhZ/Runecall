@@ -14932,6 +14932,8 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
                     value: "Value".into(),
                     tone: runecall_plugin_proto::ui::Tone::Accent,
                 }],
+                markdown_first: false,
+                separate_boxes: false,
             },
             actions: None,
             ..DetailView::default()
@@ -15563,6 +15565,123 @@ fn plugin_keyword_query_prefills_search_and_command_open_query() {
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
     assert_eq!(rt.state.query.text, "eur");
     assert_eq!(last_command_open_query(&host, "kw").as_deref(), Some("eur"));
+}
+
+#[test]
+fn plugin_footer_shows_opted_in_shortcut_hints_only() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView, View,
+    };
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+
+    let action = |id: &str, title: &str, shortcut: Option<&str>, footer_hint: bool| Action {
+        id: id.into(),
+        title: title.into(),
+        shortcut: shortcut.map(str::to_owned),
+        footer_hint,
+        kind: ActionKind::Callback {
+            payload: serde_json::Value::Null,
+        },
+        ..Default::default()
+    };
+    let frame = runecall_plugin_proto::ui::RenderFrame {
+        nav: runecall_plugin_proto::ui::NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: "root".into(),
+            title: "Notes".into(),
+            sections: vec![ListSection {
+                title: None,
+                subtitle: None,
+                items: vec![ListItem {
+                    id: "alpha".into(),
+                    title: "Alpha".into(),
+                    actions: Some(ActionPanel {
+                        sections: vec![ActionSection {
+                            title: None,
+                            actions: vec![
+                                action("open-note", "Open in Obsidian", None, false),
+                                action("preview-note", "Preview Note", Some("Ctrl+P"), false),
+                                action("toggle-star", "Star Note", Some("Ctrl+S"), true),
+                                action("refresh", "Refresh Vault", Some("Ctrl+R"), false),
+                                action("no-key", "No Key Hint", None, true),
+                            ],
+                        }],
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame);
+
+    // The opted-in action carrying a shortcut renders as a footer hint.
+    assert!(rt.find("footer-plugin-hint-toggle-star").is_some());
+    // Actions without the opt-in, or without a shortcut, never render,
+    // and the primary/secondary pair keeps its standard Enter/Ctrl+Enter hints.
+    assert!(rt.find("footer-plugin-hint-refresh").is_none());
+    assert!(rt.find("footer-plugin-hint-no-key").is_none());
+    assert!(rt.find("footer-plugin-hint-open-note").is_none());
+    assert!(rt.find("footer-plugin-hint-preview-note").is_none());
+    assert!(rt.find("footer-actions-button").is_some());
+}
+
+#[test]
+fn plugin_split_detail_separate_boxes_renders_preview_card() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, ListItem, ListSection, ListView, MetadataItem, Tone, View,
+    };
+
+    let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
+    paste(&mut rt, "sp ");
+    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+
+    let frame_with = |separate_boxes: bool| runecall_plugin_proto::ui::RenderFrame {
+        nav: runecall_plugin_proto::ui::NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: "root".into(),
+            title: "Notes".into(),
+            showing_detail: true,
+            sections: vec![ListSection {
+                title: None,
+                subtitle: None,
+                items: vec![ListItem {
+                    id: "alpha".into(),
+                    title: "Alpha".into(),
+                    detail: Some(DetailContent {
+                        markdown: Some("# Alpha\n\nBody".into()),
+                        metadata: vec![MetadataItem::Label {
+                            title: "Word Count".into(),
+                            value: "2".into(),
+                            tone: Tone::Neutral,
+                        }],
+                        markdown_first: true,
+                        separate_boxes,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame_with(true));
+    assert!(
+        rt.find("plugin-split-markdown-card").is_some(),
+        "separate_boxes should render the preview as its own card"
+    );
+
+    finish_plugin_frame_for(&mut rt, "kw", "search", 0, frame_with(false));
+    assert!(
+        rt.find("plugin-split-markdown-card").is_none(),
+        "opting out should restore the embedded container look"
+    );
 }
 
 #[test]

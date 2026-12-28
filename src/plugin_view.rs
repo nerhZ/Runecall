@@ -2023,6 +2023,7 @@ fn split_detail_pane(
                     .color(theme::faint()),
             );
     };
+    let separate = detail.separate_boxes;
     let mut content = col()
         .key("plugin-split-detail-content")
         .w_full()
@@ -2034,37 +2035,66 @@ fn split_detail_pane(
         content = content.child(detail_hero(s, &plugin.plugin_id, image, 152.0, &hero_label));
         has_content = true;
     }
-    if !detail.metadata.is_empty() {
-        let mut meta = col().w_full().gap(8.0);
-        for (index, item) in detail.metadata.iter().enumerate() {
-            meta = meta.child(metadata_item_el(
-                &plugin.plugin_id,
-                item,
-                format!("plugin-split-meta-{index}"),
-            ));
+    if !detail.metadata.is_empty() || detail.markdown.is_some() {
+        // Build both blocks up front so markdown_first can order them without
+        // duplicating the construction. The default keeps the historical
+        // metadata-then-markdown order for existing plugins (Spotify).
+        let metadata_block = if detail.metadata.is_empty() {
+            None
+        } else {
+            let mut meta = col().w_full().gap(8.0);
+            for (index, item) in detail.metadata.iter().enumerate() {
+                meta = meta.child(metadata_item_el(
+                    &plugin.plugin_id,
+                    item,
+                    format!("plugin-split-meta-{index}"),
+                ));
+            }
+            Some(
+                col()
+                    .w_full()
+                    .padding(11.0)
+                    .gap(8.0)
+                    .radius(11.0)
+                    .fill(theme::veil(0.025))
+                    .border(1.0, theme::border_faint())
+                    .child(meta),
+            )
+        };
+        let markdown_block = detail
+            .markdown
+            .as_ref()
+            .filter(|markdown| !markdown.trim().is_empty())
+            .map(|markdown| {
+                let body = col()
+                    .key("plugin-split-detail-markdown")
+                    .w_full()
+                    .child(crate::view::markdown_view(markdown));
+                if separate {
+                    // Its own card, so the preview and the metadata read as
+                    // two separate stacked boxes rather than one embedded
+                    // container.
+                    col()
+                        .key("plugin-split-markdown-card")
+                        .w_full()
+                        .padding(11.0)
+                        .radius(11.0)
+                        .fill(theme::veil(0.025))
+                        .border(1.0, theme::border_faint())
+                        .child(body)
+                } else {
+                    body
+                }
+            });
+        let (first_block, second_block) = if detail.markdown_first {
+            (markdown_block, metadata_block)
+        } else {
+            (metadata_block, markdown_block)
+        };
+        for block in [first_block, second_block].into_iter().flatten() {
+            content = content.child(block);
+            has_content = true;
         }
-        content = content.child(
-            col()
-                .w_full()
-                .padding(11.0)
-                .gap(8.0)
-                .radius(11.0)
-                .fill(theme::veil(0.025))
-                .border(1.0, theme::border_faint())
-                .child(meta),
-        );
-        has_content = true;
-    }
-    if let Some(markdown) = &detail.markdown
-        && !markdown.trim().is_empty()
-    {
-        content = content.child(
-            col()
-                .key("plugin-split-detail-markdown")
-                .w_full()
-                .child(crate::view::markdown_view(markdown)),
-        );
-        has_content = true;
     }
     if !has_content {
         content = content.child(
@@ -2074,37 +2104,41 @@ fn split_detail_pane(
                 .wrap(),
         );
     }
-    col()
+    let mut pane = col()
         .key("plugin-detail-pane")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .radius(12.0)
-        .fill(theme::veil(0.018))
-        .border(1.0, theme::border_faint())
-        .padding(6.0)
-        .child({
-            let scroll = col()
-                .key("plugin-split-detail-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .scroll_margin(SCROLL_END_PAD)
-                .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-                    if !s.update_plugin_split_detail_scroll(pos.offset[1], pos.max[1]) {
-                        tx.live_only();
-                    }
-                })
-                .child(content);
-            crate::view::scroll_fade_wrap(
-                "plugin-split-detail-fade",
-                scroll,
-                entry.split_detail_scroll_fades,
-                0.05,
-                0.06,
-            )
-        })
+        .padding(6.0);
+    if !separate {
+        // Legacy look: one bordered container with the blocks embedded inside.
+        pane = pane
+            .radius(12.0)
+            .fill(theme::veil(0.018))
+            .border(1.0, theme::border_faint());
+    }
+    pane.child({
+        let scroll = col()
+            .key("plugin-split-detail-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(SCROLL_END_PAD)
+            .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+                if !s.update_plugin_split_detail_scroll(pos.offset[1], pos.max[1]) {
+                    tx.live_only();
+                }
+            })
+            .child(content);
+        crate::view::scroll_fade_wrap(
+            "plugin-split-detail-fade",
+            scroll,
+            entry.split_detail_scroll_fades,
+            0.05,
+            0.06,
+        )
+    })
 }
 
 fn detail_hero(s: &AppState, plugin_id: &str, icon: &IconRef, height: f32, label: &str) -> El {
@@ -3255,6 +3289,7 @@ mod tests {
                 rounded: false,
             }),
             shortcut: None,
+            footer_hint: false,
             tone: Tone::default(),
             confirm: None,
             kind: ActionKind::Callback {
