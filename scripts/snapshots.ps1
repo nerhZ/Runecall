@@ -76,6 +76,8 @@ $allScenes = @(
     "onboarding-settings",
     "emoji",
     "emoji-18",
+    "emoticons",
+    "emoticons-category-menu",
     "applications",
     "hidden-pinned",
     "files",

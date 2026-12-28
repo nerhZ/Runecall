@@ -423,7 +423,9 @@ impl ThemePreset {
                 Palette {
                     ink,
                     muted: rgb(0x6C6256),
-                    faint: rgb(0x857A6C),
+                    // Darkened from 0x857A6C: the old value measured ~3.8:1 on the paper panel,
+                    // below WCAG AA for the subtitles and labels that use faint.
+                    faint: rgb(0x75695B),
                     keycap_text: rgb(0x5A5146),
                     accent,
                     accent_soft: rgb(0xA84714),
@@ -496,7 +498,9 @@ impl ThemePreset {
                 Palette {
                     ink,
                     muted: rgb(0x68424F),
-                    faint: rgb(0x8F6B77),
+                    // Darkened from 0x8F6B77: the old value measured 3.30:1 on the blush panel,
+                    // below WCAG AA for the subtitles and labels that use faint.
+                    faint: rgb(0x755060),
                     keycap_text: rgb(0x5F3A47),
                     accent,
                     accent_soft: rgb(0x7E1B3A),
@@ -563,13 +567,15 @@ impl ThemePreset {
                 }
             }
             ThemePreset::Aero => {
-                let ink = rgb(0x062433);
+                // Text roles sit over the live water backdrop, not just the flat panel, so they
+                // are deliberately darker than a panel-only contrast pass would require.
+                let ink = rgb(0x03151F);
                 let accent = rgb(0x0077B6);
                 Palette {
                     ink,
-                    muted: rgb(0x0D2B3B),
-                    faint: rgb(0x183C4E),
-                    keycap_text: rgb(0x0A2636),
+                    muted: rgb(0x071E2A),
+                    faint: rgb(0x0E2836),
+                    keycap_text: rgb(0x051B28),
                     accent,
                     accent_soft: rgb(0x003B66),
                     green: rgb(0x168A45),
@@ -621,8 +627,8 @@ impl ThemePreset {
                         a: 0.16,
                     },
                     overlay: ink,
-                    selected_ink: rgb(0x041C29),
-                    selected_muted: rgb(0x0D2B3B),
+                    selected_ink: rgb(0x021018),
+                    selected_muted: rgb(0x071E2A),
                     dialog_primary_text: rgb(0x7F1730),
                     tile_colors: [
                         rgb(0x1C5A73),
@@ -1437,8 +1443,28 @@ pub fn panel_solid() -> Color {
     })
 }
 
+/// Light themes never render below this panel opacity: they have no Acrylic blur to soften
+/// whatever shows through, so the desktop or live scenery would cut straight across text.
+/// The configured value still applies above the floor, and dark themes are unaffected.
+pub const LIGHT_PANEL_OPACITY_FLOOR: f32 = 0.98;
+
+/// Static border alpha for the footer Actions button on light themes while the glow shader is
+/// active. Deliberately subtle (Carbon-style): the vivid animated ring carries the button's
+/// visibility there, so the static ring stays quiet instead of masking the animation.
+pub const LIGHT_ACTIONS_BORDER_ALPHA: f32 = 0.6;
+
+/// Static border alpha on light themes when the glow shader is unavailable (reduced motion,
+/// software CPU, compile failure): with no animation to carry visibility, the border goes
+/// near-solid so the button stays defined (3:1+ as rendered against the footer backdrop).
+pub const LIGHT_ACTIONS_BORDER_ALPHA_FALLBACK: f32 = 0.95;
+
 pub fn panel_opacity_fraction() -> f32 {
-    f32::from(panel_opacity_percent()) / 100.0
+    let configured = f32::from(panel_opacity_percent()) / 100.0;
+    if theme_is_light() {
+        configured.max(LIGHT_PANEL_OPACITY_FLOOR)
+    } else {
+        configured
+    }
 }
 
 /// Panel tint with the configured opacity applied.
@@ -1472,6 +1498,42 @@ pub fn mix(a: Color, b: Color, t: f32) -> Color {
         g: a.g + (b.g - a.g) * t,
         b: a.b + (b.b - a.b) * t,
         a: a.a + (b.a - a.a) * t,
+    }
+}
+
+fn actions_count_fg(p: &Palette) -> Color {
+    mix(p.accent, p.ink, 0.55)
+}
+
+fn glow_color_for(preset: ThemePreset, p: &Palette) -> Color {
+    match preset {
+        ThemePreset::Paper => rgb(0xFF6A00),
+        ThemePreset::Blush => rgb(0xD6337F),
+        ThemePreset::Aero => rgb(0x0EA5E9),
+        _ => p.accent,
+    }
+}
+
+/// Vivid glow color for the footer Actions button's animated ring. Light themes use a
+/// brighter, more saturated variant of the accent: on a near-white panel a ring cannot be
+/// brighter than its surroundings, so the moving outline reads as bright through vivid chroma
+/// plus a near-white comet core instead of luminance. Dark themes use the plain accent,
+/// matching the existing Carbon look.
+pub fn actions_glow_color() -> Color {
+    APPEARANCE.with(|cell| {
+        let state = cell.get();
+        glow_color_for(state.theme, &state.palette)
+    })
+}
+
+/// Count badge color inside the footer Actions button. Light themes darken the accent toward
+/// ink: pure accent on the translucent fill measured as low as 2.4:1 on hover (below AA),
+/// while the darkened mix keeps the accent hue and stays above 4.5:1 in every state.
+pub fn actions_button_count_fg() -> Color {
+    if theme_is_light() {
+        with_palette(actions_count_fg)
+    } else {
+        accent_soft()
     }
 }
 
@@ -1560,6 +1622,90 @@ mod tests {
     }
 
     #[test]
+    fn light_theme_text_roles_meet_wcag_aa_on_their_panels() {
+        // Guards the legibility pass: faint/muted text and the translucent Actions button must
+        // stay readable on every light theme panel (paper, blush, aero). Note: aero text really
+        // renders over the live water backdrop, not the flat panel color - the strengthened
+        // frosted veil (aero_water.wgsl) plus the 98% panel opacity floor are what protect that
+        // case; this test guards the palette-level roles and the button's pure-color states.
+        for preset in [ThemePreset::Paper, ThemePreset::Blush, ThemePreset::Aero] {
+            let p = preset.palette();
+            let panel = Color {
+                r: p.panel.r,
+                g: p.panel.g,
+                b: p.panel.b,
+                a: 1.0,
+            };
+            for (role, color) in [
+                ("ink", p.ink),
+                ("muted", p.muted),
+                ("faint", p.faint),
+                ("keycap_text", p.keycap_text),
+            ] {
+                let ratio = contrast_ratio(color, panel);
+                assert!(
+                    ratio >= 4.5,
+                    "{preset:?} {role} measures {ratio:.2}:1 on the panel, below WCAG AA"
+                );
+            }
+            // The translucent light-theme Actions button, measured as rendered: linear-space
+            // compositing over the footer backdrop (footer_fill over the panel), the chain the
+            // button actually paints in. Ink label on the rest and hover fills, the count
+            // badge (the same mix actions_button_count_fg wires up) on both fills, and the
+            // static accent border (LIGHT_ACTIONS_BORDER_ALPHA) against the footer backdrop.
+            let footer_bg = mix(
+                panel,
+                Color {
+                    r: p.footer_fill.r,
+                    g: p.footer_fill.g,
+                    b: p.footer_fill.b,
+                    a: 1.0,
+                },
+                p.footer_fill.a,
+            );
+            let rest_fill = mix(footer_bg, p.accent, 0.20);
+            let hover_fill = mix(footer_bg, p.accent, 0.32);
+            for (state, fill) in [("rest", rest_fill), ("hover", hover_fill)] {
+                let label = contrast_ratio(p.ink, fill);
+                assert!(
+                    label >= 4.5,
+                    "{preset:?} ink label on the {state} button fill measures {label:.2}:1, below WCAG AA"
+                );
+                let count = contrast_ratio(actions_count_fg(&p), fill);
+                assert!(
+                    count >= 4.5,
+                    "{preset:?} count badge on the {state} button fill measures {count:.2}:1, below WCAG AA"
+                );
+            }
+            // Carbon-style light treatment: while the glow shader is active the static border
+            // is deliberately quiet (the vivid animated ring carries the button's visibility),
+            // so it keeps only a documented floor; the no-animation fallback path goes
+            // near-solid and must hold 3:1. The vivid ring itself must never wash out.
+            let quiet = contrast_ratio(
+                mix(footer_bg, p.accent, LIGHT_ACTIONS_BORDER_ALPHA),
+                footer_bg,
+            );
+            assert!(
+                quiet >= 1.5,
+                "{preset:?} quiet static border measures {quiet:.2}:1 against the footer backdrop, below the documented floor"
+            );
+            let fallback = contrast_ratio(
+                mix(footer_bg, p.accent, LIGHT_ACTIONS_BORDER_ALPHA_FALLBACK),
+                footer_bg,
+            );
+            assert!(
+                fallback >= 3.0,
+                "{preset:?} fallback border measures {fallback:.2}:1 against the footer backdrop, below WCAG non-text contrast"
+            );
+            let ring = contrast_ratio(glow_color_for(preset, &p), footer_bg);
+            assert!(
+                ring >= 2.0,
+                "{preset:?} vivid glow ring measures {ring:.2}:1 against the footer backdrop, below the documented floor"
+            );
+        }
+    }
+
+    #[test]
     fn appearance_controls_theme_panel_opacity_font_scale_and_acrylic() {
         assert_eq!(theme_key(), "warm");
         assert_eq!(accent(), ORANGE);
@@ -1587,6 +1733,16 @@ mod tests {
         assert!(!acrylic_enabled());
         assert!(relative_luminance(panel_tint()) > 0.7);
         assert!(relative_luminance(veil(0.25)) < 0.1);
+        // Light themes render at the 98% floor regardless of the configured value; the
+        // configured percent is preserved as-is (Settings and config round-trips see it).
+        assert_eq!(panel_opacity_percent(), 92);
+        assert!((panel_opacity_fraction() - LIGHT_PANEL_OPACITY_FLOOR).abs() < 1e-6);
+        set_appearance("paper", 60, 100, true);
+        assert_eq!(panel_opacity_percent(), 60);
+        assert!((panel_opacity_fraction() - LIGHT_PANEL_OPACITY_FLOOR).abs() < 1e-6);
+        set_appearance("paper", 100, 100, true);
+        assert!((panel_opacity_fraction() - 1.0).abs() < 1e-6);
+        set_appearance("paper", 92, 100, true);
 
         // Blush is the second light theme: pale pink panel with dark plum ink.
         set_appearance("petal", 92, 100, true);

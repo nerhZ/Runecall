@@ -764,6 +764,28 @@ pub fn scene_emoji_18(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_emoticons(state: &mut AppState) {
+    apply_demo(state);
+    state.emoji_tab = crate::emoji::EmojiTab::Emoticons;
+    state.emoticon_category = crate::kaomoji::EmoticonCategory::All;
+    state.emoji_menu = None;
+    state.emoji_menu_index = 0;
+    state.panel_open = false;
+    state.scope = Scope::Emoji;
+    state.selected = 0;
+    state.invalidate_snapshot();
+    state.set_query_text("");
+    state.refresh_overlays();
+}
+
+/// Emoticons tab with the category dropdown open, showing the display order (Classic ASCII last).
+pub fn scene_emoticons_category_menu(state: &mut AppState) {
+    scene_emoticons(state);
+    state.emoji_menu = Some(crate::emoji::EmojiDropdown::Category);
+    state.emoji_menu_index = 0;
+    state.refresh_overlays();
+}
+
 fn scene_onboarding_slide(state: &mut AppState, slide: usize) {
     apply_demo(state);
     state.local.onboarding_complete = Some(false);
@@ -2056,6 +2078,8 @@ pub const SCENES: &[Scene] = &[
     ("onboarding-settings", scene_onboarding_settings),
     ("emoji", scene_emoji),
     ("emoji-18", scene_emoji_18),
+    ("emoticons", scene_emoticons),
+    ("emoticons-category-menu", scene_emoticons_category_menu),
     ("applications", scene_applications),
     ("hidden-pinned", scene_hidden_pinned),
     ("paused", scene_paused),

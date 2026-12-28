@@ -656,6 +656,9 @@ pub struct AppState {
     pub usage_writable: bool,
 
     // Search worker / snapshot cache.
+    #[cfg(test)]
+    pub(crate) search_service: Option<SearchService>,
+    #[cfg(not(test))]
     search_service: Option<SearchService>,
     pub(crate) search_generation: u64,
     pub search_pending: bool,
@@ -668,7 +671,13 @@ pub struct AppState {
     snapshot_dirty: bool,
     #[cfg(test)]
     pub snapshot_builds: u64,
+    #[cfg(test)]
+    pub(crate) pending_reset: bool,
+    #[cfg(not(test))]
     pending_reset: bool,
+    #[cfg(test)]
+    pub(crate) pending_selection: Option<String>,
+    #[cfg(not(test))]
     pending_selection: Option<String>,
     /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
     pub tab_switch_anim: bool,
@@ -3433,7 +3442,11 @@ impl AppState {
         self.request_async(reset_selection);
     }
 
-    fn recompute_sync(&mut self, reset_selection: bool) {
+    /// Synchronous recompute for picker tab/category switches: the offline emoji/emoticon
+    /// catalogues are cheap to filter, and computing inline lets the switch land as one instant
+    /// commit (tab, geometry, and results together) instead of an async worker commit that would
+    /// crossfade the wholesale result replacement.
+    pub(crate) fn recompute_sync(&mut self, reset_selection: bool) {
         self.refresh_clock();
         self.refresh_brightness_for_query();
         self.refresh_system_status_for_query();
@@ -3442,6 +3455,13 @@ impl AppState {
         self.path_browsing = self.path_browse_dir().is_some();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
+        if reset_selection {
+            // Mirror request_async's reset bookkeeping: a reset recompute drops any pending
+            // selection/restore state left behind by an interrupted async search, so a later
+            // non-reset recompute cannot resurrect a stale row id.
+            self.pending_selection = None;
+            self.pending_reset = false;
+        }
         self.reset_search_status();
         let snapshot = self.build_snapshot();
         let output = search_snapshot(&snapshot, &self.query.text, self.scope);
@@ -3858,13 +3878,18 @@ impl AppState {
             tx.focus("query", false);
             return;
         }
+        // The emoji and emoticon grids share no geometry; land the switch in a single frame
+        // instead of animating between two unrelated layouts. Results are recomputed inline so
+        // the tab, geometry, and content all change in this one instant commit (an async worker
+        // commit would crossfade the wholesale result swap).
+        tx.instant();
         self.emoji_tab = tab;
         self.emoji_menu = None;
         self.emoji_menu_index = 0;
         self.selected = 0;
         self.reset_list_scroll();
         self.invalidate_snapshot();
-        self.recompute(true);
+        self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
         tx.focus("query", false);
     }
@@ -3882,13 +3907,16 @@ impl AppState {
         category: crate::kaomoji::EmoticonCategory,
         tx: &mut Tx,
     ) {
+        // Category switches remount the grid; land the change in a single frame with inline
+        // results (see set_emoji_tab) so two unrelated result sets never superimpose.
+        tx.instant();
         self.emoticon_category = category;
         self.emoji_menu = None;
         self.emoji_menu_index = 0;
         self.selected = 0;
         self.reset_list_scroll();
         self.invalidate_snapshot();
-        self.recompute(true);
+        self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
         tx.focus("query", false);
     }
@@ -3983,6 +4011,9 @@ impl AppState {
     }
 
     pub fn set_emoji_category(&mut self, category: crate::emoji::EmojiCategory, tx: &mut Tx) {
+        // Category switches remount the grid; land the change in a single frame with inline
+        // results (see set_emoji_tab) so two unrelated result sets never superimpose.
+        tx.instant();
         self.emoji_category = category;
         self.local.emoji_category = category.index() as u8;
         self.persist_local();
@@ -3991,7 +4022,7 @@ impl AppState {
         self.selected = 0;
         self.reset_list_scroll();
         self.invalidate_snapshot();
-        self.recompute(true);
+        self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
         tx.focus("query", false);
     }

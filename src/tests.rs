@@ -11533,8 +11533,8 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("emoji-picker").is_some());
-    assert!(rt.find("emoji-grid").is_some());
-    assert!(rt.find("emoji-cell-0").is_some());
+    assert!(rt.find("emoji-grid-emoji-0").is_some());
+    assert!(rt.find("emoji-cell-emoji-1f680").is_some());
     assert!(rt.find("emoji-category-button").is_some());
     assert!(rt.find("emoji-tone-button").is_some());
     assert!(rt.find("action-panel").is_none());
@@ -11588,7 +11588,7 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     assert_eq!(rt.state.selected, rt.state.results.len() - 1);
     send(&mut rt, key(Key::Home));
     assert_eq!(rt.state.selected, 0);
-    let grid_y = rt.find("emoji-grid").unwrap().1;
+    let grid_y = rt.find("emoji-grid-emoji-0").unwrap().1;
 
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert_eq!(
@@ -11597,9 +11597,12 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     );
     assert!(rt.find("emoji-category-menu").is_some());
     assert!(rt.find("emoji-category-8").is_some());
-    assert!(rt.find("emoji-grid").is_some(), "grid stays mounted");
+    assert!(
+        rt.find("emoji-grid-emoji-0").is_some(),
+        "grid stays mounted"
+    );
     assert_eq!(
-        rt.find("emoji-grid").unwrap().1,
+        rt.find("emoji-grid-emoji-0").unwrap().1,
         grid_y,
         "dropdown overlays the grid without pushing it down"
     );
@@ -21381,7 +21384,8 @@ fn emoticon_category_end_key_and_shift_tab_behavior() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
 
-    // Open category dropdown, press End, and confirm the last valid category (index 7).
+    // Open category dropdown, press End, and confirm the last valid category (index 7),
+    // which is now Classic ASCII Emoticons (demoted to least significant).
     rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::End));
@@ -21390,9 +21394,227 @@ fn emoticon_category_end_key_and_shift_tab_behavior() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.emoticon_category,
-        crate::kaomoji::EmoticonCategory::Surprise
+        crate::kaomoji::EmoticonCategory::ClassicAscii
     );
     assert_eq!(rt.state.emoji_menu, None);
+}
+
+#[test]
+fn emoticon_category_dropdown_order_puts_classic_ascii_last() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+
+    // Position 1 in the dropdown is now Happy (Classic ASCII moved to the end).
+    rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_menu_index, 0, "dropdown opens on All");
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::Happy
+    );
+
+    // Reopening places the highlight at the current category's display position (Happy = 1),
+    // and End lands on the last entry, Classic ASCII Emoticons.
+    rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_menu_index, 1);
+    send(&mut rt, key(Key::End));
+    assert_eq!(rt.state.emoji_menu_index, 7);
+    send(&mut rt, key(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::ClassicAscii
+    );
+}
+
+#[test]
+fn emoticon_all_results_demote_classic_ascii_to_the_end() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(
+        rt.state.emoticon_category,
+        crate::kaomoji::EmoticonCategory::All
+    );
+
+    let classic: std::collections::HashSet<&str> = crate::kaomoji::EMOTICONS
+        .iter()
+        .filter(|e| e.category == crate::kaomoji::EmoticonCategory::ClassicAscii)
+        .map(|e| e.id)
+        .collect();
+    assert!(!classic.is_empty());
+    let results = &rt.state.results;
+    assert_eq!(results.len(), crate::kaomoji::EMOTICONS.len());
+    let is_classic = |row: &crate::model::ResultRow| {
+        row.id
+            .strip_prefix("emoticon:")
+            .is_some_and(|id| classic.contains(id))
+    };
+    assert!(
+        !is_classic(&results[0]),
+        "first result is not classic ASCII"
+    );
+    assert!(
+        is_classic(results.last().expect("nonempty results")),
+        "last result is classic ASCII"
+    );
+    let first_classic = results.iter().position(&is_classic).unwrap();
+    assert!(
+        results[..first_classic].iter().all(|row| !is_classic(row)),
+        "no classic entry before the classic block"
+    );
+    assert!(
+        results[first_classic..].iter().all(&is_classic),
+        "classic entries form one trailing block"
+    );
+}
+
+#[test]
+fn emoji_tab_and_category_switches_apply_results_synchronously() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.visible = true;
+        s.set_scope(Scope::Emoji, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    let emoji_len = rt.state.results.len();
+    assert!(emoji_len > 100, "emoji catalogue loaded");
+
+    // Attach a search service that never delivers: any async recompute would leave the results
+    // stale, so this proves the switches compute inline (the real app has a live worker).
+    rt.update(|s, _| {
+        s.search_service = Some(crate::search::worker::SearchService::detached());
+    });
+
+    // Simulate an in-flight async recompute(false) (the pin / skin-tone path): request_async
+    // records the current row id as pending_selection and marks the search pending. A reset
+    // recompute must drop that bookkeeping so a later non-reset recompute cannot resurrect a
+    // stale row id.
+    rt.update(|s, _| s.recompute(false));
+    assert!(rt.state.search_pending, "async recompute is in flight");
+    assert!(
+        rt.state.pending_selection.is_some(),
+        "pending selection recorded by the in-flight async recompute"
+    );
+
+    rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoticons, tx));
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert!(
+        rt.state.pending_selection.is_none(),
+        "reset recompute clears the interrupted async search's pending selection"
+    );
+    assert!(
+        !rt.state.search_pending,
+        "sync recompute clears the pending flag"
+    );
+    assert_eq!(
+        rt.state.results.len(),
+        crate::kaomoji::EMOTICONS.len(),
+        "tab switch applies emoticon results in the same update"
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|r| r.id.starts_with("emoticon:")),
+        "no stale emoji rows after the switch"
+    );
+
+    rt.update(|s, tx| s.set_emoticon_category(crate::kaomoji::EmoticonCategory::Happy, tx));
+    let happy: std::collections::HashSet<&str> = crate::kaomoji::EMOTICONS
+        .iter()
+        .filter(|e| e.category == crate::kaomoji::EmoticonCategory::Happy)
+        .map(|e| e.id)
+        .collect();
+    assert!(!rt.state.results.is_empty());
+    assert!(
+        rt.state.results.len() < crate::kaomoji::EMOTICONS.len(),
+        "category filter narrows results inline"
+    );
+    assert!(
+        rt.state.results.iter().all(|r| r
+            .id
+            .strip_prefix("emoticon:")
+            .is_some_and(|id| happy.contains(id))),
+        "every result belongs to the newly selected category"
+    );
+
+    rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoji, tx));
+    assert_eq!(
+        rt.state.results.len(),
+        emoji_len,
+        "switching back restores the emoji catalogue inline"
+    );
+}
+
+#[test]
+fn emoji_scroll_metrics_use_active_tab_geometry() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    rt.frame(1.0 / 60.0);
+
+    // Emoji tab: estimate must use 9 columns of 64 px tiles.
+    rt.update(|s, _| s.list_scroll_measured = false);
+    let (emoji_max, emoji_viewport) = view::list_scroll_metrics(&rt.state);
+    let emoji_rows = crate::emoji::grid_rows(
+        rt.state.results.len(),
+        rt.state.emoji_pinned_count(),
+        crate::emoji::GRID_COLUMNS,
+    );
+    let emoji_content: f32 = emoji_rows
+        .iter()
+        .map(|row| {
+            if row.header.is_some() {
+                crate::emoji::GRID_HEADER_HEIGHT
+            } else {
+                crate::emoji::GRID_TILE_HEIGHT
+            }
+        })
+        .sum::<f32>()
+        + 12.0;
+    assert!(
+        (emoji_max - (emoji_content - emoji_viewport).max(0.0)).abs() < 0.01,
+        "emoji tab estimate uses emoji grid geometry"
+    );
+
+    // Emoticons tab: same estimate path must use 3 columns of 48 px tiles.
+    send(&mut rt, key(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    rt.update(|s, _| s.list_scroll_measured = false);
+    let (emoticon_max, emoticon_viewport) = view::list_scroll_metrics(&rt.state);
+    let emoticon_rows = crate::emoji::grid_rows(
+        rt.state.results.len(),
+        rt.state.emoji_pinned_count(),
+        crate::emoji::EMOTICON_GRID_COLUMNS,
+    );
+    let emoticon_content: f32 = emoticon_rows
+        .iter()
+        .map(|row| {
+            if row.header.is_some() {
+                crate::emoji::GRID_HEADER_HEIGHT
+            } else {
+                crate::emoji::EMOTICON_TILE_HEIGHT
+            }
+        })
+        .sum::<f32>()
+        + 12.0;
+    assert!(
+        (emoticon_max - (emoticon_content - emoticon_viewport).max(0.0)).abs() < 0.01,
+        "emoticon tab estimate uses emoticon grid geometry, not the emoji constants"
+    );
 }
 
 #[test]

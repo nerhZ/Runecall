@@ -1458,10 +1458,17 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         return (s.list_scroll_max, s.list_scroll_viewport);
     }
     if s.scope == Scope::Emoji && s.subview.is_none() {
+        // Match the picker geometry for the active tab: emoticons use 3 columns and shorter
+        // tiles, so estimating with the emoji grid constants misreports overflow and scroll range.
+        let tile_h = if s.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+            crate::emoji::EMOTICON_TILE_HEIGHT
+        } else {
+            crate::emoji::GRID_TILE_HEIGHT
+        };
         let rows = crate::emoji::grid_rows(
             s.results.len(),
             s.emoji_pinned_count(),
-            crate::emoji::GRID_COLUMNS,
+            s.emoji_grid_columns(),
         );
         let content: f32 = rows
             .iter()
@@ -1469,7 +1476,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
                 if row.header.is_some() {
                     crate::emoji::GRID_HEADER_HEIGHT
                 } else {
-                    crate::emoji::GRID_TILE_HEIGHT
+                    tile_h
                 }
             })
             .sum::<f32>()
@@ -1969,8 +1976,21 @@ fn emoji_picker_view(s: &AppState) -> El {
         crate::emoji::GRID_TILE_HEIGHT
     };
     let row_count = crate::emoji::grid_rows(total, pinned, cols).len();
+    // Keyed per tab+category so a switch remounts the grid cleanly instead of reusing elements
+    // across the 9-column emoji and 3-column emoticon geometries. The switch itself is landed
+    // instantly by the tab/category handlers (tx.instant): the two layouts share no geometry,
+    // so animating between them only superimposes two unrelated grids.
+    let grid_page_key = format!(
+        "emoji-grid-{}-{}",
+        if is_emoticons { "emoticons" } else { "emoji" },
+        if is_emoticons {
+            s.emoticon_category.index()
+        } else {
+            s.emoji_category.index()
+        },
+    );
     let list = col()
-        .key("emoji-grid")
+        .key(grid_page_key)
         .w_full()
         .role("listbox")
         .label(if is_emoticons { "Emoticons" } else { "Emoji" })
@@ -2108,8 +2128,10 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
         } else {
             text(ch).font(theme::style(30.0, 400.0)).color(theme::ink())
         };
+        // Identity key (stable result id, not list position) so content changes never reuse a
+        // tile element for a different emoticon; no geometry motion, so nothing can morph.
         let mut tile = row()
-            .key(format!("emoji-cell-{index}"))
+            .key(format!("emoji-cell-{}", result.id.replace(':', "-")))
             .role("option")
             .label(format!(
                 "{name}{}",
@@ -2139,7 +2161,6 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
             } else {
                 theme::veil(0.065)
             })
-            .motion(spring_or_none(theme::ROW_MOTION))
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_index(index))
             .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
@@ -2586,6 +2607,7 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
         return None;
     }
     let number = index + 1;
+    let light = theme::theme_is_light();
     Some(
         row()
             .key(format!("result-alt-{number}"))
@@ -2602,7 +2624,10 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
             .border(
                 1.0,
                 if selected {
-                    theme::alpha(theme::accent(), 0.38)
+                    theme::alpha(theme::accent(), if light { 0.55 } else { 0.38 })
+                } else if light {
+                    // border_faint is ink at 0.10 alpha, nearly invisible on light panels.
+                    theme::alpha(theme::ink(), 0.32)
                 } else {
                     theme::border_faint()
                 },
@@ -3581,6 +3606,7 @@ pub(crate) fn action_glow_layer_with_key(
         return None;
     }
     let accent = theme::accent();
+    let glow_color = theme::actions_glow_color();
     let is_light = if theme::theme_is_light() { 1.0 } else { 0.0 };
     let shader = ElementShader::new(action_glow_shader_spec())
         .clock(!rune::is_headless() && glow.ready)
@@ -3588,7 +3614,10 @@ pub(crate) fn action_glow_layer_with_key(
         .uniform_f32(accent.r)
         .uniform_f32(accent.g)
         .uniform_f32(accent.b)
-        .uniform_f32(is_light);
+        .uniform_f32(is_light)
+        .uniform_f32(glow_color.r)
+        .uniform_f32(glow_color.g)
+        .uniform_f32(glow_color.b);
     Some(
         el().key(key)
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -3619,13 +3648,22 @@ fn row_action_cue(trigger: &'static str) -> El {
         .radius(5.0)
         .center()
         .shrink_by(0.0)
-        .fill(theme::alpha(theme::accent(), 0.15))
-        .border(1.0, theme::alpha(theme::accent(), 0.48))
-        .hover_fill(theme::alpha(theme::accent(), 0.25))
+        .fill(theme::alpha(
+            theme::accent(),
+            if light { 0.20 } else { 0.15 },
+        ))
+        .border(
+            1.0,
+            theme::alpha(theme::accent(), if light { 0.62 } else { 0.48 }),
+        )
+        .hover_fill(theme::alpha(
+            theme::accent(),
+            if light { 0.32 } else { 0.25 },
+        ))
         .shadow(
             0.0,
             4.0,
-            theme::alpha(theme::accent(), if light { 0.12 } else { 0.18 }),
+            theme::alpha(theme::accent(), if light { 0.20 } else { 0.18 }),
         )
         .preserve_focus_on_press(true)
         .on_press(|s: &mut AppState, tx: &mut Tx| {
@@ -3665,26 +3703,37 @@ fn footer_actions_button_with_handler(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let light = theme::theme_is_light();
+    // Translucent accent fill on every theme. Light themes keep the same see-through style but
+    // carry prominence through a thicker, brighter static border plus the boosted animated ring
+    // in action_glow.wgsl, instead of a solid fill that washed out the panel.
     let label_fg = if light {
         theme::ink()
     } else {
         theme::selected_ink()
     };
-    let accent_fg = if light {
-        theme::accent()
-    } else {
-        theme::accent_soft()
-    };
+    let count_fg = theme::actions_button_count_fg();
     let glow_layer = action_glow_layer(glow);
     let shader_active = glow_layer.is_some() && (rune::is_headless() || glow.ready);
-    let border_w = if shader_active { 1.0 } else { 1.25 };
-    let border_alpha = if shader_active {
-        if light { 0.34 } else { 0.36 }
-    } else if light {
-        0.62
+    let border_w = if light {
+        2.0
+    } else if shader_active {
+        1.0
+    } else {
+        1.25
+    };
+    let border_alpha = if light {
+        if shader_active {
+            theme::LIGHT_ACTIONS_BORDER_ALPHA
+        } else {
+            theme::LIGHT_ACTIONS_BORDER_ALPHA_FALLBACK
+        }
+    } else if shader_active {
+        0.36
     } else {
         0.68
     };
+    let fill_alpha = if light { 0.20 } else { 0.16 };
+    let hover_alpha = if light { 0.32 } else { 0.26 };
     let mut btn = row()
         .key("footer-actions-button")
         .role("button")
@@ -3695,20 +3744,10 @@ fn footer_actions_button_with_handler(
         .radius(6.5)
         .center_y()
         .shrink_by(0.0)
-        .fill(theme::alpha(
-            theme::accent(),
-            if light { 0.14 } else { 0.16 },
-        ))
+        .fill(theme::alpha(theme::accent(), fill_alpha))
         .border(border_w, theme::alpha(theme::accent(), border_alpha))
-        .hover_fill(theme::alpha(
-            theme::accent(),
-            if light { 0.24 } else { 0.26 },
-        ))
-        .shadow(
-            0.0,
-            8.0,
-            theme::alpha(theme::accent(), if light { 0.14 } else { 0.22 }),
-        )
+        .hover_fill(theme::alpha(theme::accent(), hover_alpha))
+        .shadow(0.0, 8.0, theme::alpha(theme::accent(), 0.22))
         .preserve_focus_on_press(true)
         .on_press(on_press)
         .children(glow_layer)
@@ -3721,7 +3760,7 @@ fn footer_actions_button_with_handler(
         btn = btn.child(
             text(format!("· {action_count}"))
                 .font(theme::style(10.0, 600.0))
-                .color(accent_fg),
+                .color(count_fg),
         );
     }
     btn.child(
@@ -11231,7 +11270,16 @@ fn footer_keycap(key: &str) -> El {
         .radius(4.0)
         .center()
         .fill(theme::surface_raised())
-        .border(1.0, theme::selection_border())
+        .border(
+            1.0,
+            if theme::theme_is_light() {
+                // selection_border alone measures ~1.8-2.0:1 on light panels; mix toward ink so
+                // the keycap shape stays visible.
+                theme::mix(theme::selection_border(), theme::ink(), 0.45)
+            } else {
+                theme::selection_border()
+            },
+        )
         .child(
             text(key.to_owned())
                 .font(theme::style(9.5, 650.0))
