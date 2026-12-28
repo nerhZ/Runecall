@@ -19772,6 +19772,115 @@ fn plugin_grid_capability_reserves_right_arrow_plugin_wide() {
 }
 
 #[test]
+fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, ListItem, ListSection, ListView, MetadataItem, NavDirective, RenderFrame,
+        Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    // Instant scrolls so the measured offset reflects each key immediately.
+    rt.update(|s, _| s.settings.reduced_motion = true);
+    open_demo_plugin(&mut rt);
+    let long_markdown = (0..80)
+        .map(|i| format!("Line {i} of the note body."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "pane-list".into(),
+                title: "Pane".into(),
+                showing_detail: true,
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        detail: Some(DetailContent {
+                            markdown: Some(long_markdown),
+                            metadata: vec![MetadataItem::Label {
+                                title: "Words".into(),
+                                value: "640".into(),
+                                tone: Tone::Neutral,
+                            }],
+                            ..DetailContent::default()
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    let focused = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .is_some_and(|entry| entry.split_detail_focused)
+    };
+    let scroll_offset = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .map(|entry| entry.split_detail_scroll_offset)
+            .unwrap_or(0.0)
+    };
+
+    // The pane measured its scroll range during the renders above.
+    assert!(
+        rt.state
+            .plugin_view
+            .as_ref()
+            .unwrap()
+            .top()
+            .unwrap()
+            .split_detail_scroll_max
+            > 0.0,
+        "split detail pane should overflow"
+    );
+
+    // Right arrow moves keyboard focus into the split detail pane.
+    assert!(!focused(&rt));
+    send(&mut rt, key(Key::Right));
+    assert!(focused(&rt), "Right should focus the split detail pane");
+    assert_eq!(rt.state.esc_layer(), EscLayer::PluginSplitDetail);
+
+    // Home/End scroll the pane while it holds focus.
+    send(&mut rt, key(Key::End));
+    assert!(
+        scroll_offset(&rt) > 0.0,
+        "End should scroll the pane to its bottom"
+    );
+    send(&mut rt, key(Key::Home));
+    assert_eq!(scroll_offset(&rt), 0.0);
+
+    // Left arrow returns focus to the list.
+    send(&mut rt, key(Key::Left));
+    assert!(!focused(&rt), "Left should return focus to the list");
+
+    // Right focuses again; Escape unwinds the pane focus before the query.
+    send(&mut rt, key(Key::Right));
+    assert!(focused(&rt));
+    send(&mut rt, key(Key::Escape));
+    assert!(
+        !focused(&rt),
+        "Escape should return focus to the list before clearing the query"
+    );
+}
+
+#[test]
 fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
     use runecall_plugin_proto::ui::{
         Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,

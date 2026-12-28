@@ -1484,6 +1484,14 @@ fn section_header(key: String, title: &str, subtitle: Option<&str>) -> El {
 }
 
 fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, selected: bool) -> El {
+    // When the split detail pane holds keyboard focus, the list selection
+    // dims so the focus location is obvious (mirroring the pushed
+    // DetailView's focused-pane border pattern).
+    let pane_focused = selected
+        && s.plugin_view
+            .as_ref()
+            .and_then(|view| view.top())
+            .is_some_and(|entry| entry.split_detail_focused);
     let subtitle = item
         .subtitle
         .as_deref()
@@ -1496,7 +1504,11 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
         text(item.title.clone())
             .font(theme::style(12.5, if selected { 680.0 } else { 610.0 }))
             .color(if selected {
-                selected_accent_text()
+                if pane_focused {
+                    theme::mix(selected_accent_text(), theme::muted(), 0.55)
+                } else {
+                    selected_accent_text()
+                }
             } else {
                 theme::ink()
             })
@@ -1529,29 +1541,34 @@ fn list_row(s: &AppState, plugin_id: &str, item: &ListItem, index: usize, select
         .center_y()
         .radius(10.0)
         .fill(if selected {
-            theme::alpha(theme::accent(), 0.11)
+            theme::alpha(theme::accent(), if pane_focused { 0.05 } else { 0.11 })
         } else {
             Color::TRANSPARENT
         })
         .border(
             1.0,
             if selected {
-                theme::alpha(theme::accent(), 0.42)
+                theme::alpha(theme::accent(), if pane_focused { 0.18 } else { 0.42 })
             } else {
                 Color::TRANSPARENT
             },
         )
         .hover_fill(if selected {
-            theme::alpha(theme::accent(), 0.16)
+            theme::alpha(theme::accent(), if pane_focused { 0.08 } else { 0.16 })
         } else {
             theme::veil(0.05)
         })
         .preserve_focus_on_press(true)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.set_plugin_split_detail_focus(false, tx);
             s.activate_plugin_list_index(index, tx);
         })
         .child(el().w(3.0).h(24.0).radius(1.5).fill(if selected {
-            theme::accent()
+            if pane_focused {
+                theme::alpha(theme::accent(), 0.35)
+            } else {
+                theme::accent()
+            }
         } else {
             Color::TRANSPARENT
         }))
@@ -2024,6 +2041,13 @@ fn split_detail_pane(
             );
     };
     let separate = detail.separate_boxes;
+    // Focus cue, mirroring the pushed DetailView panes: the focused pane's
+    // cards get a thicker accent border while the list selection dims.
+    let (card_border_w, card_border) = if entry.split_detail_focused {
+        (1.5, theme::alpha(theme::accent(), 0.72))
+    } else {
+        (1.0, theme::border_faint())
+    };
     let mut content = col()
         .key("plugin-split-detail-content")
         .w_full()
@@ -2057,7 +2081,7 @@ fn split_detail_pane(
                     .gap(8.0)
                     .radius(11.0)
                     .fill(theme::veil(0.025))
-                    .border(1.0, theme::border_faint())
+                    .border(card_border_w, card_border)
                     .child(meta),
             )
         };
@@ -2080,7 +2104,7 @@ fn split_detail_pane(
                         .padding(11.0)
                         .radius(11.0)
                         .fill(theme::veil(0.025))
-                        .border(1.0, theme::border_faint())
+                        .border(card_border_w, card_border)
                         .child(body)
                 } else {
                     body
@@ -2115,8 +2139,11 @@ fn split_detail_pane(
         pane = pane
             .radius(12.0)
             .fill(theme::veil(0.018))
-            .border(1.0, theme::border_faint());
+            .border(card_border_w, card_border);
     }
+    pane = pane
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_plugin_split_detail_focus(true, tx));
     pane.child({
         let scroll = col()
             .key("plugin-split-detail-scroll")

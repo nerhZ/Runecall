@@ -366,6 +366,13 @@ Runecall plugin error codes (application range):
    `Right` arrow reserved for navigation plugin-wide (its action drawer stays on `Ctrl+K` even on
    list screens), while plugins without `grid` open the action drawer with `Right` at the end of
    the query on list views, mirroring built-in rows.
+   **Split detail pane navigation**: when a list view sets `showing_detail`, `Right` at the end of
+   the query moves keyboard focus into the detail pane (its card borders pick up the selection
+   color and the footer hints switch to `Up/Down Scroll` / `Left List`); `Up`/`Down`/`PageUp`/
+   `PageDown`/`Home`/`End` scroll it, `Left` or `Escape` returns focus to the list, and `Right`
+   again opens the action drawer for plugins without `grid` (list -> pane -> drawer). Grid views
+   keep `Right` for column navigation. This takes priority over the drawer-on-`Right` behavior
+   above whenever a pane is showing.
 3. **Command invocation (Host -> Plugin requests)**:
    - `command.open`: `{ command_id, query, arguments }` -> `RenderFrame` (for `view` commands)
    - `command.no_view`: `{ command_id, arguments }` -> `CommandOutcome` (`{ toast, close_overlay }`)

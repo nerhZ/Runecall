@@ -10926,6 +10926,7 @@ fn esc_label(s: &AppState) -> &'static str {
         crate::app::EscLayer::ActionPanel => "Close panel",
         crate::app::EscLayer::PluginConfirm => "Cancel",
         crate::app::EscLayer::PluginActionPanel => "Close panel",
+        crate::app::EscLayer::PluginSplitDetail => "Back",
         crate::app::EscLayer::PluginQuery => "Clear",
         crate::app::EscLayer::PluginPop => "Back",
         crate::app::EscLayer::PluginExit => "Back",
@@ -11078,11 +11079,19 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 | runecall_plugin_proto::ui::View::Form(_) => false,
             });
             // Left: default framework navigation hints.
+            let split_focused = top.is_some_and(|entry| entry.split_detail_focused);
             hints = hints.child(footer_hint("Esc", "Back"));
             if is_grid {
                 hints = hints.child(footer_hint("Arrows", "Select"));
+            } else if is_list && split_focused {
+                hints = hints
+                    .child(footer_hint("Up/Down", "Scroll"))
+                    .child(footer_hint("Left", "List"));
             } else if is_list {
                 hints = hints.child(footer_hint("Up/Down", "Select"));
+                if top.is_some_and(|entry| entry.showing_detail) {
+                    hints = hints.child(footer_hint("Right", "Pane"));
+                }
             } else if is_form {
                 hints = hints.child(footer_hint("Tab", "Next field"));
             } else if is_detail {

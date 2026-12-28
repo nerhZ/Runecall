@@ -238,6 +238,7 @@ pub enum EscLayer {
     ActionPanel,
     PluginConfirm,
     PluginActionPanel,
+    PluginSplitDetail,
     PluginQuery,
     PluginPop,
     PluginExit,
@@ -6655,6 +6656,59 @@ impl AppState {
         tx.live_only();
     }
 
+    /// Move keyboard focus between the plugin list and its split detail pane.
+    /// Right arrow from the list focuses the pane; Left arrow (or Escape)
+    /// returns to the list.
+    pub fn set_plugin_split_detail_focus(&mut self, focused: bool, tx: &mut Tx) {
+        let changed = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            let has_pane = entry.showing_detail
+                && matches!(
+                    entry.view,
+                    runecall_plugin_proto::ui::View::List(_)
+                        | runecall_plugin_proto::ui::View::Grid(_)
+                );
+            if !has_pane || entry.split_detail_focused == focused {
+                false
+            } else {
+                entry.split_detail_focused = focused;
+                true
+            }
+        };
+        if changed {
+            self.animate_if_enabled(tx);
+        }
+    }
+
+    fn scroll_plugin_split_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
+        let next = {
+            let Some(view) = self.plugin_view.as_mut() else {
+                return;
+            };
+            let Some(entry) = view.top_mut() else {
+                return;
+            };
+            let next = if to_end {
+                entry.split_detail_scroll_max.max(0.0)
+            } else {
+                0.0
+            };
+            entry.split_detail_scroll_offset = next;
+            next
+        };
+        if self.settings.reduced_motion {
+            tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
+        } else {
+            tx.scroll_to("plugin-split-detail-scroll", 0.0, next);
+        }
+        tx.live_only();
+    }
+
     /// Record the plugin detail metadata viewport's scroll range on the active nav entry.
     pub fn update_plugin_detail_meta_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
@@ -7039,6 +7093,57 @@ impl AppState {
             }
         }
         if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
+            // While the split detail pane holds keyboard focus, the arrows
+            // scroll it and Left returns to the list, so every plugin can
+            // navigate list -> pane -> list with the same keys.
+            if view.top().is_some_and(|entry| entry.split_detail_focused) {
+                match ev.key {
+                    Key::Up => {
+                        self.scroll_plugin_split_detail(-64.0, tx);
+                        return true;
+                    }
+                    Key::Down => {
+                        self.scroll_plugin_split_detail(64.0, tx);
+                        return true;
+                    }
+                    Key::PageUp => {
+                        self.scroll_plugin_split_detail(-200.0, tx);
+                        return true;
+                    }
+                    Key::PageDown => {
+                        self.scroll_plugin_split_detail(200.0, tx);
+                        return true;
+                    }
+                    Key::Home if !ev.mods.shift => {
+                        self.scroll_plugin_split_detail_edge(false, tx);
+                        return true;
+                    }
+                    Key::End if !ev.mods.shift => {
+                        self.scroll_plugin_split_detail_edge(true, tx);
+                        return true;
+                    }
+                    Key::Left if !ev.mods.shift => {
+                        self.set_plugin_split_detail_focus(false, tx);
+                        return true;
+                    }
+                    // Right keeps moving rightward: plugins without the
+                    // `grid` capability open the action drawer from the pane
+                    // (list -> pane -> drawer); grid plugins use Ctrl+K.
+                    Key::Right
+                        if !ev.mods.shift
+                            && !view.top().is_some_and(|entry| entry.is_grid())
+                            && !self.plugin_declares_grid(&view.plugin_id) =>
+                    {
+                        self.toggle_plugin_action_panel(tx);
+                        return true;
+                    }
+                    Key::Enter if !ev.mods.shift => {
+                        self.activate_plugin_primary(tx);
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
             match ev.key {
                 Key::Up => {
                     self.move_plugin_selection(-1, 0, tx);
@@ -7062,6 +7167,22 @@ impl AppState {
                 }
                 Key::Right if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
                     self.move_plugin_selection(0, 1, tx);
+                    return true;
+                }
+                // Right arrow moves keyboard focus into the split detail pane
+                // when one is showing, so the pane is reachable with the same
+                // key in every plugin. Grid views keep Right for column
+                // navigation.
+                Key::Right
+                    if !ev.mods.shift
+                        && view
+                            .top()
+                            .is_some_and(|entry| !entry.is_grid() && entry.showing_detail)
+                        && self.query.anchor == self.query.focus
+                        && (self.query.text.is_empty()
+                            || self.query.focus == self.query.text.len()) =>
+                {
+                    self.set_plugin_split_detail_focus(true, tx);
                     return true;
                 }
                 // Right arrow opens the action drawer on list views, mirroring
@@ -7107,6 +7228,8 @@ impl AppState {
                 EscLayer::PluginConfirm
             } else if view.action_panel_open {
                 EscLayer::PluginActionPanel
+            } else if view.top().is_some_and(|entry| entry.split_detail_focused) {
+                EscLayer::PluginSplitDetail
             } else if view
                 .top()
                 .is_some_and(|entry| !entry.query.trim().is_empty())
@@ -7143,6 +7266,7 @@ impl AppState {
             EscLayer::ActionPanel => self.close_panel(tx),
             EscLayer::PluginConfirm => self.cancel_plugin_confirm(tx),
             EscLayer::PluginActionPanel => self.close_plugin_action_panel(tx),
+            EscLayer::PluginSplitDetail => self.set_plugin_split_detail_focus(false, tx),
             EscLayer::PluginQuery => self.clear_plugin_query(tx),
             EscLayer::PluginPop => self.pop_plugin_level(tx),
             EscLayer::PluginExit => self.exit_plugin_view(tx),
