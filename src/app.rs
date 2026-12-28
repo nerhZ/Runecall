@@ -566,6 +566,10 @@ pub struct AppState {
     pub plugin_indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
     pub plugin_view: Option<PluginViewState>,
     pub plugin_form_edits: BTreeMap<String, TextEdit>,
+    /// Capabilities each plugin declared during its handshake, keyed by plugin
+    /// id. Used to reserve Right arrow for navigation plugin-wide when a
+    /// plugin declares `grid`.
+    pub plugin_capabilities: HashMap<String, Vec<String>>,
     pub plugin_viz_phase: u8,
     plugin_toast_seq: u64,
     pub plugin_artwork: HashMap<String, Pixels>,
@@ -952,6 +956,7 @@ impl AppState {
             plugin_indices: HashMap::new(),
             plugin_view: None,
             plugin_form_edits: BTreeMap::new(),
+            plugin_capabilities: HashMap::new(),
             plugin_viz_phase: 0,
             plugin_toast_seq: 0,
             plugin_artwork: HashMap::new(),
@@ -5214,6 +5219,12 @@ impl AppState {
     /// Apply an async result delivered by the plugin worker.
     pub fn finish_plugin_event(&mut self, event: PluginHostEvent, tx: &mut Tx) {
         match event {
+            PluginHostEvent::Capabilities {
+                plugin_id,
+                capabilities,
+            } => {
+                self.plugin_capabilities.insert(plugin_id, capabilities);
+            }
             PluginHostEvent::Frame {
                 plugin_id,
                 command_id,
@@ -6029,6 +6040,19 @@ impl AppState {
             View::Form(v) => ("form", v.id.as_str()),
         };
         Some((view.stack.len(), format!("{variant}:{id}")))
+    }
+
+    /// True when the plugin declared the `grid` capability during its
+    /// handshake. Grid plugins reserve Right arrow for navigation
+    /// plugin-wide, so the action drawer stays on Ctrl+K for them.
+    fn plugin_declares_grid(&self, plugin_id: &str) -> bool {
+        self.plugin_capabilities
+            .get(plugin_id)
+            .is_some_and(|capabilities| {
+                capabilities
+                    .iter()
+                    .any(|capability| capability == runecall_plugin_proto::capabilities::GRID)
+            })
     }
 
     pub fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
@@ -7038,6 +7062,24 @@ impl AppState {
                 }
                 Key::Right if !ev.mods.shift && view.top().is_some_and(|entry| entry.is_grid()) => {
                     self.move_plugin_selection(0, 1, tx);
+                    return true;
+                }
+                // Right arrow opens the action drawer on list views, mirroring
+                // built-in rows - but only for plugins that did not declare the
+                // `grid` capability and only when no split detail pane is
+                // showing (the pane takes Right first): grid plugins keep
+                // Right for navigation plugin-wide and use Ctrl+K for the
+                // drawer instead, so one plugin never splits the key between
+                // screens.
+                Key::Right
+                    if !ev.mods.shift
+                        && view.top().is_some_and(|entry| !entry.is_grid())
+                        && !self.plugin_declares_grid(&view.plugin_id)
+                        && self.query.anchor == self.query.focus
+                        && (self.query.text.is_empty()
+                            || self.query.focus == self.query.text.len()) =>
+                {
+                    self.toggle_plugin_action_panel(tx);
                     return true;
                 }
                 Key::Enter if !ev.mods.shift => {

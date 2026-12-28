@@ -752,6 +752,13 @@ pub enum PluginHostRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginHostEvent {
+    /// The plugin declared its capabilities during the handshake. Posted once
+    /// per session spawn so the UI can adapt key handling (for example,
+    /// plugins declaring `grid` keep Right arrow for navigation plugin-wide).
+    Capabilities {
+        plugin_id: String,
+        capabilities: Vec<String>,
+    },
     Frame {
         plugin_id: String,
         command_id: String,

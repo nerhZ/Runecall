@@ -19463,6 +19463,196 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
 }
 
 #[test]
+fn plugin_list_right_arrow_opens_action_drawer_without_grid_capability() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "right-list".into(),
+                title: "Right".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Empty query, no grid capability declared: Right opens the drawer,
+    // mirroring built-in rows.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // While the drawer is open it keeps key routing: Right must not toggle
+    // it closed behind the filter input.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_list_right_arrow_preserves_caret_movement_mid_query() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "caret-list".into(),
+                title: "Caret".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    // Type a query, then move the caret into the middle of the text.
+    send(&mut rt, key(Key::Text("ab".into())));
+    assert_eq!(rt.state.query.text, "ab");
+    send(&mut rt, key(Key::Left));
+    assert_eq!(rt.state.query.focus, 1);
+
+    // Right with the caret mid-text must move the caret, not open the drawer.
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert_eq!(rt.state.query.focus, 2);
+
+    // Caret back at the end: Right now opens the drawer.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
+fn plugin_grid_capability_reserves_right_arrow_plugin_wide() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    // The plugin declared the grid capability at handshake: Right stays
+    // reserved for navigation plugin-wide, even on list screens.
+    rt.update(|s, tx| {
+        s.finish_plugin_event(
+            crate::plugins::PluginHostEvent::Capabilities {
+                plugin_id: "demo".into(),
+                capabilities: vec!["list".into(), "grid".into()],
+            },
+            tx,
+        );
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "grid-list".into(),
+                title: "Grid plugin list".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "d1".into(),
+                        title: "One".into(),
+                        actions: Some(ActionPanel {
+                            sections: vec![ActionSection {
+                                title: None,
+                                actions: vec![Action {
+                                    id: "copy".into(),
+                                    title: "Copy ID".into(),
+                                    kind: ActionKind::CopyText {
+                                        text: "d1".into(),
+                                        conceal: false,
+                                    },
+                                    ..Action::default()
+                                }],
+                            }],
+                        }),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+
+    // Ctrl+K remains the drawer shortcut for grid-capable plugins.
+    send(&mut rt, with_mods(Key::Text("k".into()), ctrl()));
+    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+}
+
+#[test]
 fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
     use runecall_plugin_proto::ui::{
         Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,

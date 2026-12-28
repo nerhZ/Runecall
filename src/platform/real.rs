@@ -1065,6 +1065,13 @@ impl PluginHostServices for RealPluginServices {
         });
     }
 
+    fn on_capabilities(&self, plugin_id: &str, capabilities: &[String]) {
+        self.post_event(PluginHostEvent::Capabilities {
+            plugin_id: plugin_id.to_owned(),
+            capabilities: capabilities.to_vec(),
+        });
+    }
+
     fn fs_vars(&self) -> HashMap<String, PathBuf> {
         crate::plugins::default_fs_vars(None)
     }

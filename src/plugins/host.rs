@@ -58,6 +58,11 @@ pub trait PluginHostServices: Send + Sync {
     fn registry_read(&self, key: &str, value_name: &str) -> Result<Option<String>, String>;
     fn on_ui_render(&self, plugin_id: &str, frame: RenderFrame);
     fn on_index_replaced(&self, plugin_id: &str, entries: Vec<IndexEntry>);
+    /// Called once after the handshake with the capabilities the plugin
+    /// declared. The default ignores them; only hosts that adapt behavior to
+    /// declared capabilities (for example Right-arrow navigation reservation
+    /// for `grid` plugins) override this.
+    fn on_capabilities(&self, _plugin_id: &str, _capabilities: &[String]) {}
     fn fs_vars(&self) -> HashMap<String, PathBuf>;
     fn now_unix(&self) -> u64;
 }
@@ -164,6 +169,7 @@ impl PluginSession {
         paths: PluginPaths,
         services: &dyn PluginHostServices,
     ) -> Result<Self, String> {
+        let plugin_id = plugin.manifest.id.clone();
         let mut process =
             crate::platform::spawn_plugin_process(&plugin.executable_path, &plugin.plugin_dir)?;
         let stdin = process
@@ -192,7 +198,8 @@ impl PluginSession {
             Box::new(stdin),
             Some(process),
         );
-        session.handshake(services)?;
+        let init = session.handshake(services)?;
+        services.on_capabilities(&plugin_id, &init.capabilities);
         Ok(session)
     }
 

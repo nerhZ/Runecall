@@ -362,6 +362,10 @@ Runecall plugin error codes (application range):
    ```
    Plugin replies with `{ "protocol_version": 1, "capabilities": [...] }`.
    If `protocol_version` is incompatible, the host closes the process and surfaces a clear error.
+   The host persists the declared capabilities for the session: a plugin declaring `grid` keeps
+   `Right` arrow reserved for navigation plugin-wide (its action drawer stays on `Ctrl+K` even on
+   list screens), while plugins without `grid` open the action drawer with `Right` at the end of
+   the query on list views, mirroring built-in rows.
 3. **Command invocation (Host -> Plugin requests)**:
    - `command.open`: `{ command_id, query, arguments }` -> `RenderFrame` (for `view` commands)
    - `command.no_view`: `{ command_id, arguments }` -> `CommandOutcome` (`{ toast, close_overlay }`)
