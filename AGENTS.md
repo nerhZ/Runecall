@@ -15,13 +15,13 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Never commit temporary scratch outputs in `target/`.
 
 ## Docs & Screenshots
-- Keep `README.md` short, attractive, and user-focused (with the 6 feature screenshots plus 5 theme previews under `docs/images/`).
+- Keep `README.md` short, attractive, and user-focused, with feature screenshots and theme previews under `docs/images/`.
 - Put technical details, config schemas, architecture notes, testing instructions, and limitations in `DOCS.md`. Update both when adding or changing user-visible features or config keys.
 - When UI changes visibly, regenerate screenshots with the **debug** binary (release uses `windows_subsystem = "windows"`) after every round of changes, before reporting done:
   - Refresh the README screenshots in `docs\images\`: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\snapshots.ps1 -Readme -Build` (omit `-Build` if the debug binary is already current).
   - Single scene: `target\debug\runecall.exe --scene <name> --snap docs\images\<name>.png --size 960x608 --scale 2`
-  - Full verification set (56 scenes → `target\snapshots`): `scripts\snapshots.ps1`
-- README scenes: `default`, `search`, `clipboard`, `calc`, `action-panel`, `settings`, `theme-paper`, `theme-ocean`, `theme-forest`, `theme-rose`, `theme-oled`. Visually inspect regenerated PNGs before committing.
+  - Full verification set (`target\snapshots`): `scripts\snapshots.ps1`. Scene names live in `scripts/snapshots.ps1` and `src/fixtures.rs`.
+- README scene names are defined by `readmeScenes` in `scripts/snapshots.ps1`. Visually inspect regenerated PNGs before committing.
 
 ## Architecture & Safety Boundaries
 - `#![deny(unsafe_code)]` outside `src/platform/windows/*` (all `src/platform/linux/*` modules are pure safe Rust). Every `unsafe` block needs a clear `// SAFETY:` comment.
@@ -29,7 +29,7 @@ Runecall is a keyboard-first Windows command overlay built with Rust (`edition =
 - Preserve `build.rs`'s `/STACK:8388608` stack size for Rune on Windows.
 - All instant evaluation (maths, units/CSS/PPI, FX/crypto, dates/TZ, colours/WCAG, live weather/travel) belongs in `src/eval/`. Async live resolvers must remain debounced, cancellable, and keyless.
 - Keep `config.toml` backwards-compatible using `#[serde(default)]` and keep legacy migration from prior names working in `src/config.rs`.
-- Plugin key convention: `Right` opens the plugin action drawer on list views only for plugins that did not declare the `grid` capability at handshake (host: `plugin_declares_grid` + the `Key::Right` arm in `handle_plugin_key`, src/app.rs; capabilities are declared by the plugin in its `initialize` reply and reach the host via `PluginHostEvent::Capabilities`). When adding any new plugin view component or framework change, explicitly decide whether it requires `Right` for its own navigation; if so, it must be covered by a declared capability (today `grid`; constants in crates/runecall-plugin-proto/src/lib.rs) so the key stays reserved plugin-wide and the drawer stays on `Ctrl+K` for that plugin. Never leave this implicit: an uncovered navigation component silently inherits Right-opens-drawer on list screens.
+- Plugin key convention: plain `Right` is the default plugin action-drawer shortcut whenever it is available, and `Ctrl+K` always opens the drawer as the universal fallback. A plugin that declares `grid` at handshake reserves `Right`/`Left` for navigation plugin-wide, so its drawer stays on `Ctrl+K`. A list with `showing_detail` uses `Right` to enter the split detail pane and `Left` or `Escape` returns; from a focused pane `Right` again opens the action drawer for non-grid plugins, with `Ctrl+K` always available. Editable forms keep normal caret behavior. When adding any new plugin view component or framework change, explicitly decide whether it consumes `Right`/`Left`; if so, cover it with a declared capability (today `grid`; constants in crates/runecall-plugin-proto/src/lib.rs) or document the host-owned fallback so `Ctrl+K` remains reliable and one plugin never unexpectedly changes what `Right` does. Host: `plugin_declares_grid` + `handle_plugin_key` in `src/app.rs`; capabilities arrive through `PluginHostEvent::Capabilities`. Never leave this implicit.
 
 ## Rune UI Gotchas
 - `on_input_change` forces instant commits and background worker `handle.update(...)` callbacks skip transitions by default; call `self.animate_if_enabled(tx)` in `src/app.rs` when typing or async results should animate.

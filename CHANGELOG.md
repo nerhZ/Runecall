@@ -1,5 +1,9 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Breaking: interactive startup permanently deletes the removed built-in Notes feature's `notes/` directory and `notes.json` file from Runecall's data directory on Windows and Linux. No migration or backup is created. Headless tests and snapshots skip deletion.
+
 ## 0.15.0
 
 - Plugin keyboard navigation: plugins declaring the `grid` capability keep `Right` reserved for navigation plugin-wide and use `Ctrl+K` for the action drawer, while other list plugins open the drawer with `Right` at the end of the query. Split detail panes now support `Right` to focus the pane, `Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End` to scroll, and `Left` or `Escape` to return, with focused card borders and a dimmed list selection.

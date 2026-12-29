@@ -59,17 +59,87 @@ fn embed_windows_icon() {
     println!("cargo:rustc-link-arg-bins={}", res_file.display());
 }
 
+fn changelog_heading_version(line: &str) -> Option<String> {
+    let rest = line.trim_end_matches(['\r', '\n']).strip_prefix("## ")?;
+    let version = rest.split_whitespace().next()?.trim_start_matches('v');
+    (!version.is_empty()).then(|| version.to_ascii_lowercase())
+}
+
 fn stamp_changelog_version(source: &str, version: &str) -> String {
-    let mut replaced = false;
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let target = version.trim_start_matches('v').to_ascii_lowercase();
+    let Some(start) = lines
+        .iter()
+        .position(|line| changelog_heading_version(line).as_deref() == Some("unreleased"))
+    else {
+        return source.to_owned();
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find_map(|(index, line)| changelog_heading_version(line).map(|_| index))
+        .unwrap_or(lines.len());
+    let duplicate = lines
+        .iter()
+        .enumerate()
+        .skip(end)
+        .find_map(|(index, line)| {
+            (changelog_heading_version(line).as_deref() == Some(target.as_str())).then_some(index)
+        });
+
+    if let Some(existing) = duplicate {
+        let mut body: Vec<&str> = lines[start + 1..end].to_vec();
+        while body.first().is_some_and(|line| line.trim().is_empty()) {
+            body.remove(0);
+        }
+        while body.last().is_some_and(|line| line.trim().is_empty()) {
+            body.pop();
+        }
+        let ending = if lines[existing].ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut out = String::with_capacity(source.len() + version.len());
+        for line in &lines[..start] {
+            out.push_str(line);
+        }
+        for line in &lines[end..=existing] {
+            out.push_str(line);
+        }
+        if !out.ends_with('\n') {
+            out.push_str(ending);
+        }
+        if !body.is_empty() {
+            out.push_str(ending);
+            for line in body {
+                out.push_str(line);
+                if !line.ends_with('\n') {
+                    out.push_str(ending);
+                }
+            }
+            if lines
+                .get(existing + 1)
+                .is_some_and(|line| !line.trim().is_empty())
+            {
+                out.push_str(ending);
+            }
+        }
+        for line in &lines[existing + 1..] {
+            out.push_str(line);
+        }
+        return out;
+    }
+
     let mut out = String::with_capacity(source.len() + version.len());
-    for line in source.split_inclusive('\n') {
-        let bare = line.trim_end_matches(['\r', '\n']);
-        let ending = &line[bare.len()..];
-        if !replaced && bare == "## Unreleased" {
+    for (index, line) in lines.into_iter().enumerate() {
+        if index == start {
+            let bare = line.trim_end_matches(['\r', '\n']);
+            let ending = &line[bare.len()..];
             out.push_str("## ");
             out.push_str(version);
             out.push_str(ending);
-            replaced = true;
         } else {
             out.push_str(line);
         }

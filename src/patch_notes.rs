@@ -166,6 +166,14 @@ mod tests {
             entries.iter().all(|entry| !entry.is_unreleased()),
             "build.rs should stamp Unreleased in the embedded changelog"
         );
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries {
+            let normalized = normalize_version(&entry.version).to_ascii_lowercase();
+            assert!(
+                seen.insert(normalized.clone()),
+                "embedded changelog has duplicate version section {normalized}"
+            );
+        }
         let current = for_version(crate::model::APP_VERSION);
         assert!(
             current.is_some(),

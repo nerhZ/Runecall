@@ -21,6 +21,7 @@ mod file_preview;
 mod fixtures;
 mod hud;
 mod kaomoji;
+mod legacy_notes;
 mod markdown;
 mod media;
 mod model;
@@ -151,6 +152,8 @@ fn main() {
         Settings::default()
     } else {
         config_issues.extend(config::ensure_default_files(&app_paths));
+        // Built-in Notes was removed without migration. Only interactive startups purge its data.
+        config_issues.extend(legacy_notes::delete_legacy_notes(&app_paths.data_dir));
         let mut issues = Vec::new();
         let settings = config::load_settings(&app_paths.settings, &mut issues);
         config_issues.extend(issues);
