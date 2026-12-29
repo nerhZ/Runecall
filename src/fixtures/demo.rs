@@ -287,8 +287,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
     state.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
-    state.aero_raw_scene = crate::aero::AeroRawScene::None;
-    state.aero.reset();
+    state.appearance.raw_scene = crate::aero::AeroRawScene::None;
+    state.appearance.aero.reset();
     crate::theme::set_appearance("warm", 92, 100, true);
     state.clipboard.set_pinned(&[]);
     state.paused = false;

@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub(super) fn activate_aero_backdrop(&mut self, tx: &mut Tx) {
-        self.aero.reset();
+        self.appearance.aero.reset();
         if crate::theme::animated_backdrop_enabled() && !self.settings.reduced_motion {
             tx.prewarm_shader(crate::aero::shader_spec());
             tx.request_poll();
@@ -30,13 +30,13 @@ impl AppState {
         if !self.visible
             || !crate::theme::animated_backdrop_enabled()
             || self.settings.reduced_motion
-            || self.aero.software_cpu.get()
+            || self.appearance.aero.software_cpu.get()
         {
             return;
         }
-        match self.aero.shader_status.get() {
+        match self.appearance.aero.shader_status.get() {
             rune::ShaderStatus::Ready => {
-                self.aero.advance(now);
+                self.appearance.aero.advance(now);
             }
             rune::ShaderStatus::Pending => {
                 tx.wake_after(std::time::Duration::from_millis(16));
@@ -89,30 +89,30 @@ impl AppState {
 
     pub(super) fn appearance_draft_mut(&mut self, field: AppearanceField) -> &mut TextEdit {
         match field {
-            AppearanceField::PanelOpacity => &mut self.panel_opacity_draft,
-            AppearanceField::FontScale => &mut self.font_scale_draft,
+            AppearanceField::PanelOpacity => &mut self.appearance.opacity_draft,
+            AppearanceField::FontScale => &mut self.appearance.font_scale_draft,
         }
     }
 
     pub(super) fn appearance_draft(&self, field: AppearanceField) -> &TextEdit {
         match field {
-            AppearanceField::PanelOpacity => &self.panel_opacity_draft,
-            AppearanceField::FontScale => &self.font_scale_draft,
+            AppearanceField::PanelOpacity => &self.appearance.opacity_draft,
+            AppearanceField::FontScale => &self.appearance.font_scale_draft,
         }
     }
 
     pub fn appearance_field_active(&self, field: AppearanceField) -> bool {
-        self.appearance_edit_field == Some(field)
+        self.appearance.edit_field == Some(field)
     }
 
     pub fn sync_appearance_drafts(&mut self) {
         let opacity = self.settings.panel_opacity.to_string();
         let scale = self.settings.font_scale.to_string();
-        self.panel_opacity_draft = TextEdit::new(opacity);
-        self.font_scale_draft = TextEdit::new(scale);
-        self.appearance_edit_field = None;
-        self.appearance_replace_pending = false;
-        self.appearance_select_all_pending = false;
+        self.appearance.opacity_draft = TextEdit::new(opacity);
+        self.appearance.font_scale_draft = TextEdit::new(scale);
+        self.appearance.edit_field = None;
+        self.appearance.replace_pending = false;
+        self.appearance.select_all_pending = false;
     }
 
     /// Focus gained selects the whole value for type-to-replace; focus lost commits it.
@@ -123,10 +123,10 @@ impl AppState {
             draft.text = value;
             draft.anchor = 0;
             draft.focus = draft.text.len();
-            self.appearance_edit_field = Some(field);
-            self.appearance_replace_pending = true;
-            self.appearance_select_all_pending = true;
-        } else if self.appearance_edit_field == Some(field) {
+            self.appearance.edit_field = Some(field);
+            self.appearance.replace_pending = true;
+            self.appearance.select_all_pending = true;
+        } else if self.appearance.edit_field == Some(field) {
             self.commit_appearance_field(field, tx);
         }
     }
@@ -138,9 +138,9 @@ impl AppState {
         let len = draft.text.len();
         draft.anchor = len;
         draft.focus = len;
-        self.appearance_edit_field = None;
-        self.appearance_replace_pending = false;
-        self.appearance_select_all_pending = false;
+        self.appearance.edit_field = None;
+        self.appearance.replace_pending = false;
+        self.appearance.select_all_pending = false;
     }
 
     pub fn commit_appearance_field(&mut self, field: AppearanceField, tx: &mut Tx) {
@@ -158,10 +158,10 @@ impl AppState {
         let len = draft.text.len();
         draft.anchor = len;
         draft.focus = len;
-        self.appearance_edit_field = None;
+        self.appearance.edit_field = None;
         // Keep the next typed digit replacing the whole locked value while focus remains.
-        self.appearance_replace_pending = true;
-        self.appearance_select_all_pending = false;
+        self.appearance.replace_pending = true;
+        self.appearance.select_all_pending = false;
         if next == current {
             return;
         }
@@ -188,23 +188,23 @@ impl AppState {
         let len = draft.text.len();
         draft.anchor = len;
         draft.focus = len;
-        self.appearance_edit_field = Some(field);
-        self.appearance_replace_pending = false;
-        self.appearance_select_all_pending = false;
+        self.appearance.edit_field = Some(field);
+        self.appearance.replace_pending = false;
+        self.appearance.select_all_pending = false;
     }
 
     pub fn appearance_selection_changed(&mut self, field: AppearanceField) {
-        if self.appearance_edit_field != Some(field) {
+        if self.appearance.edit_field != Some(field) {
             return;
         }
         // A pointer press focuses the field and then places the click caret. Keep the whole-value
         // selection that focus gained so clicking a field still types to replace.
-        if self.appearance_select_all_pending {
+        if self.appearance.select_all_pending {
             let draft = self.appearance_draft_mut(field);
             draft.anchor = 0;
             draft.focus = draft.text.len();
-            self.appearance_replace_pending = true;
-            self.appearance_select_all_pending = false;
+            self.appearance.replace_pending = true;
+            self.appearance.select_all_pending = false;
             return;
         }
         let draft = self.appearance_draft(field);
@@ -212,15 +212,15 @@ impl AppState {
         let start = draft.anchor.min(draft.focus).min(len);
         let end = draft.anchor.max(draft.focus).min(len);
         // Keep quick-replace only while the whole value is selected; caret moves edit in place.
-        self.appearance_replace_pending = len > 0 && start == 0 && end == len;
+        self.appearance.replace_pending = len > 0 && start == 0 && end == len;
     }
 
     pub(super) fn appearance_type_digit(&mut self, field: AppearanceField, digit: char) {
-        if self.appearance_edit_field != Some(field) {
-            self.appearance_edit_field = Some(field);
-            self.appearance_replace_pending = true;
+        if self.appearance.edit_field != Some(field) {
+            self.appearance.edit_field = Some(field);
+            self.appearance.replace_pending = true;
         }
-        let replace = self.appearance_replace_pending;
+        let replace = self.appearance.replace_pending;
         let draft = self.appearance_draft_mut(field);
         let len = draft.text.len();
         let (start, end) = if replace {
@@ -247,8 +247,8 @@ impl AppState {
         let caret = start + digit.len_utf8();
         draft.anchor = caret;
         draft.focus = caret;
-        self.appearance_replace_pending = false;
-        self.appearance_select_all_pending = false;
+        self.appearance.replace_pending = false;
+        self.appearance.select_all_pending = false;
     }
 
     pub fn handle_appearance_number_key(
@@ -268,10 +268,10 @@ impl AppState {
                 _ => None,
             } && ch.eq_ignore_ascii_case(&'a')
             {
-                self.appearance_edit_field = Some(field);
-                self.appearance_replace_pending = true;
+                self.appearance.edit_field = Some(field);
+                self.appearance.replace_pending = true;
             }
-            self.appearance_select_all_pending = false;
+            self.appearance.select_all_pending = false;
             return false;
         }
         if ev.key == Key::Enter {
@@ -288,30 +288,30 @@ impl AppState {
                 Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down
             )
         {
-            self.appearance_replace_pending = false;
-            self.appearance_select_all_pending = false;
+            self.appearance.replace_pending = false;
+            self.appearance.select_all_pending = false;
             return false;
         }
         if matches!(
             ev.key,
             Key::Left | Key::Right | Key::Home | Key::End | Key::Up | Key::Down | Key::Tab
         ) {
-            self.appearance_replace_pending = false;
-            self.appearance_select_all_pending = false;
+            self.appearance.replace_pending = false;
+            self.appearance.select_all_pending = false;
             return false;
         }
         if matches!(ev.key, Key::Backspace | Key::Delete) {
-            if self.appearance_edit_field != Some(field) {
-                self.appearance_edit_field = Some(field);
-                self.appearance_replace_pending = true;
+            if self.appearance.edit_field != Some(field) {
+                self.appearance.edit_field = Some(field);
+                self.appearance.replace_pending = true;
             }
-            if self.appearance_replace_pending {
+            if self.appearance.replace_pending {
                 let draft = self.appearance_draft_mut(field);
                 draft.text.clear();
                 draft.anchor = 0;
                 draft.focus = 0;
-                self.appearance_replace_pending = false;
-                self.appearance_select_all_pending = false;
+                self.appearance.replace_pending = false;
+                self.appearance.select_all_pending = false;
                 return true;
             }
             return false;

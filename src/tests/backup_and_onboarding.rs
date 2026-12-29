@@ -488,13 +488,13 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     );
     rt.update(|s, tx| s.set_theme_preset("paper", tx));
     rt.update(|s, tx| {
-        s.panel_opacity_draft = rune::TextEdit::new("93");
+        s.appearance.opacity_draft = rune::TextEdit::new("93");
         s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
     });
     assert_eq!(rt.state.settings.panel_opacity, 93);
     assert_eq!(theme::panel_opacity_percent(), 93);
     rt.update(|s, tx| {
-        s.font_scale_draft = rune::TextEdit::new("101");
+        s.appearance.font_scale_draft = rune::TextEdit::new("101");
         s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
     });
     assert_eq!(rt.state.settings.font_scale, 101);
@@ -522,22 +522,22 @@ fn appearance_tab_updates_theme_and_persists_settings() {
 
     // Numeric commits clamp at the supported bounds and Defaults restores both values.
     rt.update(|s, tx| {
-        s.panel_opacity_draft = rune::TextEdit::new("0");
+        s.appearance.opacity_draft = rune::TextEdit::new("0");
         s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
     });
     assert_eq!(rt.state.settings.panel_opacity, 60);
     rt.update(|s, tx| {
-        s.panel_opacity_draft = rune::TextEdit::new("999");
+        s.appearance.opacity_draft = rune::TextEdit::new("999");
         s.commit_appearance_field(crate::app::AppearanceField::PanelOpacity, tx);
     });
     assert_eq!(rt.state.settings.panel_opacity, 100);
     rt.update(|s, tx| {
-        s.font_scale_draft = rune::TextEdit::new("0");
+        s.appearance.font_scale_draft = rune::TextEdit::new("0");
         s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
     });
     assert_eq!(rt.state.settings.font_scale, 80);
     rt.update(|s, tx| {
-        s.font_scale_draft = rune::TextEdit::new("999");
+        s.appearance.font_scale_draft = rune::TextEdit::new("999");
         s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx);
     });
     assert_eq!(rt.state.settings.font_scale, 120);
@@ -546,7 +546,7 @@ fn appearance_tab_updates_theme_and_persists_settings() {
         s.settings.font_scale = 140;
         s.sync_appearance_drafts();
     });
-    assert_eq!(rt.state.font_scale_draft.text, "140");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "140");
     rt.update(|s, tx| s.commit_appearance_field(crate::app::AppearanceField::FontScale, tx));
     assert_eq!(rt.state.settings.font_scale, 120);
     rt.update(|s, tx| s.reset_appearance_sizes(tx));
@@ -575,12 +575,12 @@ fn appearance_number_fields_commit_on_tab_and_ignore_invalid_input() {
     rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Text("7".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "7");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "7");
     assert_eq!(rt.state.settings.panel_opacity, 92);
     // Tab blurs the opacity field, which clamps and commits the draft, then focuses font scale.
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.state.settings.panel_opacity, 60);
-    assert_eq!(rt.state.panel_opacity_draft.text, "60");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "60");
     assert_eq!(
         rt.presented_focus_key(),
         Some("appearance-font-scale-input")
@@ -591,12 +591,12 @@ fn appearance_number_fields_commit_on_tab_and_ignore_invalid_input() {
     // Non-digits are rejected while editing; an emptied draft restores the previous value on Enter.
     send(&mut rt, key(Key::Text("x".into())));
     send(&mut rt, key(Key::Text("+".into())));
-    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "100");
     assert_eq!(rt.state.settings.font_scale, 100);
     send(&mut rt, key(Key::Backspace));
-    assert_eq!(rt.state.font_scale_draft.text, "");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "100");
     assert_eq!(rt.state.settings.font_scale, 100);
 
     theme::set_appearance("warm", 92, 100, true);
@@ -629,16 +629,16 @@ fn appearance_number_fields_pointer_focus_types_to_replace() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         (
-            rt.state.panel_opacity_draft.anchor,
-            rt.state.panel_opacity_draft.focus
+            rt.state.appearance.opacity_draft.anchor,
+            rt.state.appearance.opacity_draft.focus
         ),
         (0, 2),
         "clicking a percentage field keeps the whole value selected"
     );
     send(&mut rt, key(Key::Text("8".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "8");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "8");
     send(&mut rt, key(Key::Text("0".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "80");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.panel_opacity, 80);
 
@@ -656,17 +656,17 @@ fn appearance_number_fields_edit_at_caret_after_selection_change() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Text("8".into())));
     send(&mut rt, key(Key::Text("0".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "80");
     send(&mut rt, key(Key::Left));
     send(&mut rt, key(Key::Text("1".into())));
     assert_eq!(
-        rt.state.panel_opacity_draft.text, "810",
+        rt.state.appearance.opacity_draft.text, "810",
         "after moving the caret, digits insert at the caret instead of appending"
     );
     assert_eq!(
         (
-            rt.state.panel_opacity_draft.anchor,
-            rt.state.panel_opacity_draft.focus
+            rt.state.appearance.opacity_draft.anchor,
+            rt.state.appearance.opacity_draft.focus
         ),
         (2, 2)
     );
@@ -739,11 +739,11 @@ fn appearance_number_fields_type_to_replace_and_commit() {
     // Focusing selects the whole value; the next digit replaces it, further digits append.
     rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.panel_opacity_draft.text, "92");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "92");
     assert_eq!(
         (
-            rt.state.panel_opacity_draft.anchor,
-            rt.state.panel_opacity_draft.focus
+            rt.state.appearance.opacity_draft.anchor,
+            rt.state.appearance.opacity_draft.focus
         ),
         (0, 2)
     );
@@ -752,16 +752,16 @@ fn appearance_number_fields_type_to_replace_and_commit() {
             .appearance_field_active(AppearanceField::PanelOpacity)
     );
     send(&mut rt, key(Key::Text("8".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "8");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "8");
     assert_eq!(
         rt.state.settings.panel_opacity, 92,
         "typing does not apply until Enter"
     );
     send(&mut rt, key(Key::Text("0".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "80");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.panel_opacity, 80);
-    assert_eq!(rt.state.panel_opacity_draft.text, "80");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "80");
     assert!(
         !rt.state
             .appearance_field_active(AppearanceField::PanelOpacity)
@@ -773,55 +773,55 @@ fn appearance_number_fields_type_to_replace_and_commit() {
 
     // Editing again replaces the entire locked value again.
     send(&mut rt, key(Key::Text("9".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "9");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "9");
     send(&mut rt, key(Key::Text("5".into())));
-    assert_eq!(rt.state.panel_opacity_draft.text, "95");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "95");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.panel_opacity, 95);
 
     // Font scale uses the same type-to-replace flow and clamps to 80..120 on Enter.
     rt.update(|_, tx| tx.focus("appearance-font-scale-input", true));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "100");
     assert_eq!(
         (
-            rt.state.font_scale_draft.anchor,
-            rt.state.font_scale_draft.focus
+            rt.state.appearance.font_scale_draft.anchor,
+            rt.state.appearance.font_scale_draft.focus
         ),
         (0, 3)
     );
     send(&mut rt, key(Key::Text("8".into())));
-    assert_eq!(rt.state.font_scale_draft.text, "8");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "8");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.font_scale, 80);
     assert_eq!(theme::font_scale_percent(), 80);
-    assert_eq!(rt.state.font_scale_draft.text, "80");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "80");
 
     send(&mut rt, key(Key::Text("9".into())));
     send(&mut rt, key(Key::Text("9".into())));
     send(&mut rt, key(Key::Text("9".into())));
-    assert_eq!(rt.state.font_scale_draft.text, "999");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "999");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.font_scale, 120);
-    assert_eq!(rt.state.font_scale_draft.text, "120");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "120");
 
     // Clearing the draft and committing restores the previous value; Escape cancels edits.
     send(&mut rt, key(Key::Backspace));
-    assert_eq!(rt.state.font_scale_draft.text, "");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "");
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.font_scale, 120);
-    assert_eq!(rt.state.font_scale_draft.text, "120");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "120");
     send(&mut rt, key(Key::Text("1".into())));
-    assert_eq!(rt.state.font_scale_draft.text, "1");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "1");
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.font_scale_draft.text, "120");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "120");
     assert_eq!(rt.state.settings.font_scale, 120);
 
     tap_key(&mut rt, "appearance-defaults");
     assert_eq!(rt.state.settings.panel_opacity, 92);
     assert_eq!(rt.state.settings.font_scale, 100);
-    assert_eq!(rt.state.panel_opacity_draft.text, "92");
-    assert_eq!(rt.state.font_scale_draft.text, "100");
+    assert_eq!(rt.state.appearance.opacity_draft.text, "92");
+    assert_eq!(rt.state.appearance.font_scale_draft.text, "100");
     assert_eq!(rt.presented_focus_key(), Some("appearance-defaults"));
     assert!(rt.state.settings_window_open);
 

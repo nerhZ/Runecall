@@ -7,3 +7,5 @@ mod updates;
 pub(crate) use updates::UpdatesState;
 mod system;
 pub(crate) use system::SystemControlsState;
+mod appearance;
+pub(crate) use appearance::AppearanceState;

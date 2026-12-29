@@ -134,7 +134,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         }
         return el().key("root").w_full().h_full();
     }
-    match s.aero_raw_scene {
+    match s.appearance.raw_scene {
         crate::aero::AeroRawScene::None => {}
         crate::aero::AeroRawScene::Base => {
             return row()
@@ -229,7 +229,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     if animated_backdrop {
         let shader_status = cx.shader_status(&crate::aero::shader_spec());
         card = card.child(crate::aero::backdrop(
-            &s.aero,
+            &s.appearance.aero,
             s.settings.reduced_motion,
             shader_status,
             render_tier,

@@ -570,11 +570,7 @@ pub struct AppState {
     pub eval_locale_draft: TextEdit,
     pub eval_tz_draft: TextEdit,
     pub eval_location_draft: TextEdit,
-    pub panel_opacity_draft: TextEdit,
-    pub font_scale_draft: TextEdit,
-    pub(crate) appearance_edit_field: Option<AppearanceField>,
-    pub(crate) appearance_replace_pending: bool,
-    pub(crate) appearance_select_all_pending: bool,
+    pub appearance: AppearanceState,
 
     // Scroll metrics reported by Rune scroll viewports (points).
     pub list_scroll_offset: f32,
@@ -747,11 +743,6 @@ pub struct AppState {
     pub tab_switch_anim: bool,
     pub updates: UpdatesState,
     pub onboarding: OnboardingState,
-
-    /// Shader readiness and `Live<f32>` animation clock for the Frutiger Aero backdrop theme.
-    pub aero: crate::aero::AeroBackdropState,
-    /// Snapshot-fixture hook: renders an unclipped raw Aero generator scene when not `None`.
-    pub aero_raw_scene: crate::aero::AeroRawScene,
 
     /// Test hook: when true, wall-clock refreshes leave `now` untouched.
     pub freeze_clock: bool,

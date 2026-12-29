@@ -90,8 +90,8 @@ fn appearance_number_field(
     label: &'static str,
 ) -> El {
     let draft = match field {
-        crate::app::AppearanceField::PanelOpacity => &s.panel_opacity_draft,
-        crate::app::AppearanceField::FontScale => &s.font_scale_draft,
+        crate::app::AppearanceField::PanelOpacity => &s.appearance.opacity_draft,
+        crate::app::AppearanceField::FontScale => &s.appearance.font_scale_draft,
     };
     let focused = draft.focused || s.appearance_field_active(field);
     let accent = theme::accent_soft();
@@ -108,8 +108,8 @@ fn appearance_number_field(
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .select_all_on_focus(true)
         .on_edit(move |s: &mut AppState| match field {
-            crate::app::AppearanceField::PanelOpacity => &mut s.panel_opacity_draft,
-            crate::app::AppearanceField::FontScale => &mut s.font_scale_draft,
+            crate::app::AppearanceField::PanelOpacity => &mut s.appearance.opacity_draft,
+            crate::app::AppearanceField::FontScale => &mut s.appearance.font_scale_draft,
         })
         .on_focus_change(move |s: &mut AppState, focused, tx: &mut Tx| {
             s.appearance_focus_changed(field, focused, tx)

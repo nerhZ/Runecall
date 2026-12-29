@@ -228,11 +228,15 @@ impl AppState {
             eval_locale_draft,
             eval_tz_draft,
             eval_location_draft,
-            panel_opacity_draft,
-            font_scale_draft,
-            appearance_edit_field: None,
-            appearance_replace_pending: false,
-            appearance_select_all_pending: false,
+            appearance: AppearanceState {
+                opacity_draft: panel_opacity_draft,
+                font_scale_draft,
+                edit_field: None,
+                replace_pending: false,
+                select_all_pending: false,
+                aero: crate::aero::AeroBackdropState::default(),
+                raw_scene: crate::aero::AeroRawScene::None,
+            },
             list_scroll_offset: 0.0,
             list_scroll_max: 0.0,
             list_scroll_viewport: 0.0,
@@ -375,6 +379,22 @@ impl AppState {
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             snapshot_builds: 0,
             pending_reset: true,
             pending_selection: None,
@@ -394,8 +414,6 @@ impl AppState {
                 caret: Live::new(1.0),
                 hotkey_ok: false,
             },
-            aero: crate::aero::AeroBackdropState::default(),
-            aero_raw_scene: crate::aero::AeroRawScene::None,
             freeze_clock: false,
             now: now_unix(),
         };

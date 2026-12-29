@@ -281,14 +281,14 @@ pub fn scene_aero_base(state: &mut AppState) {
     scene_theme(state, "aero");
     state.settings.panel_opacity = 100;
     crate::theme::set_appearance("aero", 100, 100, false);
-    state.aero_raw_scene = crate::aero::AeroRawScene::Base;
+    state.appearance.raw_scene = crate::aero::AeroRawScene::Base;
 }
 
 pub fn scene_aero_backdrop(state: &mut AppState) {
     scene_theme(state, "aero");
     state.settings.panel_opacity = 100;
     crate::theme::set_appearance("aero", 100, 100, false);
-    state.aero_raw_scene = crate::aero::AeroRawScene::FirstFrame;
+    state.appearance.raw_scene = crate::aero::AeroRawScene::FirstFrame;
 }
 
 pub fn scene_theme_ocean(state: &mut AppState) {

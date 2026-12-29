@@ -76,7 +76,7 @@ impl AppState {
         self.reset_preview_scroll();
         self.panel_actions.clear();
         self.windows.clear();
-        self.aero.reset();
+        self.appearance.aero.reset();
         self.host.set_visible(false, tx);
     }
 
@@ -181,7 +181,7 @@ impl AppState {
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         self.visible_signal.store(false, Ordering::Release);
-        self.aero.reset();
+        self.appearance.aero.reset();
         self.sync_timer_worker();
     }
 }
