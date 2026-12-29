@@ -1848,3 +1848,81 @@ fn mid_command_hints_persist_and_transition_to_eval_cards() {
         );
     }
 }
+
+#[test]
+fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .expect("demo image clip present");
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(
+        host.copied_images()[0]
+            .replace('\\', "/")
+            .ends_with("img-demo.png")
+    );
+    assert!(
+        host.copied().is_empty(),
+        "image caption text is never copied"
+    );
+    assert_eq!(host.pasted(), vec![(String::new(), 0)]);
+    assert_eq!(host.huds()[0].0, "Pasted");
+    assert!(!rt.state.visible);
+    assert_eq!(rt.state.clipboard.read().entries[0].id, "clip-demo-image");
+
+    // Ctrl+Enter on an image copies the image only and never pastes.
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .unwrap();
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds()[0].0, "Copied image");
+    assert!(!rt.state.visible);
+
+    // Failed paste keeps the image copied and reports through the HUD.
+    let (mut rt, host) = runtime();
+    host.set_paste_error(Some("the previous window did not regain focus"));
+    rt.update(|s, _| {
+        s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
+        s.scope = Scope::Clipboard;
+        s.set_query_text("");
+    });
+    rt.frame(1.0 / 60.0);
+    let image_index = rt
+        .state
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+        .unwrap();
+    rt.update(|s, _| s.selected = image_index);
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied_images().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert_eq!(host.huds()[0].0, "Copied image - couldn't paste here");
+}
