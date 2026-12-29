@@ -622,7 +622,7 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
             "Searching files…",
             theme::accent_soft(),
         ))
-    } else if s.apps_loading {
+    } else if s.catalog.apps_loading {
         Some(("index-status", "Indexing apps…", theme::iris_soft()))
     } else if s.scope == Scope::Clipboard && s.clipboard.paused {
         Some(("index-status", "Paused · recording off", theme::amber()))

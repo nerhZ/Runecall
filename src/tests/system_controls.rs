@@ -1230,12 +1230,12 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
 fn capture_cancel_reopen_restores_window_list() {
     let (mut rt, host) = runtime();
     let initial_windows = fixtures::demo_windows();
-    assert_eq!(rt.state.window_count, initial_windows.len());
+    assert_eq!(rt.state.catalog.window_count, initial_windows.len());
     rt.update(|s, _| s.set_query_text("eyedropper"));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert!(rt.state.windows.is_empty());
+    assert!(rt.state.catalog.windows.is_empty());
     let replacement = vec![initial_windows[0].clone()];
     host.set_windows(replacement.clone());
     let generation = host.color_pick_requests()[0];
@@ -1244,8 +1244,8 @@ fn capture_cancel_reopen_restores_window_list() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.windows, replacement);
-    assert_eq!(rt.state.window_count, replacement.len());
+    assert_eq!(rt.state.catalog.windows, replacement);
+    assert_eq!(rt.state.catalog.window_count, replacement.len());
 }
 
 #[test]

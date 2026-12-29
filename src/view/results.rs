@@ -787,11 +787,14 @@ fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<(&'a rune::Pi
         _ => {}
     }
     if let Some(key) = &row_data.icon_key
-        && let Some(pixels) = s.icons.get(key)
+        && let Some(pixels) = s.catalog.icons.get(key)
     {
         return Some((pixels, false));
     }
-    s.icons.get(&row_data.id).map(|pixels| (pixels, false))
+    s.catalog
+        .icons
+        .get(&row_data.id)
+        .map(|pixels| (pixels, false))
 }
 
 /// Simplified Clipboard-scope row: full-width truncated title and a short, non-shrinking age.

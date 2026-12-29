@@ -261,7 +261,7 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
 fn plugin_view_swallows_conflicting_app_hotkey_and_routes_to_status_bar() {
     let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
     rt.update(|s, tx| {
-        s.catalog.apps.push(crate::model::AppEntry {
+        s.catalog.data.apps.push(crate::model::AppEntry {
             id: "app:little-zen".into(),
             name: "Little Zen".into(),
             path: std::path::PathBuf::from(r"C:\Apps\Little Zen.lnk"),

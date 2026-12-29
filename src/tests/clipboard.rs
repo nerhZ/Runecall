@@ -263,9 +263,15 @@ fn hidden_state_skips_image_decodes_and_icon_cache_stays_bounded() {
             .collect();
         s.finish_icon_batch(batch);
     });
-    assert!(rt.state.icons.len() <= 192, "icon pixel cache is bounded");
+    assert!(
+        rt.state.catalog.icons.len() <= 192,
+        "icon pixel cache is bounded"
+    );
     rt.update(|s, tx| s.hide(tx));
-    assert!(rt.state.icons.is_empty(), "hiding clears decoded icons");
+    assert!(
+        rt.state.catalog.icons.is_empty(),
+        "hiding clears decoded icons"
+    );
     assert!(rt.state.clipboard.thumbs.is_empty());
     assert!(rt.state.clipboard.preview.is_none());
 }
@@ -1389,7 +1395,7 @@ fn clipboard_split_rows_use_simplified_titles_short_ages_and_scope_placeholders(
 fn snippet_paste_expands_placeholders_and_moves_cursor() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.catalog.snippets.push(crate::model::SnippetEntry {
+        s.catalog.data.snippets.push(crate::model::SnippetEntry {
             id: "snippet:greeting".into(),
             name: "Greeting".into(),
             keyword: Some(";hi".into()),
@@ -1423,7 +1429,7 @@ fn parameterised_snippets_cycle_arguments_and_expand_placeholders() {
     )
     .unwrap();
     rt.update(|s, _| {
-        s.catalog.snippets.push(snippet);
+        s.catalog.data.snippets.push(snippet);
         s.invalidate_snapshot();
         s.set_query_text(";intro");
     });
@@ -1468,7 +1474,7 @@ fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
     )
     .unwrap();
     rt.update(|s, _| {
-        s.catalog.snippets.push(snippet);
+        s.catalog.data.snippets.push(snippet);
         s.invalidate_snapshot();
         s.set_query_text("formal intro");
     });
@@ -1488,7 +1494,7 @@ fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
 
     // A keyword-only snippet must not claim arbitrary trailing text.
     rt.update(|s, _| {
-        s.catalog.snippets.push(crate::model::SnippetEntry {
+        s.catalog.data.snippets.push(crate::model::SnippetEntry {
             id: "snippet:plain-hi".into(),
             name: "Plain greeting".into(),
             keyword: Some(";hi".into()),
@@ -1525,7 +1531,7 @@ fn workflows_run_steps_in_order() {
         ],
     };
     rt.update(|s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:morning".into(),
             name: "Morning setup".into(),
             subtitle: String::new(),
@@ -1581,7 +1587,7 @@ fn workflow_fail_fast_and_continue_modes() {
         ],
     };
     rt.update(|s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:stopflow".into(),
             name: "Stop flow".into(),
             subtitle: String::new(),
@@ -1590,7 +1596,7 @@ fn workflow_fail_fast_and_continue_modes() {
             quicklink: None,
             hotkey: String::new(),
         });
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:contflow".into(),
             name: "Continue flow".into(),
             subtitle: String::new(),

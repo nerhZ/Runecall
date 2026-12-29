@@ -279,10 +279,10 @@ pub fn apply_demo(state: &mut AppState) {
     state.entered = true;
     state.focused_once = false;
     state.visible_signal.store(true, Ordering::Release);
-    state.catalog = demo_catalog();
+    state.catalog.data = demo_catalog();
     state.config_issues.clear();
     state.startup_warning = None;
-    state.windows = demo_windows();
+    state.catalog.windows = demo_windows();
     state.clipboard.store.replace_all(demo_clips());
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
@@ -353,7 +353,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.emoji_menu = None;
     state.emoji_menu_index = 0;
     state.selected = 0;
-    state.apps_loading = false;
+    state.catalog.apps_loading = false;
     state.invalidate_snapshot();
     state.set_query_text("");
     state.refresh_applications_visible();

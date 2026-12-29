@@ -49,11 +49,12 @@ impl AppState {
             Some(path) => {
                 let saved = crate::config::save_commands_file(
                     &path,
-                    &self.catalog.commands,
-                    &self.catalog.snippets,
+                    &self.catalog.data.commands,
+                    &self.catalog.data.snippets,
                 );
                 if saved.is_ok() {
-                    self.commands_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                    self.catalog.commands_mtime =
+                        std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                     self.sync_entry_hotkeys();
                 }
                 saved
@@ -89,13 +90,14 @@ impl AppState {
                 let id = format!("cmd:{}", crate::catalog::slugify(&name));
                 let hotkey = self
                     .catalog
+                    .data
                     .commands
                     .iter()
                     .find(|c| c.id == id)
                     .map(|c| c.hotkey.clone())
                     .unwrap_or_default();
-                self.catalog.commands.retain(|c| c.id != id);
-                self.catalog.commands.push(crate::model::CommandEntry {
+                self.catalog.data.commands.retain(|c| c.id != id);
+                self.catalog.data.commands.push(crate::model::CommandEntry {
                     id,
                     name: name.clone(),
                     subtitle: extra,
@@ -138,13 +140,14 @@ impl AppState {
                 let id = format!("cmd:{}", crate::catalog::slugify(&name));
                 let hotkey = self
                     .catalog
+                    .data
                     .commands
                     .iter()
                     .find(|c| c.id == id)
                     .map(|c| c.hotkey.clone())
                     .unwrap_or_default();
-                self.catalog.commands.retain(|c| c.id != id);
-                self.catalog.commands.push(crate::model::CommandEntry {
+                self.catalog.data.commands.retain(|c| c.id != id);
+                self.catalog.data.commands.push(crate::model::CommandEntry {
                     id,
                     name: name.clone(),
                     subtitle: extra.clone(),
@@ -177,6 +180,7 @@ impl AppState {
                 let id = format!("snippet:{}", crate::catalog::slugify(&name));
                 let hotkey = self
                     .catalog
+                    .data
                     .snippets
                     .iter()
                     .find(|s| s.id == id)
@@ -196,8 +200,8 @@ impl AppState {
                         return;
                     }
                 };
-                self.catalog.snippets.retain(|s| s.id != id);
-                self.catalog.snippets.push(snippet);
+                self.catalog.data.snippets.retain(|s| s.id != id);
+                self.catalog.data.snippets.push(snippet);
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
@@ -312,7 +316,7 @@ impl AppState {
     }
 
     pub fn remove_library_command(&mut self, id: &str) {
-        self.catalog.commands.retain(|c| c.id != id);
+        self.catalog.data.commands.retain(|c| c.id != id);
         if let Err(err) = self.persist_library_catalog() {
             self.settings_notice = Some(Notice::error(err));
         } else {
@@ -321,7 +325,7 @@ impl AppState {
     }
 
     pub fn remove_library_snippet(&mut self, id: &str) {
-        self.catalog.snippets.retain(|s| s.id != id);
+        self.catalog.data.snippets.retain(|s| s.id != id);
         if let Err(err) = self.persist_library_catalog() {
             self.settings_notice = Some(Notice::error(err));
         } else {

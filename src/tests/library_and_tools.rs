@@ -8,9 +8,10 @@ fn saving_library_entries_preserves_existing_hotkeys() {
     rt.update(|s, _| {
         s.paths.commands = Some(path.clone());
         s.catalog
+            .data
             .commands
             .retain(|c| c.id != "cmd:deploy" && c.id != "cmd:search");
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:deploy".into(),
             name: "Deploy".into(),
             subtitle: "Old".into(),
@@ -19,7 +20,7 @@ fn saving_library_entries_preserves_existing_hotkeys() {
             quicklink: None,
             hotkey: "ctrl+alt+d".into(),
         });
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:search".into(),
             name: "Search".into(),
             subtitle: "Old".into(),
@@ -28,8 +29,11 @@ fn saving_library_entries_preserves_existing_hotkeys() {
             quicklink: None,
             hotkey: "ctrl+alt+f".into(),
         });
-        s.catalog.snippets.retain(|sn| sn.id != "snippet:signoff");
-        s.catalog.snippets.push(crate::model::SnippetEntry {
+        s.catalog
+            .data
+            .snippets
+            .retain(|sn| sn.id != "snippet:signoff");
+        s.catalog.data.snippets.push(crate::model::SnippetEntry {
             id: "snippet:signoff".into(),
             name: "Signoff".into(),
             keyword: None,
@@ -48,6 +52,7 @@ fn saving_library_entries_preserves_existing_hotkeys() {
         s.submit_library_form(tx);
         let command = s
             .catalog
+            .data
             .commands
             .iter()
             .find(|c| c.id == "cmd:deploy")
@@ -62,6 +67,7 @@ fn saving_library_entries_preserves_existing_hotkeys() {
         s.submit_library_form(tx);
         let command = s
             .catalog
+            .data
             .commands
             .iter()
             .find(|c| c.id == "cmd:search")
@@ -76,6 +82,7 @@ fn saving_library_entries_preserves_existing_hotkeys() {
         s.submit_library_form(tx);
         let snippet = s
             .catalog
+            .data
             .snippets
             .iter()
             .find(|sn| sn.id == "snippet:signoff")

@@ -290,7 +290,7 @@ fn settings_applications_lists_filters_requests_icons_and_toggles_enabled() {
         )]);
     });
     assert!(
-        rt.state.icons.contains_key(&icon_key),
+        rt.state.catalog.icons.contains_key(&icon_key),
         "icon batches are cached while the Settings window is open even with the launcher hidden"
     );
 
@@ -318,7 +318,7 @@ fn every_settings_pane_scrolls_with_virtualized_content() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         for i in 0..20 {
-            s.catalog.commands.push(CommandEntry {
+            s.catalog.data.commands.push(CommandEntry {
                 id: format!("cmd:virtual-{i}"),
                 name: format!("Virtual Command {i}"),
                 subtitle: "Virtual command for settings scroll coverage".into(),
@@ -425,7 +425,7 @@ fn main_page_app_icon_requests_use_result_row_ids() {
             rune::Pixels::from_rgba(1, 1, vec![255, 128, 0, 255]),
         )]);
     });
-    assert!(rt.state.icons.contains_key(&row_id));
+    assert!(rt.state.catalog.icons.contains_key(&row_id));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].id, row_id);
 }
@@ -434,8 +434,8 @@ fn main_page_app_icon_requests_use_result_row_ids() {
 fn settings_applications_virtualizes_long_install_lists() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        let base = s.catalog.apps[0].clone();
-        s.catalog.apps = (0..300)
+        let base = s.catalog.data.apps[0].clone();
+        s.catalog.data.apps = (0..300)
             .map(|i| {
                 let mut app = base.clone();
                 app.id = format!("app:virtual-{i:03}");
@@ -445,7 +445,7 @@ fn settings_applications_virtualizes_long_install_lists() {
                 app
             })
             .collect();
-        s.catalog.apps_loaded = true;
+        s.catalog.data.apps_loaded = true;
     });
     rt.update(|s, tx| {
         s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
@@ -502,6 +502,7 @@ fn settings_applications_preserve_cached_icons_and_retry_missed_icons() {
     let edge_key = rt
         .state
         .catalog
+        .data
         .apps
         .iter()
         .map(|app| app.id.clone())
@@ -519,7 +520,7 @@ fn settings_applications_preserve_cached_icons_and_retry_missed_icons() {
             rune::Pixels::from_rgba(1, 1, vec![0, 128, 255, 255]),
         )]);
     });
-    assert!(rt.state.icons.contains_key(&icon_key));
+    assert!(rt.state.catalog.icons.contains_key(&icon_key));
 
     let before_open = host.icon_requests().len();
     rt.update(|s, tx| {
@@ -527,7 +528,7 @@ fn settings_applications_preserve_cached_icons_and_retry_missed_icons() {
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.icons.contains_key(&icon_key),
+        rt.state.catalog.icons.contains_key(&icon_key),
         "icons decoded by the launcher survive opening Settings"
     );
     let opened = host.icon_requests();
@@ -870,27 +871,34 @@ fn app_uninstall_refreshes_cached_applications_rows() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
     settle(&mut rt);
-    let path = rt.state.catalog.apps[0].path.clone();
-    let app_id = rt.state.catalog.apps[0].id.clone();
+    let path = rt.state.catalog.data.apps[0].path.clone();
+    let app_id = rt.state.catalog.data.apps[0].id.clone();
     rt.update(|s, tx| s.finish_classic_uninstall("Visual Studio Code".into(), path, tx));
     settle(&mut rt);
     assert_eq!(
         rt.state.applications_visible_indices().len(),
-        rt.state.catalog.apps.len(),
+        rt.state.catalog.data.apps.len(),
         "cached application indices stay aligned after uninstall"
     );
     assert!(
         rt.state
             .applications_visible_indices()
             .iter()
-            .all(|&index| index < rt.state.catalog.apps.len())
+            .all(|&index| index < rt.state.catalog.data.apps.len())
     );
-    assert!(!rt.state.catalog.apps.iter().any(|app| app.id == app_id));
+    assert!(
+        !rt.state
+            .catalog
+            .data
+            .apps
+            .iter()
+            .any(|app| app.id == app_id)
+    );
     assert!(
         rt.state
             .applications_visible_indices()
             .iter()
-            .all(|&index| rt.state.catalog.apps[index].id != app_id)
+            .all(|&index| rt.state.catalog.data.apps[index].id != app_id)
     );
 }
 

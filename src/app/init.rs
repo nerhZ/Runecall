@@ -202,7 +202,19 @@ impl AppState {
             settings_suppress_launcher_return: false,
             applications_filter: TextEdit::new(""),
             applications_visible: Vec::new(),
-            managed_lists_cache: std::sync::RwLock::new(ManagedListsCache::default()),
+            catalog: CatalogState {
+                managed_lists_cache: std::sync::RwLock::new(ManagedListsCache::default()),
+                data: catalog,
+                windows: Vec::new(),
+                window_count: 0,
+                apps_loading,
+                commands_mtime: None,
+                icons,
+                icon_order: VecDeque::new(),
+                icon_pending: HashSet::new(),
+                icon_failed: HashSet::new(),
+                app_hotkey_missing_scans: HashMap::new(),
+            },
             hotkeys: HotkeysState {
                 recording: None,
                 registered: HashMap::new(),
@@ -297,11 +309,7 @@ impl AppState {
             eval_hist_fades: ScrollFades::default(),
             script_fades: ScrollFades::default(),
             settings_fades: ScrollFades::default(),
-            catalog,
             config_issues,
-            windows: Vec::new(),
-            window_count: 0,
-            apps_loading,
             usage,
             paths,
             plugins: Vec::new(),
@@ -331,11 +339,6 @@ impl AppState {
             plugins_initialized: false,
             settings,
             local,
-            commands_mtime: None,
-            icons,
-            icon_order: VecDeque::new(),
-            icon_pending: HashSet::new(),
-            icon_failed: HashSet::new(),
             files: Arc::new(Vec::new()),
             files_loading: false,
             file_scan_dirs_scanned: 0,
@@ -349,7 +352,6 @@ impl AppState {
             file_privileged_routes: Vec::new(),
             file_privileged_loading: false,
             file_privileged_scanned_routes: Vec::new(),
-            app_hotkey_missing_scans: HashMap::new(),
             privileged_files: Arc::new(Vec::new()),
             file_preview: None,
             file_preview_generation: 0,
@@ -367,6 +369,134 @@ impl AppState {
             search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]

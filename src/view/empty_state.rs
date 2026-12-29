@@ -99,7 +99,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
     } else {
         match s.scope {
             Scope::All => {
-                if s.apps_loading {
+                if s.catalog.apps_loading {
                     (
                         "R",
                         "Indexing apps…".to_owned(),
@@ -109,7 +109,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                             "Built-ins are ready while Start Menu shortcuts are scanned."
                         }.to_owned(),
                     )
-                } else if s.catalog.apps.is_empty() {
+                } else if s.catalog.data.apps.is_empty() {
                     (
                         "R",
                         "No apps indexed yet".to_owned(),
@@ -125,7 +125,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                 }
             }
             Scope::Applications => {
-                if s.apps_loading {
+                if s.catalog.apps_loading {
                     (
                         "R",
                         "Indexing apps…".to_owned(),

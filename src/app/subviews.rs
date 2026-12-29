@@ -13,6 +13,7 @@ impl AppState {
 
     pub fn managed_aliases(&self) -> ManagedAliasList {
         if let Some(cached) = self
+            .catalog
             .managed_lists_cache
             .read()
             .unwrap_or_else(|err| err.into_inner())
@@ -22,13 +23,13 @@ impl AppState {
             return Arc::clone(cached);
         }
         let mut labels: HashMap<&str, &str> = HashMap::new();
-        for app in &self.catalog.apps {
+        for app in &self.catalog.data.apps {
             labels.insert(app.id.as_str(), app.name.as_str());
         }
-        for command in &self.catalog.commands {
+        for command in &self.catalog.data.commands {
             labels.insert(command.id.as_str(), command.name.as_str());
         }
-        for snippet in &self.catalog.snippets {
+        for snippet in &self.catalog.data.snippets {
             labels.insert(snippet.id.as_str(), snippet.name.as_str());
         }
         let aliases = Arc::new(
@@ -45,6 +46,7 @@ impl AppState {
                 .collect::<Vec<_>>(),
         );
         let mut cache = self
+            .catalog
             .managed_lists_cache
             .write()
             .unwrap_or_else(|err| err.into_inner());

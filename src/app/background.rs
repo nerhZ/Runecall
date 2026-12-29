@@ -26,6 +26,7 @@ impl AppState {
     /// Known items for the Hidden & Pinned manager: (id, label, pinned, hidden).
     pub fn managed_items(&self) -> ManagedItemList {
         if let Some(cached) = self
+            .catalog
             .managed_lists_cache
             .read()
             .unwrap_or_else(|err| err.into_inner())
@@ -43,17 +44,17 @@ impl AppState {
                 out.push((id, label, pinned, hidden));
             }
         };
-        for app in &self.catalog.apps {
+        for app in &self.catalog.data.apps {
             if self.local.is_pinned(&app.id) || self.local.is_hidden(&app.id) {
                 push(app.id.clone(), app.name.clone());
             }
         }
-        for command in &self.catalog.commands {
+        for command in &self.catalog.data.commands {
             if self.local.is_pinned(&command.id) || self.local.is_hidden(&command.id) {
                 push(command.id.clone(), command.name.clone());
             }
         }
-        for snippet in &self.catalog.snippets {
+        for snippet in &self.catalog.data.snippets {
             if self.local.is_pinned(&snippet.id) || self.local.is_hidden(&snippet.id) {
                 push(snippet.id.clone(), snippet.name.clone());
             }
@@ -63,7 +64,7 @@ impl AppState {
                 push(clip.id.clone(), clip.collapsed(48));
             }
         }
-        for window in &self.windows {
+        for window in &self.catalog.windows {
             let id = window.id();
             if self.local.is_pinned(&id) || self.local.is_hidden(&id) {
                 push(id, window.title.clone());
@@ -97,6 +98,7 @@ impl AppState {
         }
         let items = Arc::new(out);
         let mut cache = self
+            .catalog
             .managed_lists_cache
             .write()
             .unwrap_or_else(|err| err.into_inner());

@@ -154,21 +154,21 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     let mtime = fs::metadata(&path)
         .ok()
         .and_then(|meta| meta.modified().ok());
-    if mtime.is_some() && state.commands_mtime == mtime {
+    if mtime.is_some() && state.catalog.commands_mtime == mtime {
         return;
     }
     let loaded = load_commands_from_paths(&state.paths);
     let keep_last_good = loaded.parse_failed
-        && (!state.catalog.commands.is_empty() || !state.catalog.snippets.is_empty());
+        && (!state.catalog.data.commands.is_empty() || !state.catalog.data.snippets.is_empty());
     let mut changed = false;
     if !keep_last_good {
-        changed =
-            state.catalog.commands != loaded.commands || state.catalog.snippets != loaded.snippets;
-        state.catalog.commands = loaded.commands;
-        state.catalog.snippets = loaded.snippets;
+        changed = state.catalog.data.commands != loaded.commands
+            || state.catalog.data.snippets != loaded.snippets;
+        state.catalog.data.commands = loaded.commands;
+        state.catalog.data.snippets = loaded.snippets;
     }
-    state.catalog.issues = loaded.issues;
-    state.commands_mtime = loaded.mtime;
+    state.catalog.data.issues = loaded.issues;
+    state.catalog.commands_mtime = loaded.mtime;
     if state.hotkeys.ready {
         state.sync_entry_hotkeys();
     }

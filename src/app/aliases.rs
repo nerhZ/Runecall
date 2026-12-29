@@ -40,9 +40,13 @@ impl AppState {
         }
         if self.in_settings_window(tx) {
             let still_visible = id.is_some_and(|id| {
-                self.applications_visible_indices()
-                    .iter()
-                    .any(|&index| self.catalog.apps.get(index).is_some_and(|app| app.id == id))
+                self.applications_visible_indices().iter().any(|&index| {
+                    self.catalog
+                        .data
+                        .apps
+                        .get(index)
+                        .is_some_and(|app| app.id == id)
+                })
             });
             let key = if still_visible {
                 crate::model::application_control_key("alias", id.unwrap_or_default())
@@ -172,7 +176,7 @@ impl AppState {
         match self.host.kill_process(pid) {
             Ok(()) => {
                 self.notice = Some(Notice::success(format!("Killed {name}")));
-                self.windows = self.host.list_windows();
+                self.catalog.windows = self.host.list_windows();
                 self.invalidate_snapshot();
                 self.recompute(false);
                 tx.focus("query", false);

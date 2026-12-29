@@ -300,6 +300,7 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
     assert!(
         rt.state
             .catalog
+            .data
             .commands
             .iter()
             .any(|command| command.name == "Open GitHub")

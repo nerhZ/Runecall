@@ -13,3 +13,5 @@ mod hotkeys;
 pub(crate) use hotkeys::HotkeysState;
 mod clipboard;
 pub(crate) use clipboard::ClipboardState;
+mod catalog;
+pub(crate) use catalog::CatalogState;

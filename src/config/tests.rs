@@ -558,8 +558,8 @@ fn reload_commands_if_changed_tracks_mtime_and_updates_catalog() {
         preview_window: None,
     });
     reload_commands_if_changed(&mut state);
-    assert!(state.catalog.commands.is_empty());
-    assert!(state.commands_mtime.is_some());
+    assert!(state.catalog.data.commands.is_empty());
+    assert!(state.catalog.commands_mtime.is_some());
 
     fs::write(
             &paths.commands,
@@ -567,21 +567,21 @@ fn reload_commands_if_changed_tracks_mtime_and_updates_catalog() {
         )
         .unwrap();
     // Force the comparison even on filesystems with coarse timestamps.
-    state.commands_mtime = Some(std::time::UNIX_EPOCH);
+    state.catalog.commands_mtime = Some(std::time::UNIX_EPOCH);
     reload_commands_if_changed(&mut state);
-    assert_eq!(state.catalog.commands.len(), 1);
-    assert_eq!(state.catalog.commands[0].name, "Docs");
-    assert!(state.catalog.issues.is_empty());
+    assert_eq!(state.catalog.data.commands.len(), 1);
+    assert_eq!(state.catalog.data.commands[0].name, "Docs");
+    assert!(state.catalog.data.issues.is_empty());
 
     fs::write(&paths.commands, "commands = 7").unwrap();
-    state.commands_mtime = Some(std::time::UNIX_EPOCH);
+    state.catalog.commands_mtime = Some(std::time::UNIX_EPOCH);
     reload_commands_if_changed(&mut state);
     assert_eq!(
-        state.catalog.commands.len(),
+        state.catalog.data.commands.len(),
         1,
         "broken commands.toml keeps last-good commands"
     );
-    assert_eq!(state.catalog.issues.len(), 1);
+    assert_eq!(state.catalog.data.issues.len(), 1);
 
     // Save/load roundtrip preserves Unicode format chars without Debug `\u{...}` syntax.
     let tricky = Settings {

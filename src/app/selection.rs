@@ -7,12 +7,18 @@ impl AppState {
         let row = self.selected_row()?;
         let pattern_str = match row.kind {
             RowKind::Quicklink | RowKind::Command => {
-                let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
+                let command = self
+                    .catalog
+                    .data
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.id == row.id)?;
                 command_invocation_pattern(command)?
             }
             RowKind::Snippet => {
                 let snippet = self
                     .catalog
+                    .data
                     .snippets
                     .iter()
                     .find(|snippet| snippet.id == row.id)?;
@@ -113,7 +119,12 @@ impl AppState {
         };
         let pattern_str = match row.kind {
             RowKind::Quicklink | RowKind::Command => {
-                let Some(command) = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)
+                let Some(command) = self
+                    .catalog
+                    .data
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.id == row.id)
                 else {
                     return false;
                 };
@@ -125,6 +136,7 @@ impl AppState {
             RowKind::Snippet => {
                 let Some(snippet) = self
                     .catalog
+                    .data
                     .snippets
                     .iter()
                     .find(|snippet| snippet.id == row.id)

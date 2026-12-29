@@ -48,7 +48,7 @@ pub(super) fn state_with_paths(
         preview_window: Some(rune::WindowHandle::new(crate::file_preview_window::KEY)),
     });
     fixtures::apply_demo(&mut state);
-    state.windows = windows;
+    state.catalog.windows = windows;
     state.recompute(true);
     state.refresh_overlays();
     (state, host)

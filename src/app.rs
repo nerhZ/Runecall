@@ -528,7 +528,7 @@ pub struct AppState {
     pub settings_suppress_launcher_return: bool,
     pub applications_filter: TextEdit,
     pub applications_visible: Vec<usize>,
-    managed_lists_cache: std::sync::RwLock<ManagedListsCache>,
+    pub catalog: CatalogState,
     pub hotkeys: HotkeysState,
     pub lib_mode: LibAddMode,
     pub lib_name: TextEdit,
@@ -614,12 +614,7 @@ pub struct AppState {
     pub script_fades: ScrollFades,
     pub settings_fades: ScrollFades,
 
-    // Runtime data.
-    pub catalog: Catalog,
     pub config_issues: Vec<String>,
-    pub windows: Vec<WindowEntry>,
-    pub window_count: usize,
-    pub apps_loading: bool,
     pub usage: Usage,
     pub paths: StatePaths,
     pub plugins: Vec<DiscoveredPlugin>,
@@ -655,12 +650,6 @@ pub struct AppState {
     plugins_initialized: bool,
     pub settings: Settings,
     pub local: LocalPrefs,
-    pub commands_mtime: Option<std::time::SystemTime>,
-    /// Extracted icon pixels keyed by app id or icon key. Monogram fallback is used on a miss.
-    pub icons: HashMap<String, Pixels>,
-    icon_order: VecDeque<String>,
-    icon_pending: HashSet<String>,
-    icon_failed: HashSet<String>,
     /// Background-built file index (searched through the `f ` keyword or direct paths). Shared
     /// with `SearchSnapshot` so typing never deep-clones the full list.
     pub files: Arc<Vec<FileEntry>>,
@@ -679,7 +668,6 @@ pub struct AppState {
     pub file_privileged_routes: Vec<PathBuf>,
     pub file_privileged_loading: bool,
     file_privileged_scanned_routes: Vec<PathBuf>,
-    app_hotkey_missing_scans: HashMap<String, u8>,
     /// Files found by an elevated scan, kept separately so normal rescans and watcher batches
     /// never drop them.
     privileged_files: Arc<Vec<FileEntry>>,

@@ -4,7 +4,7 @@ impl AppState {
     /// Refresh state that `hide()` cleared when an in-session flow (capture cancel/error, launch
     /// error, etc.) reopens the overlay without going through `prepare_for_open`.
     pub(super) fn restore_windows_after_reopen(&mut self) {
-        self.windows = self.host.list_windows();
+        self.catalog.windows = self.host.list_windows();
         self.refresh_runtime_counts();
         self.invalidate_snapshot();
         self.sync_timer_worker();

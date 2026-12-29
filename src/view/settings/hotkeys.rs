@@ -193,7 +193,7 @@ pub(super) fn settings_hotkeys_tab(s: &AppState) -> El {
     .collect();
 
     let mut entries = Vec::new();
-    for command in &s.catalog.commands {
+    for command in &s.catalog.data.commands {
         let kind = if command.quicklink.is_some() {
             "Quicklink"
         } else {
@@ -209,7 +209,7 @@ pub(super) fn settings_hotkeys_tab(s: &AppState) -> El {
             &command.hotkey,
         ));
     }
-    for snippet in &s.catalog.snippets {
+    for snippet in &s.catalog.data.snippets {
         let target = crate::model::HotkeyTarget::Entry(snippet.id.clone());
         entries.push(settings_hotkey_row(
             s,
@@ -234,7 +234,7 @@ pub(super) fn settings_hotkeys_tab(s: &AppState) -> El {
     };
 
     let mut app_entries = Vec::new();
-    for app in &s.catalog.apps {
+    for app in &s.catalog.data.apps {
         let Some(chord) = s.local.app_hotkeys.get(&app.id) else {
             continue;
         };

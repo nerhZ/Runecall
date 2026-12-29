@@ -380,10 +380,10 @@ impl AppState {
         self.eval_tz_draft = TextEdit::new(self.settings.evaluation.default_time_zone.clone());
         self.eval_location_draft = TextEdit::new(self.settings.evaluation.default_location.clone());
         self.sync_appearance_drafts();
-        self.catalog.commands = parsed.commands;
-        self.catalog.snippets = parsed.snippets;
-        self.catalog.issues = parsed.issues;
-        self.commands_mtime = std::fs::metadata(&commands_path)
+        self.catalog.data.commands = parsed.commands;
+        self.catalog.data.snippets = parsed.snippets;
+        self.catalog.data.issues = parsed.issues;
+        self.catalog.commands_mtime = std::fs::metadata(&commands_path)
             .ok()
             .and_then(|meta| meta.modified().ok());
         let mut hotkey_error = None;

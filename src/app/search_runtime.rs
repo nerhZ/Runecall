@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn refresh_runtime_counts(&mut self) {
-        self.window_count = self.windows.len();
+        self.catalog.window_count = self.catalog.windows.len();
         self.clipboard.count = self.clipboard.store.len();
     }
 
@@ -250,7 +250,7 @@ impl AppState {
         self.calc_error = output.calc_error;
         self.rebuild_entries();
         self.clipboard.count = self.clipboard.store.len();
-        self.window_count = self.windows.len();
+        self.catalog.window_count = self.catalog.windows.len();
         self.selected = if reset_selection {
             0
         } else {

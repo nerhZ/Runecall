@@ -160,25 +160,25 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
         s.settings.evaluation.rem_base_px = 16.0;
         s.settings.reduced_motion = false;
         s.settings.hotkey = "ctrl+alt+space".into();
-        s.catalog.commands.clear();
+        s.catalog.data.commands.clear();
         s.local.aliases.clear();
-        s.catalog.issues = vec!["old issue".into()];
+        s.catalog.data.issues = vec!["old issue".into()];
     });
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
     rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
     rt.update(|s, tx| s.confirm_backup(tx));
     assert!(matches!(rt.state.modal, Modal::ConfirmImportBackup { .. }));
     assert!(
-        rt.state.catalog.commands.is_empty(),
+        rt.state.catalog.data.commands.is_empty(),
         "not applied before confirm"
     );
     rt.update(|s, tx| s.confirm_import_backup(tx));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
     assert!(rt.state.settings.reduced_motion);
-    assert_eq!(rt.state.catalog.commands.len(), 1);
-    assert_eq!(rt.state.catalog.commands[0].name, "Docs");
-    assert!(rt.state.catalog.issues.is_empty());
+    assert_eq!(rt.state.catalog.data.commands.len(), 1);
+    assert_eq!(rt.state.catalog.data.commands[0].name, "Docs");
+    assert!(rt.state.catalog.data.issues.is_empty());
     assert_eq!(
         rt.state
             .local

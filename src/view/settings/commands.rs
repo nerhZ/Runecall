@@ -147,7 +147,7 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
     }
 
     let mut command_rows = Vec::new();
-    if s.catalog.commands.is_empty() {
+    if s.catalog.data.commands.is_empty() {
         command_rows.push(
             text("No custom commands or quicklinks yet.")
                 .font(theme::style(12.5, 450.0).lh(17.0))
@@ -156,7 +156,7 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
                 .py(12.0),
         );
     } else {
-        for (i, cmd) in s.catalog.commands.iter().enumerate() {
+        for (i, cmd) in s.catalog.data.commands.iter().enumerate() {
             let id = cmd.id.clone();
             let detail = if let Some(q) = &cmd.quicklink {
                 format!("{}  {}", q.pattern, q.url_template)
@@ -216,7 +216,7 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
     }
 
     let mut snippet_rows = Vec::new();
-    if s.catalog.snippets.is_empty() {
+    if s.catalog.data.snippets.is_empty() {
         snippet_rows.push(
             text("No snippets yet. Add one above or press Ctrl+K and choose Save as Snippet on any clipboard entry.")
                 .font(theme::style(12.5, 450.0).lh(17.0))
@@ -226,7 +226,7 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
                 .py(12.0),
         );
     } else {
-        for (i, sn) in s.catalog.snippets.iter().enumerate() {
+        for (i, sn) in s.catalog.data.snippets.iter().enumerate() {
             let id = sn.id.clone();
             let mut title_row = row().gap(8.0).center_y().child(
                 text(sn.name.clone())

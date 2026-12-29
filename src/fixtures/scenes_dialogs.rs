@@ -64,7 +64,7 @@ pub fn scene_calc_error(state: &mut AppState) {
 
 pub fn scene_issues(state: &mut AppState) {
     apply_demo(state);
-    state.catalog.issues = vec![
+    state.catalog.data.issues = vec![
         "commands.toml: command #2 (\"Deploy blog\"): script.cwd is not a directory: C:/dev/blog"
             .into(),
         "commands.toml: command #4 (\"Old link\"): url must start with http:// or https://".into(),

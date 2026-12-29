@@ -7,6 +7,7 @@ impl AppState {
     pub(super) fn snippet_args_complete(&self, snippet_id: &str) -> Option<Vec<(String, String)>> {
         let Some(snippet) = self
             .catalog
+            .data
             .snippets
             .iter()
             .find(|snippet| snippet.id == snippet_id)

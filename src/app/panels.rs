@@ -334,6 +334,7 @@ impl AppState {
 
     pub(super) fn app_row_is_uninstallable(&self, id: &str) -> bool {
         self.catalog
+            .data
             .apps
             .iter()
             .find(|app| app.id == id)

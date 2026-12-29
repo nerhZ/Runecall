@@ -58,10 +58,11 @@ fn application_control_button(key: String, label: String, width: f32, active: bo
 }
 
 fn application_icon(s: &AppState, app: &crate::model::AppEntry) -> El {
-    let pixels = s
-        .icons
-        .get(&app.id)
-        .or_else(|| app.icon_key.as_deref().and_then(|key| s.icons.get(key)));
+    let pixels = s.catalog.icons.get(&app.id).or_else(|| {
+        app.icon_key
+            .as_deref()
+            .and_then(|key| s.catalog.icons.get(key))
+    });
     if let Some(pixels) = pixels {
         el().key(crate::model::application_control_key("icon", &app.id))
             .size(36.0, 36.0)
@@ -271,7 +272,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
         .fill(theme::settings_card_fill())
         .border(1.0, theme::settings_card_border())
         .child(search_row);
-    if s.catalog.apps.is_empty() && s.apps_loading {
+    if s.catalog.data.apps.is_empty() && s.catalog.apps_loading {
         card = card.child(applications_separator()).child(
             text("Loading installed applications...")
                 .font(theme::style(12.5, 480.0))
@@ -279,7 +280,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
                 .padding(16.0),
         );
     } else if indices.is_empty() {
-        let message = if s.catalog.apps.is_empty() {
+        let message = if s.catalog.data.apps.is_empty() {
             "No installed applications found.".to_owned()
         } else {
             format!(
@@ -307,7 +308,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
                     let key = s
                         .applications_visible
                         .get(i)
-                        .and_then(|&app_index| s.catalog.apps.get(app_index))
+                        .and_then(|&app_index| s.catalog.data.apps.get(app_index))
                         .map(|app| crate::model::application_control_key("row", &app.id))
                         .unwrap_or_else(|| format!("applications-row-missing-{i}"));
                     Cow::Owned(key)
@@ -316,7 +317,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
                     let Some(&app_index) = s.applications_visible.get(i) else {
                         return el().w_full().h(APPLICATIONS_ROW_HEIGHT);
                     };
-                    let Some(app) = s.catalog.apps.get(app_index) else {
+                    let Some(app) = s.catalog.data.apps.get(app_index) else {
                         return el().w_full().h(APPLICATIONS_ROW_HEIGHT);
                     };
                     let mut cell = col().w_full().gap(0.0).child(applications_row(s, app));

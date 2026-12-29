@@ -94,12 +94,12 @@ impl AppState {
         {
             return Some(EntryHotkeyOwner::Tool);
         }
-        if self.catalog.commands.iter().any(|c| c.id == id)
-            || self.catalog.snippets.iter().any(|s| s.id == id)
+        if self.catalog.data.commands.iter().any(|c| c.id == id)
+            || self.catalog.data.snippets.iter().any(|s| s.id == id)
         {
             return Some(EntryHotkeyOwner::Library);
         }
-        if self.catalog.apps.iter().any(|app| app.id == id) {
+        if self.catalog.data.apps.iter().any(|app| app.id == id) {
             return Some(EntryHotkeyOwner::App);
         }
         None
@@ -164,12 +164,14 @@ impl AppState {
                         .unwrap_or_default();
                 }
                 self.catalog
+                    .data
                     .commands
                     .iter()
                     .find(|c| &c.id == id)
                     .map(|c| c.hotkey.clone())
                     .or_else(|| {
                         self.catalog
+                            .data
                             .snippets
                             .iter()
                             .find(|s| &s.id == id)
@@ -203,15 +205,15 @@ impl AppState {
             }
             return Some(name);
         }
-        if let Some(command) = self.catalog.commands.iter_mut().find(|c| c.id == id) {
+        if let Some(command) = self.catalog.data.commands.iter_mut().find(|c| c.id == id) {
             command.hotkey = hotkey.to_owned();
             return Some(command.name.clone());
         }
-        if let Some(snippet) = self.catalog.snippets.iter_mut().find(|s| s.id == id) {
+        if let Some(snippet) = self.catalog.data.snippets.iter_mut().find(|s| s.id == id) {
             snippet.hotkey = hotkey.to_owned();
             return Some(snippet.name.clone());
         }
-        if let Some(app) = self.catalog.apps.iter().find(|app| app.id == id) {
+        if let Some(app) = self.catalog.data.apps.iter().find(|app| app.id == id) {
             let name = app.name.clone();
             if hotkey.trim().is_empty() {
                 self.local.app_hotkeys.remove(id);
@@ -235,13 +237,13 @@ impl AppState {
         if *target != HotkeyTarget::Clipboard && matches(&self.settings.clipboard_hotkey) {
             return Some("Already bound to Clipboard History".to_owned());
         }
-        for command in &self.catalog.commands {
+        for command in &self.catalog.data.commands {
             let same_target = matches!(target, HotkeyTarget::Entry(id) if id == &command.id);
             if !same_target && matches(&command.hotkey) {
                 return Some(format!("Already bound to {}", command.name));
             }
         }
-        for snippet in &self.catalog.snippets {
+        for snippet in &self.catalog.data.snippets {
             let same_target = matches!(target, HotkeyTarget::Entry(id) if id == &snippet.id);
             if !same_target && matches(&snippet.hotkey) {
                 return Some(format!("Already bound to {}", snippet.name));
@@ -252,6 +254,7 @@ impl AppState {
             if !same_target && matches(chord) {
                 let name = self
                     .catalog
+                    .data
                     .apps
                     .iter()
                     .find(|app| &app.id == id)
@@ -391,7 +394,7 @@ impl AppState {
     /// from local state with the host.
     pub fn sync_entry_hotkeys(&mut self) {
         let mut desired: Vec<(String, String, String)> = Vec::new();
-        for command in &self.catalog.commands {
+        for command in &self.catalog.data.commands {
             if !command.hotkey.trim().is_empty() {
                 desired.push((
                     command.id.clone(),
@@ -400,7 +403,7 @@ impl AppState {
                 ));
             }
         }
-        for snippet in &self.catalog.snippets {
+        for snippet in &self.catalog.data.snippets {
             if !snippet.hotkey.trim().is_empty() {
                 desired.push((
                     snippet.id.clone(),
@@ -413,7 +416,7 @@ impl AppState {
             if chord.trim().is_empty() {
                 continue;
             }
-            if let Some(app) = self.catalog.apps.iter().find(|app| &app.id == id) {
+            if let Some(app) = self.catalog.data.apps.iter().find(|app| &app.id == id) {
                 desired.push((app.id.clone(), chord.trim().to_owned(), app.name.clone()));
             }
         }
@@ -671,6 +674,7 @@ impl AppState {
         }
         if let Some(command) = self
             .catalog
+            .data
             .commands
             .iter()
             .find(|command| command.id == entry_id)
@@ -740,6 +744,7 @@ impl AppState {
         }
         if let Some(snippet) = self
             .catalog
+            .data
             .snippets
             .iter()
             .find(|snippet| snippet.id == entry_id)
@@ -769,6 +774,7 @@ impl AppState {
         }
         if let Some(app) = self
             .catalog
+            .data
             .apps
             .iter()
             .find(|app| app.id == entry_id)

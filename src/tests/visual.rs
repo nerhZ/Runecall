@@ -73,16 +73,22 @@ fn overflow_cue_appears_only_when_content_exceeds_viewport() {
 
     // Pin enough items to exceed the viewport; the scrollbar cue must appear.
     rt.update(|s, _| {
-        for app in &s.catalog.apps {
+        for app in &s.catalog.data.apps {
             s.local.toggle_pin(&app.id);
         }
-        for command in s.catalog.commands.iter().filter(|c| c.quicklink.is_none()) {
+        for command in s
+            .catalog
+            .data
+            .commands
+            .iter()
+            .filter(|c| c.quicklink.is_none())
+        {
             s.local.toggle_pin(&command.id);
         }
-        for snippet in &s.catalog.snippets {
+        for snippet in &s.catalog.data.snippets {
             s.local.toggle_pin(&snippet.id);
         }
-        for window in &s.windows {
+        for window in &s.catalog.windows {
             s.local.toggle_pin(&window.id());
         }
         s.set_query_text("");
@@ -688,7 +694,7 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     }]);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.window_count, 1);
+    assert_eq!(rt.state.catalog.window_count, 1);
     rt.update(|s, _| s.scope = Scope::Windows);
     rt.state.recompute(true);
     rt.frame(1.0 / 60.0);

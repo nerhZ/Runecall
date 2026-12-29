@@ -18,6 +18,7 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
     assert!(
         rt.state
             .catalog
+            .data
             .commands
             .iter()
             .any(|c| c.name == "Fresh command")
@@ -34,19 +35,20 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
     assert!(
         rt.state
             .catalog
+            .data
             .commands
             .iter()
             .any(|c| c.name == "Fresh command")
     );
-    assert!(!rt.state.catalog.issues.is_empty());
+    assert!(!rt.state.catalog.data.issues.is_empty());
     assert!(rt.find("issues").is_some());
 
     // Fixed file: issue clears and catalogue updates.
     std::fs::write(&commands, "# intentionally empty\n").unwrap();
     rt.update(|s, _| s.on_commands_file_changed());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.catalog.commands.is_empty());
-    assert!(rt.state.catalog.issues.is_empty());
+    assert!(rt.state.catalog.data.commands.is_empty());
+    assert!(rt.state.catalog.data.issues.is_empty());
     assert!(rt.find("issues").is_none());
 }
 

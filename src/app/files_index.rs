@@ -530,8 +530,8 @@ impl AppState {
 
     /// Start the background Start Menu index if it has not been loaded yet.
     pub fn start_initial_index(&mut self) {
-        if !self.catalog.apps_loaded {
-            self.apps_loading = true;
+        if !self.catalog.data.apps_loaded {
+            self.catalog.apps_loading = true;
             self.host.refresh_apps();
         }
     }
@@ -550,7 +550,7 @@ impl AppState {
             || !self.config_issues.is_empty()
             || !self.hotkeys.issues.is_empty()
             || !self.file_issues.is_empty()
-            || self.catalog.all_issues().next().is_some()
+            || self.catalog.data.all_issues().next().is_some()
     }
 
     /// Issues shown in the persistent warning banner(s).
@@ -562,7 +562,7 @@ impl AppState {
         out.extend(self.config_issues.iter().cloned());
         out.extend(self.hotkeys.issues.iter().cloned());
         out.extend(self.file_issues.iter().cloned());
-        out.extend(self.catalog.all_issues().cloned());
+        out.extend(self.catalog.data.all_issues().cloned());
         out
     }
 }

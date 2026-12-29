@@ -26,7 +26,7 @@ impl AppState {
         self.reset_settings_scroll();
         if tab == SettingsTab::Applications {
             if entering_applications {
-                self.icon_failed.clear();
+                self.catalog.icon_failed.clear();
             }
             self.refresh_applications_visible();
             self.sync_applications_icons();
@@ -84,6 +84,7 @@ impl AppState {
         let tokens: Vec<&str> = query.split_whitespace().collect();
         let mut indices: Vec<usize> = self
             .catalog
+            .data
             .apps
             .iter()
             .enumerate()
@@ -106,8 +107,8 @@ impl AppState {
             })
             .collect();
         indices.sort_by(|left, right| {
-            let a = &self.catalog.apps[*left];
-            let b = &self.catalog.apps[*right];
+            let a = &self.catalog.data.apps[*left];
+            let b = &self.catalog.data.apps[*right];
             cmp_ascii_case_insensitive(&a.name, &b.name).then_with(|| a.id.cmp(&b.id))
         });
         indices
@@ -146,19 +147,19 @@ impl AppState {
             let Some(&index) = self.applications_visible.get(position) else {
                 continue;
             };
-            let Some(app) = self.catalog.apps.get(index) else {
+            let Some(app) = self.catalog.data.apps.get(index) else {
                 continue;
             };
-            if self.icons.contains_key(&app.id)
-                || self.icon_pending.contains(&app.id)
-                || self.icon_failed.contains(&app.id)
+            if self.catalog.icons.contains_key(&app.id)
+                || self.catalog.icon_pending.contains(&app.id)
+                || self.catalog.icon_failed.contains(&app.id)
             {
                 continue;
             }
             let Some(request) = self.app_icon_request(app) else {
                 continue;
             };
-            self.icon_pending.insert(request.key.clone());
+            self.catalog.icon_pending.insert(request.key.clone());
             requests.push(request);
         }
         if !requests.is_empty() {
@@ -169,6 +170,7 @@ impl AppState {
     pub fn set_app_enabled(&mut self, id: &str, enabled: bool, _tx: &mut Tx) {
         let Some(name) = self
             .catalog
+            .data
             .apps
             .iter()
             .find(|app| app.id == id)
@@ -593,9 +595,9 @@ impl AppState {
         // immediately and avoid re-extracting icons the launcher just loaded.
         let preserved_icons = if self.visible {
             Some((
-                std::mem::take(&mut self.icons),
-                std::mem::take(&mut self.icon_order),
-                std::mem::take(&mut self.icon_pending),
+                std::mem::take(&mut self.catalog.icons),
+                std::mem::take(&mut self.catalog.icon_order),
+                std::mem::take(&mut self.catalog.icon_pending),
             ))
         } else {
             None
@@ -604,12 +606,12 @@ impl AppState {
             self.hide(tx);
         }
         if let Some((icons, icon_order, icon_pending)) = preserved_icons {
-            self.icons = icons;
-            self.icon_order = icon_order;
-            self.icon_pending = icon_pending;
+            self.catalog.icons = icons;
+            self.catalog.icon_order = icon_order;
+            self.catalog.icon_pending = icon_pending;
         }
         if !already_open {
-            self.icon_failed.clear();
+            self.catalog.icon_failed.clear();
             self.hotkeys.recording = None;
             self.settings_notice = None;
         }

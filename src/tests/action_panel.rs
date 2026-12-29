@@ -272,7 +272,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
     let (mut rt, host) = runtime();
     let before_refresh = host.refresh_apps_calls();
     rt.update(|s, _| {
-        s.catalog.apps = vec![
+        s.catalog.data.apps = vec![
             crate::model::AppEntry {
                 id: "uwp-zeta".into(),
                 name: "Zeta Calc".into(),
@@ -305,7 +305,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
                 icon_key: None,
             },
         ];
-        s.catalog.apps_loaded = true;
+        s.catalog.data.apps_loaded = true;
         s.invalidate_snapshot();
         s.recompute(true);
     });
@@ -342,6 +342,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
     assert!(
         rt.state
             .catalog
+            .data
             .apps
             .iter()
             .all(|app| app.id != "uwp-zeta" && app.id != "uwp-zeta-mail"),
@@ -350,6 +351,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
     assert!(
         rt.state
             .catalog
+            .data
             .apps
             .iter()
             .any(|app| app.id == "uwp-other"),
@@ -393,6 +395,7 @@ fn classic_uninstall_completion_prunes_cached_app_immediately() {
     let shortcut = rt
         .state
         .catalog
+        .data
         .apps
         .iter()
         .find(|app| app.name == "Visual Studio Code")
@@ -404,6 +407,7 @@ fn classic_uninstall_completion_prunes_cached_app_immediately() {
     assert!(
         rt.state
             .catalog
+            .data
             .apps
             .iter()
             .all(|app| app.name != "Visual Studio Code")
@@ -459,6 +463,7 @@ fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
     rt.update(|s, _| {
         let app = s
             .catalog
+            .data
             .apps
             .iter_mut()
             .find(|app| app.name == "Visual Studio Code")
@@ -476,6 +481,7 @@ fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
     assert!(
         rt.state
             .catalog
+            .data
             .apps
             .iter()
             .all(|app| app.name != "Visual Studio Code"),
@@ -508,6 +514,7 @@ fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
     assert!(
         rt.state
             .catalog
+            .data
             .apps
             .iter()
             .all(|app| app.name != "Visual Studio Code")

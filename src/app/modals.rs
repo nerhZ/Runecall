@@ -269,11 +269,11 @@ impl AppState {
     }
 
     pub(super) fn remove_catalog_app_for_shortcut(&mut self, path: &Path) -> bool {
-        let before = self.catalog.apps.len();
-        self.catalog.apps.retain(|app| {
+        let before = self.catalog.data.apps.len();
+        self.catalog.data.apps.retain(|app| {
             app.packaged_id.is_some() || !crate::path_browse::same_path(&app.path, path)
         });
-        let changed = self.catalog.apps.len() != before;
+        let changed = self.catalog.data.apps.len() != before;
         if changed {
             self.refresh_applications_visible();
             self.invalidate_snapshot();
@@ -297,13 +297,13 @@ impl AppState {
     ) {
         if result.is_ok() {
             let family = packaged_family_prefix(&packaged_id);
-            let before = self.catalog.apps.len();
-            self.catalog.apps.retain(|app| {
+            let before = self.catalog.data.apps.len();
+            self.catalog.data.apps.retain(|app| {
                 app.packaged_id
                     .as_deref()
                     .is_none_or(|id| !packaged_family_prefix(id).eq_ignore_ascii_case(family))
             });
-            if self.catalog.apps.len() != before {
+            if self.catalog.data.apps.len() != before {
                 self.refresh_applications_visible();
             }
         }

@@ -8,17 +8,17 @@ impl AppState {
     pub fn reload_catalog(&mut self, tx: &mut Tx) {
         let result = crate::config::load_commands_from_paths(&self.paths);
         let keep_last_good = result.parse_failed
-            && (!self.catalog.commands.is_empty() || !self.catalog.snippets.is_empty());
+            && (!self.catalog.data.commands.is_empty() || !self.catalog.data.snippets.is_empty());
         if !keep_last_good {
-            self.catalog.commands = result.commands;
-            self.catalog.snippets = result.snippets;
+            self.catalog.data.commands = result.commands;
+            self.catalog.data.snippets = result.snippets;
         }
-        self.catalog.issues = result.issues;
-        self.commands_mtime = result.mtime;
+        self.catalog.data.issues = result.issues;
+        self.catalog.commands_mtime = result.mtime;
         if self.hotkeys.ready {
             self.sync_entry_hotkeys();
         }
-        self.apps_loading = true;
+        self.catalog.apps_loading = true;
         self.invalidate_snapshot();
         self.host.refresh_apps();
         self.start_file_index();
@@ -36,22 +36,22 @@ impl AppState {
     /// Called by the background watcher when `commands.toml` changed on disk.
     pub fn on_commands_file_changed(&mut self) {
         let result = crate::config::load_commands_from_paths(&self.paths);
-        let changed = result.commands != self.catalog.commands
-            || result.snippets != self.catalog.snippets
-            || result.issues != self.catalog.issues;
+        let changed = result.commands != self.catalog.data.commands
+            || result.snippets != self.catalog.data.snippets
+            || result.issues != self.catalog.data.issues;
         if !changed {
-            self.commands_mtime = result.mtime;
+            self.catalog.commands_mtime = result.mtime;
             return;
         }
-        self.commands_mtime = result.mtime;
-        self.catalog.issues = result.issues.clone();
+        self.catalog.commands_mtime = result.mtime;
+        self.catalog.data.issues = result.issues.clone();
         // A syntax error / broken edit keeps the last-good commands and shows the parse issue;
         // a deliberately empty but valid file still clears the catalogue.
         let keep_last_good = result.parse_failed
-            && !(self.catalog.commands.is_empty() && self.catalog.snippets.is_empty());
+            && !(self.catalog.data.commands.is_empty() && self.catalog.data.snippets.is_empty());
         if !keep_last_good {
-            self.catalog.commands = result.commands;
-            self.catalog.snippets = result.snippets;
+            self.catalog.data.commands = result.commands;
+            self.catalog.data.snippets = result.snippets;
         }
         if self.hotkeys.ready {
             self.sync_entry_hotkeys();
@@ -66,14 +66,14 @@ impl AppState {
 
     pub fn finish_app_scan(&mut self, apps: Vec<AppEntry>, issues: Vec<String>) {
         let complete_scan = issues.is_empty() && !apps.is_empty();
-        self.catalog.apps = apps;
-        self.catalog.scan_issues = issues;
-        self.catalog.apps_loaded = true;
-        self.apps_loading = false;
+        self.catalog.data.apps = apps;
+        self.catalog.data.scan_issues = issues;
+        self.catalog.data.apps_loaded = true;
+        self.catalog.apps_loading = false;
         self.refresh_applications_visible();
         if complete_scan {
             let before = self.local.app_hotkeys.len();
-            let known_apps = &self.catalog.apps;
+            let known_apps = &self.catalog.data.apps;
             let missing: Vec<String> = self
                 .local
                 .app_hotkeys
@@ -84,7 +84,11 @@ impl AppState {
             // Keep a temporarily missing app's hotkey for one scan before pruning it.
             let mut prune: HashSet<String> = HashSet::new();
             for id in &missing {
-                let count = self.app_hotkey_missing_scans.entry(id.clone()).or_insert(0);
+                let count = self
+                    .catalog
+                    .app_hotkey_missing_scans
+                    .entry(id.clone())
+                    .or_insert(0);
                 *count = count.saturating_add(1);
                 if *count >= 2 {
                     prune.insert(id.clone());
@@ -93,7 +97,7 @@ impl AppState {
             if !prune.is_empty() {
                 self.local.app_hotkeys.retain(|id, _| !prune.contains(id));
             }
-            self.app_hotkey_missing_scans.retain(|id, _| {
+            self.catalog.app_hotkey_missing_scans.retain(|id, _| {
                 !known_apps.iter().any(|app| &app.id == id)
                     && self.local.app_hotkeys.contains_key(id)
             });
@@ -123,11 +127,16 @@ impl AppState {
                 });
             }
             RowKind::App => {
-                let app = self.catalog.apps.iter().find(|app| app.id == row.id)?;
+                let app = self.catalog.data.apps.iter().find(|app| app.id == row.id)?;
                 return self.app_icon_request(app);
             }
             RowKind::Command | RowKind::Quicklink => {
-                let command = self.catalog.commands.iter().find(|cmd| cmd.id == row.id)?;
+                let command = self
+                    .catalog
+                    .data
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.id == row.id)?;
                 let source = match &command.target {
                     LaunchTarget::Shortcut(path) | LaunchTarget::App { path, .. } => {
                         Some(path.to_string_lossy().into_owned())
@@ -183,13 +192,13 @@ impl AppState {
             .collect();
         let mut requests = Vec::new();
         for request in candidates {
-            if self.icons.contains_key(&request.key)
-                || self.icon_pending.contains(&request.key)
-                || self.icon_failed.contains(&request.key)
+            if self.catalog.icons.contains_key(&request.key)
+                || self.catalog.icon_pending.contains(&request.key)
+                || self.catalog.icon_failed.contains(&request.key)
             {
                 continue;
             }
-            self.icon_pending.insert(request.key.clone());
+            self.catalog.icon_pending.insert(request.key.clone());
             requests.push(request);
         }
         if !requests.is_empty() {
@@ -463,24 +472,24 @@ impl AppState {
         // Applications can request an icon for every installed app, so allow enough room for
         // one icon per app while the Settings window is open to avoid evicting rows mid-list.
         let max_cached = if self.settings_window_open {
-            MAX_CACHED_ICONS.max(self.catalog.apps.len())
+            MAX_CACHED_ICONS.max(self.catalog.data.apps.len())
         } else {
             MAX_CACHED_ICONS
         };
         for (key, pixels) in batch {
-            self.icon_pending.remove(&key);
-            self.icon_failed.remove(&key);
-            if self.icons.contains_key(&key) {
-                self.icon_order.retain(|existing| existing != &key);
+            self.catalog.icon_pending.remove(&key);
+            self.catalog.icon_failed.remove(&key);
+            if self.catalog.icons.contains_key(&key) {
+                self.catalog.icon_order.retain(|existing| existing != &key);
             }
-            self.icons.insert(key.clone(), pixels);
-            self.icon_order.push_back(key);
+            self.catalog.icons.insert(key.clone(), pixels);
+            self.catalog.icon_order.push_back(key);
         }
-        while self.icons.len() > max_cached {
-            let Some(oldest) = self.icon_order.pop_front() else {
+        while self.catalog.icons.len() > max_cached {
+            let Some(oldest) = self.catalog.icon_order.pop_front() else {
                 break;
             };
-            self.icons.remove(&oldest);
+            self.catalog.icons.remove(&oldest);
         }
     }
 
@@ -491,8 +500,8 @@ impl AppState {
             return;
         }
         for key in keys {
-            if self.icon_pending.remove(&key) {
-                self.icon_failed.insert(key);
+            if self.catalog.icon_pending.remove(&key) {
+                self.catalog.icon_failed.insert(key);
             }
         }
     }

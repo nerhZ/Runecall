@@ -68,7 +68,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.paths.commands = Some(dir.path().join("commands.toml"));
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:deploy".into(),
             name: "Deploy".into(),
             subtitle: "Ship it".into(),
@@ -117,6 +117,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     let deploy_hotkey = |rt: &Runtime<AppState>| {
         rt.state
             .catalog
+            .data
             .commands
             .iter()
             .find(|command| command.id == "cmd:deploy")
@@ -174,7 +175,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
 fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:open".into(),
             name: "Open Example".into(),
             subtitle: String::new(),
@@ -183,7 +184,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
             quicklink: None,
             hotkey: "ctrl+alt+o".into(),
         });
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:conflict".into(),
             name: "Conflict".into(),
             subtitle: String::new(),
@@ -192,7 +193,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
             quicklink: None,
             hotkey: "ctrl+alt+o".into(),
         });
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:gh".into(),
             name: "GitHub Search".into(),
             subtitle: String::new(),
@@ -204,7 +205,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
             }),
             hotkey: "ctrl+alt+g".into(),
         });
-        s.catalog.snippets.push(crate::model::SnippetEntry {
+        s.catalog.data.snippets.push(crate::model::SnippetEntry {
             id: "snippet:sig".into(),
             name: "Sign off".into(),
             keyword: None,
@@ -270,7 +271,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
 fn hidden_hotkey_launch_refreshes_usage_timestamp() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:clock".into(),
             name: "Clock Check".into(),
             subtitle: String::new(),

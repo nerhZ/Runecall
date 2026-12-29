@@ -4,6 +4,7 @@ impl AppState {
     pub fn invalidate_snapshot(&mut self) {
         self.snapshot_dirty = true;
         let mut cache = self
+            .catalog
             .managed_lists_cache
             .write()
             .unwrap_or_else(|err| err.into_inner());
@@ -40,8 +41,8 @@ impl AppState {
             .map(|(plugin_id, entries)| (plugin_id.clone(), entries.clone()))
             .collect();
         let snapshot = Arc::new(SearchSnapshot {
-            catalog: self.catalog.clone(),
-            windows: self.windows.clone(),
+            catalog: self.catalog.data.clone(),
+            windows: self.catalog.windows.clone(),
             clipboard: clips,
             usage: self.usage.clone(),
             paused: self.clipboard.paused,
@@ -99,10 +100,10 @@ impl AppState {
     }
 
     pub(super) fn release_render_caches(&mut self) {
-        self.icons.clear();
-        self.icon_order.clear();
-        self.icon_pending.clear();
-        self.icon_failed.clear();
+        self.catalog.icons.clear();
+        self.catalog.icon_order.clear();
+        self.catalog.icon_pending.clear();
+        self.catalog.icon_failed.clear();
         self.clipboard.thumbs.clear();
         self.clipboard.preview = None;
         self.clipboard.image_pending.clear();
@@ -210,7 +211,7 @@ impl AppState {
                 self.host.refresh_currency(cache, self.now, false);
             }
         }
-        self.windows = self.host.list_windows();
+        self.catalog.windows = self.host.list_windows();
         // Enforce retention on each summon; pinned entries are exempt.
         self.clipboard.store.set_pinned(&self.local.pinned);
         let before_prune = self.clipboard.store.len();

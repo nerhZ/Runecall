@@ -1,21 +1,23 @@
 use super::*;
 
 pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
-    let app_count = s.catalog.apps.len();
+    let app_count = s.catalog.data.apps.len();
     let maintenance = s
         .catalog
+        .data
         .apps
         .iter()
         .filter(|a| a.tier == crate::model::AppTier::Noise)
         .count();
     let tools = s
         .catalog
+        .data
         .apps
         .iter()
         .filter(|a| a.tier == crate::model::AppTier::Tool)
         .count();
-    let command_count = s.catalog.commands.len();
-    let snippet_count = s.catalog.snippets.len();
+    let command_count = s.catalog.data.commands.len();
+    let snippet_count = s.catalog.data.snippets.len();
     let images = s
         .clipboard
         .store
@@ -105,7 +107,7 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
         ))
         .child(settings_separated_block(
             "diag-block-windows",
-            stat_row("Open windows", s.window_count.to_string()).key("diag-stat-windows"),
+            stat_row("Open windows", s.catalog.window_count.to_string()).key("diag-stat-windows"),
         ))
         .child(settings_separated_block(
             "diag-block-clipboard",

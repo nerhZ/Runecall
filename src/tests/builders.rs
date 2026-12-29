@@ -5,7 +5,7 @@ use crate::model::{CommandEntry, LaunchTarget, Quicklink, ScriptOutputMode};
 
 pub(super) fn add_repo_search_quicklink(rt: &mut Runtime<AppState>) {
     rt.update(|s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: "cmd:repo-search".into(),
             name: "Repo Search".into(),
             subtitle: "Search inside a GitHub repository".into(),
@@ -33,7 +33,7 @@ pub(super) fn push_script_command(
     let pattern = pattern.map(str::to_owned);
     let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
     rt.update(move |s, _| {
-        s.catalog.commands.push(CommandEntry {
+        s.catalog.data.commands.push(CommandEntry {
             id: format!("cmd:{}", name.to_lowercase().replace(' ', "-")),
             name,
             subtitle: "Run test script".into(),
