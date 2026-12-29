@@ -1,3 +1,9 @@
+use std::fs;
+use std::path::PathBuf;
+
+use crate::model::{LaunchTarget, Settings};
+
+use super::paths::*;
 use super::*;
 
 fn paths(dir: &tempfile::TempDir) -> AppPaths {
