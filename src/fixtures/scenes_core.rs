@@ -60,7 +60,7 @@ pub fn scene_clipboard_code(state: &mut AppState) {
     let code = r#"use std::collections::HashMap;
 
 /// Count words in a piece of text while keeping the original spelling.
-pub(super) fn word_counts(input: &str) -> HashMap<&str, usize> {
+fn word_counts(input: &str) -> HashMap<&str, usize> {
     let mut counts = HashMap::new();
     for word in input.split_whitespace() {
         *counts.entry(word).or_insert(0) += 1;
@@ -69,7 +69,7 @@ pub(super) fn word_counts(input: &str) -> HashMap<&str, usize> {
 }
 
 /// Render a frequency table sorted by count (descending) then word.
-pub(super) fn print_report(title: &str, counts: &HashMap<&str, usize>) {
+fn print_report(title: &str, counts: &HashMap<&str, usize>) {
     println!("{title}");
     println!("{}", "-".repeat(title.len()));
     let mut rows: Vec<(&str, usize)> = counts.iter().map(|(w, c)| (*w, *c)).collect();
@@ -79,7 +79,7 @@ pub(super) fn print_report(title: &str, counts: &HashMap<&str, usize>) {
     }
 }
 
-pub(super) fn main() {
+fn main() {
     let sample = "the quick brown fox jumps over the lazy dog \
                   the quick brown fox jumps over the lazy dog again";
     let counts = word_counts(sample);
