@@ -387,7 +387,9 @@ impl AppState {
         if !self.settings.file_search_index_drives {
             self.settings.file_search_index_drives = true;
             self.settings.file_search_disabled_drives = self
-                .system_drives
+                .files
+                .index
+                .drives
                 .iter()
                 .filter(|drive| !crate::file_index::same_root(drive, root))
                 .map(|drive| drive.to_string_lossy().into_owned())

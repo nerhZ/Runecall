@@ -27,7 +27,7 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.hotkeys.recording = None;
-        self.multi_selected.clear();
+        self.files.browser.multi_selected.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.invalidate_snapshot();
@@ -167,7 +167,7 @@ impl AppState {
         }
         if paste_files_shortcut(ev)
             && self.path_browse_dir().is_some()
-            && self.file_clipboard.is_some()
+            && self.files.browser.clipboard.is_some()
         {
             self.paste_file_clipboard(tx);
             return true;

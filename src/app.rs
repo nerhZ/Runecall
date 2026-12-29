@@ -433,13 +433,7 @@ pub struct AppState {
     pub save_error: Option<String>,
     pub backup_draft: TextEdit,
     pub backup_error: Option<String>,
-    /// Row IDs checked via `Ctrl+Space` for batch path-browser actions.
-    pub multi_selected: Vec<String>,
-    /// Internal file-manager clipboard populated by Copy/Cut File.
-    pub file_clipboard: Option<FileClipboard>,
-    /// Path-browser history stacks stored as query strings to preserve separator style.
-    pub path_back: Vec<String>,
-    pub path_forward: Vec<String>,
+    pub files: FilesState,
     pub scope: Scope,
     pub emoji_tab: crate::emoji::EmojiTab,
     pub emoji_category: crate::emoji::EmojiCategory,
@@ -471,13 +465,6 @@ pub struct AppState {
     pub system: SystemControlsState,
     pub settings_ui: SettingsUiState,
     pub plugins: PluginsState,
-    pub preview_window_open: bool,
-    pub preview_window: Option<rune::WindowHandle>,
-    pub preview_window_wrap: bool,
-    pub preview_window_scroll_offset: f32,
-    pub preview_window_scroll_max: f32,
-    pub preview_window_scroll_viewport: f32,
-    pub preview_window_scroll_pending_reset: bool,
     pub catalog: CatalogState,
     pub hotkeys: HotkeysState,
     pub weather: WeatherState,
@@ -532,35 +519,9 @@ pub struct AppState {
     pub paths: StatePaths,
     pub settings: Settings,
     pub local: LocalPrefs,
-    /// Background-built file index (searched through the `f ` keyword or direct paths). Shared
-    /// with `SearchSnapshot` so typing never deep-clones the full list.
-    pub files: Arc<Vec<FileEntry>>,
-    pub files_loading: bool,
-    pub file_scan_dirs_scanned: usize,
-    pub file_scan_files_found: usize,
-    /// Indeterminate progress-bar fill fraction while the background scan runs.
-    pub file_scan_progress: Live<f32>,
-    pub file_issues: Vec<String>,
-    pub file_index_generation: u64,
-    file_index_roots: Vec<PathBuf>,
-    file_index_options: crate::file_index::FileScanOptions,
-    /// Cached fixed-drive roots for Files/Diagnostics rendering and effective-root queries.
-    pub system_drives: Vec<PathBuf>,
-    /// Protected folders skipped by the last normal scan because they need admin/sudo access.
-    pub file_privileged_routes: Vec<PathBuf>,
-    pub file_privileged_loading: bool,
-    file_privileged_scanned_routes: Vec<PathBuf>,
-    /// Files found by an elevated scan, kept separately so normal rescans and watcher batches
-    /// never drop them.
-    privileged_files: Arc<Vec<FileEntry>>,
-    /// Latest bounded preview for the selected file/folder row.
-    pub file_preview: Option<crate::file_preview::FilePreview>,
-    pub file_preview_generation: u64,
-    file_preview_path: Option<PathBuf>,
     /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
     pub local_writable: bool,
     pub startup_enabled: bool,
-    pub path_browsing: bool,
     pub usage_writable: bool,
 
     // Search worker / snapshot cache.

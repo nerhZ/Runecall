@@ -561,7 +561,12 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
-    let multi_checked = s.multi_selected.iter().any(|id| id == &row_data.id);
+    let multi_checked = s
+        .files
+        .browser
+        .multi_selected
+        .iter()
+        .any(|id| id == &row_data.id);
     let destructive = row_data.action.destructive();
     let accent = if destructive {
         theme::rose()

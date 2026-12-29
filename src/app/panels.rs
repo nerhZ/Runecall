@@ -123,23 +123,23 @@ impl AppState {
                 _ => None,
             })
         };
-        if path == self.file_preview_path {
+        if path == self.files.preview.path {
             return;
         }
-        self.file_preview_path = path.clone();
-        self.file_preview_generation = self.file_preview_generation.wrapping_add(1);
-        self.file_preview = None;
+        self.files.preview.path = path.clone();
+        self.files.preview.generation = self.files.preview.generation.wrapping_add(1);
+        self.files.preview.current = None;
         if let Some(path) = path {
-            let generation = self.file_preview_generation;
+            let generation = self.files.preview.generation;
             self.host
                 .load_file_preview(FilePreviewRequest { generation, path });
         }
     }
 
     pub fn reset_file_preview(&mut self) {
-        self.file_preview_generation = self.file_preview_generation.wrapping_add(1);
-        self.file_preview_path = None;
-        self.file_preview = None;
+        self.files.preview.generation = self.files.preview.generation.wrapping_add(1);
+        self.files.preview.path = None;
+        self.files.preview.current = None;
     }
 
     /// Completion hook from the preview worker; stale generations are discarded.
@@ -148,15 +148,17 @@ impl AppState {
         generation: u64,
         preview: crate::file_preview::FilePreview,
     ) {
-        if generation != self.file_preview_generation {
+        if generation != self.files.preview.generation {
             return;
         }
         if self
-            .file_preview_path
+            .files
+            .preview
+            .path
             .as_deref()
             .is_some_and(|path| crate::path_browse::same_path(path, &preview.path))
         {
-            self.file_preview = Some(preview);
+            self.files.preview.current = Some(preview);
         }
     }
 
@@ -170,14 +172,14 @@ impl AppState {
     pub fn can_open_preview_window(&self) -> bool {
         self.modal == Modal::None
             && self.subview.is_none()
-            && !self.preview_window_open
+            && !self.files.preview_window.open
             && self.selected_preview_path().is_some()
     }
 
     /// Open the detached preview window for the selected file or folder.
     pub fn open_preview_window(&mut self) {
-        if self.preview_window_open {
-            if let Some(handle) = &self.preview_window {
+        if self.files.preview_window.open {
+            if let Some(handle) = &self.files.preview_window.handle {
                 handle.focus();
             }
             return;
@@ -185,15 +187,15 @@ impl AppState {
         if !self.can_open_preview_window() {
             return;
         }
-        let Some(handle) = self.preview_window.clone() else {
+        let Some(handle) = self.files.preview_window.handle.clone() else {
             return;
         };
         self.sync_file_preview();
-        self.preview_window_open = true;
-        self.preview_window_wrap = true;
-        self.preview_window_scroll_offset = 0.0;
-        self.preview_window_scroll_max = 0.0;
-        self.preview_window_scroll_pending_reset = true;
+        self.files.preview_window.open = true;
+        self.files.preview_window.wrap = true;
+        self.files.preview_window.scroll_offset = 0.0;
+        self.files.preview_window.scroll_max = 0.0;
+        self.files.preview_window.scroll_pending_reset = true;
         self.place_preview_on_launcher_monitor(&handle);
         handle.open();
         handle.focus();
@@ -201,29 +203,29 @@ impl AppState {
 
     /// Reset the preview scroll from the preview window's own transaction once it becomes visible.
     pub fn poll_preview_window(&mut self, tx: &mut Tx) {
-        if self.preview_window_open && self.preview_window_scroll_pending_reset {
-            self.preview_window_scroll_pending_reset = false;
+        if self.files.preview_window.open && self.files.preview_window.scroll_pending_reset {
+            self.files.preview_window.scroll_pending_reset = false;
             tx.scroll_to_instant("preview-window-scroll", 0.0, 0.0);
         }
     }
 
     pub fn close_preview_window(&mut self, tx: &mut Tx) {
-        let was_open = self.preview_window_open;
-        self.preview_window_open = false;
+        let was_open = self.files.preview_window.open;
+        self.files.preview_window.open = false;
         if was_open {
             self.focused_once = true;
             tx.focus_window(crate::file_preview_window::MAIN_WINDOW_KEY);
         }
         if tx.window_key() == Some(crate::file_preview_window::KEY) {
             tx.close_window();
-        } else if let Some(handle) = &self.preview_window {
+        } else if let Some(handle) = &self.files.preview_window.handle {
             handle.close();
         }
     }
 
     pub fn preview_window_closed(&mut self, tx: &mut Tx) {
-        let was_open = self.preview_window_open;
-        self.preview_window_open = false;
+        let was_open = self.files.preview_window.open;
+        self.files.preview_window.open = false;
         if was_open {
             self.focused_once = true;
             tx.focus_window(crate::file_preview_window::MAIN_WINDOW_KEY);
@@ -231,16 +233,16 @@ impl AppState {
     }
 
     pub(super) fn dismiss_preview_window(&mut self) {
-        if self.preview_window_open {
-            self.preview_window_open = false;
-            if let Some(handle) = &self.preview_window {
+        if self.files.preview_window.open {
+            self.files.preview_window.open = false;
+            if let Some(handle) = &self.files.preview_window.handle {
                 handle.close();
             }
         }
-        self.preview_window_scroll_offset = 0.0;
-        self.preview_window_scroll_max = 0.0;
-        self.preview_window_scroll_viewport = 0.0;
-        self.preview_window_scroll_pending_reset = false;
+        self.files.preview_window.scroll_offset = 0.0;
+        self.files.preview_window.scroll_max = 0.0;
+        self.files.preview_window.scroll_viewport = 0.0;
+        self.files.preview_window.scroll_pending_reset = false;
     }
 
     pub(super) fn place_preview_on_launcher_monitor(&mut self, handle: &rune::WindowHandle) {
@@ -283,7 +285,7 @@ impl AppState {
     }
 
     pub fn handle_preview_window_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.preview_window_open {
+        if !self.files.preview_window.open {
             return false;
         }
         if ev.key == Key::Escape
@@ -298,38 +300,38 @@ impl AppState {
             && !ev.mods.alt
             && ctrl_char(ev).is_some_and(|ch| ch.eq_ignore_ascii_case(&'y'))
         {
-            self.preview_window_wrap = !self.preview_window_wrap;
-            self.preview_window_scroll_offset = 0.0;
+            self.files.preview_window.wrap = !self.files.preview_window.wrap;
+            self.files.preview_window.scroll_offset = 0.0;
             tx.scroll_to_instant("preview-window-scroll", 0.0, 0.0);
             return true;
         }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
             return false;
         }
-        let page = (self.preview_window_scroll_viewport * 0.8).max(120.0);
+        let page = (self.files.preview_window.scroll_viewport * 0.8).max(120.0);
         let delta = match ev.key {
             Key::Down => Some(56.0),
             Key::Up => Some(-56.0),
             Key::PageDown => Some(page),
             Key::PageUp => Some(-page),
-            Key::Home => Some(-self.preview_window_scroll_max),
-            Key::End => Some(self.preview_window_scroll_max),
+            Key::Home => Some(-self.files.preview_window.scroll_max),
+            Key::End => Some(self.files.preview_window.scroll_max),
             _ => None,
         };
         let Some(delta) = delta else {
             return false;
         };
-        let target = (self.preview_window_scroll_offset + delta)
-            .clamp(0.0, self.preview_window_scroll_max.max(0.0));
-        self.preview_window_scroll_offset = target;
+        let target = (self.files.preview_window.scroll_offset + delta)
+            .clamp(0.0, self.files.preview_window.scroll_max.max(0.0));
+        self.files.preview_window.scroll_offset = target;
         tx.scroll_to("preview-window-scroll", 0.0, target);
         true
     }
 
     pub fn update_preview_window_scroll(&mut self, offset: f32, max: f32, viewport: f32) {
-        self.preview_window_scroll_offset = offset.max(0.0);
-        self.preview_window_scroll_max = max.max(0.0);
-        self.preview_window_scroll_viewport = viewport.max(0.0);
+        self.files.preview_window.scroll_offset = offset.max(0.0);
+        self.files.preview_window.scroll_max = max.max(0.0);
+        self.files.preview_window.scroll_viewport = viewport.max(0.0);
     }
 
     pub(super) fn app_row_is_uninstallable(&self, id: &str) -> bool {

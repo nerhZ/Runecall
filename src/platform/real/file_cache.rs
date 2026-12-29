@@ -383,7 +383,7 @@ pub(super) fn apply_file_watch_request(
             // The initial cache write may not have landed yet (or the cache is unreadable);
             // ask the UI thread for a fresh scan instead of dropping the update.
             handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                if generation == s.file_index_generation {
+                if generation == s.files.index.generation {
                     s.on_file_watch_rescan();
                 }
             });

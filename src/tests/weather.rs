@@ -971,7 +971,7 @@ fn detached_preview_window_renders_log_wrap_toggle_and_closes_on_space() {
     assert!(rt.find("preview-window-card").is_some());
     assert!(rt.find("preview-window-scroll").is_some());
     assert!(rt.find("preview-window-footer").is_some());
-    assert!(rt.state.preview_window_wrap);
+    assert!(rt.state.files.preview_window.wrap);
 
     rt.update(|s, _| s.update_preview_window_scroll(0.0, 20_000.0, 400.0));
     let page_down = key(Key::PageDown);
@@ -979,20 +979,20 @@ fn detached_preview_window_renders_log_wrap_toggle_and_closes_on_space() {
         assert!(s.handle_preview_window_key(&page_down, tx));
     });
     assert_eq!(
-        rt.state.preview_window_scroll_offset, 320.0,
+        rt.state.files.preview_window.scroll_offset, 320.0,
         "PageDown should move by roughly one viewport, not 80% of the document"
     );
     let page_up = key(Key::PageUp);
     rt.update(|s, tx| {
         assert!(s.handle_preview_window_key(&page_up, tx));
     });
-    assert_eq!(rt.state.preview_window_scroll_offset, 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll_offset, 0.0);
 
     let ctrl_y = with_mods(Key::Text("y".into()), ctrl());
     rt.update(|s, tx| {
         assert!(s.handle_preview_window_key(&ctrl_y, tx));
     });
-    assert!(!rt.state.preview_window_wrap);
+    assert!(!rt.state.files.preview_window.wrap);
     rt.frame(1.0 / 60.0);
     assert!(
         rt.find("preview-window-scroll").is_some(),
@@ -1003,7 +1003,7 @@ fn detached_preview_window_renders_log_wrap_toggle_and_closes_on_space() {
     rt.update(|s, tx| {
         assert!(s.handle_preview_window_key(&space, tx));
     });
-    assert!(!rt.state.preview_window_open);
+    assert!(!rt.state.files.preview_window.open);
 }
 
 #[test]
@@ -1043,37 +1043,37 @@ fn ctrl_enter_opens_detached_preview_next_to_open_in_footer() {
     );
     send(&mut rt, ctrl_shift_o);
     assert!(
-        !rt.state.preview_window_open,
+        !rt.state.files.preview_window.open,
         "the old Ctrl+Shift+O shortcut must not open preview"
     );
 
     send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert!(rt.state.preview_window_open);
-    assert!(rt.state.preview_window_scroll_pending_reset);
+    assert!(rt.state.files.preview_window.open);
+    assert!(rt.state.files.preview_window.scroll_pending_reset);
     assert!(!rt.state.can_open_preview_window());
     rt.update(|s, tx| {
         s.poll_preview_window(tx);
-        assert!(!s.preview_window_scroll_pending_reset);
+        assert!(!s.files.preview_window.scroll_pending_reset);
     });
 
     let space = key(Key::Text(" ".into()));
     rt.update(|s, tx| {
         assert!(s.handle_preview_window_key(&space, tx));
     });
-    assert!(!rt.state.preview_window_open);
+    assert!(!rt.state.files.preview_window.open);
 
     // Ctrl+Enter also opens preview while the Action Panel is focused.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     send(&mut rt, with_mods(Key::Enter, ctrl()));
-    assert!(rt.state.preview_window_open);
+    assert!(rt.state.files.preview_window.open);
     assert!(!rt.state.panel_open);
     rt.update(|s, tx| {
         s.close_preview_window(tx);
-        s.preview_window = None;
+        s.files.preview_window.handle = None;
         s.open_preview_window();
         assert!(
-            !s.preview_window_open,
+            !s.files.preview_window.open,
             "preview must not open without a window handle"
         );
     });
@@ -1083,11 +1083,11 @@ fn ctrl_enter_opens_detached_preview_next_to_open_in_footer() {
 fn window_close_dismisses_detached_preview() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| fixtures::scene_preview_window(s));
-    assert!(rt.state.preview_window_open);
+    assert!(rt.state.files.preview_window.open);
     rt.update(|s, _| s.handle_window_closed());
-    assert!(!rt.state.preview_window_open);
-    assert_eq!(rt.state.preview_window_scroll_offset, 0.0);
-    assert_eq!(rt.state.preview_window_scroll_max, 0.0);
-    assert_eq!(rt.state.preview_window_scroll_viewport, 0.0);
-    assert!(!rt.state.preview_window_scroll_pending_reset);
+    assert!(!rt.state.files.preview_window.open);
+    assert_eq!(rt.state.files.preview_window.scroll_offset, 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll_max, 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll_viewport, 0.0);
+    assert!(!rt.state.files.preview_window.scroll_pending_reset);
 }

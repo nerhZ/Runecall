@@ -178,7 +178,7 @@ impl AppState {
                 out.push(PanelAction::MoveFile);
                 out.push(PanelAction::RecycleFile);
                 if path_browsing {
-                    if self.file_clipboard.is_some() {
+                    if self.files.browser.clipboard.is_some() {
                         out.push(PanelAction::PasteFiles);
                     }
                     out.push(PanelAction::NewFolder);
@@ -186,10 +186,10 @@ impl AppState {
                     if self.browse_parent_target().is_some() {
                         out.push(PanelAction::ParentFolder);
                     }
-                    if !self.path_back.is_empty() {
+                    if !self.files.browser.back.is_empty() {
                         out.push(PanelAction::PathBack);
                     }
-                    if !self.path_forward.is_empty() {
+                    if !self.files.browser.forward.is_empty() {
                         out.push(PanelAction::PathForward);
                     }
                 } else if self.browse_parent_target().is_some() {
@@ -219,15 +219,15 @@ impl AppState {
                         out.push(PanelAction::ParentFolder);
                     }
                     if path_browsing {
-                        if self.file_clipboard.is_some() {
+                        if self.files.browser.clipboard.is_some() {
                             out.push(PanelAction::PasteFiles);
                         }
                         out.push(PanelAction::NewFolder);
                         out.push(PanelAction::NewFile);
-                        if !self.path_back.is_empty() {
+                        if !self.files.browser.back.is_empty() {
                             out.push(PanelAction::PathBack);
                         }
-                        if !self.path_forward.is_empty() {
+                        if !self.files.browser.forward.is_empty() {
                             out.push(PanelAction::PathForward);
                         }
                     }

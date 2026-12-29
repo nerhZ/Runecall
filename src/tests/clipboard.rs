@@ -1201,7 +1201,7 @@ fn file_preview_requests_and_renders_bounded_preview() {
     rt.update(|s, _| {
         s.finish_file_preview(stale, crate::file_preview::build_preview(&file));
     });
-    assert!(rt.state.file_preview.is_none());
+    assert!(rt.state.files.preview.current.is_none());
     rt.update(|s, _| s.refresh_overlays());
     rt.frame(1.0 / 60.0);
     let current = host
@@ -1215,7 +1215,7 @@ fn file_preview_requests_and_renders_bounded_preview() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.file_preview.is_some());
+    assert!(rt.state.files.preview.current.is_some());
     assert!(rt.find("file-preview-scroll").is_some());
 }
 

@@ -67,9 +67,9 @@ impl AppState {
             self.host.plugin_request(PluginHostRequest::ReapIdle);
         }
         self.tab_switch_anim = false;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -122,7 +122,7 @@ impl AppState {
             && self.focused_once
             && self.settings.close_on_focus_loss
             && !self.plugins.oauth_in_flight
-            && !self.preview_window_open
+            && !self.files.preview_window.open
         {
             self.hide(tx);
         }
@@ -168,9 +168,9 @@ impl AppState {
         self.host
             .cancel_plugin_artwork(self.plugins.artwork_generation);
         self.tab_switch_anim = false;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();

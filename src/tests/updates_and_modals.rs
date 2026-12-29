@@ -847,7 +847,7 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.set_query_text(&crate::path_browse::dir_query(dir.path()));
-        s.file_clipboard = Some(crate::app::FileClipboard {
+        s.files.browser.clipboard = Some(crate::app::FileClipboard {
             paths: vec![source.clone()],
             cut: false,
         });

@@ -5,7 +5,7 @@ pub fn file_preview_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
     cx.press_on_return();
     cx.focus_ring(2.0, 1.0, theme::accent());
-    let preview = s.file_preview.as_ref();
+    let preview = s.files.preview.current.as_ref();
     let fallback_name = s
         .selected_preview_path()
         .and_then(|path| {
@@ -102,7 +102,7 @@ pub fn file_preview_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(footer_hint("Space / Esc", "Close"))
         .child(footer_hint(
             "Ctrl+Y",
-            if s.preview_window_wrap {
+            if s.files.preview_window.wrap {
                 "No wrap"
             } else {
                 "Wrap"
@@ -159,15 +159,15 @@ fn preview_window_text(
     } else {
         body.font(theme::style(12.0, 450.0).lh(19.0))
     };
-    if s.preview_window_wrap {
+    if s.files.preview_window.wrap {
         body = body.wrap();
     }
-    let inner = if s.preview_window_wrap {
+    let inner = if s.files.preview_window.wrap {
         col().w_full().padding(16.0).child(body)
     } else {
         col().padding(16.0).child(body)
     };
-    let scroll = if s.preview_window_wrap {
+    let scroll = if s.files.preview_window.wrap {
         col()
             .key("preview-window-scroll")
             .w_full()

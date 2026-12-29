@@ -342,9 +342,9 @@ pub fn apply_demo(state: &mut AppState) {
         .thumbs
         .insert("clip-demo-image".to_owned(), demo_image_pixels());
     state.clipboard.preview = None;
-    state.files = std::sync::Arc::new(Vec::new());
-    state.files_loading = false;
-    state.file_issues.clear();
+    state.files.index.entries = std::sync::Arc::new(Vec::new());
+    state.files.index.loading = false;
+    state.files.index.issues.clear();
     state.query = rune::TextEdit::new("");
     state.query.focused = true;
     state.scope = Scope::All;

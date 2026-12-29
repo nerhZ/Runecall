@@ -953,7 +953,7 @@ fn privileged_routes_still_unreadable_after_elevation_are_not_retried() {
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| {
         s.finish_file_index_for(generation, Vec::new(), Vec::new(), vec![route.clone()]);
     });
@@ -964,9 +964,9 @@ fn privileged_routes_still_unreadable_after_elevation_are_not_retried() {
         s.finish_privileged_file_scan_for(generation, Vec::new(), Vec::new(), vec![route.clone()]);
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.file_privileged_loading);
+    assert!(!rt.state.files.index.privileged_loading);
     assert!(
-        rt.state.file_privileged_routes.is_empty(),
+        rt.state.files.index.privileged_routes.is_empty(),
         "permanently unreadable routes should not loop UAC prompts"
     );
 }
@@ -988,7 +988,7 @@ fn privileged_scan_preserves_routes_outside_submitted_roots() {
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| {
         s.finish_file_index_for(
             generation,
@@ -1011,14 +1011,18 @@ fn privileged_scan_preserves_routes_outside_submitted_roots() {
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state
-            .file_privileged_routes
+            .files
+            .index
+            .privileged_routes
             .iter()
             .any(|route| crate::file_index::same_root(route, &submitted)),
         "submitted route that remained unreadable is dropped"
     );
     assert!(
         rt.state
-            .file_privileged_routes
+            .files
+            .index
+            .privileged_routes
             .iter()
             .any(|route| crate::file_index::same_root(route, &outside)),
         "skipped route outside the submitted roots is preserved"

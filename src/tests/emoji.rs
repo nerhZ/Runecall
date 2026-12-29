@@ -403,7 +403,7 @@ fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.set_query_text(&crate::path_browse::dir_query(dest_dir.path()));
-        s.file_clipboard = Some(crate::app::FileClipboard {
+        s.files.browser.clipboard = Some(crate::app::FileClipboard {
             paths: vec![source.clone()],
             cut: false,
         });
@@ -431,7 +431,7 @@ fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
     std::fs::create_dir(&sub).unwrap();
     rt.update(|s, _| {
         s.set_query_text(&crate::path_browse::dir_query(&sub));
-        s.file_clipboard = Some(crate::app::FileClipboard {
+        s.files.browser.clipboard = Some(crate::app::FileClipboard {
             paths: vec![sub.clone()],
             cut: false,
         });

@@ -59,7 +59,7 @@ impl AppState {
             locale: self.eval.locale.clone(),
             live_eval: self.eval.live.clone(),
             options: self.search_options(),
-            files: Arc::clone(&self.files),
+            files: Arc::clone(&self.files.index.entries),
             timers: self.timers.data.clone(),
             brightness: self.system.brightness.clone(),
             system_status: self.system.status.clone(),
@@ -198,9 +198,9 @@ impl AppState {
         self.weather.error = None;
         self.weather.hero_prev = None;
         self.weather.hero_seen = None;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();

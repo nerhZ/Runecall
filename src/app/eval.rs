@@ -57,9 +57,9 @@ impl AppState {
         self.query.focused = true;
         self.selected = 0;
         self.notice = None;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();

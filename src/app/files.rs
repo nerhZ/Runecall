@@ -27,12 +27,23 @@ impl AppState {
         if matches!(
             row.action,
             Action::OpenFile { .. } | Action::BrowseFolder { .. }
-        ) && self.multi_selected.iter().any(|id| id == &row.id)
+        ) && self
+            .files
+            .browser
+            .multi_selected
+            .iter()
+            .any(|id| id == &row.id)
         {
             let paths: Vec<PathBuf> = self
                 .results
                 .iter()
-                .filter(|candidate| self.multi_selected.iter().any(|id| id == &candidate.id))
+                .filter(|candidate| {
+                    self.files
+                        .browser
+                        .multi_selected
+                        .iter()
+                        .any(|id| id == &candidate.id)
+                })
                 .filter_map(|candidate| match &candidate.action {
                     Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
                     _ => None,
@@ -78,7 +89,12 @@ impl AppState {
         matches!(
             row.action,
             Action::OpenFile { .. } | Action::BrowseFolder { .. }
-        ) && self.multi_selected.iter().any(|id| id == &row.id)
+        ) && self
+            .files
+            .browser
+            .multi_selected
+            .iter()
+            .any(|id| id == &row.id)
             && self.context_paths(row).len() > 1
     }
 
@@ -101,10 +117,16 @@ impl AppState {
             return false;
         }
         let id = row.id.clone();
-        if let Some(pos) = self.multi_selected.iter().position(|item| item == &id) {
-            self.multi_selected.remove(pos);
+        if let Some(pos) = self
+            .files
+            .browser
+            .multi_selected
+            .iter()
+            .position(|item| item == &id)
+        {
+            self.files.browser.multi_selected.remove(pos);
         } else {
-            self.multi_selected.push(id);
+            self.files.browser.multi_selected.push(id);
         }
         self.refresh_panel_actions();
         let _ = tx;
@@ -116,8 +138,8 @@ impl AppState {
         let text = crate::path_browse::dir_query_like(&self.query.text, path);
         let same_query = self.query.text.trim() == text.trim();
         if !same_query && crate::path_browse::parse_path_query(&self.query.text).is_some() {
-            self.path_back.push(self.query.text.clone());
-            self.path_forward.clear();
+            self.files.browser.back.push(self.query.text.clone());
+            self.files.browser.forward.clear();
         }
         self.set_query_text(&text);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
@@ -136,9 +158,9 @@ impl AppState {
     /// Walk the path-browser history stack (`forward=false` is Back, `forward=true` is Forward).
     pub fn navigate_path_history(&mut self, forward: bool, tx: &mut Tx) -> bool {
         let target = if forward {
-            self.path_forward.pop()
+            self.files.browser.forward.pop()
         } else {
-            self.path_back.pop()
+            self.files.browser.back.pop()
         };
         let Some(target) = target else {
             return false;
@@ -146,9 +168,9 @@ impl AppState {
         let current = self.query.text.clone();
         if crate::path_browse::parse_path_query(&current).is_some() {
             if forward {
-                self.path_back.push(current);
+                self.files.browser.back.push(current);
             } else {
-                self.path_forward.push(current);
+                self.files.browser.forward.push(current);
             }
         }
         self.set_query_text(&target);
@@ -233,7 +255,7 @@ impl AppState {
     }
 
     pub(super) fn paste_file_clipboard(&mut self, tx: &mut Tx) {
-        let Some(clip) = self.file_clipboard.clone() else {
+        let Some(clip) = self.files.browser.clipboard.clone() else {
             return;
         };
         let Some(dest) = self.path_browse_dir() else {
@@ -328,14 +350,14 @@ impl AppState {
             self.notice = Some(Notice::error(format!("Could not paste: {err}")));
             if clip.cut && !changes.is_empty() {
                 let moved: Vec<PathBuf> = changes.iter().map(|(old, _)| old.clone()).collect();
-                if let Some(clipboard) = self.file_clipboard.as_mut() {
+                if let Some(clipboard) = self.files.browser.clipboard.as_mut() {
                     clipboard.paths.retain(|path| {
                         !moved
                             .iter()
                             .any(|moved| crate::path_browse::same_path(path, moved))
                     });
                     if clipboard.paths.is_empty() {
-                        self.file_clipboard = None;
+                        self.files.browser.clipboard = None;
                     }
                 }
             }
@@ -359,9 +381,9 @@ impl AppState {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "item".to_owned());
         if clip.cut {
-            self.file_clipboard = None;
+            self.files.browser.clipboard = None;
         }
-        self.multi_selected.clear();
+        self.files.browser.multi_selected.clear();
         self.notice = Some(Notice::success(if clip.cut {
             if count == 1 {
                 format!("Moved \"{first_name}\" here")
@@ -396,7 +418,7 @@ impl AppState {
             }
             let handled = self.paths.file_index.clone().is_some_and(|cache_path| {
                 self.host.apply_file_watch(FileWatchRequest {
-                    generation: self.file_index_generation,
+                    generation: self.files.index.generation,
                     roots: roots.clone(),
                     options: options.clone(),
                     changed: changed.clone(),
@@ -405,7 +427,7 @@ impl AppState {
             });
             if !handled
                 && crate::file_index::apply_path_changes(
-                    Arc::make_mut(&mut self.files),
+                    Arc::make_mut(&mut self.files.index.entries),
                     &roots,
                     &options,
                     &changed,
@@ -414,7 +436,7 @@ impl AppState {
                 self.save_file_index_cache();
             }
         }
-        self.multi_selected.clear();
+        self.files.browser.multi_selected.clear();
         let old_query = self.query.text.clone();
         if let Some(parsed) = crate::path_browse::parse_path_query(&old_query)
             && let Some((old_path, new_path)) = changes

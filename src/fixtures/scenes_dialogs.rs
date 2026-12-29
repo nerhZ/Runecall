@@ -3,7 +3,7 @@ use super::*;
 /// Install deterministic detached-preview data for interaction tests.
 pub fn install_preview_window_demo(state: &mut AppState) {
     apply_demo(state);
-    state.files = std::sync::Arc::new(demo_files());
+    state.files.index.entries = std::sync::Arc::new(demo_files());
     state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
     state.set_query_text("f report");
     let path = state
@@ -21,7 +21,7 @@ pub fn install_preview_window_demo(state: &mut AppState) {
             (index * 7) % 60
         ));
     }
-    state.file_preview = Some(FilePreview {
+    state.files.preview.current = Some(FilePreview {
         name: "runecall.log".into(),
         size: 25_900,
         modified: Some("2026-04-09 14:29".into()),
@@ -31,10 +31,10 @@ pub fn install_preview_window_demo(state: &mut AppState) {
         },
         path,
     });
-    state.preview_window_open = true;
-    state.preview_window_wrap = true;
-    state.preview_window_scroll_offset = 0.0;
-    state.preview_window_scroll_max = 0.0;
+    state.files.preview_window.open = true;
+    state.files.preview_window.wrap = true;
+    state.files.preview_window.scroll_offset = 0.0;
+    state.files.preview_window.scroll_max = 0.0;
 }
 
 pub fn scene_preview_window(state: &mut AppState) {

@@ -485,7 +485,7 @@ impl AppState {
                 }
                 self.panel_open = false;
                 crate::file_index::remove_files_under_roots(
-                    Arc::make_mut(&mut self.files),
+                    Arc::make_mut(&mut self.files.index.entries),
                     std::slice::from_ref(&parent),
                 );
                 self.start_file_index();
@@ -575,8 +575,8 @@ impl AppState {
                 match self.host.copy_files(&paths) {
                     Ok(()) => {
                         let count = paths.len();
-                        self.file_clipboard = Some(FileClipboard { paths, cut: false });
-                        self.multi_selected.clear();
+                        self.files.browser.clipboard = Some(FileClipboard { paths, cut: false });
+                        self.files.browser.multi_selected.clear();
                         self.hide(tx);
                         if count == 1 {
                             let is_dir = matches!(row.action, Action::BrowseFolder { .. });
@@ -608,8 +608,8 @@ impl AppState {
                 }
                 self.panel_open = false;
                 let count = paths.len();
-                self.file_clipboard = Some(FileClipboard { paths, cut: true });
-                self.multi_selected.clear();
+                self.files.browser.clipboard = Some(FileClipboard { paths, cut: true });
+                self.files.browser.multi_selected.clear();
                 self.refresh_panel_actions();
                 self.notice = Some(Notice::info(if count == 1 {
                     format!(

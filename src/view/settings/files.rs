@@ -94,24 +94,24 @@ fn file_drive_row(s: &AppState, root: &std::path::Path) -> El {
 }
 
 fn files_index_progress_card(s: &AppState) -> El {
-    let title = if s.file_privileged_loading && !s.files_loading {
+    let title = if s.files.index.privileged_loading && !s.files.index.loading {
         "Indexing privileged routes..."
-    } else if s.files.is_empty() {
+    } else if s.files.index.entries.is_empty() {
         "Indexing files..."
     } else {
         "Refreshing file index..."
     };
-    let count = if s.file_privileged_loading && !s.files_loading {
+    let count = if s.files.index.privileged_loading && !s.files.index.loading {
         format!(
             "Waiting for administrator approval · {} files indexed so far",
-            crate::model::format_count(s.files.len())
+            crate::model::format_count(s.files.index.entries.len())
         )
     } else {
         // Keep the regular progress counters for background indexing.
         format!(
             "{} files · {} folders scanned",
-            crate::model::format_count(s.file_scan_files_found),
-            crate::model::format_count(s.file_scan_dirs_scanned)
+            crate::model::format_count(s.files.index.files_found),
+            crate::model::format_count(s.files.index.dirs_scanned)
         )
     };
     settings_card(
@@ -157,7 +157,7 @@ fn files_index_progress_card(s: &AppState) -> El {
                                 .h_full()
                                 .radius(3.0)
                                 .fill(theme::accent())
-                                .live_w_frac(&s.file_scan_progress),
+                                .live_w_frac(&s.files.index.scan_progress),
                         ),
                 ),
         ],
@@ -165,8 +165,8 @@ fn files_index_progress_card(s: &AppState) -> El {
 }
 
 fn files_privileged_card(s: &AppState) -> El {
-    let routes = &s.file_privileged_routes;
-    let status = if s.file_privileged_loading {
+    let routes = &s.files.index.privileged_routes;
+    let status = if s.files.index.privileged_loading {
         "Waiting for administrator approval and scanning protected folders...".to_owned()
     } else if routes.is_empty() {
         "No administrator or sudo folders were skipped in the last scan.".to_owned()
@@ -188,13 +188,13 @@ fn files_privileged_card(s: &AppState) -> El {
             preview.join(", ")
         )
     };
-    let button_label = if s.file_privileged_loading {
+    let button_label = if s.files.index.privileged_loading {
         "Requesting..."
     } else {
         "Add privileged routes"
     };
     let can_scan_privileged =
-        !s.file_privileged_loading && s.settings.file_search && !routes.is_empty();
+        !s.files.index.privileged_loading && s.settings.file_search && !routes.is_empty();
     settings_card(
         "files-privileged-card",
         vec![
@@ -292,7 +292,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
             .child(
                 settings_action_button(
                     "files-refresh-index",
-                    if s.files_loading {
+                    if s.files.index.loading {
                         "Working..."
                     } else {
                         "Refresh index"
@@ -300,12 +300,12 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
                     false,
                     |s: &mut AppState, _tx: &mut Tx| s.refresh_file_index(),
                 )
-                .disabled(s.files_loading || !s.settings.file_search),
+                .disabled(s.files.index.loading || !s.settings.file_search),
             ),
     );
     let master = settings_card("files-search-card", file_search_rows);
 
-    let drive_roots = &s.system_drives;
+    let drive_roots = &s.files.index.drives;
     let mut drive_rows: Vec<El> = vec![settings_toggle_row(
         "toggle-file-search-index-drives",
         "Index entire drives",
@@ -508,7 +508,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
         .virtualize(110.0)
         .child(section_label("File search").key("files-label-search"))
         .child(master);
-    if s.files_loading || s.file_privileged_loading {
+    if s.files.index.loading || s.files.index.privileged_loading {
         body = body.child(files_index_progress_card(s).mt(10.0));
     }
     body = body

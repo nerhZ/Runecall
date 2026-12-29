@@ -350,7 +350,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Enter", enter_label)),
         );
-        if s.selected_preview_path().is_some() && !s.preview_window_open {
+        if s.selected_preview_path().is_some() && !s.files.preview_window.open {
             hints = hints.child(
                 el().key("footer-preview")
                     .child(footer_hint("Ctrl+Enter", "Preview")),
@@ -383,7 +383,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
         {
             hints = hints.child(footer_hint("Ctrl+Space", "Select"));
         }
-        if s.path_browsing {
+        if s.files.browser.active {
             let folder_selected = s
                 .selected_row()
                 .is_some_and(|row| matches!(row.action, Action::BrowseFolder { .. }));
@@ -410,12 +410,12 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
 
     let position = if s.results.is_empty() || s.subview.is_some() {
         String::new()
-    } else if s.multi_selected.is_empty() {
+    } else if s.files.browser.multi_selected.is_empty() {
         format!("{} / {}", s.selected + 1, s.results.len())
     } else {
         format!(
             "{} selected · {} / {}",
-            s.multi_selected.len(),
+            s.files.browser.multi_selected.len(),
             s.selected + 1,
             s.results.len()
         )

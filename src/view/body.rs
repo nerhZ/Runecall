@@ -79,7 +79,9 @@ fn file_preview_pane(s: &AppState) -> El {
         _ => return el().grow(1.0),
     };
     let preview = s
-        .file_preview
+        .files
+        .preview
+        .current
         .as_ref()
         .filter(|preview| crate::path_browse::same_path(&preview.path, &path));
     let header = preview

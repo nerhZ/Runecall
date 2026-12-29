@@ -76,9 +76,9 @@ impl AppState {
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.cancel_inflight_live_eval();
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.recompute(true);

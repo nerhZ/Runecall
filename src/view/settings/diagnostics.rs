@@ -55,25 +55,25 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
         "Off".to_owned()
     } else if file_roots.is_empty() {
         "On (no folders found)".to_owned()
-    } else if s.file_privileged_loading {
+    } else if s.files.index.privileged_loading {
         "Indexing privileged routes (waiting for administrator approval)".to_owned()
-    } else if s.files_loading {
+    } else if s.files.index.loading {
         format!(
             "Indexing {} folder(s)… {} files found",
             file_roots.len(),
-            crate::model::format_count(s.file_scan_files_found)
+            crate::model::format_count(s.files.index.files_found)
         )
-    } else if !s.file_privileged_routes.is_empty() {
+    } else if !s.files.index.privileged_routes.is_empty() {
         format!(
             "{} files · {} folder(s) · {} privileged skipped",
-            crate::model::format_count(s.files.len()),
+            crate::model::format_count(s.files.index.entries.len()),
             file_roots.len(),
-            s.file_privileged_routes.len()
+            s.files.index.privileged_routes.len()
         )
     } else {
         format!(
             "{} files · {} folder(s)",
-            crate::model::format_count(s.files.len()),
+            crate::model::format_count(s.files.index.entries.len()),
             file_roots.len()
         )
     };

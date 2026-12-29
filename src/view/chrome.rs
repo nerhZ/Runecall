@@ -583,7 +583,7 @@ fn plugin_breadcrumb(s: &AppState) -> El {
 }
 
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
-    let show_file_scan = s.files_loading
+    let show_file_scan = s.files.index.loading
         && (s.scope == Scope::Files
             || (s.scope == Scope::All && file_index::has_file_prefix(&s.query.text)));
     let trimmed_query = s.query.text.trim();
@@ -595,10 +595,10 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
         && !file_index::has_explicit_file_prefix(&s.query.text);
     let searching_files = s.settings.file_search
         && s.search_status_visible
-        && !s.files_loading
+        && !s.files.index.loading
         && ((s.scope == Scope::Files && !trimmed_query.is_empty())
             || (s.scope == Scope::All && file_index::has_explicit_file_prefix(&s.query.text)));
-    let loading_index_label = if s.file_scan_dirs_scanned > 0 || s.file_scan_files_found > 0 {
+    let loading_index_label = if s.files.index.dirs_scanned > 0 || s.files.index.files_found > 0 {
         "Indexing files…"
     } else {
         "Loading file index…"

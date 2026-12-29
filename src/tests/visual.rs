@@ -365,7 +365,9 @@ fn path_browsing_copy_cut_and_paste_files() {
     assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
     assert!(
         rt.state
-            .file_clipboard
+            .files
+            .browser
+            .clipboard
             .as_ref()
             .is_some_and(|clip| !clip.cut && clip.paths == vec![file.clone()])
     );
@@ -394,7 +396,7 @@ fn path_browsing_copy_cut_and_paste_files() {
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Pasted \"report.txt\"")
     );
-    assert!(rt.state.file_clipboard.is_some());
+    assert!(rt.state.files.browser.clipboard.is_some());
 
     // Copying again into the same folder automatically picks a unique name.
     std::fs::write(dst.join("report.txt"), "existing").unwrap();
@@ -420,7 +422,9 @@ fn path_browsing_copy_cut_and_paste_files() {
     assert!(rt.state.visible);
     assert!(
         rt.state
-            .file_clipboard
+            .files
+            .browser
+            .clipboard
             .as_ref()
             .is_some_and(|clip| clip.cut && clip.paths == vec![file.clone()])
     );
@@ -447,7 +451,7 @@ fn path_browsing_copy_cut_and_paste_files() {
         host.moved_paths(),
         vec![(file.clone(), dest_cut.join("report.txt"))]
     );
-    assert!(rt.state.file_clipboard.is_none());
+    assert!(rt.state.files.browser.clipboard.is_none());
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Moved \"report.txt\" here")
@@ -543,10 +547,10 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
 
     // Ctrl+Space toggles the current row; moving keeps the selection set.
     send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
-    assert_eq!(rt.state.multi_selected.len(), 1);
+    assert_eq!(rt.state.files.browser.multi_selected.len(), 1);
     send(&mut rt, key(Key::Down));
     send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
-    assert_eq!(rt.state.multi_selected.len(), 2);
+    assert_eq!(rt.state.files.browser.multi_selected.len(), 2);
     assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy 2 Items");
     assert_eq!(rt.state.panel_label(PanelAction::CutFile), "Cut 2 Items");
     assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move 2 Items…");
@@ -567,7 +571,7 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files().len(), 1);
     assert_eq!(host.copied_files()[0].len(), 2);
-    assert!(rt.state.multi_selected.is_empty());
+    assert!(rt.state.files.browser.multi_selected.is_empty());
 
     // Batch move calls the host for every selected path.
     let (mut rt, host) = runtime();

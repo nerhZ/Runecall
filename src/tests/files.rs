@@ -4,7 +4,7 @@ use super::*;
 fn file_search_prefix_opens_files_and_offers_file_actions() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.files = Arc::new(fixtures::demo_files());
+        s.files.index.entries = Arc::new(fixtures::demo_files());
         s.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
         s.set_query_text("f final-report");
     });
@@ -21,7 +21,7 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
     // File action panel: Open in Terminal uses the containing folder.
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.files = Arc::new(fixtures::demo_files());
+        s.files.index.entries = Arc::new(fixtures::demo_files());
         s.set_query_text("f final-report");
     });
     rt.frame(1.0 / 60.0);
@@ -364,7 +364,7 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files_loading);
+    assert!(rt.state.files.index.loading);
     let request = host.last_file_scan_request().expect("scan request");
     assert!(
         request
@@ -390,10 +390,10 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
     assert!(rt.find("index-status").is_some());
     rt.update(|s, _| s.finish_file_index(Vec::new(), Vec::new()));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.files_loading);
+    assert!(!rt.state.files.index.loading);
     assert!(rt.state.results.is_empty());
     rt.update(|s, _| {
-        s.files = Arc::new(fixtures::demo_files());
+        s.files.index.entries = Arc::new(fixtures::demo_files());
         s.invalidate_snapshot();
         s.recompute(true);
     });
@@ -414,7 +414,7 @@ fn typing_f_space_enters_files_view_with_header_pill() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
         s.settings.file_search = true;
-        s.files = Arc::new(fixtures::demo_files());
+        s.files.index.entries = Arc::new(fixtures::demo_files());
         s.show(tx);
     });
     paste(&mut rt, "f ");
@@ -483,22 +483,25 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files_loading);
-    assert!(rt.state.file_issues.is_empty());
+    assert!(rt.state.files.index.loading);
+    assert!(rt.state.files.index.issues.is_empty());
     rt.update(|s, _| {
-        let generation = s.file_index_generation;
+        let generation = s.files.index.generation;
         s.finish_file_index_for(generation, fixtures::demo_files(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.files_loading);
-    assert_eq!(rt.state.files.len(), fixtures::demo_files().len());
+    assert!(!rt.state.files.index.loading);
+    assert_eq!(
+        rt.state.files.index.entries.len(),
+        fixtures::demo_files().len()
+    );
 
     // Toggling off clears the index and drops the watcher.
     rt.update(|s, _| s.toggle_file_search());
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings.file_search);
-    assert!(rt.state.files.is_empty());
-    assert!(!rt.state.files_loading);
+    assert!(rt.state.files.index.entries.is_empty());
+    assert!(!rt.state.files.index.loading);
     let last = host.last_file_scan_request().expect("disable request");
     assert!(last.roots.is_empty());
     paste(&mut rt, "f");
@@ -508,7 +511,7 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     rt.update(|s, _| s.toggle_file_search());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.settings.file_search);
-    assert!(rt.state.files_loading);
+    assert!(rt.state.files.index.loading);
     assert_eq!(rt.state.available_scopes(), Scope::ALL.to_vec());
     let last = host.last_file_scan_request().expect("re-enable request");
     assert!(!last.roots.is_empty());
@@ -547,14 +550,14 @@ fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() 
     // User folders are indexed by default; whole drives stay off until enabled.
     rt.update(|s, _| s.start_file_index());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files_loading);
+    assert!(rt.state.files.index.loading);
     assert!(rt.find("files-index-progress").is_some());
     assert!(rt.find("files-index-progress-bar").is_some());
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| s.update_file_scan_progress(generation, 42, 1234));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.file_scan_dirs_scanned, 42);
-    assert_eq!(rt.state.file_scan_files_found, 1234);
+    assert_eq!(rt.state.files.index.dirs_scanned, 42);
+    assert_eq!(rt.state.files.index.files_found, 1234);
     let default_request = host.last_file_scan_request().expect("default user scan");
     for root in &drives {
         assert!(
@@ -693,7 +696,7 @@ fn action_panel_excludes_file_parent_folder_immediately() {
     rt.update(|s, tx| {
         s.settings.file_search = true;
         s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
-        s.files = std::sync::Arc::new(vec![
+        s.files.index.entries = std::sync::Arc::new(vec![
             crate::model::FileEntry::from_path(noisy_file.clone()),
             crate::model::FileEntry::from_path(keep_file.clone()),
         ]);
@@ -724,8 +727,22 @@ fn action_panel_excludes_file_parent_folder_immediately() {
             .iter()
             .any(|p| crate::file_index::same_root(std::path::Path::new(p), &noisy))
     );
-    assert!(!rt.state.files.iter().any(|f| f.path == noisy_file));
-    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+    assert!(
+        !rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == noisy_file)
+    );
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == keep_file)
+    );
 }
 
 #[test]
@@ -742,7 +759,7 @@ fn settings_file_option_changes_prune_stale_files_immediately() {
     rt.update(|s, tx| {
         s.settings.file_search = true;
         s.settings.file_search_roots = vec![dir.path().to_string_lossy().into_owned()];
-        s.files = std::sync::Arc::new(vec![
+        s.files.index.entries = std::sync::Arc::new(vec![
             crate::model::FileEntry::from_path(noisy_file.clone()),
             crate::model::FileEntry::from_path(keep_file.clone()),
         ]);
@@ -760,27 +777,62 @@ fn settings_file_option_changes_prune_stale_files_immediately() {
             .iter()
             .any(|p| crate::file_index::same_root(std::path::Path::new(p), &noisy))
     );
-    assert!(!rt.state.files.iter().any(|f| f.path == noisy_file));
-    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+    assert!(
+        !rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == noisy_file)
+    );
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == keep_file)
+    );
 
     let system_file = dir.path().join("project/node_modules/pkg/index.js");
     rt.update(|s, _| {
         s.settings.file_search_include_system = true;
         s.settings.file_search_excludes.clear();
-        s.files = std::sync::Arc::new(vec![
+        s.files.index.entries = std::sync::Arc::new(vec![
             crate::model::FileEntry::from_path(system_file.clone()),
             crate::model::FileEntry::from_path(keep_file.clone()),
         ]);
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files.iter().any(|f| f.path == system_file));
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == system_file)
+    );
 
     rt.update(|s, _| s.toggle_file_search_include_system());
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings.file_search_include_system);
-    assert!(!rt.state.files.iter().any(|f| f.path == system_file));
-    assert!(rt.state.files.iter().any(|f| f.path == keep_file));
+    assert!(
+        !rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == system_file)
+    );
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|f| f.path == keep_file)
+    );
 }
 
 #[test]
@@ -801,7 +853,7 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| {
         s.finish_file_index_for(
             generation,
@@ -811,8 +863,18 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.file_privileged_routes, vec![protected_dir.clone()]);
-    assert!(rt.state.files.iter().any(|file| file.path == normal_file));
+    assert_eq!(
+        rt.state.files.index.privileged_routes,
+        vec![protected_dir.clone()]
+    );
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|file| file.path == normal_file)
+    );
 
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Files), tx));
     rt.frame(1.0 / 60.0);
@@ -822,7 +884,7 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
 
     rt.update(|s, _| s.start_privileged_file_scan());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.file_privileged_loading);
+    assert!(rt.state.files.index.privileged_loading);
     assert!(rt.find("files-index-progress").is_some());
     let request = host
         .last_privileged_scan_request()
@@ -849,11 +911,13 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.file_privileged_loading);
-    assert!(rt.state.file_privileged_routes.is_empty());
+    assert!(!rt.state.files.index.privileged_loading);
+    assert!(rt.state.files.index.privileged_routes.is_empty());
     assert!(
         rt.state
             .files
+            .index
+            .entries
             .iter()
             .any(|file| file.path == protected_file)
     );
@@ -880,7 +944,7 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     // Normal rescans and watcher batches keep elevated results.
     rt.update(|s, _| s.start_file_index());
     rt.frame(1.0 / 60.0);
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| {
         s.finish_file_index_for(
             generation,
@@ -893,6 +957,8 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     assert!(
         rt.state
             .files
+            .index
+            .entries
             .iter()
             .any(|file| file.path == protected_file),
         "privileged files survive a normal rescan"
@@ -907,6 +973,8 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     assert!(
         rt.state
             .files
+            .index
+            .entries
             .iter()
             .any(|file| file.path == protected_file),
         "privileged files survive watcher updates"
@@ -915,8 +983,8 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     // Turning file search off clears the privileged entries and skipped routes.
     rt.update(|s, _| s.toggle_file_search());
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files.is_empty());
-    assert!(rt.state.file_privileged_routes.is_empty());
+    assert!(rt.state.files.index.entries.is_empty());
+    assert!(rt.state.files.index.privileged_routes.is_empty());
 }
 
 #[test]
@@ -930,7 +998,7 @@ fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
         s.start_file_index();
     });
     rt.frame(1.0 / 60.0);
-    let generation = rt.state.file_index_generation;
+    let generation = rt.state.files.index.generation;
     rt.update(|s, _| {
         s.finish_file_index_for(generation, Vec::new(), Vec::new(), vec![protected.clone()]);
     });
@@ -938,7 +1006,7 @@ fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
     host.set_privileged_scan_error(Some("Administrator approval was cancelled"));
     rt.update(|s, _| s.start_privileged_file_scan());
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.file_privileged_loading);
+    assert!(!rt.state.files.index.privileged_loading);
     assert!(rt.state.settings_ui.notice.as_ref().is_some_and(|notice| {
         notice.tone == NoticeTone::Error && notice.text.contains("cancelled")
     }));
@@ -977,14 +1045,14 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
             &cached_files,
         )
         .unwrap();
-        s.files = Arc::new(Vec::new());
+        s.files.index.entries = Arc::new(Vec::new());
         s.start_file_index();
         assert_eq!(
-            s.files.as_ref(),
+            s.files.index.entries.as_ref(),
             &cached_files,
             "cache loaded before scan completes"
         );
-        assert!(s.files_loading, "background refresh still starts");
+        assert!(s.files.index.loading, "background refresh still starts");
     });
     rt.frame(1.0 / 60.0);
     let request = host.last_file_scan_request().expect("scan request");
@@ -1000,7 +1068,7 @@ fn file_search_loads_matching_cache_synchronously_and_persists_refreshes() {
     std::fs::write(&refreshed_file, "new").unwrap();
     let refreshed = vec![crate::model::FileEntry::from_path(refreshed_file)];
     rt.update(|s, _| {
-        let generation = s.file_index_generation;
+        let generation = s.files.index.generation;
         s.finish_file_index_for(generation, refreshed.clone(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
@@ -1029,15 +1097,15 @@ fn file_index_cached_worker_result_marks_ready_and_refresh_forces_scan() {
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec!["C:/dev".into()];
         s.start_file_index();
-        let generation = s.file_index_generation;
+        let generation = s.files.index.generation;
         s.finish_file_index_cache_ready_for(
             generation,
             Arc::clone(&cached),
             Arc::clone(&privileged),
         );
-        assert_eq!(s.files.as_ref(), cached.as_ref());
+        assert_eq!(s.files.index.entries.as_ref(), cached.as_ref());
         assert!(
-            !s.files_loading,
+            !s.files.index.loading,
             "a matching cache is ready without waiting for a full scan"
         );
         s.finish_file_index_cache_ready_for(
@@ -1045,17 +1113,21 @@ fn file_index_cached_worker_result_marks_ready_and_refresh_forces_scan() {
             Arc::new(Vec::new()),
             Arc::clone(&privileged),
         );
-        assert_eq!(s.files.as_ref(), cached.as_ref(), "stale cache ignored");
+        assert_eq!(
+            s.files.index.entries.as_ref(),
+            cached.as_ref(),
+            "stale cache ignored"
+        );
 
         s.refresh_file_index();
-        assert!(s.files_loading);
+        assert!(s.files.index.loading);
         let request = host.last_file_scan_request().expect("refresh scan");
         assert!(
             !request.load_cache,
             "explicit refresh scans instead of silently reloading the cache"
         );
 
-        let generation = s.file_index_generation;
+        let generation = s.files.index.generation;
         s.finish_file_index_computed_for(
             generation,
             Arc::clone(&final_files),
@@ -1063,8 +1135,8 @@ fn file_index_cached_worker_result_marks_ready_and_refresh_forces_scan() {
             Vec::new(),
             Vec::new(),
         );
-        assert!(!s.files_loading);
-        assert_eq!(s.files.as_ref(), final_files.as_ref());
+        assert!(!s.files.index.loading);
+        assert_eq!(s.files.index.entries.as_ref(), final_files.as_ref());
     });
     rt.frame(1.0 / 60.0);
 }
@@ -1076,8 +1148,8 @@ fn file_search_shows_searching_and_loading_indicators() {
         s.settings.file_search = true;
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec!["C:/dev".into()];
-        s.files = Arc::new(fixtures::demo_files());
-        s.files_loading = false;
+        s.files.index.entries = Arc::new(fixtures::demo_files());
+        s.files.index.loading = false;
         s.set_query_text("f no-such-report");
         s.search_pending = true;
         s.search_pending_since =
@@ -1096,17 +1168,17 @@ fn file_search_shows_searching_and_loading_indicators() {
         s.search_pending_since = None;
         s.search_status_shown_at = None;
         s.search_status_hide_at = None;
-        s.files_loading = true;
-        s.file_scan_dirs_scanned = 0;
-        s.file_scan_files_found = 0;
+        s.files.index.loading = true;
+        s.files.index.dirs_scanned = 0;
+        s.files.index.files_found = 0;
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("index-status").is_some());
     assert!(rt.find("file-search-status").is_none());
 
     rt.update(|s, _| {
-        s.file_scan_dirs_scanned = 42;
-        s.file_scan_files_found = 1200;
+        s.files.index.dirs_scanned = 42;
+        s.files.index.files_found = 1200;
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("index-status").is_some());
@@ -1119,8 +1191,8 @@ fn file_search_status_debounces_and_does_not_shift_layout() {
         s.settings.file_search = true;
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec!["C:/dev".into()];
-        s.files = Arc::new(fixtures::demo_files());
-        s.files_loading = false;
+        s.files.index.entries = Arc::new(fixtures::demo_files());
+        s.files.index.loading = false;
         s.set_query_text("f report");
     });
     rt.frame(1.0 / 60.0);
@@ -1205,7 +1277,7 @@ fn files_settings_refresh_button_forces_a_scan() {
     let before = host.file_scan_requests().len();
     tap_key(&mut rt, "files-refresh-index");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files_loading);
+    assert!(rt.state.files.index.loading);
     let requests = host.file_scan_requests();
     assert!(requests.len() > before);
     let request = requests.last().expect("refresh scan request");
@@ -1229,7 +1301,7 @@ fn file_search_triggers_from_f_keyword_only_without_files_scope_tab() {
     );
     rt.update(|s, _| {
         s.settings.file_search = true;
-        s.files = Arc::new(fixtures::demo_files());
+        s.files.index.entries = Arc::new(fixtures::demo_files());
         s.set_query_text("f report");
     });
     rt.frame(1.0 / 60.0);
@@ -1257,9 +1329,9 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
         s.paths.file_index = Some(cache_path.clone());
         s.settings.file_search_specific_folders = true;
         s.settings.file_search_roots = vec![root.to_string_lossy().into_owned()];
-        s.files = Arc::new(Vec::new());
+        s.files.index.entries = Arc::new(Vec::new());
         s.start_file_index();
-        let generation = s.file_index_generation;
+        let generation = s.files.index.generation;
         s.finish_file_index_for(generation, Vec::new(), Vec::new(), Vec::new());
     });
     rt.frame(1.0 / 60.0);
@@ -1268,7 +1340,14 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
     std::fs::write(&file, "hello").unwrap();
     rt.update(|s, _| s.on_file_paths_changed(vec![file.clone()]));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files.iter().any(|entry| entry.path == file));
+    assert!(
+        rt.state
+            .files
+            .index
+            .entries
+            .iter()
+            .any(|entry| entry.path == file)
+    );
     paste(&mut rt, "f live-report");
     assert_eq!(rt.state.results.len(), 1);
     assert_eq!(rt.state.results[0].title, "live-report.txt");
@@ -1276,7 +1355,7 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
     std::fs::remove_file(&file).unwrap();
     rt.update(|s, _| s.on_file_paths_changed(vec![file.clone()]));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.files.is_empty());
+    assert!(rt.state.files.index.entries.is_empty());
     assert!(rt.state.results.is_empty());
     rt.update(|s, _| {
         let roots = s.effective_file_roots();

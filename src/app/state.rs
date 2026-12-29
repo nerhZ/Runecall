@@ -25,3 +25,7 @@ pub(crate) use plugins::{
 };
 mod settings_ui;
 pub(crate) use settings_ui::{LibraryFormState, SettingsUiState};
+mod files;
+pub(crate) use files::{
+    FileIndexState, FilePreviewState, FilePreviewWindowState, FilesState, PathBrowserState,
+};

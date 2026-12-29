@@ -20,7 +20,7 @@ impl AppState {
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
-        self.path_browsing = self.path_browse_dir().is_some();
+        self.files.browser.active = self.path_browse_dir().is_some();
         if self.search_service.is_none() {
             self.recompute_sync(reset_selection);
             return;
@@ -38,7 +38,7 @@ impl AppState {
         self.refresh_system_status_for_query();
         self.refresh_audio_for_query();
         self.refresh_media_for_query();
-        self.path_browsing = self.path_browse_dir().is_some();
+        self.files.browser.active = self.path_browse_dir().is_some();
         self.search_generation = self.search_generation.wrapping_add(1);
         self.search_pending = false;
         if reset_selection {
@@ -316,9 +316,9 @@ impl AppState {
         self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.settings_ui.library.mode = LibAddMode::None;
         self.cancel_capture_operations();
         self.reset_file_preview();
@@ -376,9 +376,9 @@ impl AppState {
         self.subview = None;
         self.tab_switch_anim = false;
         self.hotkeys.recording = None;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.maybe_schedule_live_eval();

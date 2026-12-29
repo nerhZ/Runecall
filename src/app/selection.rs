@@ -418,9 +418,9 @@ impl AppState {
         self.tab_switch_anim = true;
         self.selected = 0;
         self.notice = None;
-        self.multi_selected.clear();
-        self.path_back.clear();
-        self.path_forward.clear();
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
         self.settings_ui.library.mode = LibAddMode::None;
         self.cancel_capture_operations();
         self.reset_file_preview();

@@ -9,8 +9,8 @@ pub(super) fn empty_state(s: &AppState) -> El {
             return None;
         }
         let needle = file_index::file_query_needle(&s.query.text)?;
-        if s.files_loading {
-            let scanning = s.file_scan_dirs_scanned > 0 || s.file_scan_files_found > 0;
+        if s.files.index.loading {
+            let scanning = s.files.index.dirs_scanned > 0 || s.files.index.files_found > 0;
             return Some((
                 if scanning {
                     "Indexing files…".to_owned()
@@ -20,8 +20,8 @@ pub(super) fn empty_state(s: &AppState) -> El {
                 if scanning {
                     format!(
                         "Scanned {} folders and found {} files so far. Matches appear as soon as the index is ready.",
-                        crate::model::format_count(s.file_scan_dirs_scanned),
-                        crate::model::format_count(s.file_scan_files_found)
+                        crate::model::format_count(s.files.index.dirs_scanned),
+                        crate::model::format_count(s.files.index.files_found)
                     )
                 } else {
                     "Loading the cached file index in the background. Matches appear as soon as it is ready."
@@ -43,13 +43,13 @@ pub(super) fn empty_state(s: &AppState) -> El {
                     .to_owned(),
             ));
         }
-        if s.search_status_visible && !s.files.is_empty() {
+        if s.search_status_visible && !s.files.index.entries.is_empty() {
             return Some((
                 "Searching files…".to_owned(),
                 format!("Checking indexed files for \"{needle}\"…"),
             ));
         }
-        if s.files.is_empty() {
+        if s.files.index.entries.is_empty() {
             return Some((
                 "No files indexed".to_owned(),
                 "The indexed folders produced no indexable files. Hidden folders, system folders, and links are skipped."
@@ -75,7 +75,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
             "No visible path entries".to_owned(),
             format!(
                 "No files or folders are shown for this path. Check \"{query}\", or press Alt+Up for the parent folder. Ctrl+Shift+N creates a folder, Ctrl+Alt+N creates a file.{}",
-                if s.file_clipboard.is_some() {
+                if s.files.browser.clipboard.is_some() {
                     " Ctrl+Shift+V pastes files here."
                 } else {
                     ""
@@ -189,13 +189,13 @@ pub(super) fn empty_state(s: &AppState) -> El {
                         "Turn on File search in Settings -> Files to index your folders."
                             .to_owned(),
                     )
-                } else if s.files_loading {
+                } else if s.files.index.loading {
                     (
                         "F",
                         "Indexing files…".to_owned(),
                         "Scanning your configured folders in the background.".to_owned(),
                     )
-                } else if s.files.is_empty() {
+                } else if s.files.index.entries.is_empty() {
                     (
                         "F",
                         "No files indexed yet".to_owned(),

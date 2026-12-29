@@ -195,8 +195,8 @@ pub fn scene_settings_files(state: &mut AppState) {
     state.settings.file_search = true;
     state.settings.file_search_specific_folders = true;
     state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Projects".into()];
-    state.files = std::sync::Arc::new(demo_files());
-    state.files_loading = false;
+    state.files.index.entries = std::sync::Arc::new(demo_files());
+    state.files.index.loading = false;
     open_settings_scene(state, crate::model::SettingsTab::Files);
 }
 
@@ -494,14 +494,14 @@ pub fn scene_convert_timezone(state: &mut AppState) {
 
 pub fn scene_files(state: &mut AppState) {
     apply_demo(state);
-    state.files = std::sync::Arc::new(demo_files());
+    state.files.index.entries = std::sync::Arc::new(demo_files());
     state.settings.file_search_roots = vec!["C:/dev".into(), "C:/Users/you/Documents".into()];
     state.set_query_text("f report");
     if let Some(path) = state.selected_row().and_then(|row| match &row.action {
         crate::model::Action::OpenFile { path } => Some(path.clone()),
         _ => None,
     }) {
-        state.file_preview = Some(FilePreview {
+        state.files.preview.current = Some(FilePreview {
             name: path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
