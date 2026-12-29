@@ -10,9 +10,10 @@ $readmeScenes = @(
     "default",
     "search",
     "clipboard",
-    "calc",
     "action-panel",
     "settings",
+    "weather-view",
+    "preview-window",
     "theme-paper",
     "theme-blush",
     "theme-aero",
@@ -31,6 +32,11 @@ $sceneSizes = @{
     "settings-appearance" = "1120x740"
     "settings-plugins" = "1120x740"
     "theme-paper-settings" = "1120x740"
+    "preview-window" = "880x560"
+}
+
+$windowScenes = @{
+    "preview-window" = "file-preview"
 }
 
 $allScenes = @(
@@ -82,6 +88,10 @@ $allScenes = @(
     "applications",
     "hidden-pinned",
     "files",
+    "weather-card",
+    "weather-view",
+    "weather-city-search",
+    "preview-window",
     "paused",
     "empty",
     "calc-error",
@@ -142,7 +152,11 @@ try {
         Remove-Item $out -ErrorAction SilentlyContinue
         $global:LASTEXITCODE = 0
         $size = if ($sceneSizes.ContainsKey($scene)) { $sceneSizes[$scene] } else { "960x608" }
-        & $Exe --scene $scene --snap $out --size $size --scale $Scale 2>$null | Out-Null
+        $args = @("--scene", $scene, "--snap", $out, "--size", $size, "--scale", $Scale)
+        if ($windowScenes.ContainsKey($scene)) {
+            $args += @("--window", $windowScenes[$scene])
+        }
+        & $Exe @args 2>$null | Out-Null
         $code = $LASTEXITCODE
         if ($code -ne 0 -or -not (Test-Path $out)) {
             throw "Snapshot failed for scene '$scene' (exit $code)"

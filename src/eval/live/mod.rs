@@ -286,15 +286,10 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
         }
 
         let result = match &pending.intent {
-            LiveIntent::Weather { city } => {
-                let target_city = if city.is_empty() {
-                    pending.default_location.trim()
-                } else {
-                    city.as_str()
-                };
-                resolve_coords(target_city, &mut auto_geo).and_then(|(label, lat, lon)| {
-                    weather::fetch_weather(&pending.query, &label, lat, lon, &pending.locale)
-                })
+            // Weather uses the dedicated prewarmed weather store/worker so it can render from a
+            // persisted snapshot without waiting for debounce or a network round trip.
+            LiveIntent::Weather { .. } => {
+                Err("Weather is handled by the weather service".to_owned())
             }
             LiveIntent::Travel {
                 origin,
@@ -371,11 +366,13 @@ fn resolve_coords(
         {
             return Ok(cached_geo.clone());
         }
-        let geo = weather::fetch_auto_location()?;
+        let place = weather::fetch_auto_location()?;
+        let geo = (place.short_label(), place.latitude, place.longitude);
         *auto_geo = Some((Instant::now(), geo.clone()));
         Ok(geo)
     } else {
-        weather::geocode_city(target)
+        let place = weather::geocode_city(target)?;
+        Ok((place.short_label(), place.latitude, place.longitude))
     }
 }
 

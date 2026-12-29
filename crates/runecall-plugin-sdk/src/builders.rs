@@ -131,6 +131,20 @@ impl RenderFrameBuilder for RenderFrame {
     }
 }
 
+pub trait RenderFrameRetainExt: Sized {
+    /// Build a same-view refresh that retains content while loading.
+    fn retain(view: impl IntoView) -> Self;
+}
+
+impl RenderFrameRetainExt for RenderFrame {
+    fn retain(view: impl IntoView) -> Self {
+        Self {
+            nav: NavDirective::Retain,
+            ..Self::replace(view)
+        }
+    }
+}
+
 pub trait StatusBarBuilder: Sized {
     fn icon(self, icon: IconRef) -> Self;
     fn subtitle(self, subtitle: impl Into<String>) -> Self;
@@ -758,6 +772,9 @@ mod tests {
     #[test]
     fn render_frame_builders_have_sensible_defaults() {
         let list = ListView::new("search", "Search");
+        let retained = RenderFrame::retain(list.clone());
+        assert_eq!(retained.nav, NavDirective::Retain);
+        assert_eq!(retained.view, Some(View::List(list.clone())));
         let frame = RenderFrame::replace(list.clone());
         assert_eq!(frame.nav, NavDirective::Replace);
         assert_eq!(frame.view, Some(View::List(list)));

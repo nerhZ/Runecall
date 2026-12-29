@@ -18,6 +18,7 @@ mod emoji_font;
 mod eval;
 mod file_index;
 mod file_preview;
+mod file_preview_window;
 mod fixtures;
 mod hud;
 mod kaomoji;
@@ -217,6 +218,7 @@ fn main() {
         .and_then(|local| local.settings_window_placement);
     let init_settings_window =
         app.shared_window(settings_window::window_spec(saved_settings_placement));
+    let init_preview_window = app.shared_window(file_preview_window::window_spec());
 
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()
@@ -398,6 +400,11 @@ fn main() {
         } else {
             eval::live::LiveEvalService::spawn(me.clone()).ok()
         };
+        let weather_service = if headless {
+            None
+        } else {
+            eval::live::weather::WeatherService::spawn(me.clone()).ok()
+        };
 
         let mut timers_writable = true;
         let timers = if headless {
@@ -462,10 +469,12 @@ fn main() {
             local,
             search_service,
             live_eval_service,
+            weather_service,
             icons: std::collections::HashMap::new(),
             timers,
             timer_service,
             settings_window: Some(init_settings_window),
+            preview_window: Some(init_preview_window),
         });
         state.hotkey = init_hotkey;
         state.local_writable = local_writable;
@@ -478,6 +487,7 @@ fn main() {
         } else {
             state.report_updated_on_launch();
             config::reload_commands_if_changed(&mut state);
+            state.start_weather_prewarm();
             state.start_initial_index();
             state.start_file_index();
             state.start_auto_update_check();

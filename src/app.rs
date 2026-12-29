@@ -18,6 +18,7 @@ use runecall_plugin_proto::rpc::{
 use runecall_plugin_proto::ui::{ActionKind as PluginActionKind, IconSource, Toast, ToastStyle};
 
 use crate::clipboard::ClipboardStore;
+use crate::eval::live::weather;
 use crate::model::{
     Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
     LaunchTarget, LocalPrefs, Modal, NewEntryKind, Notice, PanelAction, ResultRow, RowKind, Scope,
@@ -138,6 +139,7 @@ pub struct StatePaths {
     pub clipboard: Option<PathBuf>,
     pub state: Option<PathBuf>,
     pub eval_history: Option<PathBuf>,
+    pub weather_cache: Option<PathBuf>,
     pub clipboard_images: Option<PathBuf>,
     pub file_index: Option<PathBuf>,
     pub timers: Option<PathBuf>,
@@ -164,10 +166,12 @@ pub struct StateInit {
     pub local: LocalPrefs,
     pub search_service: Option<SearchService>,
     pub live_eval_service: Option<crate::eval::live::LiveEvalService>,
+    pub weather_service: Option<crate::eval::live::weather::WeatherService>,
     pub icons: HashMap<String, Pixels>,
     pub timers: crate::timers::TimerState,
     pub timer_service: Option<crate::timers::TimerService>,
     pub settings_window: Option<rune::WindowHandle>,
+    pub preview_window: Option<rune::WindowHandle>,
 }
 
 /// One row of the rendered list: a muted section header or a selectable result row index.
@@ -471,6 +475,13 @@ pub struct AppState {
     pub plugin_permission_banner_dismissed: bool,
     pub settings_window_open: bool,
     pub settings_window: Option<rune::WindowHandle>,
+    pub preview_window_open: bool,
+    pub preview_window: Option<rune::WindowHandle>,
+    pub preview_window_wrap: bool,
+    pub preview_window_scroll_offset: f32,
+    pub preview_window_scroll_max: f32,
+    pub preview_window_scroll_viewport: f32,
+    pub preview_window_scroll_pending_reset: bool,
     pub settings_notice: Option<Notice>,
     pub settings_pending_focus: Option<String>,
     pub settings_focus_request: Option<String>,
@@ -497,6 +508,27 @@ pub struct AppState {
     pub live_intent_active: bool,
     pub live_eval_generation: u64,
     live_eval_service: Option<crate::eval::live::LiveEvalService>,
+    pub weather_cache: crate::eval::live::weather::WeatherCache,
+    pub weather_inflight: HashSet<String>,
+    pub weather_search_cache: HashMap<String, Vec<crate::eval::live::weather::WeatherPlace>>,
+    pub weather_search_results: Vec<crate::eval::live::weather::WeatherPlace>,
+    pub weather_search_selected: usize,
+    pub weather_search_generation: u64,
+    pub weather_search_pending: bool,
+    pub weather_search_error: Option<String>,
+    pub weather_city_query: TextEdit,
+    /// `None` follows the auto-located place; `Some` is a city chosen in the weather view.
+    pub weather_selected: Option<crate::eval::live::weather::WeatherPlace>,
+    /// Previous rendered snapshot while the newly selected place has no cache entry.
+    pub weather_retained_snapshot: Option<crate::eval::live::weather::WeatherSnapshot>,
+    pub weather_return_query: String,
+    pub weather_error: Option<String>,
+    pub weather_hero_prev: Option<i64>,
+    pub weather_hero_seen: Option<i64>,
+    pub weather_hero_token: u64,
+    /// Keep Weather data updates stationary except for the temperature roll.
+    pub weather_stationary: bool,
+    pub(crate) weather_service: Option<crate::eval::live::weather::WeatherService>,
     pub rem_base_draft: TextEdit,
     pub eval_currency_draft: TextEdit,
     pub eval_locale_draft: TextEdit,
@@ -722,10 +754,12 @@ impl AppState {
             local,
             search_service,
             live_eval_service,
+            weather_service,
             icons,
             timers,
             timer_service,
             settings_window,
+            preview_window,
         } = init;
         paused_signal.store(paused, Ordering::SeqCst);
         visible_signal.store(false, Ordering::Release);
@@ -759,6 +793,12 @@ impl AppState {
             &settings.evaluation.locale,
             &settings.evaluation.default_currency,
         );
+        let weather_cache = paths
+            .weather_cache
+            .as_deref()
+            .and_then(|path| crate::eval::live::weather::load_cache(path).ok())
+            .unwrap_or_default();
+        let weather_selected = weather_cache.selected_location.clone();
         let rem_base_draft = TextEdit::new(format!("{}", settings.evaluation.rem_base_px));
         let show_onboarding = local.onboarding_complete == Some(false);
         let eval_currency_draft = TextEdit::new(settings.evaluation.default_currency.clone());
@@ -865,6 +905,13 @@ impl AppState {
             plugin_permission_banner_dismissed: false,
             settings_window_open: false,
             settings_window,
+            preview_window_open: false,
+            preview_window,
+            preview_window_wrap: true,
+            preview_window_scroll_offset: 0.0,
+            preview_window_scroll_max: 0.0,
+            preview_window_scroll_viewport: 0.0,
+            preview_window_scroll_pending_reset: false,
             settings_notice: None,
             settings_pending_focus: None,
             settings_focus_request: None,
@@ -891,6 +938,24 @@ impl AppState {
             live_intent_active: false,
             live_eval_generation: 0,
             live_eval_service,
+            weather_cache,
+            weather_inflight: HashSet::new(),
+            weather_search_cache: HashMap::new(),
+            weather_search_results: Vec::new(),
+            weather_search_selected: 0,
+            weather_search_generation: 0,
+            weather_search_pending: false,
+            weather_search_error: None,
+            weather_city_query: TextEdit::new(""),
+            weather_selected,
+            weather_retained_snapshot: None,
+            weather_return_query: String::new(),
+            weather_error: None,
+            weather_hero_prev: None,
+            weather_hero_seen: None,
+            weather_hero_token: 0,
+            weather_stationary: false,
+            weather_service,
             rem_base_draft,
             eval_currency_draft,
             eval_locale_draft,
@@ -2947,6 +3012,7 @@ impl AppState {
     /// snapshots, and focus the search field when shown.
     pub fn prepare_for_open(&mut self, tx: &mut Tx) {
         self.refresh_clock();
+        self.dismiss_preview_window();
         self.reset_transient_state();
         self.visible = true;
         self.entered = false;
@@ -2982,6 +3048,16 @@ impl AppState {
         self.calc_error = None;
         self.live_eval = None;
         self.live_eval_intent = None;
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.weather_return_query.clear();
+        self.weather_error = None;
+        self.weather_hero_prev = None;
+        self.weather_hero_seen = None;
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -3009,6 +3085,7 @@ impl AppState {
         self.refresh_runtime_counts();
         self.sync_timer_worker();
         self.sync_plugin_status_ticker();
+        self.schedule_live_eval(false);
         // Summon is latency-sensitive: compute the initial state synchronously, then switch to
         // the background worker for typing. Bump generation so any in-flight worker result from
         // before hide/reopen is discarded.
@@ -3211,6 +3288,7 @@ impl AppState {
     }
 
     pub fn hide(&mut self, tx: &mut Tx) {
+        self.dismiss_preview_window();
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
@@ -3314,11 +3392,13 @@ impl AppState {
         if focused {
             if self.visible {
                 self.focused_once = true;
+                self.ensure_auto_weather(false);
             }
         } else if self.visible
             && self.focused_once
             && self.settings.close_on_focus_loss
             && !self.plugin_oauth_in_flight
+            && !self.preview_window_open
         {
             self.hide(tx);
         }
@@ -3333,6 +3413,7 @@ impl AppState {
     /// The OS closed our window (for example Alt+F4). The app keeps running in the tray, so
     /// clear in-window state and let the next summon recreate the retained window.
     pub fn handle_window_closed(&mut self) {
+        self.dismiss_preview_window();
         if self.timers.active_count() > 0 {
             self.persist_timers();
         }
@@ -5272,7 +5353,11 @@ impl AppState {
                     .apply_frame(*frame);
                 self.schedule_active_plugin_toast_dismiss();
                 self.sync_plugin_status_ticker();
-                self.animate_if_enabled(tx);
+                if effect.stationary {
+                    tx.instant();
+                } else {
+                    self.animate_if_enabled(tx);
+                }
                 if effect.exit_plugin_view {
                     self.exit_plugin_view(tx);
                     return;
@@ -5366,7 +5451,11 @@ impl AppState {
                     )) = redispatch
                     {
                         self.sync_plugin_status_ticker();
-                        self.animate_if_enabled(tx);
+                        if effect.stationary {
+                            tx.instant();
+                        } else {
+                            self.animate_if_enabled(tx);
+                        }
                         self.host
                             .plugin_request(PluginHostRequest::EventSearchChanged {
                                 plugin_id,
@@ -6237,6 +6326,7 @@ impl AppState {
         }
         let popped_view_id = view.active_view_id().unwrap_or_default().to_owned();
         view.stack.pop();
+        view.refresh_loading_from_top();
         let active_view_id = view.active_view_id().unwrap_or_default().to_owned();
         let query = view
             .top()
@@ -6283,6 +6373,7 @@ impl AppState {
         }
         let popped_view_id = view.active_view_id().unwrap_or_default().to_owned();
         view.stack.truncate(1);
+        view.refresh_loading_from_top();
         let active_view_id = view.active_view_id().unwrap_or_default().to_owned();
         let query = view
             .top()
@@ -7461,6 +7552,178 @@ impl AppState {
         }
     }
 
+    pub(crate) fn selected_preview_path(&self) -> Option<PathBuf> {
+        self.selected_row().and_then(|row| match &row.action {
+            Action::OpenFile { path } | Action::BrowseFolder { path } => Some(path.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn can_open_preview_window(&self) -> bool {
+        self.modal == Modal::None
+            && self.subview.is_none()
+            && !self.preview_window_open
+            && self.selected_preview_path().is_some()
+    }
+
+    /// Open the detached preview window for the selected file or folder.
+    pub fn open_preview_window(&mut self) {
+        if self.preview_window_open {
+            if let Some(handle) = &self.preview_window {
+                handle.focus();
+            }
+            return;
+        }
+        if !self.can_open_preview_window() {
+            return;
+        }
+        let Some(handle) = self.preview_window.clone() else {
+            return;
+        };
+        self.sync_file_preview();
+        self.preview_window_open = true;
+        self.preview_window_wrap = true;
+        self.preview_window_scroll_offset = 0.0;
+        self.preview_window_scroll_max = 0.0;
+        self.preview_window_scroll_pending_reset = true;
+        self.place_preview_on_launcher_monitor(&handle);
+        handle.open();
+        handle.focus();
+    }
+
+    /// Reset the preview scroll from the preview window's own transaction once it becomes visible.
+    pub fn poll_preview_window(&mut self, tx: &mut Tx) {
+        if self.preview_window_open && self.preview_window_scroll_pending_reset {
+            self.preview_window_scroll_pending_reset = false;
+            tx.scroll_to_instant("preview-window-scroll", 0.0, 0.0);
+        }
+    }
+
+    pub fn close_preview_window(&mut self, tx: &mut Tx) {
+        let was_open = self.preview_window_open;
+        self.preview_window_open = false;
+        if was_open {
+            self.focused_once = true;
+            tx.focus_window(crate::file_preview_window::MAIN_WINDOW_KEY);
+        }
+        if tx.window_key() == Some(crate::file_preview_window::KEY) {
+            tx.close_window();
+        } else if let Some(handle) = &self.preview_window {
+            handle.close();
+        }
+    }
+
+    pub fn preview_window_closed(&mut self, tx: &mut Tx) {
+        let was_open = self.preview_window_open;
+        self.preview_window_open = false;
+        if was_open {
+            self.focused_once = true;
+            tx.focus_window(crate::file_preview_window::MAIN_WINDOW_KEY);
+        }
+    }
+
+    fn dismiss_preview_window(&mut self) {
+        if self.preview_window_open {
+            self.preview_window_open = false;
+            if let Some(handle) = &self.preview_window {
+                handle.close();
+            }
+        }
+        self.preview_window_scroll_offset = 0.0;
+        self.preview_window_scroll_max = 0.0;
+        self.preview_window_scroll_viewport = 0.0;
+        self.preview_window_scroll_pending_reset = false;
+    }
+
+    fn place_preview_on_launcher_monitor(&mut self, handle: &rune::WindowHandle) {
+        let Some(monitor) = self.host.launcher_monitor() else {
+            return;
+        };
+        let monitor_scale = if monitor.scale.is_finite() && monitor.scale > 0.0 {
+            monitor.scale
+        } else {
+            1.0
+        };
+        let frame = crate::file_preview_window::frame_on_monitor(monitor);
+        let has_native_window = handle.outer_size().is_some();
+        let logical_scale = if monitor.logical_coordinates {
+            monitor_scale
+        } else if has_native_window {
+            handle
+                .placement()
+                .map(|placement| placement.scale)
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .unwrap_or(monitor_scale)
+        } else {
+            monitor_scale
+        };
+        let target_size = if has_native_window {
+            frame.size
+        } else {
+            frame.content_size
+        };
+        handle.set_outer_frame(
+            (
+                frame.position.0 as f64 / logical_scale,
+                frame.position.1 as f64 / logical_scale,
+            ),
+            (
+                target_size.0 as f32 / logical_scale as f32,
+                target_size.1 as f32 / logical_scale as f32,
+            ),
+        );
+    }
+
+    pub fn handle_preview_window_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.preview_window_open {
+            return false;
+        }
+        if ev.key == Key::Escape
+            || (!(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
+                && matches!(&ev.key, Key::Text(text) if text == " "))
+        {
+            self.close_preview_window(tx);
+            return true;
+        }
+        if (ev.mods.ctrl || ev.mods.cmd)
+            && !ev.mods.shift
+            && !ev.mods.alt
+            && ctrl_char(ev).is_some_and(|ch| ch.eq_ignore_ascii_case(&'y'))
+        {
+            self.preview_window_wrap = !self.preview_window_wrap;
+            self.preview_window_scroll_offset = 0.0;
+            tx.scroll_to_instant("preview-window-scroll", 0.0, 0.0);
+            return true;
+        }
+        if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift {
+            return false;
+        }
+        let page = (self.preview_window_scroll_viewport * 0.8).max(120.0);
+        let delta = match ev.key {
+            Key::Down => Some(56.0),
+            Key::Up => Some(-56.0),
+            Key::PageDown => Some(page),
+            Key::PageUp => Some(-page),
+            Key::Home => Some(-self.preview_window_scroll_max),
+            Key::End => Some(self.preview_window_scroll_max),
+            _ => None,
+        };
+        let Some(delta) = delta else {
+            return false;
+        };
+        let target = (self.preview_window_scroll_offset + delta)
+            .clamp(0.0, self.preview_window_scroll_max.max(0.0));
+        self.preview_window_scroll_offset = target;
+        tx.scroll_to("preview-window-scroll", 0.0, target);
+        true
+    }
+
+    pub fn update_preview_window_scroll(&mut self, offset: f32, max: f32, viewport: f32) {
+        self.preview_window_scroll_offset = offset.max(0.0);
+        self.preview_window_scroll_max = max.max(0.0);
+        self.preview_window_scroll_viewport = viewport.max(0.0);
+    }
+
     fn app_row_is_uninstallable(&self, id: &str) -> bool {
         self.catalog
             .apps
@@ -7623,6 +7886,7 @@ impl AppState {
             }
             Action::OpenFile { .. } => {
                 let path_browsing = self.is_path_browsing();
+                out.push(PanelAction::PreviewFile);
                 out.push(PanelAction::OpenFileLocation);
                 out.push(PanelAction::OpenFolder);
                 out.push(PanelAction::OpenInTerminal);
@@ -7672,6 +7936,7 @@ impl AppState {
                         .effective_file_roots()
                         .iter()
                         .any(|root| crate::path_browse::same_path(root, path));
+                out.push(PanelAction::PreviewFile);
                 if indexed_root {
                     // Indexed root rows are navigation shortcuts; never expose rename, move,
                     // duplicate, compress, or recycle actions for the whole indexed folder.
@@ -7968,6 +8233,9 @@ impl AppState {
                     return;
                 }
                 self.run_action(row.id, row.action, tx);
+            }
+            PanelAction::PreviewFile => {
+                self.open_preview_window();
             }
             PanelAction::TogglePin => {
                 let pinned = self.local.toggle_pin(&id);
@@ -9352,12 +9620,15 @@ impl AppState {
         }
         if self.panel_open {
             self.activate_panel(tx);
+        } else if self.selected_weather_card() {
+            self.open_weather_view(tx);
         } else {
             self.activate_selected(tx);
         }
     }
 
-    /// `Ctrl+Enter`: copy-only for clipboard items (never paste).
+    /// `Ctrl+Enter`: copy-only for clipboard items (never paste), or open the detached
+    /// file preview for files and folders.
     pub fn ctrl_enter_selected(&mut self, tx: &mut Tx) -> bool {
         if self.panel_open || self.subview.is_some() || self.modal.is_open() {
             return false;
@@ -9407,6 +9678,10 @@ impl AppState {
             }
             Action::PasteEmoji { ch, .. } => {
                 self.copy_with_hud(&ch, "Copied emoji", tx);
+                true
+            }
+            Action::OpenFile { .. } | Action::BrowseFolder { .. } => {
+                self.open_preview_window();
                 true
             }
             _ => false,
@@ -12827,11 +13102,682 @@ impl AppState {
         self.schedule_live_eval(false);
     }
 
+    fn weather_result(
+        &self,
+        snapshot: &weather::WeatherSnapshot,
+        raw_query: &str,
+    ) -> crate::eval::EvaluationResult {
+        weather::result_from_snapshot(
+            raw_query,
+            snapshot,
+            &self.locale,
+            self.settings.evaluation.weather_unit,
+        )
+    }
+
+    pub(crate) fn weather_display_imperial(&self) -> bool {
+        self.settings
+            .evaluation
+            .weather_unit
+            .for_imperial(self.locale.uses_imperial)
+    }
+
+    pub(crate) fn selected_weather_snapshot(&self) -> Option<weather::WeatherSnapshot> {
+        if let Some(place) = &self.weather_selected {
+            self.weather_cache.snapshot_at(place).cloned()
+        } else {
+            self.weather_cache.auto_snapshot().cloned()
+        }
+    }
+
+    pub(crate) fn displayed_weather_snapshot(&self) -> Option<weather::WeatherSnapshot> {
+        self.selected_weather_snapshot()
+            .or_else(|| self.weather_retained_snapshot.clone())
+    }
+
+    pub(crate) fn weather_inflight_key_selected(&self) -> String {
+        if let Some(place) = &self.weather_selected {
+            weather::place_inflight_key(place)
+        } else {
+            weather::AUTO_INFLIGHT_KEY.to_owned()
+        }
+    }
+
+    fn active_compact_city_key(&self) -> Option<String> {
+        if self.scope != Scope::All {
+            return None;
+        }
+        match crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation) {
+            Some(crate::eval::live::LiveIntent::Weather { city }) if !city.is_empty() => {
+                Some(weather::city_inflight_key(&city))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn retry_selected_weather(&mut self, tx: &mut Tx) {
+        self.weather_error = None;
+        self.weather_stationary = true;
+        self.ensure_selected_weather(true);
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
+    /// Warm the weather cache for the auto-located place without blocking the UI.
+    pub fn start_weather_prewarm(&mut self) {
+        if !self.settings.evaluation.enable_weather {
+            return;
+        }
+        self.ensure_local_weather(false);
+    }
+
+    fn ensure_local_weather(&mut self, force: bool) {
+        if let Some(place) = self.weather_selected.clone() {
+            self.ensure_place_weather(&place, force);
+        } else {
+            self.ensure_auto_weather(force);
+        }
+    }
+
+    fn desired_auto_source(&self) -> Option<String> {
+        let default_location = self.settings.evaluation.default_location.trim();
+        (!default_location.is_empty()).then(|| default_location.to_lowercase())
+    }
+
+    fn ensure_auto_weather(&mut self, force: bool) {
+        if !self.settings.evaluation.enable_weather {
+            return;
+        }
+        let key = weather::AUTO_INFLIGHT_KEY.to_owned();
+        if self.weather_inflight.contains(&key) && !force {
+            return;
+        }
+        let default_location = self.settings.evaluation.default_location.trim().to_owned();
+        let desired_source = self.desired_auto_source();
+        let fresh = self.weather_cache.auto_source == desired_source
+            && self
+                .weather_cache
+                .auto_snapshot()
+                .is_some_and(|snapshot| !snapshot.is_stale(self.now));
+        if !force && fresh {
+            return;
+        }
+        let Some(service) = self.weather_service.clone() else {
+            return;
+        };
+        let now = self.now;
+        let place_hint = if desired_source.is_none() && self.weather_cache.auto_source.is_none() {
+            self.weather_cache.auto_location.clone().filter(|_| {
+                now.saturating_sub(self.weather_cache.auto_location_at) < weather::GEO_TTL_SECS
+            })
+        } else {
+            None
+        };
+        self.weather_inflight.insert(key);
+        service.local(place_hint, default_location);
+    }
+
+    fn ensure_place_weather(&mut self, place: &weather::WeatherPlace, force: bool) {
+        if !self.settings.evaluation.enable_weather {
+            return;
+        }
+        let key = weather::place_inflight_key(place);
+        if self.weather_inflight.contains(&key) {
+            return;
+        }
+        if !force
+            && self
+                .weather_cache
+                .snapshot_at(place)
+                .is_some_and(|snapshot| !snapshot.is_stale(self.now))
+        {
+            return;
+        }
+        let Some(service) = self.weather_service.clone() else {
+            return;
+        };
+        self.weather_inflight.insert(key);
+        service.place(place.clone());
+    }
+
+    fn ensure_city_weather(&mut self, city: &str, force: bool) {
+        if !self.settings.evaluation.enable_weather {
+            return;
+        }
+        let city = city.trim();
+        if city.is_empty() {
+            self.ensure_local_weather(force);
+            return;
+        }
+        let key = weather::city_inflight_key(city);
+        if self.weather_inflight.contains(&key) {
+            return;
+        }
+        if !force
+            && self
+                .weather_cache
+                .snapshot_for_city(city)
+                .is_some_and(|snapshot| !snapshot.is_stale(self.now))
+        {
+            return;
+        }
+        let Some(service) = self.weather_service.clone() else {
+            return;
+        };
+        self.weather_inflight
+            .retain(|key| !key.starts_with("city:"));
+        self.weather_inflight.insert(key);
+        service.city(city.to_owned());
+    }
+
+    fn ensure_selected_weather(&mut self, force: bool) {
+        self.ensure_local_weather(force);
+    }
+
+    fn schedule_weather_live_eval(&mut self, city: &str, force: bool) {
+        let q = self.query.text.clone();
+        let intent = crate::eval::live::LiveIntent::Weather {
+            city: city.to_owned(),
+        };
+        if !force && self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some() {
+            if let Some(cur) = &mut self.live_eval {
+                cur.raw_input = q;
+            }
+            self.invalidate_snapshot();
+            return;
+        }
+        let cached = if city.is_empty() {
+            self.displayed_weather_snapshot()
+        } else {
+            self.weather_cache.snapshot_for_city(city).cloned()
+        };
+        if let Some(snapshot) = cached {
+            let result = self.weather_result(&snapshot, &q);
+            self.live_eval_intent = Some(intent);
+            self.live_eval = Some(result);
+            self.weather_error = None;
+            self.invalidate_snapshot();
+            if city.is_empty() {
+                self.ensure_local_weather(force);
+            } else {
+                self.ensure_place_weather(&snapshot.place, force);
+            }
+            return;
+        }
+        let generation = self.live_eval_generation.wrapping_add(1);
+        self.live_eval_generation = generation;
+        self.live_eval_intent = Some(intent.clone());
+        self.live_eval = Some(crate::eval::live::loading_placeholder(&q, &intent));
+        self.invalidate_snapshot();
+        if city.is_empty() {
+            self.ensure_local_weather(force);
+        } else {
+            self.ensure_city_weather(city, force);
+        }
+    }
+
+    /// Recompute the compact live weather card from the in-memory snapshot cache.
+    fn refresh_live_eval_from_weather(&mut self) {
+        if self.scope != Scope::All || !self.settings.evaluation.enable_weather {
+            return;
+        }
+        let q = self.query.text.clone();
+        let intent = if q.trim().is_empty() {
+            Some(crate::eval::live::LiveIntent::Weather {
+                city: String::new(),
+            })
+        } else {
+            crate::eval::live::detect_intent(&q, &self.settings.evaluation)
+        };
+        let Some(crate::eval::live::LiveIntent::Weather { city }) = intent else {
+            return;
+        };
+        let snapshot = if city.is_empty() {
+            self.displayed_weather_snapshot()
+        } else {
+            self.weather_cache.snapshot_for_city(&city).cloned()
+        };
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let raw = if q.trim().is_empty() {
+            "weather"
+        } else {
+            q.as_str()
+        };
+        let result = self.weather_result(&snapshot, raw);
+        self.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather { city });
+        self.live_eval = Some(result);
+    }
+
+    fn persist_weather_cache(&self) {
+        if let Some(path) = self.paths.weather_cache.as_deref() {
+            let _ = weather::save_cache(path, &self.weather_cache);
+        }
+    }
+
+    /// Update the rolling hero temperature bookkeeping after a place, unit, or data change.
+    fn sync_weather_hero(&mut self) {
+        if self.subview != Some(SubView::Weather) {
+            return;
+        }
+        let Some(snapshot) = self.displayed_weather_snapshot() else {
+            return;
+        };
+        let current =
+            weather::display_temp_rounded(snapshot.current.temp_c, self.weather_display_imperial());
+        match self.weather_hero_seen {
+            None => self.weather_hero_seen = Some(current),
+            Some(seen) if seen != current => {
+                self.weather_hero_prev = Some(seen);
+                self.weather_hero_seen = Some(current);
+                self.weather_hero_token = self.weather_hero_token.wrapping_add(1);
+            }
+            Some(_) => {}
+        }
+    }
+
+    pub fn finish_weather_refresh(&mut self, outcome: weather::WeatherRefreshOutcome, tx: &mut Tx) {
+        if outcome.is_auto && outcome.auto_source != self.desired_auto_source() {
+            return;
+        }
+        self.weather_inflight.remove(&outcome.inflight_key);
+        if !self.settings.evaluation.enable_weather {
+            self.invalidate_snapshot();
+            return;
+        }
+        if outcome.inflight_key.starts_with("city:")
+            && self.active_compact_city_key().as_deref() != Some(outcome.inflight_key.as_str())
+        {
+            return;
+        }
+        let now = self.now.max(outcome.snapshot.fetched_at);
+        if outcome.is_auto {
+            self.weather_cache.auto_location = Some(outcome.place.clone());
+            self.weather_cache.auto_location_at = now;
+            self.weather_cache.auto_source = outcome.auto_source.clone();
+        }
+        self.weather_cache.upsert(outcome.snapshot);
+        self.persist_weather_cache();
+        if self.selected_weather_snapshot().is_some() {
+            self.weather_retained_snapshot = None;
+        }
+        self.weather_stationary = true;
+        if self.weather_error.is_some() {
+            let clears_selected_error = if outcome.is_auto {
+                self.weather_selected.is_none()
+            } else {
+                self.weather_selected
+                    .as_ref()
+                    .is_some_and(|selected| selected.key() == outcome.place.key())
+            };
+            if clears_selected_error {
+                self.weather_error = None;
+            }
+        }
+        self.refresh_live_eval_from_weather();
+        self.sync_weather_hero();
+        self.invalidate_snapshot();
+        if self.visible {
+            self.animate_if_enabled(tx);
+            self.recompute(false);
+        }
+    }
+
+    pub fn finish_weather_error(&mut self, inflight_key: String, err: String, tx: &mut Tx) {
+        if inflight_key.is_empty() {
+            self.weather_inflight.clear();
+        } else {
+            self.weather_inflight.remove(&inflight_key);
+        }
+        if !self.settings.evaluation.enable_weather {
+            return;
+        }
+        if inflight_key.starts_with("city:")
+            && self.active_compact_city_key().as_deref() != Some(inflight_key.as_str())
+        {
+            return;
+        }
+        let selected_key = self.weather_inflight_key_selected();
+        if inflight_key.is_empty() || inflight_key == selected_key {
+            self.weather_error = Some(err.clone());
+        }
+        let current_weather_intent =
+            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).or_else(
+                || {
+                    (self.query.text.trim().is_empty()
+                        && matches!(
+                            self.live_eval_intent,
+                            Some(crate::eval::live::LiveIntent::Weather { .. })
+                        ))
+                    .then_some(crate::eval::live::LiveIntent::Weather {
+                        city: String::new(),
+                    })
+                },
+            );
+        let current_weather_query = matches!(
+            current_weather_intent,
+            Some(crate::eval::live::LiveIntent::Weather { .. })
+        );
+        let has_snapshot = match current_weather_intent {
+            Some(crate::eval::live::LiveIntent::Weather { city }) if !city.is_empty() => {
+                self.weather_cache.snapshot_for_city(&city).is_some()
+            }
+            Some(crate::eval::live::LiveIntent::Weather { .. }) => {
+                self.displayed_weather_snapshot().is_some()
+            }
+            _ => false,
+        };
+        if current_weather_query
+            && !has_snapshot
+            && matches!(
+                self.live_eval_intent,
+                Some(crate::eval::live::LiveIntent::Weather { .. })
+            )
+        {
+            self.live_eval = None;
+            self.live_eval_intent = None;
+        }
+        if current_weather_query && self.subview != Some(SubView::Weather) {
+            self.notice = Some(Notice::error(err));
+        }
+        self.weather_stationary = true;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        let _ = tx;
+    }
+
+    pub fn finish_weather_search(
+        &mut self,
+        generation: u64,
+        query: String,
+        result: Result<Vec<weather::WeatherPlace>, String>,
+        tx: &mut Tx,
+    ) {
+        if generation != self.weather_search_generation || self.subview != Some(SubView::Weather) {
+            return;
+        }
+        self.weather_search_pending = false;
+        match result {
+            Ok(places) => {
+                self.weather_search_cache
+                    .insert(query.trim().to_ascii_lowercase(), places.clone());
+                self.weather_search_results = places;
+                self.weather_search_selected = 0;
+                self.weather_search_error = None;
+            }
+            Err(err) => {
+                self.weather_search_results.clear();
+                self.weather_search_error = Some(err);
+            }
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.animate_if_enabled(tx);
+            self.recompute(false);
+        }
+    }
+
+    pub fn on_weather_city_query_changed(&mut self, tx: &mut Tx) {
+        let query = self.weather_city_query.text.trim().to_owned();
+        let generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_search_generation = generation;
+        self.weather_search_selected = 0;
+        self.weather_search_error = None;
+        if query.is_empty() {
+            self.weather_search_results.clear();
+            self.weather_search_pending = false;
+            self.invalidate_snapshot();
+            if self.visible {
+                self.animate_if_enabled(tx);
+                self.recompute(false);
+            }
+            return;
+        }
+        let key = query.to_ascii_lowercase();
+        if let Some(cached) = self.weather_search_cache.get(&key).cloned() {
+            self.weather_search_results = cached;
+            self.weather_search_pending = false;
+            self.invalidate_snapshot();
+            if self.visible {
+                self.recompute(false);
+            }
+            return;
+        }
+        // Show matching recent places immediately while the network search runs.
+        let mut local: Vec<weather::WeatherPlace> = Vec::new();
+        if key.chars().count() >= 2 {
+            for snapshot in &self.weather_cache.snapshots {
+                if snapshot.place.name.to_ascii_lowercase().contains(&key)
+                    && !local.iter().any(|p| p.key() == snapshot.place.key())
+                {
+                    local.push(snapshot.place.clone());
+                }
+            }
+        }
+        local.truncate(6);
+        self.weather_search_results = local;
+        self.weather_search_pending = query.chars().count() >= 2;
+        if let Some(service) = &self.weather_service
+            && self.weather_search_pending
+        {
+            service.search(generation, query);
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.animate_if_enabled(tx);
+            self.recompute(false);
+        }
+    }
+
+    pub fn move_weather_search(&mut self, delta: isize, tx: &mut Tx) {
+        let len = self.weather_search_results.len();
+        if len == 0 {
+            return;
+        }
+        self.weather_search_selected =
+            (self.weather_search_selected as isize + delta).clamp(0, len as isize - 1) as usize;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        let _ = tx;
+    }
+
+    pub fn clear_weather_city_search(&mut self, tx: &mut Tx) {
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
+    pub fn select_weather_place(&mut self, place: weather::WeatherPlace, tx: &mut Tx) {
+        let retained = self.displayed_weather_snapshot();
+        self.weather_selected = Some(place.clone());
+        self.weather_cache.selected_location = Some(place.clone());
+        self.persist_weather_cache();
+        self.weather_error = None;
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_retained_snapshot = if self.selected_weather_snapshot().is_some() {
+            None
+        } else {
+            retained
+        };
+        self.weather_stationary = true;
+        self.ensure_place_weather(&place, false);
+        self.refresh_live_eval_from_weather();
+        self.sync_weather_hero();
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
+    pub fn select_weather_search_result(&mut self, tx: &mut Tx) {
+        let Some(place) = self
+            .weather_search_results
+            .get(
+                self.weather_search_selected
+                    .min(self.weather_search_results.len().saturating_sub(1)),
+            )
+            .cloned()
+        else {
+            return;
+        };
+        self.select_weather_place(place, tx);
+    }
+
+    pub fn set_weather_unit(&mut self, unit: weather::WeatherUnit, tx: &mut Tx) {
+        if self.settings.evaluation.weather_unit == unit {
+            return;
+        }
+        let previous = self.settings.evaluation.weather_unit;
+        self.settings.evaluation.weather_unit = unit;
+        if let Some(err) = self.persist_settings() {
+            self.settings.evaluation.weather_unit = previous;
+            self.notice = Some(Notice::error(format!("Could not save Weather unit: {err}")));
+        } else {
+            self.weather_stationary = true;
+            self.refresh_live_eval_from_weather();
+            self.sync_weather_hero();
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
+    pub fn open_weather_view(&mut self, tx: &mut Tx) {
+        if !self.settings.evaluation.enable_weather
+            || self.subview.is_some()
+            || self.modal.is_open()
+        {
+            return;
+        }
+        let query = self.query.text.clone();
+        let city = match crate::eval::live::detect_intent(&query, &self.settings.evaluation) {
+            Some(crate::eval::live::LiveIntent::Weather { city }) => Some(city),
+            _ if query.trim().is_empty() && self.selected_weather_card() => Some(String::new()),
+            _ => None,
+        };
+        let Some(city) = city else {
+            return;
+        };
+        if !city.is_empty() {
+            let Some(place) = self
+                .weather_cache
+                .snapshot_for_city(&city)
+                .map(|snapshot| snapshot.place.clone())
+            else {
+                return;
+            };
+            self.weather_selected = Some(place.clone());
+            self.weather_cache.selected_location = Some(place);
+            self.persist_weather_cache();
+        }
+        self.weather_return_query = query;
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_error = None;
+        self.weather_hero_prev = None;
+        self.weather_hero_seen = self.displayed_weather_snapshot().map(|snapshot| {
+            weather::display_temp_rounded(snapshot.current.temp_c, self.weather_display_imperial())
+        });
+        self.weather_stationary = false;
+        self.open_subview(SubView::Weather, tx);
+        self.ensure_selected_weather(false);
+        self.invalidate_snapshot();
+    }
+
+    pub fn close_weather_view(&mut self, tx: &mut Tx) {
+        if self.subview != Some(SubView::Weather) {
+            return;
+        }
+        self.subview = None;
+        self.weather_stationary = false;
+        self.query = TextEdit::new(self.weather_return_query.clone());
+        self.query.focused = true;
+        let len = self.query.text.len();
+        self.query.anchor = len;
+        self.query.focus = len;
+        self.weather_return_query.clear();
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_error = None;
+        self.weather_hero_prev = None;
+        self.weather_hero_seen = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.reset_panel_state();
+        self.invalidate_snapshot();
+        self.maybe_schedule_live_eval();
+        self.recompute(true);
+        tx.focus("query", false);
+    }
+
+    pub fn weather_search_active(&self) -> bool {
+        self.subview == Some(SubView::Weather) && !self.weather_city_query.text.trim().is_empty()
+    }
+
+    pub(crate) fn selected_weather_card(&self) -> bool {
+        self.selected_row()
+            .and_then(|row| row.eval.as_ref())
+            .is_some_and(|eval| {
+                eval.module == crate::eval::EvalModule::Weather && !eval.is_loading()
+            })
+    }
+
+    fn weather_space_opens_view(&self) -> bool {
+        if !self.selected_weather_card() {
+            return false;
+        }
+        let trimmed = self.query.text.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        // Keep exact `weather`/`forecast` editable so `weather london` still types a separator.
+        // Space opens the view while typing an incomplete weather prefix (`w`..`weathe`).
+        let lower = trimmed.to_ascii_lowercase();
+        if !"weather".starts_with(&lower) || lower.len() >= "weather".len() {
+            return false;
+        }
+        matches!(
+            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation),
+            Some(crate::eval::live::LiveIntent::Weather { city }) if city.is_empty()
+        )
+    }
+
     fn schedule_live_eval(&mut self, force: bool) {
         let q = self.query.text.clone();
-        let intent = crate::eval::live::detect_intent(&q, &self.settings.evaluation);
-        self.live_intent_active = intent.is_some();
         if self.scope != Scope::All {
+            self.live_intent_active = false;
             let generation = self.live_eval_generation.wrapping_add(1);
             self.live_eval_generation = generation;
             if self.live_eval.is_some() || self.live_eval_intent.is_some() {
@@ -12842,6 +13788,41 @@ impl AppState {
             if let Some(svc) = &self.live_eval_service {
                 svc.cancel(generation);
             }
+            return;
+        }
+        if q.trim().is_empty() {
+            self.live_intent_active = false;
+            let generation = self.live_eval_generation.wrapping_add(1);
+            self.live_eval_generation = generation;
+            if let Some(svc) = &self.live_eval_service {
+                svc.cancel(generation);
+            }
+            let cached = if self.settings.evaluation.enable_weather {
+                self.displayed_weather_snapshot()
+            } else {
+                None
+            };
+            if let Some(snapshot) = cached {
+                let result = self.weather_result(&snapshot, "weather");
+                self.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather {
+                    city: String::new(),
+                });
+                self.live_eval = Some(result);
+            } else {
+                self.live_eval = None;
+                self.live_eval_intent = None;
+            }
+            if self.settings.evaluation.enable_weather {
+                self.ensure_local_weather(force);
+            }
+            self.invalidate_snapshot();
+            return;
+        }
+        let intent = crate::eval::live::detect_intent(&q, &self.settings.evaluation);
+        self.live_intent_active = intent.is_some();
+        if let Some(crate::eval::live::LiveIntent::Weather { city }) = &intent {
+            let city = city.clone();
+            self.schedule_weather_live_eval(&city, force);
             return;
         }
         if let Some(intent) = intent {
@@ -14128,13 +15109,17 @@ impl AppState {
                 }
             }
             // These keep the query focused so their existing Enter shortcuts stay unchanged.
-            SubView::ScreenOcr | SubView::ColorPalette | SubView::Plugin => {
+            SubView::ScreenOcr | SubView::ColorPalette | SubView::Weather | SubView::Plugin => {
                 tx.focus("query", false)
             }
         }
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::Weather) {
+            self.close_weather_view(tx);
+            return;
+        }
         if self.subview == Some(SubView::Plugin) {
             self.plugin_view = None;
             self.plugin_form_edits.clear();
@@ -14165,6 +15150,14 @@ impl AppState {
     }
 
     fn subview_submit(&mut self, tx: &mut Tx) {
+        if self.subview == Some(SubView::Weather) {
+            if self.weather_search_active() {
+                self.select_weather_search_result(tx);
+            } else {
+                tx.focus("query", false);
+            }
+            return;
+        }
         if self.subview == Some(SubView::ColorPalette) {
             self.copy_palette_color(self.palette_selected, tx);
             return;
@@ -16743,6 +17736,33 @@ impl AppState {
         if self.subview == Some(SubView::Plugin) && self.handle_plugin_key(ev, tx) {
             return true;
         }
+        if self.subview == Some(SubView::Weather) {
+            if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift
+            {
+                let unit = if self.weather_display_imperial() {
+                    weather::WeatherUnit::Celsius
+                } else {
+                    weather::WeatherUnit::Fahrenheit
+                };
+                self.set_weather_unit(unit, tx);
+                return true;
+            }
+            if ev.key == Key::Escape {
+                if self.weather_search_active() {
+                    self.clear_weather_city_search(tx);
+                } else {
+                    self.handle_escape(tx);
+                }
+                return true;
+            }
+            if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
+                && matches!(ev.key, Key::Up | Key::Down)
+                && !self.weather_search_results.is_empty()
+            {
+                self.move_weather_search(if ev.key == Key::Up { -1 } else { 1 }, tx);
+                return true;
+            }
+        }
         if self.subview.is_some() {
             if ev.key == Key::Escape {
                 self.handle_escape(tx);
@@ -16758,6 +17778,13 @@ impl AppState {
                 return true;
             }
             return false;
+        }
+        if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
+            && matches!(&ev.key, Key::Text(text) if text == " ")
+            && self.weather_space_opens_view()
+        {
+            self.open_weather_view(tx);
+            return true;
         }
         // Alt+1..9 opens the corresponding numbered result directly. Action Drawer, modals,
         // subviews, and the Emoji grid keep their own keyboard models.
@@ -17103,6 +18130,9 @@ fn panel_shortcut_action(ev: &KeyEvent, actions: &[PanelAction]) -> Option<Panel
         }
         if available(PanelAction::CopyImage) {
             return Some(PanelAction::CopyImage);
+        }
+        if available(PanelAction::PreviewFile) {
+            return Some(PanelAction::PreviewFile);
         }
         return None;
     }

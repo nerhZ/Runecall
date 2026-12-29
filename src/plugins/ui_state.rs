@@ -27,6 +27,7 @@ pub struct PluginFrameEffect {
     pub exit_plugin_view: bool,
     pub close_overlay: bool,
     pub search_text: Option<String>,
+    pub stationary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +114,8 @@ pub struct PluginViewState {
     pub action_panel_return_focus: Option<String>,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
+    /// True when loading comes from a retained frame rather than the mounted view.
+    pub retained_loading: bool,
     pub pending_status_action_id: Option<String>,
     pub error: Option<String>,
     pub initial_query: Option<String>,
@@ -427,6 +430,7 @@ impl PluginViewState {
             action_panel_return_focus: None,
             pending_confirm: None,
             loading: true,
+            retained_loading: false,
             pending_status_action_id: None,
             error: None,
             initial_query: None,
@@ -512,6 +516,11 @@ impl PluginViewState {
         self.stack.last().map(PluginNavEntry::view_id)
     }
 
+    pub(crate) fn refresh_loading_from_top(&mut self) {
+        self.retained_loading = false;
+        self.loading = self.top().is_some_and(|entry| view_is_loading(&entry.view));
+    }
+
     pub fn selected_item_id(&self) -> String {
         if self.selected_is_load_more() {
             return String::new();
@@ -526,6 +535,9 @@ impl PluginViewState {
     }
 
     pub fn apply_frame(&mut self, frame: RenderFrame) -> PluginFrameEffect {
+        let retain = matches!(frame.nav, NavDirective::Retain);
+        let was_retained_loading = self.retained_loading;
+        self.retained_loading = false;
         let mut effect = PluginFrameEffect {
             search_text: frame.search_text.clone(),
             ..PluginFrameEffect::default()
@@ -553,6 +565,11 @@ impl PluginViewState {
         let mut suppress_search_text = false;
         match frame.nav {
             NavDirective::Noop => {
+                if was_retained_loading {
+                    self.retained_loading = true;
+                    effect.stationary = true;
+                    return effect;
+                }
                 self.loading = self
                     .stack
                     .last()
@@ -564,9 +581,10 @@ impl PluginViewState {
                     entry.auto_loading_query = None;
                 }
             }
-            NavDirective::Replace => {
+            NavDirective::Replace | NavDirective::Retain => {
                 let Some(view) = frame.view else {
                     self.loading = false;
+                    effect.stationary = retain;
                     return effect;
                 };
                 self.loading = view_is_loading(&view);
@@ -574,6 +592,13 @@ impl PluginViewState {
                     .stack
                     .last()
                     .is_some_and(|entry| view_id(&entry.view) == view_id(&view));
+                if retain && same_id {
+                    effect.stationary = true;
+                    if self.loading {
+                        self.retained_loading = true;
+                        return effect;
+                    }
+                }
                 if let Some(entry) = self.stack.last_mut() {
                     let selected = entry.selected_index;
                     let showing_detail = entry.showing_detail;
@@ -654,7 +679,7 @@ impl PluginViewState {
                         entry.detail_meta_scroll_fades = ScrollFades::default();
                     }
                     let was_auto_loading = entry.auto_loading;
-                    if same_id && was_auto_loading {
+                    if same_id && was_auto_loading && !(retain && was_retained_loading) {
                         suppress_search_text = true;
                     } else if search_text.is_some() {
                         entry.query = new_query;
@@ -1614,6 +1639,84 @@ mod tests {
         let done = list_view("root", "Root", &[("a", "Alpha")]);
         state.apply_frame(frame_with_view(View::List(done)));
         assert!(!state.loading);
+    }
+
+    #[test]
+    fn retain_frames_preserve_content_until_the_final_stationary_swap() {
+        let mut state = PluginViewState::new("p", "Plugin", "cmd");
+        state.apply_frame(frame_with_view(View::List(list_view(
+            "root",
+            "Root",
+            &[("a", "Alpha"), ("b", "Beta")],
+        ))));
+        {
+            let entry = state.top_mut().unwrap();
+            entry.selected_index = 1;
+            entry.scroll_offset = 42.0;
+            entry.scroll_max = 100.0;
+            entry.scroll_measured = true;
+        }
+        state.action_panel_open = true;
+        state.action_panel_index = 1;
+
+        let mut loading = list_view("root", "Loading", &[]);
+        loading.is_loading = true;
+        let effect = state.apply_frame(RenderFrame {
+            nav: NavDirective::Retain,
+            ..frame_with_view(View::List(loading))
+        });
+        assert!(effect.stationary);
+        assert!(state.loading);
+        assert!(state.retained_loading);
+        assert!(state.action_panel_open);
+        let entry = state.top().unwrap();
+        assert_eq!(entry.view_id(), "root");
+        assert_eq!(entry.selected_index, 1);
+        assert_eq!(entry.scroll_offset, 42.0);
+        let View::List(view) = &entry.view else {
+            panic!("list");
+        };
+        assert_eq!(view.title, "Root");
+        assert_eq!(view.sections[0].items.len(), 2);
+
+        let effect = state.apply_frame(RenderFrame {
+            nav: NavDirective::Noop,
+            ..RenderFrame::default()
+        });
+        assert!(effect.stationary);
+        assert!(state.loading);
+        assert!(state.retained_loading);
+
+        let done = list_view("root", "Root", &[("c", "Gamma"), ("d", "Delta")]);
+        let effect = state.apply_frame(RenderFrame {
+            nav: NavDirective::Retain,
+            search_text: Some("new query".into()),
+            ..frame_with_view(View::List(done))
+        });
+        assert!(effect.stationary);
+        assert!(!state.loading);
+        assert!(!state.retained_loading);
+        assert!(!state.action_panel_open);
+        assert_eq!(state.action_panel_index, 0);
+        let entry = state.top().unwrap();
+        assert_eq!(entry.query, "new query");
+        assert_eq!(entry.selected_index, 1);
+        assert_eq!(entry.scroll_offset, 42.0);
+        let View::List(view) = &entry.view else {
+            panic!("list");
+        };
+        assert_eq!(view.sections[0].items[0].title, "Gamma");
+
+        let mut other = list_view("other", "Other", &[]);
+        other.is_loading = true;
+        let effect = state.apply_frame(RenderFrame {
+            nav: NavDirective::Retain,
+            ..frame_with_view(View::List(other))
+        });
+        assert!(!effect.stationary);
+        assert!(state.loading);
+        assert!(!state.retained_loading);
+        assert_eq!(state.top().unwrap().view_id(), "other");
     }
 
     #[test]

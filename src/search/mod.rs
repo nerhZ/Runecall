@@ -587,11 +587,24 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         Scope::All if needle.is_empty() && alias_kind.is_none() => {
             let mut rows = active_timer_rows(input);
             rows.extend(active_reminder_rows(input));
-            if !rows.is_empty() {
-                rows.extend(suggestions(input, has_clips));
-            } else {
-                rows = suggestions(input, has_clips);
+            let mut suggestions = suggestions(input, has_clips);
+            // Prewarmed local weather leads the non-pinned idle suggestions, mirroring
+            // Switchblade while keeping pinned items and active timers/reminders first.
+            if input.eval_config.enable_weather
+                && let Some(weather) = input
+                    .live_eval
+                    .filter(|eval| {
+                        eval.module == crate::eval::EvalModule::Weather && !eval.is_loading()
+                    })
+                    .cloned()
+            {
+                let pinned_count = suggestions
+                    .iter()
+                    .take_while(|row| row.section == Section::Pinned)
+                    .count();
+                suggestions.insert(pinned_count, eval_row(weather).in_section(Section::Recent));
             }
+            rows.extend(suggestions);
             return SearchOutput {
                 rows,
                 calc_error: None,
@@ -5914,6 +5927,7 @@ mod tests {
         currency: crate::eval::CurrencyRates,
         eval_config: crate::eval::EngineConfig,
         locale: crate::eval::LocaleFormat,
+        live_eval: Option<crate::eval::EvaluationResult>,
         options: SearchOptions,
         files: Vec<FileEntry>,
         timers: crate::timers::TimerState,
@@ -5947,6 +5961,7 @@ mod tests {
                 currency: crate::eval::CurrencyRates::default(),
                 eval_config: crate::eval::EngineConfig::default(),
                 locale: crate::eval::LocaleFormat::for_tag("en-US"),
+                live_eval: None,
                 options: SearchOptions::default(),
                 files: vec![],
                 timers: crate::timers::TimerState::default(),
@@ -6021,7 +6036,7 @@ mod tests {
                 currency: &self.currency,
                 eval_config: &self.eval_config,
                 locale: &self.locale,
-                live_eval: None,
+                live_eval: self.live_eval.as_ref(),
                 options: &self.options,
                 files: &self.files,
                 timers: &self.timers,
@@ -6400,6 +6415,53 @@ mod tests {
         let idle = f.run("", Scope::All);
         assert_eq!(idle.rows[0].title, "Calculator");
         assert_eq!(idle.rows[0].section, Section::Pinned);
+    }
+
+    #[test]
+    fn idle_weather_follows_active_timers_and_reminders() {
+        let mut f = Fixture::default();
+        f.timers.start_countdown("tea".to_owned(), 60, NOW);
+        f.live_eval = Some(crate::eval::EvaluationResult::new(
+            crate::eval::EvalModule::Weather,
+            "weather",
+            "weather",
+            "9°C · Overcast",
+            "",
+            None,
+            Vec::new(),
+        ));
+        let out = f.run("", Scope::All);
+        assert_eq!(out.rows[0].kind, RowKind::Timer);
+        assert_eq!(out.rows[0].section, Section::Timers);
+        assert_eq!(
+            out.rows[1].eval.as_ref().map(|eval| eval.module),
+            Some(crate::eval::EvalModule::Weather)
+        );
+        assert_eq!(out.rows[1].section, Section::Recent);
+        assert!(out.rows[2..].iter().any(|row| row.eval.is_none()));
+    }
+
+    #[test]
+    fn idle_weather_does_not_outrank_pinned_items() {
+        let f = Fixture {
+            live_eval: Some(crate::eval::EvaluationResult::new(
+                crate::eval::EvalModule::Weather,
+                "weather",
+                "weather",
+                "9°C · Overcast",
+                "",
+                None,
+                Vec::new(),
+            )),
+            pinned: vec!["app:calculator".into()],
+            ..Default::default()
+        };
+        let out = f.run("", Scope::All);
+        assert_eq!(out.rows[0].section, Section::Pinned);
+        assert_eq!(
+            out.rows[1].eval.as_ref().map(|eval| eval.module),
+            Some(crate::eval::EvalModule::Weather)
+        );
     }
 
     #[test]

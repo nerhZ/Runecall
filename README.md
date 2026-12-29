@@ -4,6 +4,13 @@
 
 <h1 align="center">Runecall</h1>
 
+<p align="center">
+  <img src="docs/images/stats.svg" alt="Runecall at a glance: about 5 MB of RAM while hidden, an approximately 20 MB download, x64 and ARM64 builds for Windows and Linux, and automatic updates for Runecall and verified Marketplace plugins." />
+</p>
+<p align="center">
+  <sub>Memory is resident private memory while hidden. Release downloads currently range from 14-16 MB on Windows to 21-22 MB on Linux. New plugin permissions still require review.</sub>
+</p>
+
 A fast, keyboard-first launcher for Windows and Linux - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
 
 Press **Alt+Space** anywhere to call it up, get your answer, and get straight back to what you were doing.
@@ -14,11 +21,14 @@ Press **Alt+Space** anywhere to call it up, get your answer, and get straight ba
 </p>
 <p align="center">
   <img src="docs/images/clipboard.png" width="49%" alt="Clipboard split preview" />
-  <img src="docs/images/calc.png" width="49%" alt="Instant unit conversion card" />
+  <img src="docs/images/weather-view.png" width="49%" alt="Live weather forecast view for London" />
 </p>
 <p align="center">
   <img src="docs/images/action-panel.png" width="49%" alt="Overlay Action Drawer" />
   <img src="docs/images/settings.png" width="49%" alt="Standalone Settings window" />
+</p>
+<p align="center">
+  <img src="docs/images/preview-window.png" width="49%" alt="Detached log preview window" />
 </p>
 
 ## Plugins <a href="https://github.com/nerhZ/Runecall-Plugin-Template/generate"><img src=".github/assets/use-the-template.svg" alt="Use the template" align="absbottom"></a>
@@ -64,7 +74,7 @@ Browse your Steam library, inspect game details, and launch games straight from 
   - **Colours & WCAG contrast:** `#ff6363`, `purple`, `yellow green` / `yellowgreen`, `oklch(0.7 0.15 20)`, `contrast #fff on #12F999`; run `show colours` or `all colours` to browse every CSS named colour with swatches, arrow-key selection, and Enter or click to copy hex
   - **Developer generators:** type `gen` to list every generator, or run `uuid` / `uuid v7`, `password 24`, `lorem 3`, `hash sha256 ...`, `hash md5 ...`, `cron "*/15 * * * *"`, and IPv4 CIDR maths (`192.168.1.10/24`)
   - **Developer one-liners:** `base64 hello`, `base64 decode aGVsbG8=`, `urlencode ...`, `jwt <token>`, `json {"a":1}`, `unicode U+1F600` / `unicode snowman`, and `1994 to roman` / `roman MCMXCIV`
-  - **Live weather, travel & public IP (no API keys):** `wea` / `weather`, `weather Tokyo`, `drive Bristol to Bath`, `my ip`
+  - **Live weather, travel & public IP (no API keys):** weather is prewarmed and appears from the first `w` with a persisted cache, then opens as a full forecast view with flexible 5-day range bars, an 8-hour am/pm strip, six extra detail metrics, city search with stationary location changes, a header °F/°C toggle or `Tab` for units, and a rolling hero temperature (`Enter`, or `Space` while typing a weather prefix such as `w`); `weather Tokyo`, `drive Bristol to Bath`, and `my ip` work too
   - **Sunrise, air quality, holidays & DNS (no API keys):** `sunrise`, `sunset Tokyo`, `golden hour Lisbon`, `aqi` / `air quality London`, `uv Lisbon`, `next bank holiday`, `holidays Japan`, `dns github.com`, `mx example.com`, and `aaaa`, `cname`, `ns`, `txt`, `srv`, `caa`, `soa` record lookups via Open-Meteo, Nager.Date and Google Public DNS
 - **Timers, stopwatch & Pomodoro** - `timer 15m tea`, `stopwatch`, and `pomodoro 25/5` run in the background with live countdown rows, Pause/Reset/Cancel panel controls, completion notifications, and encrypted persistence.
 - **System status** - `battery`, `disk` / `free space` (a list of every local drive with free, total, and used percentage), `uptime`, and `local ip` show instant cards.
@@ -82,7 +92,7 @@ Browse your Steam library, inspect game details, and launch games straight from 
 - **Lightweight while hidden** - Runecall starts without a window, releases its window, graphics resources, and decoded image and icon caches when hidden, and trims idle memory so it stays out of the way in the background.
 - **Automatic updates** - On by default for installed builds. Checks GitHub Releases in the background on launch, from Settings, or with `update` / `updates` / `check for updates` in search, verifies the signed manifest and platform asset with Minisign plus SHA-256, installs it, relaunches, and after relaunch reports the version it updated to. A manual check also updates verified Marketplace plugins with unchanged permissions even when automatic plugin updates are off; permission increases always require review. If an install is already running, the registry check still runs and any authorized plugin update waits in the existing install queue. Its in-progress Marketplace notice clears when the check and queued updates finish; unrelated successful installs do not overwrite it. A later check retires the previous manual terminal notice only if it is still displayed, preserving newer unrelated notices. Type `windows update` for OS updates instead. Windows uses the NSIS installer; Linux uses the release `.tar.gz` when installed under your home directory.
 - **Patch notes on update** - The first time you open Runecall after an update, a concise What's new dialogue shows the latest changes. Reopen current and past notes from **What's new** in Settings, or type `patch notes` / `what's new` / `changelog` / `release notes` in search.
-- **Path browsing, previews & file manager** - Type an explicit path like `~/Downloads` (Windows `C:\` and `C:/dev` work too) to browse folders directly without using the background index. Enter or Ctrl+Tab drills into folders (Ctrl+Shift+Tab goes to the parent), Alt+Up goes to the parent, Alt+Left/Right walks path history, and selecting files or folders shows a bounded preview (text, images, folder counts) with the Action Drawer overlaid when opened. Ctrl+Space multi-selects rows for batch copy/cut/move/recycle; drag one row, the checked batch, or the preview pane out into Explorer, the desktop, or a browser as a copy. Copy files inside Runecall and paste them into another folder with Ctrl+Shift+V (or **Paste Files Here**), create folders/files inline with Ctrl+Shift+N / Ctrl+Alt+N, rename, move, or move to the Bin (Recycle Bin on Windows).
+- **Path browsing, previews & file manager** - Type an explicit path like `~/Downloads` (Windows `C:\` and `C:/dev` work too) to browse folders directly without using the background index. Enter or Ctrl+Tab drills into folders (Ctrl+Shift+Tab goes to the parent), Alt+Up goes to the parent, Alt+Left/Right walks path history, and selecting files or folders shows a bounded preview (text, images, folder counts) with the Action Drawer overlaid when opened. Press `Ctrl+Enter` (or choose **Open Preview** in the Action Panel) to read log and text files in a detached borderless preview window with metadata, monospaced content, arrow/PageUp/PageDown scrolling, `Ctrl+Y` line-wrap toggle, and `Space`/`Esc` to close. Ctrl+Space multi-selects rows for batch copy/cut/move/recycle; drag one row, the checked batch, or the preview pane out into Explorer, the desktop, or a browser as a copy. Copy files inside Runecall and paste them into another folder with Ctrl+Shift+V (or **Paste Files Here**), create folders/files inline with Ctrl+Shift+N / Ctrl+Alt+N, rename, move, or move to the Bin (Recycle Bin on Windows).
 - **Window switcher & snapping** - Switch open windows or snap/tile them (Left/Right/Top/Bottom halves, Top Left/Right and Bottom Left/Right quarters, Maximise, Centre, Next/Previous Display, and Always on Top on Windows and X11).
 - **Aliases, snippets & quicklinks** - View keywords (`app `, `cb `, `f `, `win `, `em `/`emojis `, `sys `, `cmd `) open full first-class views, root filters (`snip `) narrow searches, and custom aliases (which keep their Top ranking through prefixes and close typos, with one-character partials requiring a relevant target field, but not multi-token or unrelated queries), plugin view keywords such as Spotify's `sp` (which keep their Top ranking through intermediate prefixes and close typos, while exact bare keywords and full-name searches keep their existing placement), reusable text snippets, a full **Emoji** picker (`em ` or the dashboard row) with the complete Unicode Emoji 18.0 catalogue, categories, pinned favourites, skin tones, and grid search, and multi-argument quicklinks with inline Tab-navigable argument pills. Emoji are rendered with a bundled Noto Color Emoji 18.0 font on both Windows and Linux.
 - **Script commands** - Run shell scripts with inline arguments, either silently, with a completion HUD toast, or in a scrollable output view with copy, cancel, and rerun controls.

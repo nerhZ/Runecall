@@ -1,8 +1,11 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.16.0
 
 - Breaking: interactive startup permanently deletes the removed built-in Notes feature's `notes/` directory and `notes.json` file from Runecall's data directory on Windows and Linux. No migration or backup is created. Headless tests and snapshots skip deletion.
+- Live weather forecast view: prewarmed local weather renders from a persisted cache starting at the first `w` and opens into a full forecast with flexible 5-day range bars, an 8-hour am/pm strip, six detail metrics, city search with stationary location changes, a header °F/°C toggle or `Tab` for units, a rolling hero temperature, `default_location` support, and debounced compact city lookups.
+- Detached file preview window: selected files and folders open in a borderless always-on-top reading window with file metadata, monospaced log/text content, `Ctrl+Y` wrap toggle, arrow/PageUp/PageDown/Home/End scrolling, and `Space`/`Esc` close. Open it with `Ctrl+Enter` or **Open Preview** in the Action Panel; the footer places Preview beside Open and closing or hiding the launcher dismisses the preview.
+- Plugin retained refreshes: `NavDirective::Retain` and the SDK's `RenderFrameRetainExt::retain` keep the current view mounted while a same-view refresh loads, then swap the loaded content in place while preserving selection and scroll.
 
 ## 0.15.0
 

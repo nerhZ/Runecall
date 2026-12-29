@@ -57,6 +57,9 @@ pub enum NavDirective {
     Noop,
     #[default]
     Replace,
+    /// Refresh the same view without whole-view animation. Loading frames retain
+    /// the previous content; the final loaded frame replaces it in place.
+    Retain,
     Push,
     Pop,
     PopToRoot,
@@ -943,6 +946,17 @@ mod tests {
                 separate_boxes: true,
             })
         );
+    }
+
+    #[test]
+    fn retain_nav_direction_round_trips() {
+        let frame = RenderFrame {
+            nav: NavDirective::Retain,
+            ..RenderFrame::default()
+        };
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(value["nav"], "retain");
+        round_trip(&frame);
     }
 
     #[test]

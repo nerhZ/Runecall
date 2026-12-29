@@ -295,6 +295,7 @@ pub struct AppPaths {
     pub clipboard: PathBuf,
     pub state: PathBuf,
     pub eval_history: PathBuf,
+    pub weather_cache: PathBuf,
     pub clipboard_images: PathBuf,
     pub file_index: PathBuf,
     pub timers: PathBuf,
@@ -343,6 +344,7 @@ impl AppPaths {
             clipboard: data_dir.join("clipboard.json"),
             state: data_dir.join("state.json"),
             eval_history: data_dir.join("eval_history.json"),
+            weather_cache: data_dir.join("weather_cache.json"),
             clipboard_images: data_dir.join("clipboard-images"),
             file_index: data_dir.join("file-index.json"),
             timers: data_dir.join("timers.json"),
@@ -366,6 +368,7 @@ impl AppPaths {
             clipboard: Some(self.clipboard.clone()),
             state: Some(self.state.clone()),
             eval_history: Some(self.eval_history.clone()),
+            weather_cache: Some(self.weather_cache.clone()),
             clipboard_images: Some(self.clipboard_images.clone()),
             file_index: Some(self.file_index.clone()),
             timers: Some(self.timers.clone()),
@@ -681,7 +684,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         crate::eval::EvalCtrlEnter::PutInSearchBar => "put_in_search_bar",
     };
     let body = format!(
-        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\nauto_update_plugins = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\nplugin_registry_url = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nctrl_enter_action = {}\n",
+        "# Runecall settings.\nhotkey = {}\nclipboard_hotkey = {}\nclipboard_history = {}\nclipboard_denylist = [{}]\ninclude_start_menu_noise = {}\nfile_search = {}\nfile_search_index_drives = {}\nfile_search_disabled_drives = [{}]\nfile_search_specific_folders = {}\nfile_search_roots = [{}]\nfile_search_include_system = {}\nfile_search_excludes = [{}]\nocr_images = {}\nweb_fallback = {}\nrun_command_fallback = {}\nclose_on_focus_loss = {}\nreduced_motion = {}\nauto_update = {}\nauto_update_plugins = {}\ntheme = {}\npanel_opacity = {}\nfont_scale = {}\nacrylic_material = {}\nplugin_dev_paths = [{}]\nplugin_registry_url = {}\n\n[evaluation]\nsyntax_highlighting = {}\nenable_color_conversion = {}\nenable_weather = {}\nenable_travel_time = {}\nenable_public_ip = {}\nenable_sun = {}\nenable_air_quality = {}\nenable_holidays = {}\nenable_dns = {}\nrem_base_px = {}\nlocale = {}\ndefault_currency = {}\ndefault_time_zone = {}\ndefault_location = {}\nweather_unit = {}\nctrl_enter_action = {}\n",
         toml_string(&settings.hotkey),
         toml_string(&settings.clipboard_hotkey),
         settings.clipboard_history,
@@ -721,6 +724,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         toml_string(&eval.default_currency),
         toml_string(&eval.default_time_zone),
         toml_string(&eval.default_location),
+        toml_string(eval.weather_unit.as_key()),
         toml_string(ctrl_enter),
     );
     write_atomic_bytes(path, body.as_bytes())
@@ -2780,10 +2784,12 @@ action = { type = "url", url = "https://example.org" }
             local: crate::model::LocalPrefs::default(),
             search_service: None,
             live_eval_service: None,
+            weather_service: None,
             icons: std::collections::HashMap::new(),
             timers: crate::timers::TimerState::default(),
             timer_service: None,
             settings_window: None,
+            preview_window: None,
         });
         reload_commands_if_changed(&mut state);
         assert!(state.catalog.commands.is_empty());

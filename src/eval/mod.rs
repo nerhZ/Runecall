@@ -127,6 +127,8 @@ pub struct EngineConfig {
     pub default_time_zone: String,
     /// Empty = auto-detect via cached keyless IP geolocation for bare `weather`.
     pub default_location: String,
+    /// Weather display units. `Auto` follows the resolved locale.
+    pub weather_unit: crate::eval::live::weather::WeatherUnit,
     pub ctrl_enter_action: EvalCtrlEnter,
 }
 
@@ -147,6 +149,7 @@ impl Default for EngineConfig {
             default_currency: String::new(),
             default_time_zone: String::new(),
             default_location: String::new(),
+            weather_unit: crate::eval::live::weather::WeatherUnit::Auto,
             ctrl_enter_action: EvalCtrlEnter::Paste,
         }
     }
@@ -225,6 +228,7 @@ pub enum VisualMetadata {
         low: f64,
         wind: f64,
         wind_unit: &'static str,
+        is_day: bool,
     },
     Travel {
         origin: String,

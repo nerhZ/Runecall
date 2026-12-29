@@ -2415,6 +2415,8 @@ pub enum SubView {
     ScreenOcr,
     /// Scrollable swatch grid of all CSS named colours.
     ColorPalette,
+    /// Forecast detail with city search and unit toggle.
+    Weather,
     /// Native rendered plugin view and navigation stack.
     Plugin,
 }
@@ -2427,6 +2429,7 @@ impl SubView {
             SubView::ScriptOutput => "Script Output",
             SubView::ScreenOcr => "Text from Screen",
             SubView::ColorPalette => "Colours",
+            SubView::Weather => "Weather",
             SubView::Plugin => "Plugin",
         }
     }
@@ -2438,6 +2441,7 @@ pub enum PanelAction {
     Primary,
     RunAsAdmin,
     Uninstall,
+    PreviewFile,
     OpenFileLocation,
     OpenFolder,
     OpenInTerminal,
@@ -2506,6 +2510,7 @@ impl PanelAction {
             PanelAction::Primary => "Open".to_owned(),
             PanelAction::RunAsAdmin => "Run as Administrator".to_owned(),
             PanelAction::Uninstall => "Uninstall…".to_owned(),
+            PanelAction::PreviewFile => "Open Preview".to_owned(),
             PanelAction::OpenFileLocation => "Open File Location".to_owned(),
             PanelAction::OpenFolder => "Open Folder".to_owned(),
             PanelAction::OpenInTerminal => "Open in Terminal".to_owned(),
@@ -2586,6 +2591,9 @@ impl PanelAction {
             PanelAction::Primary => "open run launch enter",
             PanelAction::RunAsAdmin => "elevate admin uac administrator",
             PanelAction::Uninstall => "uninstall remove app application program",
+            PanelAction::PreviewFile => {
+                "preview quick look view read text log file contents document"
+            }
             PanelAction::OpenFileLocation => "reveal explorer location containing folder",
             PanelAction::OpenFolder => "folder directory explorer",
             PanelAction::OpenInTerminal => "terminal shell console powershell cmd",
@@ -2670,6 +2678,7 @@ impl PanelAction {
             PanelAction::CopyOnly | PanelAction::CopyImage => Some("Ctrl+Enter"),
             PanelAction::PastePlainText => Some("Ctrl+Shift+V"),
             PanelAction::RunAsAdmin | PanelAction::CopyOcrText => Some("Ctrl+Shift+Enter"),
+            PanelAction::PreviewFile => Some("Ctrl+Enter"),
             PanelAction::OpenFileLocation => Some("Ctrl+Shift+E"),
             PanelAction::OpenInTerminal => Some("Ctrl+Shift+T"),
             PanelAction::CopyPath => Some("Ctrl+Shift+C"),

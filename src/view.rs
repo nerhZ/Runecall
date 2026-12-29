@@ -9,10 +9,12 @@ use std::sync::OnceLock;
 use rune::{
     Align, Color, Cx, El, ElementShader, FocusGroupAxis, GrowthSpec, Key, KeyEvent, Link,
     RenderTier, ScrollPos, ScrollSpec, ShaderSpec, ShaderStatus, Span, SpanFamily, Spring,
-    SurfaceFit, SystemMaterial, Transition, Tx, col, el, row, text, text_input,
+    SpringPair, SurfaceFit, SystemMaterial, TextEdit, Transition, Tx, col, el, row, text,
+    text_input,
 };
 
 use crate::app::{AppState, ListEntry};
+use crate::eval::live::weather;
 use crate::file_index;
 use crate::file_preview::FilePreviewContent;
 use crate::model::{
@@ -108,6 +110,22 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         0.0
     };
+    let stationary_weather = s.subview == Some(SubView::Weather) && s.weather_stationary;
+    let card_motion = if stationary_weather {
+        Spring::NONE
+    } else {
+        spring_or_none(Spring::new(0.22, 0.0))
+    };
+    let entrance_motion = if stationary_weather {
+        Spring::NONE
+    } else {
+        spring_or_none(ENTRANCE_RISE)
+    };
+    let fade_motion = if stationary_weather {
+        Spring::NONE
+    } else {
+        spring_or_none(ENTRANCE_FADE)
+    };
 
     let render_tier = cx.render_tier();
     let glow_env = action_glow_env(cx);
@@ -151,11 +169,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             theme::panel_tint()
         })
         .border(1.0, theme::border_soft())
-        .motion(spring_or_none(Spring::new(0.22, 0.0)))
+        .motion(card_motion)
         .offset(0.0, lift)
-        .offset_motion(spring_or_none(ENTRANCE_RISE))
+        .offset_motion(entrance_motion)
         .opacity(opacity)
-        .opacity_motion(spring_or_none(ENTRANCE_FADE));
+        .opacity_motion(fade_motion);
     if animated_backdrop {
         let shader_status = cx.shader_status(&crate::aero::shader_spec());
         card = card.child(crate::aero::backdrop(
@@ -396,9 +414,20 @@ fn plugin_query_placeholder(s: &AppState) -> Option<String> {
     )
 }
 
+fn active_query_edit(s: &AppState) -> &TextEdit {
+    if s.subview == Some(SubView::Weather) {
+        &s.weather_city_query
+    } else {
+        &s.query
+    }
+}
+
 fn header(s: &AppState) -> El {
-    let placeholder =
-        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.scope).to_owned());
+    let placeholder = if s.subview == Some(SubView::Weather) {
+        "Search for a city...".to_owned()
+    } else {
+        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.scope).to_owned())
+    };
     let active_key = if s.modal != Modal::None || s.subview.is_some() {
         None
     } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
@@ -418,7 +447,7 @@ fn header(s: &AppState) -> El {
             || s.query.text.trim_start().starts_with('=')
             || s.live_intent_active);
 
-    let mut input = text_input(&s.query, theme::style(19.0, 450.0))
+    let mut input = text_input(active_query_edit(s), theme::style(19.0, 450.0))
         .key(QUERY_KEY)
         .label(placeholder.clone())
         .single_line()
@@ -431,8 +460,20 @@ fn header(s: &AppState) -> El {
         })
         .placeholder(placeholder, theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.query)
-        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_query_changed(tx))
+        .on_edit(|s: &mut AppState| {
+            if s.subview == Some(SubView::Weather) {
+                &mut s.weather_city_query
+            } else {
+                &mut s.query
+            }
+        })
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| {
+            if s.subview == Some(SubView::Weather) {
+                s.on_weather_city_query_changed(tx);
+            } else {
+                s.on_query_changed(tx);
+            }
+        })
         .on_input_key(on_query_key)
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.submit(tx));
     if !use_highlight_overlay {
@@ -447,9 +488,10 @@ fn header(s: &AppState) -> El {
     // Approximate visual width in logical points inside the header input slot
     // (window 960 - 32 padding - 32 brand - 32 settings - 24 gaps).
     const QUERY_VIEWPORT_PT: f32 = 840.0;
-    let total_width = estimate_query_width_pt(&s.query.text);
-    let caret_byte = clamp_char_boundary(&s.query.text, s.query.focus);
-    let caret_width = estimate_query_width_pt(&s.query.text[..caret_byte]);
+    let active_edit = active_query_edit(s);
+    let total_width = estimate_query_width_pt(&active_edit.text);
+    let caret_byte = clamp_char_boundary(&active_edit.text, active_edit.focus);
+    let caret_width = estimate_query_width_pt(&active_edit.text[..caret_byte]);
     let overflows_x = total_width > QUERY_VIEWPORT_PT;
     let fade_left = if overflows_x && caret_width > QUERY_VIEWPORT_PT * 0.85 {
         0.05
@@ -467,6 +509,7 @@ fn header(s: &AppState) -> El {
     let mut input_slot = el()
         .key("query-slot")
         .grow(1.0)
+        .shrink()
         .min_w(0.0)
         .h(28.0)
         .child(
@@ -540,21 +583,56 @@ fn header(s: &AppState) -> El {
 
     let leading = if s.scope != Scope::All && s.subview.is_none() {
         view_breadcrumb(s)
+    } else if s.subview == Some(SubView::Weather) {
+        weather_breadcrumb(s)
     } else if s.subview == Some(SubView::Plugin) && s.plugin_view.is_some() {
         plugin_breadcrumb(s)
     } else {
         brand_mark(s)
     };
+    let trailing = if s.subview == Some(SubView::Weather) {
+        row()
+            .key("weather-header-trailing")
+            .gap(8.0)
+            .center_y()
+            .child(weather_unit_bar(s, s.weather_display_imperial()))
+            .child(settings_btn)
+    } else {
+        settings_btn
+    };
+    let weather_header = s.subview == Some(SubView::Weather);
+    let mut leading_wing = row().key("header-leading-wing").h_full().center_y();
+    let mut center_slot = row()
+        .key("header-center")
+        .h_full()
+        .center()
+        .clip_x()
+        .min_w(0.0);
+    let mut trailing_wing = row()
+        .key("header-trailing-wing")
+        .h_full()
+        .justify_end()
+        .center_y();
+    if weather_header {
+        // Equal flexible wings keep the city search centered between the launcher edges. The
+        // explicit basis gives the center a real width instead of collapsing between grown wings.
+        leading_wing = leading_wing.grow(1.0).shrink_by(0.0);
+        center_slot = center_slot.flex_basis(690.0).shrink();
+        trailing_wing = trailing_wing.grow(1.0).shrink_by(0.0);
+    } else {
+        center_slot = center_slot.grow(1.0).shrink();
+    }
     row()
         .key("header")
+        .motion(Spring::NONE)
         .w_full()
         .h(HEADER_HEIGHT)
         .px(16.0)
         .gap(12.0)
         .center_y()
-        .child(leading)
-        .child(input_slot)
-        .child(settings_btn)
+        .child(leading_wing.child(leading))
+        .child(center_slot.child(input_slot))
+        .child(trailing_wing.child(trailing))
 }
 
 /// Header back pill shown inside a view; returns to the empty dashboard.
@@ -589,6 +667,35 @@ fn view_breadcrumb(s: &AppState) -> El {
                 .truncate(),
         )
         .child(alias_badge(&keyword))
+}
+
+/// Header back pill shown inside the weather view.
+fn weather_breadcrumb(_s: &AppState) -> El {
+    row()
+        .key("weather-breadcrumb")
+        .role("button")
+        .label("Back to search")
+        .h(32.0)
+        .px(9.0)
+        .gap(6.0)
+        .radius(9.0)
+        .center_y()
+        .fill(theme::surface_raised())
+        .border(1.0, theme::selection_border())
+        .hover_fill(theme::tab_active_fill())
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.close_weather_view(tx))
+        .child(
+            text("←")
+                .font(theme::style(13.0, 650.0))
+                .color(theme::accent_soft()),
+        )
+        .child(crate::ui_icons::icon("weather-cloud", 15.0, theme::ink()))
+        .child(
+            text("Weather")
+                .font(theme::style(12.0, 620.0))
+                .color(theme::ink()),
+        )
 }
 
 /// Header back pill shown inside a plugin view; pops one stack level or returns to All.
@@ -2433,6 +2540,16 @@ fn srgba_to_color(rgba: [u8; 4]) -> Color {
 fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     let selected = index == s.selected;
     let eval = row_data.eval.as_deref();
+    if let Some(eval) = eval
+        && eval.module == crate::eval::EvalModule::Weather
+        && !eval.is_loading()
+        && matches!(
+            eval.visual,
+            Some(crate::eval::VisualMetadata::Weather { .. })
+        )
+    {
+        return weather_calc_card(s, index, row_data, selected, eval);
+    }
     let expression = row_data.subtitle.clone();
     let result = row_data.title.clone();
     let module_label = eval
@@ -2606,6 +2723,136 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         card_row = card_row.child(row_action_cue("→"));
     }
     card_row
+}
+
+fn weather_calc_card(
+    s: &AppState,
+    index: usize,
+    row_data: &ResultRow,
+    selected: bool,
+    eval: &crate::eval::EvaluationResult,
+) -> El {
+    let Some(crate::eval::VisualMetadata::Weather {
+        code,
+        temp,
+        unit,
+        condition,
+        location,
+        high,
+        low,
+        is_day,
+        ..
+    }) = eval.visual.as_ref()
+    else {
+        return el().key("eval-card-weather-missing").h(CALC_CARD_HEIGHT);
+    };
+    let summary =
+        format!("{temp:.0}{unit} {condition} · H:{high:.0}{unit} L:{low:.0}{unit} · {location}",);
+    let mut card = row()
+        .key("eval-card-WEATHER")
+        .w_full()
+        .h(CALC_CARD_HEIGHT)
+        .px(11.0)
+        .gap(11.0)
+        .radius(11.0)
+        .center_y()
+        .role("option")
+        .label(format!("Weather: {summary}"))
+        .a11y_selected(selected)
+        .fill(if selected {
+            theme::surface_selected()
+        } else {
+            theme::surface_soft()
+        })
+        .border(
+            1.0,
+            theme::alpha(theme::accent(), if selected { 0.36 } else { 0.18 }),
+        )
+        .hover_fill(theme::surface_hover())
+        .motion(spring_or_none(theme::CARD_MOTION))
+        .transition(if reduced_motion() {
+            Transition::none()
+        } else if s.tab_switch_anim {
+            tab_enter_anim(0.0, 2.0)
+        } else {
+            Transition::asymmetric(
+                Transition::offset(0.0, 8.0)
+                    .combined(Transition::scale(0.985))
+                    .combined(Transition::opacity()),
+                Transition::none(),
+            )
+            .springs(theme::ENTER_SPRINGS)
+        })
+        .preserve_focus_on_press(true)
+        .on_hover(move |s: &mut AppState| s.hover_index(index))
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.selected = index;
+            s.open_weather_view(tx);
+        })
+        .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
+            theme::accent()
+        } else {
+            Color::TRANSPARENT
+        }))
+        .child(
+            el().size(28.0, 28.0)
+                .radius(8.0)
+                .fill(theme::alpha(theme::accent(), 0.12))
+                .border(1.0, theme::alpha(theme::accent(), 0.34))
+                .center()
+                .child(crate::ui_icons::icon(
+                    crate::eval::live::weather::wmo_icon(*code, *is_day),
+                    18.0,
+                    weather_icon_color(*code, selected),
+                )),
+        )
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Weather")
+                        .font(theme::style(13.0, 650.0))
+                        .color(if selected {
+                            theme::selected_ink()
+                        } else {
+                            theme::ink()
+                        }),
+                )
+                .child(
+                    text(summary)
+                        .font(theme::style(11.5, 520.0))
+                        .color(if selected {
+                            theme::selected_muted()
+                        } else {
+                            theme::muted()
+                        })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate_fade(),
+                ),
+        );
+    if let Some(badge) = alt_result_badge(s, index, selected) {
+        card = card.child(badge);
+    }
+    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+        card = card.child(row_action_cue("→"));
+    }
+    let _ = row_data;
+    card
+}
+
+fn weather_icon_color(code: u16, _selected: bool) -> Color {
+    match code {
+        0..=2 => theme::accent_soft(),
+        45 | 48 | 3 => theme::muted(),
+        51..=67 | 80..=82 => theme::cyan(),
+        71..=77 | 85 | 86 => theme::ink(),
+        95..=99 => theme::rose(),
+        _ => theme::muted(),
+    }
 }
 
 fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
@@ -4030,8 +4277,848 @@ fn subview_body(s: &AppState, subview: SubView, gpu_spinner: bool) -> El {
         SubView::ScriptOutput => script_output_view(s),
         SubView::ScreenOcr => screen_ocr_view(s),
         SubView::ColorPalette => color_palette_view(s),
+        SubView::Weather => weather_view(s),
         SubView::Plugin => crate::plugin_view::plugin_view(s, gpu_spinner),
     }
+}
+
+// ---- Weather view ----------------------------------------------------------------------------
+
+fn weather_unit_button(
+    s: &AppState,
+    key: &'static str,
+    label: &'static str,
+    target: weather::WeatherUnit,
+    active: bool,
+) -> El {
+    let _ = s;
+    row()
+        .key(key)
+        .role("button")
+        .label(format!("Use {label}"))
+        .h(24.0)
+        .px(9.0)
+        .radius(6.0)
+        .center()
+        .fill(if active {
+            theme::alpha(theme::accent(), 0.20)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if active {
+                theme::alpha(theme::accent(), 0.48)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if active {
+            theme::alpha(theme::accent(), 0.24)
+        } else {
+            theme::veil(0.07)
+        })
+        .preserve_focus_on_press(true)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.set_weather_unit(target, tx))
+        .child(
+            text(label)
+                .font(theme::style(10.5, 650.0))
+                .color(if active {
+                    theme::accent_soft()
+                } else {
+                    theme::muted()
+                }),
+        )
+}
+
+fn weather_unit_bar(s: &AppState, imperial: bool) -> El {
+    row().key("weather-unit-bar").center_y().child(
+        row()
+            .key("weather-unit-toggle")
+            .h(28.0)
+            .padding(2.0)
+            .gap(2.0)
+            .radius(8.0)
+            .fill(theme::inset_tint())
+            .border(1.0, theme::border_faint())
+            .child(weather_unit_button(
+                s,
+                "weather-unit-f",
+                "°F",
+                weather::WeatherUnit::Fahrenheit,
+                imperial,
+            ))
+            .child(weather_unit_button(
+                s,
+                "weather-unit-c",
+                "°C",
+                weather::WeatherUnit::Celsius,
+                !imperial,
+            )),
+    )
+}
+
+fn weather_retry_button(s: &AppState) -> El {
+    let _ = s;
+    row()
+        .key("weather-retry")
+        .role("button")
+        .label("Retry weather request")
+        .h(24.0)
+        .px(9.0)
+        .radius(6.0)
+        .center()
+        .fill(theme::alpha(theme::accent(), 0.14))
+        .border(1.0, theme::alpha(theme::accent(), 0.34))
+        .hover_fill(theme::alpha(theme::accent(), 0.22))
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.retry_selected_weather(tx))
+        .child(
+            text("Retry")
+                .font(theme::style(10.0, 650.0))
+                .color(theme::accent_soft()),
+        )
+}
+
+fn weather_error_banner(s: &AppState, err: &str, has_snapshot: bool) -> El {
+    let message = if has_snapshot {
+        format!("Couldn't refresh: {err}")
+    } else {
+        err.to_owned()
+    };
+    row()
+        .key("weather-error-banner")
+        .w_full()
+        .gap(8.0)
+        .padding(8.0)
+        .radius(8.0)
+        .center_y()
+        .fill(theme::alpha(theme::rose(), 0.10))
+        .border(1.0, theme::alpha(theme::rose(), 0.30))
+        .child(
+            text(message)
+                .font(theme::style(10.5, 500.0))
+                .color(theme::rose())
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(weather_retry_button(s))
+}
+
+fn weather_metric(label: &'static str, value: String) -> El {
+    row()
+        .w_full()
+        .min_h(18.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(label)
+                .font(theme::style(10.5, 500.0))
+                .color(theme::muted())
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(
+            text(value)
+                .font(theme::style(10.5, 640.0))
+                .color(theme::ink())
+                .truncate(),
+        )
+}
+
+fn weather_hero(s: &AppState, snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
+    let current = &snapshot.current;
+    let unit = weather::temp_unit_label(imperial);
+    let wind_unit = weather::wind_unit_label(imperial);
+    let condition = weather::wmo_label(current.code);
+    let high = snapshot
+        .daily
+        .first()
+        .map_or(current.temp_c, |day| day.high_c);
+    let low = snapshot
+        .daily
+        .first()
+        .map_or(current.temp_c, |day| day.low_c);
+    let high_txt = weather::display_temp_rounded(high, imperial);
+    let low_txt = weather::display_temp_rounded(low, imperial);
+    let feels = weather::display_temp_rounded(current.feels_like_c, imperial);
+    let wind = weather::display_wind(current.wind_kmh, imperial).round() as i64;
+    row()
+        .key("weather-hero")
+        .w_full()
+        .min_h(92.0)
+        .gap(18.0)
+        .center_y()
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(16.0)
+                .center_y()
+                .child(weather_temperature_el(s, snapshot, imperial))
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(5.0)
+                                .center_y()
+                                .child(
+                                    text(snapshot.place.name.clone())
+                                        .font(theme::style(17.0, 650.0))
+                                        .color(theme::ink())
+                                        .truncate(),
+                                )
+                                .child(crate::ui_icons::icon("chevron-down", 12.0, theme::muted())),
+                        )
+                        .child(
+                            text(condition)
+                                .font(theme::style(11.5, 500.0))
+                                .color(theme::muted()),
+                        )
+                        .child(
+                            text(format!("H {high_txt}°  L {low_txt}°"))
+                                .font(theme::style(10.5, 540.0))
+                                .color(theme::faint()),
+                        ),
+                ),
+        )
+        .child(
+            col()
+                .key("weather-metrics")
+                .w(190.0)
+                .gap(4.0)
+                .child(weather_metric("Feels like", format!("{feels}{unit}")))
+                .child(weather_metric(
+                    "Humidity",
+                    format!("{}%", current.humidity_pct),
+                ))
+                .child(weather_metric(
+                    "Wind",
+                    format!(
+                        "{wind} {wind_unit} {}",
+                        weather::compass(current.wind_dir_deg)
+                    ),
+                )),
+        )
+}
+
+fn weather_temp_digit(value: i64, place: usize) -> Option<u8> {
+    let digits = value.abs().to_string();
+    let len = digits.len();
+    if place >= len {
+        return None;
+    }
+    digits
+        .as_bytes()
+        .get(len - 1 - place)
+        .map(|byte| byte - b'0')
+}
+
+fn weather_temperature_el(s: &AppState, snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
+    const LINE_H: f32 = 68.0;
+    const FONT_SIZE: f32 = 62.0;
+    const DIGIT_W: f32 = 35.0;
+    let current_val = weather::display_temp_rounded(snapshot.current.temp_c, imperial);
+    let previous = if reduced_motion() {
+        None
+    } else {
+        s.weather_hero_prev
+    };
+    let old_val = previous.unwrap_or(current_val);
+    let animate = previous.is_some_and(|old| old != current_val);
+    let new_places = current_val.abs().to_string().len().max(1);
+    let font = theme::style(FONT_SIZE, 480.0).lh(LINE_H);
+    let token = s.weather_hero_token;
+    let up = current_val > old_val;
+    let mut digits = row().key("weather-temperature-digits").gap(0.0).center_y();
+    if current_val < 0 {
+        digits = digits.child(
+            text("-")
+                .key("weather-temperature-sign")
+                .font(font)
+                .color(theme::ink())
+                .w(22.0)
+                .h(LINE_H),
+        );
+    }
+    for place in (0..new_places).rev() {
+        let Some(new_digit) = weather_temp_digit(current_val, place) else {
+            continue;
+        };
+        let old_digit = if animate {
+            weather_temp_digit(old_val, place)
+        } else {
+            Some(new_digit)
+        };
+        let slot_key = format!("weather-temp-slot-{place}");
+        let slot = el().key(slot_key).w(DIGIT_W).h(LINE_H).clip_soft(0.0);
+        match old_digit {
+            Some(old) if old == new_digit => {
+                digits = digits.child(
+                    slot.child(
+                        text(new_digit.to_string())
+                            .key(format!("weather-temp-static-{place}-{new_digit}"))
+                            .font(font)
+                            .color(theme::ink())
+                            .w(DIGIT_W)
+                            .h(LINE_H)
+                            .align(Align::Center),
+                    ),
+                );
+            }
+            None => {
+                digits = digits.child(
+                    slot.child(
+                        text(new_digit.to_string())
+                            .key(format!("weather-temp-enter-{token}-{place}"))
+                            .font(font)
+                            .color(theme::ink())
+                            .w(DIGIT_W)
+                            .h(LINE_H)
+                            .align(Align::Center)
+                            .transition(enter_anim(0.0, if up { 12.0 } else { -12.0 })),
+                    ),
+                );
+            }
+            Some(old) => {
+                let steps = if up {
+                    ((new_digit as i16 - old as i16).rem_euclid(10)) as usize
+                } else {
+                    ((old as i16 - new_digit as i16).rem_euclid(10)) as usize
+                };
+                let mut strip = el()
+                    .key(format!("weather-temp-roll-{token}-{place}"))
+                    .absolute(0.0, 0.0)
+                    .w(DIGIT_W)
+                    .h(LINE_H);
+                for step in 0..=steps {
+                    let face = if up {
+                        ((new_digit as i16 - step as i16).rem_euclid(10)) as u8
+                    } else {
+                        ((new_digit as i16 + step as i16).rem_euclid(10)) as u8
+                    };
+                    let y = if up {
+                        -(step as f32) * LINE_H
+                    } else {
+                        (step as f32) * LINE_H
+                    };
+                    strip = strip.child(
+                        text(face.to_string())
+                            .key(format!("weather-temp-face-{token}-{place}-{step}"))
+                            .font(font)
+                            .color(theme::ink())
+                            .absolute(0.0, y)
+                            .w(DIGIT_W)
+                            .h(LINE_H)
+                            .align(Align::Center),
+                    );
+                }
+                let start = if up {
+                    steps as f32 * LINE_H
+                } else {
+                    -(steps as f32 * LINE_H)
+                };
+                let roll = Spring::new(0.32, 0.0);
+                let strip = strip.transition(
+                    Transition::asymmetric(Transition::offset(0.0, start), Transition::identity())
+                        .springs(SpringPair::new(roll, roll)),
+                );
+                digits = digits.child(slot.child(strip));
+            }
+        }
+    }
+    row()
+        .key("weather-temperature")
+        .role("text")
+        .label(format!(
+            "{}{}",
+            current_val,
+            weather::temp_unit_label(imperial)
+        ))
+        .h(LINE_H + 6.0)
+        .center_y()
+        .gap(1.0)
+        .child(digits)
+        .child(
+            text("°")
+                .key("weather-temperature-degree")
+                .font(theme::style(34.0, 540.0))
+                .color(theme::ink())
+                .offset(0.0, -18.0),
+        )
+}
+
+fn weather_hourly(snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
+    let mut row_el = row().key("weather-hourly").w_full().gap(6.0).center_y();
+    for index in 0..weather::HOURLY_COLUMNS {
+        let Some(hour) = snapshot.hourly.get(index) else {
+            row_el = row_el.child(el().grow(1.0).min_w(0.0).h(84.0));
+            continue;
+        };
+        let selected = index == 0;
+        let label = if selected {
+            "Now".to_owned()
+        } else {
+            weather::hour_label(&hour.time)
+        };
+        let temp = weather::display_temp_rounded(hour.temp_c, imperial);
+        row_el = row_el.child(
+            col()
+                .key(format!("weather-hour-{index}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .h(84.0)
+                .radius(10.0)
+                .center()
+                .gap(5.0)
+                .fill(if selected {
+                    theme::surface_selected()
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if selected {
+                        theme::alpha(theme::accent(), 0.30)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+                .child(
+                    text(label)
+                        .font(theme::style(10.0, 640.0))
+                        .color(if selected {
+                            theme::ink()
+                        } else {
+                            theme::muted()
+                        }),
+                )
+                .child(crate::ui_icons::icon(
+                    weather::wmo_icon(hour.code, hour.is_day),
+                    18.0,
+                    weather_icon_color(hour.code, selected),
+                ))
+                .child(
+                    text(format!("{temp}°"))
+                        .font(theme::style(12.0, 650.0))
+                        .color(theme::ink()),
+                ),
+        );
+    }
+    row_el
+}
+
+fn weather_daily(snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
+    let days: Vec<&weather::DailyWeather> =
+        snapshot.daily.iter().take(weather::DAILY_DAYS).collect();
+    if days.is_empty() {
+        return el().key("weather-daily-empty").h(0.0);
+    }
+    let week_min = days
+        .iter()
+        .map(|day| weather::display_temp(day.low_c, imperial))
+        .fold(f64::INFINITY, f64::min);
+    let week_max = days
+        .iter()
+        .map(|day| weather::display_temp(day.high_c, imperial))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let span = (week_max - week_min).max(0.1);
+    let mut list = col().key("weather-daily").w_full().gap(1.0);
+    for (index, day) in days.iter().enumerate() {
+        let low = weather::display_temp(day.low_c, imperial);
+        let high = weather::display_temp(day.high_c, imperial);
+        let low_frac = ((low - week_min) / span).clamp(0.0, 1.0) as f32;
+        let high_frac = ((high - week_min) / span).clamp(0.0, 1.0) as f32;
+        let width = (high_frac - low_frac).clamp(0.035, (1.0 - low_frac).max(0.035));
+        let remaining = (1.0 - low_frac - width).max(0.0001);
+        let track = row()
+            .key(format!("weather-day-range-{index}"))
+            .grow(1.0)
+            .min_w(96.0)
+            .h(6.0)
+            .radius(3.0)
+            .clip_rounded(3.0)
+            .fill(theme::veil(0.10))
+            .child(el().grow(low_frac.max(0.0001)).h(6.0))
+            .child(
+                el().grow(width.max(0.0001))
+                    .h(6.0)
+                    .fill(theme::accent_soft()),
+            )
+            .child(el().grow(remaining).h(6.0));
+        let precip = day
+            .precip_prob
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "-".to_owned());
+        let low_txt = format!("{:.0}°", low.round());
+        let high_txt = format!("{:.0}°", high.round());
+        list = list.child(
+            row()
+                .key(format!("weather-day-{index}"))
+                .w_full()
+                .min_h(27.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(weather::day_label(&day.date, index))
+                        .font(theme::style(11.5, if index == 0 { 650.0 } else { 520.0 }))
+                        .color(if index == 0 {
+                            theme::ink()
+                        } else {
+                            theme::muted()
+                        })
+                        .w(52.0),
+                )
+                .child(crate::ui_icons::icon(
+                    weather::wmo_icon(day.code, true),
+                    16.0,
+                    weather_icon_color(day.code, false),
+                ))
+                .child(
+                    text(weather::wmo_label(day.code))
+                        .font(theme::style(11.0, 500.0))
+                        .color(theme::ink())
+                        .grow(0.18)
+                        .min_w(72.0)
+                        .truncate_fade(),
+                )
+                .child(
+                    text(precip)
+                        .font(theme::style(10.5, 600.0))
+                        .color(theme::muted())
+                        .w(42.0)
+                        .align(Align::End),
+                )
+                .child(
+                    text(low_txt)
+                        .font(theme::style(11.0, 560.0))
+                        .color(theme::muted())
+                        .w(36.0)
+                        .align(Align::End),
+                )
+                .child(track)
+                .child(
+                    text(high_txt)
+                        .font(theme::style(11.0, 620.0))
+                        .color(theme::ink())
+                        .w(36.0)
+                        .align(Align::End),
+                ),
+        );
+    }
+    list
+}
+
+fn weather_detail_card(key: &'static str, label: &'static str, value: String) -> El {
+    col()
+        .key(format!("weather-detail-{key}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .h(42.0)
+        .px(10.0)
+        .py(5.0)
+        .radius(8.0)
+        .fill(theme::inset_tint())
+        .border(1.0, theme::border_faint())
+        .gap(1.0)
+        .child(
+            text(label)
+                .font(theme::style(9.5, 500.0))
+                .color(theme::muted())
+                .truncate(),
+        )
+        .child(
+            text(value)
+                .font(theme::style(12.0, 650.0))
+                .color(theme::ink())
+                .truncate(),
+        )
+}
+
+fn weather_details(snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
+    let current = &snapshot.current;
+    let today = snapshot.daily.first();
+    let pressure = current
+        .pressure_hpa
+        .map(|value| format!("{value:.0} hPa"))
+        .unwrap_or_else(|| "-".to_owned());
+    let cloud = current
+        .cloud_cover_pct
+        .map(|value| format!("{value}%"))
+        .unwrap_or_else(|| "-".to_owned());
+    let wind_unit = weather::wind_unit_label(imperial);
+    let gusts = current
+        .wind_gusts_kmh
+        .map(|value| {
+            format!(
+                "{} {wind_unit}",
+                weather::display_wind(value, imperial).round() as i64
+            )
+        })
+        .unwrap_or_else(|| "-".to_owned());
+    let uv = today
+        .and_then(|day| day.uv_index_max)
+        .map(|value| format!("{value:.1}"))
+        .unwrap_or_else(|| "-".to_owned());
+    let sunrise = today
+        .and_then(|day| day.sunrise.as_deref())
+        .and_then(weather::local_time_label)
+        .unwrap_or_else(|| "-".to_owned());
+    let sunset = today
+        .and_then(|day| day.sunset.as_deref())
+        .and_then(weather::local_time_label)
+        .unwrap_or_else(|| "-".to_owned());
+
+    col()
+        .key("weather-details")
+        .w_full()
+        .gap(8.0)
+        .child(
+            row()
+                .key("weather-details-row-1")
+                .w_full()
+                .gap(8.0)
+                .child(weather_detail_card("pressure", "Pressure", pressure))
+                .child(weather_detail_card("cloud", "Cloud cover", cloud))
+                .child(weather_detail_card("gusts", "Wind gusts", gusts)),
+        )
+        .child(
+            row()
+                .key("weather-details-row-2")
+                .w_full()
+                .gap(8.0)
+                .child(weather_detail_card("uv", "UV index max", uv))
+                .child(weather_detail_card("sunrise", "Sunrise", sunrise))
+                .child(weather_detail_card("sunset", "Sunset", sunset)),
+        )
+}
+
+fn weather_search_overlay(s: &AppState) -> El {
+    let result_rows = s.weather_search_results.len().min(6);
+    let pending_rows = usize::from(s.weather_search_pending && result_rows > 0);
+    let panel_height = if result_rows == 0 {
+        52.0
+    } else {
+        12.0 + result_rows as f32 * 37.0 + pending_rows as f32 * 25.0
+    };
+    let mut panel = col()
+        .key("weather-search-panel")
+        .h(panel_height)
+        .padding(6.0)
+        .gap(1.0)
+        .radius(12.0)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft());
+    if s.weather_search_results.is_empty() {
+        let (message, color) = if s.weather_search_pending {
+            ("Searching cities…", theme::muted())
+        } else if let Some(err) = &s.weather_search_error {
+            (err.as_str(), theme::rose())
+        } else {
+            ("No cities found", theme::muted())
+        };
+        panel = panel.child(
+            row()
+                .key("weather-search-status")
+                .w_full()
+                .h(40.0)
+                .px(10.0)
+                .center_y()
+                .child(
+                    text(message.to_owned())
+                        .font(theme::style(11.0, 520.0))
+                        .color(color),
+                ),
+        );
+    } else {
+        let selected_index = s
+            .weather_search_selected
+            .min(s.weather_search_results.len().saturating_sub(1));
+        for (index, place) in s.weather_search_results.iter().take(6).enumerate() {
+            let selected = index == selected_index;
+            let subtitle = place.search_subtitle();
+            let place_on_press = place.clone();
+            panel = panel.child(
+                row()
+                    .key(format!("weather-place-{index}-{}", place.key()))
+                    .role("option")
+                    .label(format!("{} {}", place.name, subtitle))
+                    .a11y_selected(selected)
+                    .w_full()
+                    .h(36.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .radius(8.0)
+                    .center_y()
+                    .fill(if selected {
+                        theme::alpha(theme::accent(), 0.16)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.0,
+                        if selected {
+                            theme::alpha(theme::accent(), 0.34)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                    )
+                    .hover_fill(if selected {
+                        theme::alpha(theme::accent(), 0.20)
+                    } else {
+                        theme::veil(0.06)
+                    })
+                    .preserve_focus_on_press(true)
+                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                        s.select_weather_place(place_on_press.clone(), tx);
+                    })
+                    .child(crate::ui_icons::icon(
+                        "map-pin",
+                        14.0,
+                        if selected {
+                            theme::accent_soft()
+                        } else {
+                            theme::muted()
+                        },
+                    ))
+                    .child(
+                        text(place.name.clone())
+                            .font(theme::style(11.5, 640.0))
+                            .color(if selected {
+                                theme::selected_ink()
+                            } else {
+                                theme::ink()
+                            }),
+                    )
+                    .child(el().grow(1.0))
+                    .child(
+                        text(subtitle)
+                            .font(theme::style(10.5, 500.0))
+                            .color(if selected {
+                                theme::selected_muted()
+                            } else {
+                                theme::muted()
+                            })
+                            .truncate(),
+                    ),
+            );
+        }
+        if s.weather_search_pending {
+            panel = panel.child(
+                row()
+                    .key("weather-search-more")
+                    .w_full()
+                    .h(24.0)
+                    .px(10.0)
+                    .center_y()
+                    .child(
+                        text("Searching more cities…")
+                            .font(theme::style(9.5, 500.0))
+                            .color(theme::faint()),
+                    ),
+            );
+        }
+    }
+    panel
+}
+
+fn weather_placeholder(s: &AppState, message: &'static str) -> El {
+    col()
+        .key("weather-placeholder")
+        .w_full()
+        .h(240.0)
+        .center()
+        .gap(10.0)
+        .child(crate::ui_icons::icon("weather-cloud", 34.0, theme::faint()))
+        .child(
+            text(message)
+                .font(theme::style(12.0, 560.0))
+                .color(theme::muted()),
+        )
+        .child(weather_retry_button(s))
+}
+
+fn weather_attribution(loading: bool) -> El {
+    let mut row_el = row()
+        .key("weather-attribution")
+        .gap(6.0)
+        .center_y()
+        .child(crate::ui_icons::icon("weather-cloud", 13.0, theme::faint()))
+        .child(
+            text("Weather")
+                .font(theme::style(9.5, 600.0))
+                .color(theme::faint()),
+        );
+    if loading {
+        row_el = row_el.child(
+            text("Updating…")
+                .font(theme::style(9.5, 560.0))
+                .color(theme::accent_soft()),
+        );
+    }
+    row_el
+}
+
+fn weather_data_attribution() -> El {
+    text("Data by Open-Meteo")
+        .key("weather-data-attribution")
+        .font(theme::style(9.0, 500.0))
+        .color(theme::faint())
+}
+
+fn weather_view(s: &AppState) -> El {
+    let snapshot = s.displayed_weather_snapshot();
+    let imperial = s.weather_display_imperial();
+    let loading = s
+        .weather_inflight
+        .contains(&s.weather_inflight_key_selected());
+    let mut content = col().key("weather-content").w_full().gap(12.0);
+    if let Some(error) = s.weather_error.as_deref() {
+        content = content.child(weather_error_banner(s, error, snapshot.is_some()));
+    }
+    match snapshot.as_ref() {
+        Some(snapshot) => {
+            content = content
+                .child(weather_hero(s, snapshot, imperial))
+                .child(el().h(1.0).w_full().fill(theme::border_faint()))
+                .child(weather_hourly(snapshot, imperial))
+                .child(el().h(1.0).w_full().fill(theme::border_faint()))
+                .child(weather_daily(snapshot, imperial))
+                .child(el().h(1.0).w_full().fill(theme::border_faint()))
+                .child(weather_details(snapshot, imperial));
+        }
+        None if loading => {
+            content = content.child(weather_placeholder(s, "Loading forecast…"));
+        }
+        None => {
+            content = content.child(weather_placeholder(s, "No forecast loaded yet"));
+        }
+    }
+    let scroll = col()
+        .key("weather-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .scroll_margin(SCROLL_END_PAD)
+        .child(col().w_full().padding(14.0).child(content));
+    let mut stack = el()
+        .key("weather-view")
+        .w_full()
+        .h_full()
+        .transition(if s.weather_stationary {
+            Transition::none()
+        } else {
+            enter_anim(0.0, 8.0)
+        })
+        .child(scroll);
+    if s.weather_search_active() {
+        stack = stack.child(weather_search_overlay(s).pin(Some(16.0), Some(6.0), Some(16.0), None));
+    }
+    stack
 }
 
 fn color_palette_view(s: &AppState) -> El {
@@ -10992,6 +12079,287 @@ fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'static str)
     out
 }
 
+/// Root view for the detached log/text preview window.
+pub fn file_preview_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let _motion_guard = MotionGuard::enter(s.settings.reduced_motion);
+    cx.press_on_return();
+    cx.focus_ring(2.0, 1.0, theme::accent());
+    let preview = s.file_preview.as_ref();
+    let fallback_name = s
+        .selected_preview_path()
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| "Preview".to_owned());
+    let (title, kind, meta) = match preview {
+        Some(preview) => {
+            let kind = match &preview.content {
+                FilePreviewContent::Text { .. } => preview_text_kind(&preview.name),
+                FilePreviewContent::Image { .. } => "Image",
+                FilePreviewContent::Folder { .. } => "Folder",
+                FilePreviewContent::Binary => "File",
+                FilePreviewContent::Unavailable(_) => "Unavailable",
+            };
+            let modified = preview.modified.as_deref().unwrap_or("unknown time");
+            (
+                preview.name.clone(),
+                kind,
+                format!(
+                    "{kind} · {} · {modified}",
+                    crate::path_browse::format_size(preview.size)
+                ),
+            )
+        }
+        None => (fallback_name, "Text", "Loading preview…".to_owned()),
+    };
+    let header = col()
+        .key("preview-window-header")
+        .w_full()
+        .padding(20.0)
+        .pb(14.0)
+        .gap(3.0)
+        .window_drag()
+        .child(
+            text(title)
+                .font(theme::style(21.0, 650.0))
+                .color(theme::ink())
+                .truncate(),
+        )
+        .child(
+            text(meta)
+                .font(theme::style(10.5, 500.0))
+                .color(theme::muted()),
+        );
+    let body = match preview {
+        Some(preview) => match &preview.content {
+            FilePreviewContent::Text {
+                text: preview_text,
+                truncated,
+            } => preview_window_text(s, kind, preview_text, *truncated),
+            FilePreviewContent::Image {
+                width,
+                height,
+                pixels,
+            } => preview_window_image(*width, *height, pixels.as_ref()),
+            FilePreviewContent::Folder { entries, truncated } => preview_window_placeholder(
+                "weather-folder",
+                "▤",
+                &match entries {
+                    Some(entries) => format!(
+                        "Folder · {entries}{} visible {}",
+                        if *truncated { "+" } else { "" },
+                        if *entries == 1 { "item" } else { "items" }
+                    ),
+                    None => "Folder".to_owned(),
+                },
+            ),
+            FilePreviewContent::Binary => preview_window_placeholder(
+                "preview-binary",
+                "▤",
+                "No text preview available for this file",
+            ),
+            FilePreviewContent::Unavailable(err) => {
+                preview_window_placeholder("preview-unavailable", "?", err)
+            }
+        },
+        None => preview_window_placeholder("preview-loading", "▤", "Loading preview…"),
+    };
+    let footer = row()
+        .key("preview-window-footer")
+        .w_full()
+        .h(38.0)
+        .px(20.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(kind)
+                .font(theme::style(9.5, 600.0))
+                .color(theme::faint()),
+        )
+        .child(el().grow(1.0))
+        .child(footer_hint("Space / Esc", "Close"))
+        .child(footer_hint(
+            "Ctrl+Y",
+            if s.preview_window_wrap {
+                "No wrap"
+            } else {
+                "Wrap"
+            },
+        ))
+        .child(footer_hint("↑↓ PgUp PgDn", "Scroll"));
+    col()
+        .key("preview-window-card")
+        .w_full()
+        .h_full()
+        .radius(16.0)
+        .clip_rounded(16.0)
+        .fill(theme::dialog_fill())
+        .border(1.0, theme::border_soft())
+        .child(header)
+        .child(el().h(1.0).w_full().fill(theme::border_faint()))
+        .child(body)
+        .child(el().h(1.0).w_full().fill(theme::border_faint()))
+        .child(footer)
+}
+
+fn preview_text_kind(name: &str) -> &'static str {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "log" => "Log",
+        "md" | "markdown" => "Markdown",
+        "json" | "jsonc" => "JSON",
+        "xml" | "xaml" | "svg" => "XML",
+        "csv" | "tsv" => "CSV",
+        "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" => "Config",
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "h" | "cpp" | "hpp"
+        | "cs" | "rb" | "php" | "sh" | "ps1" | "bat" | "cmd" | "sql" => "Code",
+        _ => "Text",
+    }
+}
+
+fn preview_window_text(
+    s: &AppState,
+    kind: &'static str,
+    preview_text: &str,
+    truncated: bool,
+) -> El {
+    let is_code = crate::model::looks_like_code(preview_text)
+        || matches!(kind, "Log" | "Code" | "JSON" | "XML" | "CSV" | "Config");
+    let mut body = text(preview_text.to_owned()).color(theme::ink());
+    body = if is_code {
+        body.font(theme::style(12.0, 450.0).lh(18.5))
+            .span_family(0..preview_text.len(), SpanFamily::Mono)
+            .mono_tab_columns(NonZeroU8::new(4).unwrap_or(NonZeroU8::MIN))
+    } else {
+        body.font(theme::style(12.0, 450.0).lh(19.0))
+    };
+    if s.preview_window_wrap {
+        body = body.wrap();
+    }
+    let inner = if s.preview_window_wrap {
+        col().w_full().padding(16.0).child(body)
+    } else {
+        col().padding(16.0).child(body)
+    };
+    let scroll = if s.preview_window_wrap {
+        col()
+            .key("preview-window-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .scroll_margin(8.0)
+    } else {
+        col()
+            .key("preview-window-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll_xy()
+            .scroll_x_wheel(true)
+    };
+    let scroll = scroll
+        .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
+            s.update_preview_window_scroll(pos.offset[1], pos.max[1], pos.viewport[1]);
+            tx.live_only();
+        })
+        .child(inner);
+    let mut wrap = col()
+        .key("preview-window-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .pt(12.0)
+        .pb(12.0)
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .radius(10.0)
+                .clip_rounded(10.0)
+                .fill(theme::preview_fill())
+                .border(1.0, theme::border_faint())
+                .child(scroll),
+        );
+    if truncated {
+        wrap = wrap.child(
+            text("Preview truncated - open the file to see the rest.")
+                .font(theme::style(10.0, 500.0))
+                .color(theme::faint())
+                .pt(6.0),
+        );
+    }
+    wrap
+}
+
+fn preview_window_image(width: u32, height: u32, pixels: Option<&rune::Pixels>) -> El {
+    let area = if let Some(pixels) = pixels {
+        el().key("preview-window-image")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .radius(10.0)
+            .clip_rounded(10.0)
+            .fill(theme::media_fill())
+            .border(1.0, theme::border_faint())
+            .padding(12.0)
+            .child(
+                el().w_full()
+                    .h_full()
+                    .radius(6.0)
+                    .clip_rounded(6.0)
+                    .pixels_fit(pixels, SurfaceFit::Fit),
+            )
+    } else {
+        preview_window_placeholder(
+            "preview-window-image-placeholder",
+            "▧",
+            "Image preview unavailable",
+        )
+    };
+    col()
+        .key("preview-window-image-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(14.0)
+        .gap(6.0)
+        .child(area)
+        .children((width > 0 && height > 0).then(|| {
+            text(format!("{width} × {height} px"))
+                .font(theme::style(10.5, 600.0))
+                .color(theme::muted())
+        }))
+}
+
+fn preview_window_placeholder(key: &'static str, glyph: &'static str, message: &str) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(8.0)
+        .child(
+            text(glyph)
+                .font(theme::style(28.0, 600.0))
+                .color(theme::cyan()),
+        )
+        .child(
+            text(message.to_owned())
+                .font(theme::style(11.5, 500.0))
+                .color(theme::muted())
+                .wrap()
+                .align(Align::Center),
+        )
+}
+
 fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
     if s.scope == Scope::Emoji && s.subview.is_none() && !s.panel_open {
         return emoji_footer(s);
@@ -11044,6 +12412,22 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓←→", "Select"))
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
+        } else if s.subview == Some(SubView::Weather) {
+            let loading = s
+                .weather_inflight
+                .contains(&s.weather_inflight_key_selected());
+            hints = hints
+                .child(weather_attribution(loading))
+                .child(footer_hint("Tab", "Units"));
+            if s.weather_search_active() {
+                hints = hints
+                    .child(footer_hint("Esc", "Clear"))
+                    .child(footer_hint("↑↓", "Select"))
+                    .child(footer_hint("Enter", "Select city"));
+            } else {
+                hints = hints.child(footer_hint("Esc", "Back"));
+            }
+            right = right.child(weather_data_attribution());
         } else if s.subview == Some(SubView::Plugin) {
             let plugin = s.plugin_view.as_ref();
             let top = plugin.and_then(|view| view.top());
@@ -11184,7 +12568,15 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint("Enter", "Activate"));
         }
     } else {
-        let enter_label = s.selected_row().map_or("Open", ResultRow::enter_hint);
+        let weather_card = s.selected_weather_card()
+            && !s
+                .selected_row()
+                .is_some_and(|row| row.eval.as_ref().is_some_and(|eval| eval.is_loading()));
+        let enter_label = if weather_card {
+            "View Weather"
+        } else {
+            s.selected_row().map_or("Open", ResultRow::enter_hint)
+        };
         let has_sections = s
             .entries
             .iter()
@@ -11196,11 +12588,20 @@ fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .transition(enter_anim(0.0, 4.0))
                 .child(footer_hint("Enter", enter_label)),
         );
+        if s.selected_preview_path().is_some() && !s.preview_window_open {
+            hints = hints.child(
+                el().key("footer-preview")
+                    .child(footer_hint("Ctrl+Enter", "Preview")),
+            );
+        }
         for (shortcut, label) in contextual_footer_shortcuts(s) {
             hints = hints.child(
                 el().key(format!("footer-ctx-{shortcut}"))
                     .child(footer_hint(shortcut, label)),
             );
+        }
+        if weather_card {
+            hints = hints.child(footer_hint("Space", "Open weather"));
         }
         if has_sections {
             hints = hints.child(

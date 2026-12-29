@@ -352,7 +352,7 @@ Runecall plugin error codes (application range):
    ```json
    {
      "protocol_version": 1,
-     "host_version": "0.15.0",
+     "host_version": "0.16.0",
      "platform": "windows",
      "capabilities": ["list", "grid", "detail", "form", "action_panel", "http_fetch", "oauth_pkce", "secrets", "cache", "index_sync", "hud", "clipboard", "open_uri", "fs_read", "client_filtering", "load_more", "confirm_action", "clipboard_read", "registry_read"],
      "preferences": { "default_market": "US" },
@@ -408,6 +408,7 @@ pub struct RenderFrame {
 `NavDirective` (`#[serde(rename_all = "snake_case")]`):
 - `noop` - do not alter the view stack (e.g. only show a toast)
 - `replace` - replace the current top view on the stack
+- `retain` - refresh the same top view without whole-view animation. While the incoming view has `is_loading: true`, keep the previous content, query, scroll, selection, and focus mounted. Send `retain` again with the final loaded view to swap the content in place. A different view ID behaves like `replace`, and an initial load with no previous content still shows the loading state. The SDK equivalent is `RenderFrame::retain(view)`, available by importing `runecall_plugin_sdk::builders::RenderFrameRetainExt` or `runecall_plugin_sdk::builders::*`.
 - `push` - push a new view onto the navigation stack
 - `pop` - pop the top view (if already at root, returns to launcher root search)
 - `pop_to_root` - pop back to the command's root view
