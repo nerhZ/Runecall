@@ -3,3 +3,5 @@ mod timers;
 pub(crate) use timers::TimersState;
 mod onboarding;
 pub(crate) use onboarding::OnboardingState;
+mod updates;
+pub(crate) use updates::UpdatesState;

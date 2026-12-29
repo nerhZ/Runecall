@@ -361,14 +361,20 @@ impl AppState {
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             snapshot_builds: 0,
             pending_reset: true,
             pending_selection: None,
             tab_switch_anim: false,
-            update_checking: false,
-            update_status: None,
-            update_manual: false,
-            update_installing: false,
+            updates: UpdatesState {
+                checking: false,
+                status: None,
+                manual: false,
+                installing: false,
+            },
             onboarding: OnboardingState {
                 show: show_onboarding,
                 slide: 0,

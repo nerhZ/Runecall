@@ -752,10 +752,7 @@ pub struct AppState {
     pending_selection: Option<String>,
     /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
     pub tab_switch_anim: bool,
-    pub update_checking: bool,
-    pub update_status: Option<String>,
-    pub update_manual: bool,
-    pub update_installing: bool,
+    pub updates: UpdatesState,
     pub onboarding: OnboardingState,
 
     /// Shader readiness and `Live<f32>` animation clock for the Frutiger Aero backdrop theme.

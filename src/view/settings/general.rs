@@ -7,9 +7,9 @@ pub(super) fn settings_general_tab(s: &AppState) -> El {
         false,
         |s: &mut AppState, tx: &mut Tx| s.reload_catalog(tx),
     );
-    let update_label = if s.update_installing {
+    let update_label = if s.updates.installing {
         "Installing..."
-    } else if s.update_checking {
+    } else if s.updates.checking {
         "Checking..."
     } else {
         "Check for updates"
@@ -155,7 +155,7 @@ pub(super) fn settings_general_tab(s: &AppState) -> El {
             vec![
                 actions,
                 text(
-                    s.update_status
+                    s.updates.status
                         .clone()
                         .unwrap_or_else(|| format!("Runecall v{}", crate::model::APP_VERSION)),
                 )

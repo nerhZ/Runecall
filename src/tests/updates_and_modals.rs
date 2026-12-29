@@ -367,8 +367,8 @@ fn update_hud_progression_and_updated_launch_toast() {
 
     // Manual check: checking HUD then up-to-date result HUD.
     rt.update(|s, tx| s.check_for_updates(tx));
-    assert!(rt.state.update_checking);
-    assert!(rt.state.update_manual);
+    assert!(rt.state.updates.checking);
+    assert!(rt.state.updates.manual);
     rt.update(|s, tx| {
         s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
     });
@@ -390,8 +390,8 @@ fn update_hud_progression_and_updated_launch_toast() {
             tx,
         );
     });
-    assert!(!rt.state.update_checking);
-    assert!(!rt.state.update_manual);
+    assert!(!rt.state.updates.checking);
+    assert!(!rt.state.updates.manual);
     let huds = host.huds();
     assert_eq!(huds.last().unwrap().0, "Up to date");
     assert_eq!(
@@ -431,9 +431,9 @@ fn update_hud_progression_and_updated_launch_toast() {
         );
     });
     assert!(marker.is_file());
-    assert!(rt.state.update_installing);
+    assert!(rt.state.updates.installing);
     assert_eq!(
-        rt.state.update_status.as_deref(),
+        rt.state.updates.status.as_deref(),
         Some("Installing v0.9.0...")
     );
     let huds = host.huds();
@@ -458,7 +458,7 @@ fn update_hud_progression_and_updated_launch_toast() {
         );
     });
     assert!(!marker.exists());
-    assert!(!rt.state.update_installing);
+    assert!(!rt.state.updates.installing);
     assert_eq!(host.huds().last().unwrap().0, "Could not install update");
 
     // A pending marker matching the updated version shows the Updated toast.
@@ -498,7 +498,7 @@ fn manual_check_during_install_delay_preserves_launch_failure_cleanup() {
             tx,
         );
     });
-    assert!(rt.state.update_installing);
+    assert!(rt.state.updates.installing);
     assert!(marker.is_file());
 
     // A manual click during the install delay returns AlreadyChecking but must not erase
@@ -512,9 +512,9 @@ fn manual_check_during_install_delay_preserves_launch_failure_cleanup() {
             tx,
         );
     });
-    assert!(rt.state.update_installing);
+    assert!(rt.state.updates.installing);
     assert_eq!(
-        rt.state.update_status.as_deref(),
+        rt.state.updates.status.as_deref(),
         Some("Installing v0.9.0...")
     );
     let huds = host.huds();
@@ -537,7 +537,7 @@ fn manual_check_during_install_delay_preserves_launch_failure_cleanup() {
             tx,
         );
     });
-    assert!(!rt.state.update_installing);
+    assert!(!rt.state.updates.installing);
     assert!(!marker.exists());
     assert_eq!(
         host.huds().last().map(|(title, _)| title.as_str()),
@@ -563,7 +563,7 @@ fn manual_check_during_auto_check_reports_in_flight_result() {
         Some("Already checking for updates")
     );
     assert!(
-        rt.state.update_manual,
+        rt.state.updates.manual,
         "manual intent must survive for the in-flight auto check result"
     );
 
@@ -576,9 +576,9 @@ fn manual_check_during_auto_check_reports_in_flight_result() {
             tx,
         );
     });
-    assert!(!rt.state.update_manual);
+    assert!(!rt.state.updates.manual);
     assert_eq!(
-        rt.state.update_status.as_deref(),
+        rt.state.updates.status.as_deref(),
         Some(format!("Up to date (v{})", crate::model::APP_VERSION).as_str())
     );
     assert_eq!(
@@ -594,17 +594,17 @@ fn manual_click_during_active_auto_check_reports_result() {
     rt.update(|s, tx| {
         s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
     });
-    assert!(rt.state.update_checking);
-    assert!(!rt.state.update_manual);
+    assert!(rt.state.updates.checking);
+    assert!(!rt.state.updates.manual);
 
     rt.update(|s, tx| s.check_for_updates(tx));
-    assert!(rt.state.update_manual);
+    assert!(rt.state.updates.manual);
     assert_eq!(
         host.huds().last().map(|(title, _)| title.as_str()),
         Some("Already checking for updates")
     );
     assert_eq!(
-        rt.state.update_status.as_deref(),
+        rt.state.updates.status.as_deref(),
         Some("Update check already running...")
     );
 
@@ -616,13 +616,13 @@ fn manual_click_during_active_auto_check_reports_result() {
             tx,
         );
     });
-    assert!(!rt.state.update_manual);
+    assert!(!rt.state.updates.manual);
     assert_eq!(
         host.huds().last().map(|(title, _)| title.as_str()),
         Some("Up to date")
     );
     assert_eq!(
-        rt.state.update_status.as_deref(),
+        rt.state.updates.status.as_deref(),
         Some(format!("Up to date (v{})", crate::model::APP_VERSION).as_str())
     );
 }
@@ -640,8 +640,8 @@ fn launched_update_event_quits_when_installer_leaves_app_alive() {
 fn unsupported_install_update_skip_is_silent_auto_and_reported_manual() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| {
-        s.update_manual = false;
-        s.update_installing = true;
+        s.updates.manual = false;
+        s.updates.installing = true;
         s.on_update_event(
             crate::updater::UpdateCheckEvent::Finished(
                 crate::updater::UpdateCheckResult::SkippedUnsupportedInstall(
@@ -651,12 +651,12 @@ fn unsupported_install_update_skip_is_silent_auto_and_reported_manual() {
             tx,
         );
     });
-    assert!(!rt.state.update_installing);
-    assert!(rt.state.update_status.is_none());
+    assert!(!rt.state.updates.installing);
+    assert!(rt.state.updates.status.is_none());
     assert!(host.huds().is_empty());
 
     rt.update(|s, tx| {
-        s.update_manual = true;
+        s.updates.manual = true;
         s.on_update_event(
             crate::updater::UpdateCheckEvent::Finished(
                 crate::updater::UpdateCheckResult::SkippedUnsupportedInstall(
@@ -668,7 +668,8 @@ fn unsupported_install_update_skip_is_silent_auto_and_reported_manual() {
     });
     assert!(
         rt.state
-            .update_status
+            .updates
+            .status
             .as_deref()
             .is_some_and(|status| status.contains("installed outside home"))
     );
@@ -703,12 +704,12 @@ fn auto_update_checking_hud_and_silent_terminal_results() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| s.paths.pending_update = Some(marker.clone()));
     rt.update(|s, _| s.start_auto_update_check());
-    assert!(!rt.state.update_manual);
+    assert!(!rt.state.updates.manual);
 
     rt.update(|s, tx| {
         s.on_update_event(crate::updater::UpdateCheckEvent::Checking, tx);
     });
-    assert!(rt.state.update_checking);
+    assert!(rt.state.updates.checking);
     assert_eq!(host.huds().len(), 1);
     assert_eq!(host.huds()[0].0, "Checking for updates...");
 
@@ -720,8 +721,8 @@ fn auto_update_checking_hud_and_silent_terminal_results() {
             tx,
         );
     });
-    assert!(!rt.state.update_checking);
-    assert!(rt.state.update_status.is_none());
+    assert!(!rt.state.updates.checking);
+    assert!(rt.state.updates.status.is_none());
     assert_eq!(
         host.huds().len(),
         1,
