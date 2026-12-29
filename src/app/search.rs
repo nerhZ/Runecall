@@ -181,7 +181,7 @@ impl AppState {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.abort_script_view();
         if !preserve_form {
             self.overlays.subview = None;
@@ -203,8 +203,8 @@ impl AppState {
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
         self.overlays.create_error = None;
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.reload_commands_if_changed();
         self.reload_plugins();
         if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {

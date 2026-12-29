@@ -317,14 +317,14 @@ pub fn apply_demo(state: &mut AppState) {
     state.overlays.panel_selected = 0;
     state.overlays.panel_actions.clear();
     state.overlays.panel_filter = rune::TextEdit::new("");
-    state.reset_panel_scroll();
+    state.scroll.panel.reset();
     state.overlays.script_view = None;
     state.overlays.screen_ocr = None;
     state.overlays.script_toasts.clear();
     state.overlays.script_run_seq = 0;
-    state.reset_script_scroll();
-    state.reset_screen_ocr_scroll();
-    state.reset_palette_scroll();
+    state.scroll.script.reset();
+    state.scroll.screen_ocr.reset();
+    state.scroll.palette.reset();
     state.overlays.palette_selected = 0;
     state.overlays.subview = None;
     state.plugins.view = None;

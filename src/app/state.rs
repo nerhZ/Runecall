@@ -23,6 +23,8 @@ mod plugins;
 pub(crate) use plugins::{
     PluginMarketplaceState, PluginSettingsUiState, PluginUpdatesState, PluginsState,
 };
+mod scroll;
+pub(crate) use scroll::ScrollState;
 mod settings_ui;
 pub(crate) use settings_ui::{LibraryFormState, SettingsUiState};
 mod files;

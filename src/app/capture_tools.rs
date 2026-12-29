@@ -13,7 +13,7 @@ impl AppState {
         self.overlays.screen_ocr_generation = self.overlays.screen_ocr_generation.wrapping_add(1);
         let generation = self.overlays.screen_ocr_generation;
         self.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Running);
-        self.reset_screen_ocr_scroll();
+        self.scroll.screen_ocr.reset();
         self.overlays.notice = None;
         if let Err(err) = self.host.run_screen_ocr(generation)
             && generation == self.overlays.screen_ocr_generation
@@ -55,7 +55,7 @@ impl AppState {
             }
         };
         self.overlays.screen_ocr = Some(outcome);
-        self.reset_screen_ocr_scroll();
+        self.scroll.screen_ocr.reset();
         self.animate_if_enabled(tx);
         self.open_screen_ocr_view(tx);
     }

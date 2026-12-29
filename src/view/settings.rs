@@ -624,7 +624,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .scroll(ScrollSpec::default())
             .scroll_margin(SCROLL_END_PAD)
             .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-                if !s.update_settings_scroll(pos.offset[1], pos.max[1]) {
+                if !s.scroll.settings.update(pos.offset[1], pos.max[1]) {
                     tx.live_only();
                 }
             })
@@ -653,7 +653,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                             .child(content),
                     ),
             ),
-        s.settings_fades,
+        s.scroll.settings.fades,
         0.06,
         0.06,
     );

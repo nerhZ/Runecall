@@ -70,12 +70,12 @@ impl AppState {
         self.reset_panel_state();
         self.overlays.subview = Some(view);
         self.overlays.notice = None;
-        self.reset_settings_scroll();
-        self.reset_eval_hist_scroll();
-        self.reset_palette_scroll();
+        self.scroll.settings.reset();
+        self.scroll.eval_history.reset();
+        self.scroll.palette.reset();
         self.overlays.palette_selected = 0;
         if view == SubView::ScreenOcr || previous == Some(SubView::ScreenOcr) {
-            self.reset_screen_ocr_scroll();
+            self.scroll.screen_ocr.reset();
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
@@ -114,14 +114,14 @@ impl AppState {
             self.abort_script_view();
         }
         if self.overlays.subview.take().is_some() {
-            self.reset_list_scroll();
-            self.reset_preview_scroll();
-            self.reset_settings_scroll();
-            self.reset_eval_hist_scroll();
-            self.reset_palette_scroll();
+            self.scroll.list.reset();
+            self.scroll.preview.reset();
+            self.scroll.settings.reset();
+            self.scroll.eval_history.reset();
+            self.scroll.palette.reset();
             self.overlays.palette_selected = 0;
-            self.reset_script_scroll();
-            self.reset_screen_ocr_scroll();
+            self.scroll.script.reset();
+            self.scroll.screen_ocr.reset();
             self.rebuild_entries();
             self.refresh_panel_actions();
             if self.search.snapshot_dirty {

@@ -593,7 +593,9 @@ fn patch_notes_dialog() -> El {
                 .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
                     let resync_target = !matches!(pos.source, rune::ScrollSource::Programmatic);
-                    s.update_patch_notes_scroll(pos.offset[1], pos.max[1], resync_target);
+                    s.scroll
+                        .patch_notes
+                        .update(pos.offset[1], pos.max[1], resync_target);
                     tx.live_only();
                 })
                 .child(col().w_full().pb(SCROLL_END_PAD).child(list)),

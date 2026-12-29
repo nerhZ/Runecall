@@ -326,8 +326,8 @@ impl AppState {
         self.settings_ui.library.mode = LibAddMode::None;
         self.cancel_capture_operations();
         self.reset_file_preview();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.invalidate_snapshot();
         self.maybe_schedule_live_eval();
         self.recompute(true);
@@ -375,7 +375,7 @@ impl AppState {
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
         self.search.emoji_menu = None;
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.abort_script_view();
         self.overlays.subview = None;
         self.search.tab_switch_anim = false;
@@ -383,8 +383,8 @@ impl AppState {
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);

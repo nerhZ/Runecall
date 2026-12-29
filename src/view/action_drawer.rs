@@ -419,7 +419,7 @@ fn action_panel(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            if !s.update_panel_scroll(pos.offset[1], pos.max[1]) {
+            if !s.scroll.panel.update(pos.offset[1], pos.max[1]) {
                 tx.live_only();
             }
         })
@@ -448,7 +448,7 @@ fn action_panel(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "panel-fade-wrap",
             scroll,
-            s.panel_fades,
+            s.scroll.panel.fades,
             0.06,
             0.08,
         ))

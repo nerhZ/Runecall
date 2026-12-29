@@ -643,8 +643,8 @@ impl AppState {
         self.weather.error = None;
         self.weather.hero_prev = None;
         self.weather.hero_seen = None;
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.reset_panel_state();
         self.invalidate_snapshot();
         self.maybe_schedule_live_eval();

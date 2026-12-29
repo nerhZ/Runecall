@@ -38,7 +38,7 @@ impl AppState {
         }
         self.overlays.panel_open = false;
         self.overlays.panel_filter = TextEdit::new("");
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         let preserve_form = self.plugin_form_preserved_across_hide();
         self.abort_script_view();
         if preserve_form {
@@ -71,8 +71,8 @@ impl AppState {
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
         self.overlays.create_error = None;
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.overlays.panel_actions.clear();
         self.catalog.windows.clear();
         self.appearance.aero.reset();
@@ -156,7 +156,7 @@ impl AppState {
         }
         self.overlays.panel_open = false;
         self.overlays.panel_filter = TextEdit::new("");
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.abort_script_view();
         self.plugins.view = None;
         self.overlays.subview = None;
@@ -172,8 +172,8 @@ impl AppState {
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
         self.overlays.create_error = None;
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.overlays.panel_actions.clear();
         self.catalog.windows.clear();
         self.search.generation = self.search.generation.wrapping_add(1);

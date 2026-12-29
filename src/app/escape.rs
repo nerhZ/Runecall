@@ -76,13 +76,13 @@ impl AppState {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.cancel_inflight_live_eval();
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
         tx.focus("query", false);

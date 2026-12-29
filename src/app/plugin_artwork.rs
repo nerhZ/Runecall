@@ -481,12 +481,12 @@ impl AppState {
         self.reset_panel_state();
         self.overlays.subview = Some(SubView::Plugin);
         self.overlays.notice = None;
-        self.reset_settings_scroll();
-        self.reset_eval_hist_scroll();
-        self.reset_palette_scroll();
+        self.scroll.settings.reset();
+        self.scroll.eval_history.reset();
+        self.scroll.palette.reset();
         self.overlays.palette_selected = 0;
         if previous == Some(SubView::ScreenOcr) {
-            self.reset_screen_ocr_scroll();
+            self.scroll.screen_ocr.reset();
         }
         self.rebuild_entries();
         self.refresh_panel_actions();

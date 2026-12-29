@@ -47,7 +47,7 @@ impl AppState {
                             stderr: String::new(),
                             output_truncated: false,
                         });
-                        self.reset_script_scroll();
+                        self.scroll.script.reset();
                         self.open_subview(SubView::ScriptOutput, tx);
                     }
                     Err(err) => {
@@ -189,7 +189,7 @@ impl AppState {
         if let Some(run_id) = run_id {
             self.host.cancel_script(run_id);
         }
-        self.reset_script_scroll();
+        self.scroll.script.reset();
     }
 
     /// Copy the selected palette colour hex and close with the shared HUD toast.

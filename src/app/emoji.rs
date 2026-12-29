@@ -39,7 +39,7 @@ impl AppState {
         self.search.emoji_menu = None;
         self.search.emoji_menu_index = 0;
         self.search.selected = 0;
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
@@ -66,7 +66,7 @@ impl AppState {
         self.search.emoji_menu = None;
         self.search.emoji_menu_index = 0;
         self.search.selected = 0;
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
@@ -179,7 +179,7 @@ impl AppState {
         self.search.emoji_menu = None;
         self.search.emoji_menu_index = 0;
         self.search.selected = 0;
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         self.recompute_sync(true);
         tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);

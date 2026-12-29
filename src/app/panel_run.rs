@@ -28,7 +28,7 @@ impl AppState {
                 self.persist_local();
                 self.overlays.panel_open = false;
                 self.invalidate_snapshot();
-                self.reset_list_scroll();
+                self.scroll.list.reset();
                 self.recompute(false);
                 if self.search.service.is_none() {
                     self.select_preserving_id(Some(id));
@@ -53,7 +53,7 @@ impl AppState {
                 self.clipboard.store.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.overlays.panel_open = false;
-                self.reset_list_scroll();
+                self.scroll.list.reset();
                 self.invalidate_snapshot();
                 if hidden {
                     self.recompute(true);
@@ -77,7 +77,7 @@ impl AppState {
                     && self.clipboard.store.remove(clip_id)
                 {
                     self.evict_clip_icon(clip_id);
-                    self.reset_list_scroll();
+                    self.scroll.list.reset();
                     self.host.clipboard_command(ClipboardCommand::Persist);
                     self.overlays.panel_open = false;
                     self.overlays.notice = Some(Notice::success("Removed clipboard entry"));

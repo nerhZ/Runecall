@@ -475,18 +475,22 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            if !s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]) {
+            if !s
+                .scroll
+                .list
+                .update(pos.offset[1], pos.max[1], pos.viewport[1])
+            {
                 tx.live_only();
             }
         })
         .child(list);
     let mut wrap = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).child(scroll);
-    let top_fade = if overflow && s.list_fade_top {
+    let top_fade = if overflow && s.scroll.list.fades.top {
         0.05
     } else {
         0.0
     };
-    let bottom_fade = if overflow && (!s.list_scroll_measured || s.list_fade_bottom) {
+    let bottom_fade = if overflow && (!s.scroll.list.measured || s.scroll.list.fades.bottom) {
         0.07
     } else {
         0.0

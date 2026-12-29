@@ -118,9 +118,9 @@ fn overflow_cue_appears_only_when_content_exceeds_viewport() {
         "short result list fits without overflow (query {:?}, {} results, max {} viewport {} measured {})",
         rt.state.search.query.text,
         rt.state.search.results.len(),
-        rt.state.list_scroll_max,
-        rt.state.list_scroll_viewport,
-        rt.state.list_scroll_measured
+        rt.state.scroll.list.max,
+        rt.state.scroll.list.viewport,
+        rt.state.scroll.list.measured
     );
     assert!(
         rt.find("list-scrollbar-thumb").is_none(),

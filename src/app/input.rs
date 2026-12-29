@@ -5,7 +5,7 @@ impl AppState {
     pub fn on_clipboard_changed(&mut self) {
         self.prune_clip_icons();
         self.ensure_clipboard_ocr();
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -28,8 +28,8 @@ impl AppState {
         self.search.tab_switch_anim = false;
         self.hotkeys.recording = None;
         self.files.browser.multi_selected.clear();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.invalidate_snapshot();
         self.maybe_schedule_live_eval();
         self.recompute(true);

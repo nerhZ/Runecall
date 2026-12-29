@@ -252,7 +252,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
     .on_edit(|s: &mut AppState| &mut s.settings_ui.applications_filter)
     .on_input_change(|s: &mut AppState, tx: &mut Tx| {
         s.applications_filter_changed();
-        s.reset_settings_scroll();
+        s.scroll.settings.reset();
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
     });
     let search_row = row()

@@ -138,27 +138,6 @@ impl ScrollFades {
     }
 }
 
-fn update_scroll_fades(
-    measured: &mut bool,
-    offset: &mut f32,
-    max_store: &mut f32,
-    fades: &mut ScrollFades,
-    new_offset: f32,
-    new_max: f32,
-) -> bool {
-    let new_max = new_max.max(0.0);
-    let new_offset = new_offset.clamp(0.0, new_max);
-    let old_measured = *measured;
-    let old_fades = *fades;
-    if !*measured || (*max_store - new_max).abs() > 0.25 || (*offset - new_offset).abs() > 0.25 {
-        *max_store = new_max;
-        *offset = new_offset;
-        *measured = true;
-    }
-    *fades = ScrollFades::from_metrics(*measured, *offset, *max_store);
-    old_measured != *measured || old_fades != *fades
-}
-
 /// Vertical geometry for the main results scrollbar: `(thumb_height, thumb_top)`.
 pub fn list_scrollbar_thumb(offset: f32, max: f32, viewport: f32) -> (f32, f32) {
     const PAD: f32 = 6.0;
@@ -431,48 +410,7 @@ pub struct AppState {
     pub weather: WeatherState,
     pub appearance: AppearanceState,
 
-    // Scroll metrics reported by Rune scroll viewports (points).
-    pub list_scroll_offset: f32,
-    pub list_scroll_max: f32,
-    pub list_scroll_viewport: f32,
-    pub list_scroll_measured: bool,
-    pub preview_scroll_offset: f32,
-    pub preview_scroll_max: f32,
-    pub preview_scroll_measured: bool,
-    pub settings_scroll_offset: f32,
-    pub settings_scroll_max: f32,
-    pub settings_scroll_measured: bool,
-    pub eval_hist_scroll_offset: f32,
-    pub eval_hist_scroll_max: f32,
-    pub eval_hist_scroll_measured: bool,
-    pub palette_scroll_offset: f32,
-    pub palette_scroll_max: f32,
-    pub palette_scroll_measured: bool,
-    pub patch_notes_scroll_offset: f32,
-    pub patch_notes_scroll_max: f32,
-    pub patch_notes_scroll_measured: bool,
-    pub patch_notes_scroll_target: f32,
-    pub panel_scroll_offset: f32,
-    pub panel_scroll_max: f32,
-    pub panel_scroll_measured: bool,
-    pub script_scroll_offset: f32,
-    pub script_scroll_max: f32,
-    pub script_scroll_measured: bool,
-    pub screen_ocr_scroll_offset: f32,
-    pub screen_ocr_scroll_max: f32,
-    pub screen_ocr_scroll_measured: bool,
-    pub list_fade_top: bool,
-    pub list_fade_bottom: bool,
-    pub list_scroll_thumb_offset: Live<[f32; 2]>,
-    pub preview_fade_top: bool,
-    pub preview_fade_bottom: bool,
-    pub preview_more: bool,
-    pub panel_fades: ScrollFades,
-    pub palette_fades: ScrollFades,
-    pub screen_ocr_fades: ScrollFades,
-    pub eval_hist_fades: ScrollFades,
-    pub script_fades: ScrollFades,
-    pub settings_fades: ScrollFades,
+    pub scroll: ScrollState,
 
     pub config_issues: Vec<String>,
     pub usage: Usage,

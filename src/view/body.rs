@@ -390,18 +390,22 @@ fn results_area(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            if !s.update_list_scroll(pos.offset[1], pos.max[1], pos.viewport[1]) {
+            if !s
+                .scroll
+                .list
+                .update(pos.offset[1], pos.max[1], pos.viewport[1])
+            {
                 tx.live_only();
             }
         })
         .child(list);
     let mut list_wrap = col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(scroll);
-    let top_fade = if overflow && s.list_fade_top {
+    let top_fade = if overflow && s.scroll.list.fades.top {
         0.05
     } else {
         0.0
     };
-    let bottom_fade = if overflow && (!s.list_scroll_measured || s.list_fade_bottom) {
+    let bottom_fade = if overflow && (!s.scroll.list.measured || s.scroll.list.fades.bottom) {
         0.07
     } else {
         0.0
@@ -423,8 +427,8 @@ fn results_area(s: &AppState) -> El {
 }
 
 pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
-    if s.list_scroll_measured {
-        return (s.list_scroll_max, s.list_scroll_viewport);
+    if s.scroll.list.measured {
+        return (s.scroll.list.max, s.scroll.list.viewport);
     }
     if s.search.scope == Scope::Emoji && s.overlays.subview.is_none() {
         // Match the picker geometry for the active tab: emoticons use 3 columns and shorter
@@ -523,7 +527,7 @@ pub(super) fn list_scrollbar(s: &AppState) -> El {
         .child(
             el().key("list-scrollbar-thumb")
                 .absolute(2.0, 0.0)
-                .live_offset(&s.list_scroll_thumb_offset)
+                .live_offset(&s.scroll.list.thumb_offset)
                 .w(3.0)
                 .h(thumb_h)
                 .radius(1.5)

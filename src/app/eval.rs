@@ -60,8 +60,8 @@ impl AppState {
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.maybe_schedule_live_eval();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);

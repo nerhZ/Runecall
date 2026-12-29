@@ -212,7 +212,7 @@ impl AppState {
             && self.search.selected != index
         {
             self.search.selected = index;
-            self.reset_preview_scroll();
+            self.scroll.preview.reset();
             self.refresh_panel_actions();
         }
     }
@@ -259,7 +259,7 @@ impl AppState {
         let target = starts[next];
         if target != self.search.selected {
             self.search.selected = target;
-            self.reset_preview_scroll();
+            self.scroll.preview.reset();
             self.refresh_panel_actions();
             tx.scroll_into_view(self.anchor_key(target));
         }
@@ -411,7 +411,7 @@ impl AppState {
         }
         let next = (self.search.selected as isize + delta).rem_euclid(len as isize) as usize;
         self.search.selected = next;
-        self.reset_preview_scroll();
+        self.scroll.preview.reset();
         self.refresh_panel_actions();
         tx.scroll_into_view(self.anchor_key(next));
     }
@@ -438,8 +438,8 @@ impl AppState {
         self.settings_ui.library.mode = LibAddMode::None;
         self.cancel_capture_operations();
         self.reset_file_preview();
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.invalidate_snapshot();
         self.maybe_schedule_live_eval();
         self.recompute(true);
@@ -462,8 +462,8 @@ impl AppState {
         self.search.tab_switch_anim = true;
         self.search.selected = 0;
         self.overlays.notice = None;
-        self.reset_list_scroll();
-        self.reset_preview_scroll();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
         self.invalidate_snapshot();
         self.recompute(true);
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
@@ -498,7 +498,7 @@ impl AppState {
         }
         self.evict_clip_icon(&id);
         self.overlays.panel_open = false;
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.host.clipboard_command(ClipboardCommand::Persist);
         self.overlays.notice = Some(Notice::success("Removed clipboard entry"));
         self.invalidate_snapshot();

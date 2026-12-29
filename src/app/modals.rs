@@ -20,7 +20,7 @@ impl AppState {
         self.overlays.modal = Modal::PatchNotes;
         self.overlays.panel_open = false;
         self.set_notice_for_tx(None, tx);
-        self.reset_patch_notes_scroll();
+        self.scroll.patch_notes.reset();
         tx.focus_when_shown("patch-notes-dialog", true);
     }
 
@@ -135,9 +135,9 @@ impl AppState {
     }
 
     pub(super) fn scroll_patch_notes(&mut self, delta: f32, tx: &mut Tx) {
-        let max = self.patch_notes_scroll_max.max(0.0);
-        let target = (self.patch_notes_scroll_target + delta).clamp(0.0, max);
-        self.patch_notes_scroll_target = target;
+        let max = self.scroll.patch_notes.max.max(0.0);
+        let target = (self.scroll.patch_notes.target + delta).clamp(0.0, max);
+        self.scroll.patch_notes.target = target;
         if self.settings.reduced_motion {
             tx.scroll_to_instant("patch-notes-scroll", 0.0, target);
         } else {
@@ -157,7 +157,7 @@ impl AppState {
     pub fn cancel_modal(&mut self, tx: &mut Tx) {
         if matches!(self.overlays.modal, Modal::PatchNotes) {
             self.mark_patch_notes_seen();
-            self.reset_patch_notes_scroll();
+            self.scroll.patch_notes.reset();
         }
         let was_onboarding = matches!(self.overlays.modal, Modal::Onboarding);
         if was_onboarding {
@@ -201,7 +201,7 @@ impl AppState {
     pub fn confirm_clear_clipboard(&mut self, tx: &mut Tx) {
         let removed = self.clipboard.store.clear();
         self.evict_all_clip_icons();
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.overlays.modal = Modal::None;
         if removed > 0 {
             self.host.clipboard_command(ClipboardCommand::Persist);

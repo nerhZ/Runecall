@@ -69,7 +69,7 @@ pub fn scene_screen_ocr(state: &mut AppState) {
             .to_owned(),
     ));
     state.overlays.subview = Some(SubView::ScreenOcr);
-    state.reset_screen_ocr_scroll();
+    state.scroll.screen_ocr.reset();
     state.refresh_overlays();
 }
 
@@ -77,7 +77,7 @@ pub fn scene_screen_ocr_empty(state: &mut AppState) {
     apply_demo(state);
     state.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Empty);
     state.overlays.subview = Some(SubView::ScreenOcr);
-    state.reset_screen_ocr_scroll();
+    state.scroll.screen_ocr.reset();
     state.refresh_overlays();
 }
 
@@ -96,7 +96,7 @@ pub fn scene_color_palette(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("all colours");
     state.overlays.subview = Some(SubView::ColorPalette);
-    state.reset_palette_scroll();
+    state.scroll.palette.reset();
     state.overlays.palette_selected = 0;
     state.refresh_overlays();
 }

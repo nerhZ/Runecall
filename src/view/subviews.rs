@@ -144,12 +144,12 @@ fn color_palette_view(s: &AppState) -> El {
                 .scroll(ScrollSpec::default())
                 .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-                    if !s.update_palette_scroll(pos.offset[1], pos.max[1]) {
+                    if !s.scroll.palette.update(pos.offset[1], pos.max[1]) {
                         tx.live_only();
                     }
                 })
                 .child(grid),
-            s.palette_fades,
+            s.scroll.palette.fades,
             0.05,
             0.06,
         ))
@@ -256,7 +256,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            if !s.update_screen_ocr_scroll(pos.offset[1], pos.max[1]) {
+            if !s.scroll.screen_ocr.update(pos.offset[1], pos.max[1]) {
                 tx.live_only();
             }
         })
@@ -279,7 +279,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "screen-ocr-fade-wrap",
             output_scroll,
-            s.screen_ocr_fades,
+            s.scroll.screen_ocr.fades,
             0.06,
             0.08,
         ));
@@ -433,12 +433,12 @@ fn eval_history_view(s: &AppState) -> El {
                 .scroll(ScrollSpec::default())
                 .scroll_margin(SCROLL_END_PAD)
                 .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-                    if !s.update_eval_hist_scroll(pos.offset[1], pos.max[1]) {
+                    if !s.scroll.eval_history.update(pos.offset[1], pos.max[1]) {
                         tx.live_only();
                     }
                 })
                 .child(col().w_full().pb(SCROLL_END_PAD).child(list)),
-            s.eval_hist_fades,
+            s.scroll.eval_history.fades,
             0.05,
             0.06,
         ))
@@ -554,7 +554,7 @@ fn script_output_view(s: &AppState) -> El {
         .scroll(ScrollSpec::default())
         .scroll_margin(SCROLL_END_PAD)
         .on_scroll_offset_state(|s: &mut AppState, pos: ScrollPos, tx: &mut Tx| {
-            if !s.update_script_scroll(pos.offset[1], pos.max[1]) {
+            if !s.scroll.script.update(pos.offset[1], pos.max[1]) {
                 tx.live_only();
             }
         })
@@ -577,7 +577,7 @@ fn script_output_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "script-output-fade-wrap",
             output_scroll,
-            s.script_fades,
+            s.scroll.script.fades,
             0.06,
             0.08,
         ));

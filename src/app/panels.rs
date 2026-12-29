@@ -13,7 +13,7 @@ impl AppState {
         self.search.emoji_menu_index = 0;
         self.overlays.panel_filter = TextEdit::new("");
         self.overlays.panel_filter.focused = true;
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.refresh_panel_actions();
         if self.overlays.panel_actions.is_empty() {
             return false;
@@ -31,7 +31,7 @@ impl AppState {
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
         self.search.emoji_menu = None;
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         self.refresh_panel_actions();
     }
 
@@ -62,7 +62,7 @@ impl AppState {
         }
         self.animate_if_enabled(tx);
         self.refresh_panel_actions();
-        self.reset_panel_scroll();
+        self.scroll.panel.reset();
         tx.scroll_to_instant("panel-scroll", 0.0, 0.0);
     }
 

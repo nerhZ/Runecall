@@ -23,7 +23,7 @@ impl AppState {
         }
         self.hotkeys.recording = None;
         self.settings_ui.notice = None;
-        self.reset_settings_scroll();
+        self.scroll.settings.reset();
         if tab == SettingsTab::Applications {
             if entering_applications {
                 self.catalog.icon_failed.clear();
@@ -639,7 +639,7 @@ impl AppState {
             self.startup_enabled = self.host.startup_enabled();
         }
         if !already_open || tab_changed {
-            self.reset_settings_scroll();
+            self.scroll.settings.reset();
             self.settings_ui.scroll_pending_top = true;
             self.settings_ui.focus_request = None;
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);

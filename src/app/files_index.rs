@@ -336,7 +336,7 @@ impl AppState {
         self.files.index.files_found = 0;
         #[cfg(test)]
         self.save_file_index_cache();
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -452,7 +452,7 @@ impl AppState {
                 crate::model::format_count(added)
             ))
         });
-        self.reset_list_scroll();
+        self.scroll.list.reset();
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
