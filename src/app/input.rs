@@ -26,7 +26,7 @@ impl AppState {
         self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.multi_selected.clear();
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -46,7 +46,7 @@ impl AppState {
 
     /// Key handler for the query input. Returns true when the key was consumed.
     pub fn handle_query_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.recording_hotkey.is_some() {
+        if self.hotkeys.recording.is_some() {
             return self.handle_hotkey_record_key(ev, tx);
         }
         if self.modal.is_open() {

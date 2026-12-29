@@ -385,7 +385,7 @@ pub(crate) fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::O
 pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
     const MAX_NOT_RUNNING_ATTEMPTS: u8 = 100;
     let mut changed = false;
-    if !s.shortcuts_ready {
+    if !s.hotkeys.ready {
         let main_hk = s.settings.hotkey.clone();
         let clip_hk = s.settings.clipboard_hotkey.clone();
         let main_result = s.host.set_hotkey(HotkeyTarget::Main, &main_hk);
@@ -399,8 +399,8 @@ pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                 .as_ref()
                 .and_then(|result| result.as_ref().err())
                 .is_some_and(|err| err.kind == HotkeyErrorKind::NotRunning);
-        if not_running && s.shortcut_attempts < MAX_NOT_RUNNING_ATTEMPTS {
-            s.shortcut_attempts = s.shortcut_attempts.saturating_add(1);
+        if not_running && s.hotkeys.attempts < MAX_NOT_RUNNING_ATTEMPTS {
+            s.hotkeys.attempts = s.hotkeys.attempts.saturating_add(1);
             tx.wake_after(std::time::Duration::from_millis(50));
         } else {
             let mut add_warning = |s: &mut AppState, message: String| {
@@ -417,9 +417,9 @@ pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
                     format!("Clipboard hotkey: {err}. {}", err.startup_hint()),
                 );
             }
-            s.shortcuts_ready = true;
+            s.hotkeys.ready = true;
             s.sync_entry_hotkeys();
-            if !s.entry_hotkey_issues.is_empty() {
+            if !s.hotkeys.issues.is_empty() {
                 changed = true;
             }
         }
@@ -441,7 +441,7 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
         }
         return false;
     }
-    if s.recording_hotkey.is_some() {
+    if s.hotkeys.recording.is_some() {
         return s.handle_hotkey_record_key(ev, tx);
     }
     if s.handle_onboarding_key(ev, tx) {

@@ -357,7 +357,7 @@ impl AppState {
         let alias_count = backup.aliases.len();
         let previous_eval = self.settings.evaluation.clone();
         self.settings = backup.settings;
-        self.hotkey = self.settings.hotkey.clone();
+        self.hotkeys.label = self.settings.hotkey.clone();
         self.host.set_reduced_motion(self.settings.reduced_motion);
         self.apply_appearance();
         self.activate_aero_backdrop(tx);
@@ -387,7 +387,7 @@ impl AppState {
             .ok()
             .and_then(|meta| meta.modified().ok());
         let mut hotkey_error = None;
-        if self.shortcuts_ready {
+        if self.hotkeys.ready {
             if let Err(err) = self
                 .host
                 .set_hotkey(HotkeyTarget::Main, &self.settings.hotkey)

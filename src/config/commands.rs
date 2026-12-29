@@ -169,7 +169,7 @@ pub fn reload_commands_if_changed(state: &mut AppState) {
     }
     state.catalog.issues = loaded.issues;
     state.commands_mtime = loaded.mtime;
-    if state.shortcuts_ready {
+    if state.hotkeys.ready {
         state.sync_entry_hotkeys();
     }
     state.invalidate_snapshot();

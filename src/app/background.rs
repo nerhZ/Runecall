@@ -192,7 +192,7 @@ impl AppState {
             loaded
         } else {
             let mut copy = self.settings.clone();
-            copy.hotkey = self.hotkey.clone();
+            copy.hotkey = self.hotkeys.label.clone();
             copy
         };
         to_save.hotkey = self.settings.hotkey.clone();

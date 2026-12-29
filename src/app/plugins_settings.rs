@@ -83,7 +83,7 @@ impl AppState {
         }
         self.plugin_indices = store.load_all_indices(&ids).into_iter().collect();
         self.reload_plugin_icons();
-        if self.shortcuts_ready {
+        if self.hotkeys.ready {
             self.sync_entry_hotkeys();
         }
         self.invalidate_snapshot();

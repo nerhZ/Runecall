@@ -529,9 +529,7 @@ pub struct AppState {
     pub applications_filter: TextEdit,
     pub applications_visible: Vec<usize>,
     managed_lists_cache: std::sync::RwLock<ManagedListsCache>,
-    pub recording_hotkey: Option<HotkeyTarget>,
-    registered_entry_hotkeys: HashMap<String, String>,
-    pub entry_hotkey_issues: Vec<String>,
+    pub hotkeys: HotkeysState,
     pub lib_mode: LibAddMode,
     pub lib_name: TextEdit,
     pub lib_target: TextEdit,
@@ -657,7 +655,6 @@ pub struct AppState {
     /// errors); the drawer activation restore checks it so it never overrides that focus.
     plugin_action_took_focus: bool,
     plugins_initialized: bool,
-    pub hotkey: String,
     pub settings: Settings,
     pub local: LocalPrefs,
     pub commands_mtime: Option<std::time::SystemTime>,
@@ -701,10 +698,6 @@ pub struct AppState {
     pub ocr_pending: HashSet<String>,
     /// Image IDs whose OCR request failed this session (retried after restart/toggle).
     pub ocr_failed: HashSet<String>,
-    /// Global shortcuts are registered once the event loop is running (the app starts
-    /// windowless, so `App::on_ready` does not run until the first summon).
-    pub(crate) shortcuts_ready: bool,
-    pub(crate) shortcut_attempts: u8,
     /// Latest bounded preview for the selected file/folder row.
     pub file_preview: Option<crate::file_preview::FilePreview>,
     pub file_preview_generation: u64,

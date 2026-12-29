@@ -109,7 +109,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
             }],
         );
         s.local.disabled_plugins = vec!["demo-ui".into()];
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
         s.invalidate_snapshot();
         s.recompute(false);
         s.sync_entry_hotkeys();
@@ -170,7 +170,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
 fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
     let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
     rt.update(|s, _tx| {
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
         s.sync_entry_hotkeys();
     });
     assert!(host.hotkey_updates().iter().any(|(target, chord)| {
@@ -197,7 +197,8 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
     });
     assert!(
         rt.state
-            .entry_hotkey_issues
+            .hotkeys
+            .issues
             .iter()
             .any(|issue| issue.contains("already bound"))
     );
@@ -272,7 +273,7 @@ fn plugin_view_swallows_conflicting_app_hotkey_and_routes_to_status_bar() {
         s.local
             .app_hotkeys
             .insert("app:little-zen".into(), "Alt+L".into());
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
         s.sync_entry_hotkeys();
         s.show(tx);
         let mut view =

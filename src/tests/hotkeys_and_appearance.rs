@@ -91,7 +91,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     );
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Entry("cmd:deploy".into()))
     );
     assert_eq!(
@@ -110,7 +110,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
         ),
     );
     assert_eq!(
-        rt.state.recording_hotkey, None,
+        rt.state.hotkeys.recording, None,
         "notice={:?}",
         rt.state.notice
     );
@@ -155,7 +155,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
 
     // Clear restores an unbound entry and persists the empty hotkey.
     rt.update(|_, tx| tx.focus("hotkey-entry-cmd-deploy-clear", true));
@@ -229,7 +229,8 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
     }));
     assert!(
         rt.state
-            .entry_hotkey_issues
+            .hotkeys
+            .issues
             .iter()
             .any(|issue| issue.contains("Conflict") && issue.contains("already bound"))
     );

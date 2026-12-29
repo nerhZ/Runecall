@@ -548,7 +548,7 @@ impl AppState {
     pub fn has_persistent_issues(&self) -> bool {
         self.startup_warning.is_some()
             || !self.config_issues.is_empty()
-            || !self.entry_hotkey_issues.is_empty()
+            || !self.hotkeys.issues.is_empty()
             || !self.file_issues.is_empty()
             || self.catalog.all_issues().next().is_some()
     }
@@ -560,7 +560,7 @@ impl AppState {
             out.push(warning.clone());
         }
         out.extend(self.config_issues.iter().cloned());
-        out.extend(self.entry_hotkey_issues.iter().cloned());
+        out.extend(self.hotkeys.issues.iter().cloned());
         out.extend(self.file_issues.iter().cloned());
         out.extend(self.catalog.all_issues().cloned());
         out

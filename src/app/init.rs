@@ -190,9 +190,14 @@ impl AppState {
             applications_filter: TextEdit::new(""),
             applications_visible: Vec::new(),
             managed_lists_cache: std::sync::RwLock::new(ManagedListsCache::default()),
-            recording_hotkey: None,
-            registered_entry_hotkeys: HashMap::new(),
-            entry_hotkey_issues: Vec::new(),
+            hotkeys: HotkeysState {
+                recording: None,
+                registered: HashMap::new(),
+                issues: Vec::new(),
+                label: hotkey,
+                ready: false,
+                attempts: 0,
+            },
             lib_mode: LibAddMode::None,
             lib_name: TextEdit::new(""),
             lib_target: TextEdit::new(""),
@@ -313,7 +318,6 @@ impl AppState {
             plugin_oauth_in_flight: false,
             plugin_action_took_focus: false,
             plugins_initialized: false,
-            hotkey,
             settings,
             local,
             commands_mtime: None,
@@ -328,8 +332,6 @@ impl AppState {
             clip_image_failed: HashSet::new(),
             clip_asset_generation: 0,
             clip_preview_sequence: 0,
-            shortcuts_ready: false,
-            shortcut_attempts: 0,
             files: Arc::new(Vec::new()),
             files_loading: false,
             file_scan_dirs_scanned: 0,
@@ -363,6 +365,38 @@ impl AppState {
             search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]

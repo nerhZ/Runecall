@@ -15,7 +15,7 @@ impl AppState {
         }
         self.catalog.issues = result.issues;
         self.commands_mtime = result.mtime;
-        if self.shortcuts_ready {
+        if self.hotkeys.ready {
             self.sync_entry_hotkeys();
         }
         self.apps_loading = true;
@@ -53,7 +53,7 @@ impl AppState {
             self.catalog.commands = result.commands;
             self.catalog.snippets = result.snippets;
         }
-        if self.shortcuts_ready {
+        if self.hotkeys.ready {
             self.sync_entry_hotkeys();
         }
         self.invalidate_snapshot();
@@ -101,7 +101,7 @@ impl AppState {
                 self.persist_local();
             }
         }
-        if self.shortcuts_ready {
+        if self.hotkeys.ready {
             self.sync_entry_hotkeys();
         }
         self.sync_applications_icons();

@@ -270,16 +270,16 @@ fn poll_app_registers_both_hotkeys_independently_with_raw_chords() {
     use crate::model::HotkeyTarget;
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
-        s.hotkey = "Alt+Space".into();
+        s.hotkeys.label = "Alt+Space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
     });
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(s.shortcuts_ready);
+        assert!(s.hotkeys.ready);
     });
     let updates = host.hotkey_updates();
     assert!(updates.contains(&(HotkeyTarget::Main, "alt+space".into())));
@@ -287,8 +287,8 @@ fn poll_app_registers_both_hotkeys_independently_with_raw_chords() {
 
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "not a chord".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
@@ -321,15 +321,15 @@ fn startup_hotkey_conflict_warns_with_rebind_hint_and_keeps_other_bindings() {
     let (mut rt, host) = runtime();
     host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::Conflict));
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
     });
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(s.shortcuts_ready, "a conflict must not retry forever");
+        assert!(s.hotkeys.ready, "a conflict must not retry forever");
     });
     let warning = rt.state.startup_warning.clone().unwrap_or_default();
     assert!(
@@ -358,15 +358,15 @@ fn startup_hotkey_conflict_warns_with_rebind_hint_and_keeps_other_bindings() {
     let (mut rt, host) = runtime();
     host.set_hotkey_error("ctrl+alt+j", Some(HotkeyErrorKind::Conflict));
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
     });
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(s.shortcuts_ready);
+        assert!(s.hotkeys.ready);
     });
     let warning = rt.state.startup_warning.clone().unwrap_or_default();
     assert!(
@@ -401,16 +401,16 @@ fn startup_hotkey_not_running_retries_on_typed_error_before_warning() {
     let (mut rt, host) = runtime();
     host.set_shortcut_service_down(true);
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
     });
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(!s.shortcuts_ready, "NotRunning keeps the retry loop alive");
-        assert_eq!(s.shortcut_attempts, 1);
+        assert!(!s.hotkeys.ready, "NotRunning keeps the retry loop alive");
+        assert_eq!(s.hotkeys.attempts, 1);
         assert!(
             s.startup_warning.is_none(),
             "no warning while the retry loop is still running"
@@ -425,7 +425,7 @@ fn startup_hotkey_not_running_retries_on_typed_error_before_warning() {
     host.set_shortcut_service_down(false);
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(s.shortcuts_ready);
+        assert!(s.hotkeys.ready);
         assert!(s.startup_warning.is_none());
     });
     let updates = host.hotkey_updates();
@@ -450,15 +450,15 @@ fn startup_hotkey_persistent_not_running_warns_with_service_guidance() {
     let (mut rt, host) = runtime();
     host.set_shortcut_service_down(true);
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = u8::MAX; // retry budget already exhausted
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = u8::MAX; // retry budget already exhausted
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
     });
     rt.update(|s, tx| {
         let _ = crate::app::poll_app(s, 0.0, tx);
-        assert!(s.shortcuts_ready, "exhausted retries stop retrying");
+        assert!(s.hotkeys.ready, "exhausted retries stop retrying");
     });
     let warning = rt.state.startup_warning.clone().unwrap_or_default();
     assert!(
@@ -489,8 +489,8 @@ fn startup_hotkey_non_chord_failures_use_variant_guidance() {
     let (mut rt, host) = runtime();
     host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::PermissionDenied));
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = String::new();
@@ -510,8 +510,8 @@ fn startup_hotkey_non_chord_failures_use_variant_guidance() {
     let (mut rt, host) = runtime();
     host.set_hotkey_error("alt+space", Some(HotkeyErrorKind::Unsupported));
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = String::new();
@@ -547,8 +547,8 @@ fn startup_hotkey_backend_failure_names_chord_with_rebind_hint() {
         Some(HotkeyErrorKind::Backend("native status 5".into())),
     );
     rt.update(|s, _| {
-        s.shortcuts_ready = false;
-        s.shortcut_attempts = 0;
+        s.hotkeys.ready = false;
+        s.hotkeys.attempts = 0;
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();
@@ -612,7 +612,7 @@ fn live_rebind_conflict_shows_distinct_error_and_recovers() {
         notice.text
     );
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(HotkeyTarget::Clipboard),
         "recording stays open so another chord can be pressed immediately"
     );
@@ -640,7 +640,7 @@ fn live_rebind_conflict_shows_distinct_error_and_recovers() {
             },
         ),
     );
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+b");
     assert!(
         host.hotkey_updates().iter().any(|(target, chord)| {
@@ -694,7 +694,7 @@ fn live_rebind_service_down_uses_service_guidance() {
         notice.text
     );
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(HotkeyTarget::Clipboard),
         "recording stays open so the chord can be retried"
     );
@@ -712,7 +712,7 @@ fn live_rebind_service_down_uses_service_guidance() {
             },
         ),
     );
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+b");
 }
 
@@ -735,12 +735,12 @@ fn entry_hotkey_conflict_reports_issue_and_keeps_other_entries() {
     rt.update(|s, _| s.sync_entry_hotkeys());
 
     assert!(
-        rt.state.entry_hotkey_issues.iter().any(|issue| {
+        rt.state.hotkeys.issues.iter().any(|issue| {
             issue.contains("app:visual-studio-code")
                 && issue.contains("Ctrl+Alt+V is already registered by another app")
         }),
         "distinct conflict issue for the failing entry, got: {:?}",
-        rt.state.entry_hotkey_issues
+        rt.state.hotkeys.issues
     );
     let updates = host.hotkey_updates();
     assert!(

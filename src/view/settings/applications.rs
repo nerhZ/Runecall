@@ -98,7 +98,7 @@ fn applications_row(s: &AppState, app: &crate::model::AppEntry) -> El {
         .map(String::as_str)
         .unwrap_or("");
     let target = crate::model::HotkeyTarget::Entry(app.id.clone());
-    let recording = s.recording_hotkey.as_ref() == Some(&target);
+    let recording = s.hotkeys.recording.as_ref() == Some(&target);
     let hotkey_label = if recording {
         "Press keys...".to_owned()
     } else if chord.is_empty() {
@@ -117,7 +117,7 @@ fn applications_row(s: &AppState, app: &crate::model::AppEntry) -> El {
             !chord.is_empty() || recording,
         )
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            if s.recording_hotkey.as_ref() == Some(&record_target) {
+            if s.hotkeys.recording.as_ref() == Some(&record_target) {
                 s.cancel_recording_hotkey(tx);
             } else {
                 s.start_recording_hotkey(record_target.clone(), tx);
@@ -341,7 +341,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
         .w_full()
         .gap(0.0)
         .child(card);
-    for issue in &s.entry_hotkey_issues {
+    for issue in &s.hotkeys.issues {
         page = page.child(
             text(issue.clone())
                 .font(theme::style(11.5, 480.0))

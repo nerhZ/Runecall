@@ -21,7 +21,7 @@ impl AppState {
         if tab == SettingsTab::General {
             self.startup_enabled = self.host.startup_enabled();
         }
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.settings_notice = None;
         self.reset_settings_scroll();
         if tab == SettingsTab::Applications {
@@ -46,7 +46,7 @@ impl AppState {
         } else {
             (current + 1) % tabs.len()
         };
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.settings_notice = None;
         let tab = tabs[next];
         self.set_settings_tab(tab);
@@ -70,7 +70,7 @@ impl AppState {
             (current + 1) % tabs.len()
         };
         let tab = tabs[next];
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.settings_notice = None;
         self.set_settings_tab(tab);
         self.ensure_marketplace_loaded(tx);
@@ -341,7 +341,7 @@ impl AppState {
         if !self.settings_window_open {
             return false;
         }
-        if self.recording_hotkey.is_some() {
+        if self.hotkeys.recording.is_some() {
             return self.handle_hotkey_record_key(ev, tx);
         }
         if self.handle_patch_notes_key(ev, tx) {
@@ -377,7 +377,7 @@ impl AppState {
         self.flush_settings_window_placement();
         self.settings_window_open = false;
         self.settings_scroll_pending_top = false;
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.applications_filter = TextEdit::new("");
         self.refresh_applications_visible();
         self.lib_mode = LibAddMode::None;
@@ -610,7 +610,7 @@ impl AppState {
         }
         if !already_open {
             self.icon_failed.clear();
-            self.recording_hotkey = None;
+            self.hotkeys.recording = None;
             self.settings_notice = None;
         }
         let previous_tab = self.settings_tab;

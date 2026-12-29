@@ -225,10 +225,10 @@ fn settings_plugin_badge_focus_is_scoped_when_leaf_keys_collide() {
             .iter()
             .any(|path| path.split('/').any(|segment| segment == "plugin-card-ab-c"))
     );
-    assert!(rt.state.recording_hotkey.is_none());
+    assert!(rt.state.hotkeys.recording.is_none());
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Entry(
             crate::plugins::plugin_entry_id("ab-c", "de")
         )),
@@ -279,7 +279,7 @@ fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
         Some("plugin-hotkey-demo-ui-search-record")
     );
     assert!(
-        rt.state.recording_hotkey.is_none(),
+        rt.state.hotkeys.recording.is_none(),
         "focusing the hotkey editor must not start recording implicitly"
     );
 

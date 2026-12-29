@@ -8,12 +8,12 @@ fn settings_records_and_clears_hotkeys_live() {
 
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Clipboard)
     );
     // Esc cancels recording without closing Settings.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert!(rt.state.settings_window_open);
 
     // Record Ctrl+Shift+V for Clipboard History.
@@ -29,7 +29,7 @@ fn settings_records_and_clears_hotkeys_live() {
             },
         ),
     );
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert_eq!(rt.state.settings.clipboard_hotkey, "ctrl+shift+v");
     assert_eq!(
         host.hotkey_updates(),
@@ -321,12 +321,12 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     // Enter starts recording while the record button keeps focus; Esc cancels and stays put.
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Main)
     );
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert!(rt.state.settings_window_open);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
@@ -344,7 +344,7 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
             },
         ),
     );
-    assert_eq!(rt.state.recording_hotkey, None);
+    assert_eq!(rt.state.hotkeys.recording, None);
     assert_eq!(rt.state.settings.hotkey, "ctrl+shift+v");
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
@@ -1099,7 +1099,7 @@ fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
     let settings_path = dir.path().join("config.toml");
     let host = FakeHost::with_windows(fixtures::demo_windows());
     let (mut state, host) = state_with(host, fixtures::demo_windows());
-    state.hotkey = "ctrl+alt+space".into();
+    state.hotkeys.label = "ctrl+alt+space".into();
     state.settings.hotkey = "ctrl+alt+space".into();
     state.paths = StatePaths {
         settings: Some(settings_path.clone()),

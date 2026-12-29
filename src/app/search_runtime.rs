@@ -376,7 +376,7 @@ impl AppState {
         self.abort_script_view();
         self.subview = None;
         self.tab_switch_anim = false;
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
@@ -396,7 +396,7 @@ impl AppState {
         if self.subview.is_none()
             || self.modal.is_open()
             || self.panel_open
-            || self.recording_hotkey.is_some()
+            || self.hotkeys.recording.is_some()
         {
             return false;
         }

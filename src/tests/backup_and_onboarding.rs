@@ -112,7 +112,7 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
         s.settings.reduced_motion = true;
         s.local.set_alias("app:visual-studio-code", "v");
         s.local.paste_stack = vec!["keep stack".into()];
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
     });
 
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));

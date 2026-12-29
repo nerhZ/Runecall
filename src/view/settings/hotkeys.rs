@@ -12,7 +12,7 @@ pub(super) fn settings_hotkey_row(
     let record_key = format!("{key}-record");
     let clear_key = format!("{key}-clear");
     let allow_clear = !matches!(target, crate::model::HotkeyTarget::Main);
-    let recording = s.recording_hotkey.as_ref() == Some(&target);
+    let recording = s.hotkeys.recording.as_ref() == Some(&target);
     let display = if recording {
         "Press shortcut…".to_owned()
     } else if current_chord.is_empty() {
@@ -65,7 +65,7 @@ pub(super) fn settings_hotkey_row(
             })
             .focus_border(theme::alpha(theme::accent(), 0.78))
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                if s.recording_hotkey.as_ref() == Some(&record_target) {
+                if s.hotkeys.recording.as_ref() == Some(&record_target) {
                     s.cancel_recording_hotkey(tx);
                 } else {
                     s.start_recording_hotkey(record_target.clone(), tx);

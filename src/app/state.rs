@@ -9,3 +9,5 @@ mod system;
 pub(crate) use system::SystemControlsState;
 mod appearance;
 pub(crate) use appearance::AppearanceState;
+mod hotkeys;
+pub(crate) use hotkeys::HotkeysState;

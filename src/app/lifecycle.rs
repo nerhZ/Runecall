@@ -34,7 +34,7 @@ impl AppState {
         }
         self.notice = None;
         if !self.settings_window_open {
-            self.recording_hotkey = None;
+            self.hotkeys.recording = None;
         }
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");
@@ -153,7 +153,7 @@ impl AppState {
         }
         self.notice = None;
         if !self.settings_window_open {
-            self.recording_hotkey = None;
+            self.hotkeys.recording = None;
         }
         self.panel_open = false;
         self.panel_filter = TextEdit::new("");

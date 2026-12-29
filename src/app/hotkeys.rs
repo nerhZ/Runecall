@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
-        self.recording_hotkey = Some(target);
+        self.hotkeys.recording = Some(target);
         self.settings_notice = Some(Notice::info(
             "Press a key combination (e.g. Ctrl+Shift+V), or Esc to cancel",
         ));
@@ -14,7 +14,7 @@ impl AppState {
     }
 
     pub fn cancel_recording_hotkey(&mut self, tx: &mut Tx) {
-        let target = self.recording_hotkey.take();
+        let target = self.hotkeys.recording.take();
         self.settings_notice = None;
         if let Some(target) = target {
             self.restore_hotkey_focus(&target, tx);
@@ -27,7 +27,7 @@ impl AppState {
     }
 
     pub fn clear_recorded_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         match &target {
             HotkeyTarget::Main => {
                 self.settings_notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
@@ -54,7 +54,7 @@ impl AppState {
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
-                self.registered_entry_hotkeys.remove(&id);
+                self.hotkeys.registered.remove(&id);
                 let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, "");
                 let result = match owner {
@@ -297,7 +297,7 @@ impl AppState {
     pub(super) fn apply_recorded_hotkey(&mut self, target: HotkeyTarget, chord: &str, tx: &mut Tx) {
         let current = self.current_hotkey_for(&target);
         if current.eq_ignore_ascii_case(chord) {
-            self.recording_hotkey = None;
+            self.hotkeys.recording = None;
             self.settings_notice = None;
             self.restore_hotkey_focus(&target, tx);
             return;
@@ -312,12 +312,12 @@ impl AppState {
             self.settings_notice = Some(Notice::error(format!("{err} - {}", err.rebind_hint())));
             return;
         }
-        self.recording_hotkey = None;
+        self.hotkeys.recording = None;
         let label = crate::config::hotkey_label(chord);
         match &target {
             HotkeyTarget::Main => {
                 self.settings.hotkey = chord.to_owned();
-                self.hotkey = label.clone();
+                self.hotkeys.label = label.clone();
                 if let Some(err) = self.persist_settings() {
                     self.settings_notice = Some(Notice::error(err));
                 } else {
@@ -338,8 +338,7 @@ impl AppState {
             }
             HotkeyTarget::Entry(id) => {
                 let id = id.clone();
-                self.registered_entry_hotkeys
-                    .insert(id.clone(), chord.to_owned());
+                self.hotkeys.registered.insert(id.clone(), chord.to_owned());
                 let owner = self.entry_hotkey_owner(&id);
                 let name = self.update_entry_hotkey_value(&id, chord);
                 let result = match owner {
@@ -369,7 +368,7 @@ impl AppState {
     }
 
     pub(super) fn handle_hotkey_record_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let Some(target) = self.recording_hotkey.clone() else {
+        let Some(target) = self.hotkeys.recording.clone() else {
             return false;
         };
         if ev.key == Key::Escape {
@@ -479,18 +478,20 @@ impl AppState {
             valid.insert(id, chord);
         }
         let stale: Vec<String> = self
-            .registered_entry_hotkeys
+            .hotkeys
+            .registered
             .keys()
             .filter(|id| !valid.contains_key(*id))
             .cloned()
             .collect();
         for id in stale {
             let _ = self.host.set_hotkey(HotkeyTarget::Entry(id.clone()), "");
-            self.registered_entry_hotkeys.remove(&id);
+            self.hotkeys.registered.remove(&id);
         }
         for (id, chord) in valid {
             if self
-                .registered_entry_hotkeys
+                .hotkeys
+                .registered
                 .get(&id)
                 .is_some_and(|old| old.eq_ignore_ascii_case(&chord))
             {
@@ -501,12 +502,12 @@ impl AppState {
                 .set_hotkey(HotkeyTarget::Entry(id.clone()), &chord)
             {
                 Ok(()) => {
-                    self.registered_entry_hotkeys.insert(id, chord);
+                    self.hotkeys.registered.insert(id, chord);
                 }
                 Err(err) => issues.push(format!("Hotkey for {id}: {err}")),
             }
         }
-        self.entry_hotkey_issues = issues;
+        self.hotkeys.issues = issues;
     }
 
     pub(super) fn trigger_plugin_entry_hotkey(
@@ -632,7 +633,7 @@ impl AppState {
                         view.plugin_id == plugin_id && view.command_id == command_id
                     })
                 });
-            let chord = self.registered_entry_hotkeys.get(entry_id).cloned();
+            let chord = self.hotkeys.registered.get(entry_id).cloned();
             let is_summon_hotkey = entry_id.starts_with("plugin:") || entry_id.starts_with("view:");
             if !is_active_plugin_cmd {
                 if let Some(chord) = chord.as_deref()

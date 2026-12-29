@@ -527,7 +527,7 @@ fn aero_theme_starts_from_first_frame_and_resets_on_hide_and_pause() {
     // `poll_app` while reduced_motion is true (even when Ready) or while hidden must not advance.
     rt.set_shader_status(&crate::aero::shader_spec(), rune::ShaderStatus::Ready);
     rt.update(|s, tx| {
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
         s.toggle_reduced_motion(tx);
     });
     rt.frame(1.0 / 60.0);

@@ -604,7 +604,7 @@ fn settings_applications_alias_hotkey_and_launch_work() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Entry(
             "app:visual-studio-code".into()
         ))
@@ -657,7 +657,7 @@ fn settings_applications_alias_hotkey_and_launch_work() {
         s.local
             .app_hotkeys
             .insert("app:visual-studio-code".into(), "ctrl+shift+v".into());
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
         s.sync_entry_hotkeys();
     });
     assert!(host.hotkey_updates().iter().any(|(target, chord)| {
@@ -795,7 +795,7 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
         "settings modal survives summoning the launcher"
     );
     assert_eq!(
-        rt.state.recording_hotkey,
+        rt.state.hotkeys.recording,
         Some(crate::model::HotkeyTarget::Clipboard)
     );
     assert!(
@@ -814,7 +814,7 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings_window_open);
     assert!(rt.state.lib_mode == crate::app::LibAddMode::None);
-    assert!(rt.state.recording_hotkey.is_none());
+    assert!(rt.state.hotkeys.recording.is_none());
     assert!(rt.state.modal == Modal::None);
 }
 
@@ -1011,7 +1011,7 @@ fn finish_app_scan_registers_persisted_app_hotkeys() {
         s.local
             .app_hotkeys
             .insert("app:removed-app".into(), "ctrl+shift+r".into());
-        s.shortcuts_ready = true;
+        s.hotkeys.ready = true;
     });
     rt.update(|s, _| {
         s.finish_app_scan(fixtures::demo_catalog().apps, Vec::new());

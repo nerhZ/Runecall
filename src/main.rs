@@ -476,7 +476,7 @@ fn main() {
             settings_window: Some(init_settings_window),
             preview_window: Some(init_preview_window),
         });
-        state.hotkey = init_hotkey;
+        state.hotkeys.label = init_hotkey;
         state.local_writable = local_writable;
         state.usage_writable = usage_writable;
         state.timers.writable = timers_writable;
