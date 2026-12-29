@@ -283,15 +283,15 @@ pub fn apply_demo(state: &mut AppState) {
     state.config_issues.clear();
     state.startup_warning = None;
     state.windows = demo_windows();
-    state.clipboard.replace_all(demo_clips());
+    state.clipboard.store.replace_all(demo_clips());
     state.usage = demo_usage();
     state.local = LocalPrefs::default();
     state.local.patch_notes_seen_version = crate::model::APP_VERSION.to_owned();
     state.appearance.raw_scene = crate::aero::AeroRawScene::None;
     state.appearance.aero.reset();
     crate::theme::set_appearance("warm", 92, 100, true);
-    state.clipboard.set_pinned(&[]);
-    state.paused = false;
+    state.clipboard.store.set_pinned(&[]);
+    state.clipboard.paused = false;
     state.paused_signal.store(false, Ordering::SeqCst);
     state.modal = Modal::None;
     state.notice = None;
@@ -304,8 +304,8 @@ pub fn apply_demo(state: &mut AppState) {
     state.backup_draft = rune::TextEdit::new("");
     state.backup_error = None;
     state.reset_file_preview();
-    state.ocr_pending.clear();
-    state.ocr_failed.clear();
+    state.clipboard.ocr_pending.clear();
+    state.clipboard.ocr_failed.clear();
     state.timers.data = crate::timers::TimerState::default();
     state.timers.writable = true;
     state.timers.last_tick = NOW;
@@ -339,9 +339,10 @@ pub fn apply_demo(state: &mut AppState) {
     state.settings_pending_focus = None;
     state.settings_tab = crate::model::SettingsTab::General;
     state
-        .clip_thumbs
+        .clipboard
+        .thumbs
         .insert("clip-demo-image".to_owned(), demo_image_pixels());
-    state.clip_preview = None;
+    state.clipboard.preview = None;
     state.files = std::sync::Arc::new(Vec::new());
     state.files_loading = false;
     state.file_issues.clear();

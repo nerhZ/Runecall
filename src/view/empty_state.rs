@@ -150,7 +150,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                 "Open an application and try again.".to_owned(),
             ),
             Scope::Clipboard => {
-                if s.paused {
+                if s.clipboard.paused {
                     (
                         "C",
                         "Clipboard history is paused".to_owned(),

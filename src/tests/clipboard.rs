@@ -22,7 +22,7 @@ fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
     );
     assert!(!rt.state.visible);
     assert_eq!(host.huds()[0].0, "Pasted");
-    assert!(rt.state.clipboard.read().entries[0].id == "clip-demo-1");
+    assert!(rt.state.clipboard.store.read().entries[0].id == "clip-demo-1");
 
     // Ctrl+Enter copies only, never pastes.
     let (mut rt, host) = runtime();
@@ -59,12 +59,13 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
     let second_id = rt.state.results[1].id.clone();
-    let before = rt.state.clipboard.len();
+    let before = rt.state.clipboard.store.len();
     send(&mut rt, with_mods(Key::Delete, ctrl()));
-    assert_eq!(rt.state.clipboard.len(), before - 1);
+    assert_eq!(rt.state.clipboard.store.len(), before - 1);
     assert!(
         rt.state
             .clipboard
+            .store
             .read()
             .entries
             .iter()
@@ -87,13 +88,13 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(!rt.state.clipboard.is_empty());
+    assert!(!rt.state.clipboard.store.is_empty());
 
     rt.update(|s, tx| s.open_clear_modal(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.clipboard.len(), 0);
+    assert_eq!(rt.state.clipboard.store.len(), 0);
     assert_eq!(rt.state.modal, Modal::None);
     assert!(rt.state.visible);
     assert!(rt.state.notice.as_ref().unwrap().text.contains("Cleared"));
@@ -119,7 +120,7 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
     rt.update(|s, _| s.selected = color_index);
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clip-color-swatch").is_some());
-    let clip = rt.state.clipboard.read().entries.clone();
+    let clip = rt.state.clipboard.store.read().entries.clone();
     let color = clip.iter().find(|c| c.id == "clip-demo-4").unwrap();
     assert_eq!(color.kind, ClipKind::Color);
     // Image preview uses cached pixels.
@@ -131,7 +132,7 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
         .unwrap();
     rt.update(|s, _| {
         s.selected = image_index;
-        s.clip_preview = Some((
+        s.clipboard.preview = Some((
             "clip-demo-image".into(),
             crate::fixtures::demo_image_pixels(),
         ));
@@ -149,7 +150,7 @@ fn clipboard_image_entries_request_bounded_assets_only_while_visible() {
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
         let now = s.now;
-        s.clipboard.replace_all(vec![ClipEntry::from_image(
+        s.clipboard.store.replace_all(vec![ClipEntry::from_image(
             "clip-new-image".into(),
             "img-abc.png".into(),
             32,
@@ -197,15 +198,19 @@ fn clipboard_image_entries_request_bounded_assets_only_while_visible() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.clip_thumbs.contains_key("clip-new-image"));
+    assert!(rt.state.clipboard.thumbs.contains_key("clip-new-image"));
     assert_eq!(
-        rt.state.clip_preview.as_ref().map(|(id, _)| id.as_str()),
+        rt.state
+            .clipboard
+            .preview
+            .as_ref()
+            .map(|(id, _)| id.as_str()),
         Some("clip-new-image")
     );
     // Hiding releases both asset caches and invalidates in-flight completions.
     rt.update(|s, tx| s.hide(tx));
-    assert!(rt.state.clip_thumbs.is_empty());
-    assert!(rt.state.clip_preview.is_none());
+    assert!(rt.state.clipboard.thumbs.is_empty());
+    assert!(rt.state.clipboard.preview.is_none());
     rt.update(|s, _| {
         s.finish_clip_image(
             generation,
@@ -214,7 +219,7 @@ fn clipboard_image_entries_request_bounded_assets_only_while_visible() {
             Some(rune::Pixels::from_rgba(1, 1, vec![0, 255, 0, 255])),
         );
     });
-    assert!(rt.state.clip_preview.is_none());
+    assert!(rt.state.clipboard.preview.is_none());
 }
 
 #[test]
@@ -230,7 +235,7 @@ fn hidden_state_skips_image_decodes_and_icon_cache_stays_bounded() {
     rt.update(|s, _| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
         let now = s.now;
-        s.clipboard.replace_all(vec![ClipEntry::from_image(
+        s.clipboard.store.replace_all(vec![ClipEntry::from_image(
             "clip-hidden-image".into(),
             "img-hidden.png".into(),
             64,
@@ -261,8 +266,8 @@ fn hidden_state_skips_image_decodes_and_icon_cache_stays_bounded() {
     assert!(rt.state.icons.len() <= 192, "icon pixel cache is bounded");
     rt.update(|s, tx| s.hide(tx));
     assert!(rt.state.icons.is_empty(), "hiding clears decoded icons");
-    assert!(rt.state.clip_thumbs.is_empty());
-    assert!(rt.state.clip_preview.is_none());
+    assert!(rt.state.clipboard.thumbs.is_empty());
+    assert!(rt.state.clipboard.preview.is_none());
 }
 
 #[test]
@@ -773,7 +778,7 @@ fn closing_a_subview_reloads_cleared_clipboard_preview_and_icons() {
         s.refresh_panel_actions();
     });
     rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
-    assert!(rt.state.clip_preview.is_none());
+    assert!(rt.state.clipboard.preview.is_none());
     let requests = host.clip_image_requests();
     let superseded = requests
         .iter()
@@ -810,7 +815,11 @@ fn clipboard_image_scene_keeps_the_demo_preview_pixels() {
     rt.update(|s, _| crate::fixtures::scene_clipboard_image(s));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.clip_preview.as_ref().map(|(id, _)| id.as_str()),
+        rt.state
+            .clipboard
+            .preview
+            .as_ref()
+            .map(|(id, _)| id.as_str()),
         Some("clip-demo-image")
     );
     assert!(rt.find("clip-image").is_some());
@@ -822,7 +831,7 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
     let (mut rt, host) = runtime();
     let files = vec![r"C:\Temp\one.txt".to_owned(), r"C:\Temp\two.txt".to_owned()];
     rt.update(|s, tx| {
-        s.clipboard.replace_all(vec![
+        s.clipboard.store.replace_all(vec![
             crate::model::ClipEntry::from_files("clip-files".into(), files.clone(), s.now),
             crate::model::ClipEntry::from_text("clip-text".into(), "ordinary text".into(), s.now),
         ]);
@@ -867,6 +876,7 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| {
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_files(
                 "clip-files".into(),
                 files.clone(),
@@ -890,6 +900,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_image(
                 "clip-ocr".into(),
                 "img-ocr.png".into(),
@@ -922,7 +933,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
         s.finish_clipboard_ocr("clip-ocr", Some("Quarterly roadmap".into()));
     });
     rt.frame(1.0 / 60.0);
-    let entry = rt.state.clipboard.read().entries[0].clone();
+    let entry = rt.state.clipboard.store.read().entries[0].clone();
     assert_eq!(entry.ocr_text.as_deref(), Some("Quarterly roadmap"));
     assert_eq!(entry.ocr_version, crate::model::OCR_PIPELINE_VERSION);
     assert!(
@@ -944,7 +955,11 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     rt.update(|s, _| s.toggle_ocr_images());
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings.ocr_images);
-    assert!(rt.state.clipboard.read().entries[0].ocr_text.is_none());
+    assert!(
+        rt.state.clipboard.store.read().entries[0]
+            .ocr_text
+            .is_none()
+    );
     assert!(rt.state.results.is_empty());
     let before = host.ocr_requests().len();
     rt.update(|s, _| s.toggle_ocr_images());
@@ -970,7 +985,7 @@ fn clipboard_reocrs_images_from_older_pipeline_versions() {
     .with_ocr_text(Some("Already current".into()));
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
-        s.clipboard.replace_all(vec![old, current]);
+        s.clipboard.store.replace_all(vec![old, current]);
         s.set_scope(Scope::Clipboard, tx);
         s.set_query_text("");
         s.on_clipboard_changed();
@@ -987,7 +1002,7 @@ fn clipboard_reocrs_images_from_older_pipeline_versions() {
         );
     });
     rt.frame(1.0 / 60.0);
-    let entries = rt.state.clipboard.read().entries.clone();
+    let entries = rt.state.clipboard.store.read().entries.clone();
     let refreshed = entries.iter().find(|entry| entry.id == "clip-old").unwrap();
     assert!(refreshed.ocr_text.as_deref().unwrap().contains("09:49:46"));
     assert_eq!(refreshed.ocr_version, crate::model::OCR_PIPELINE_VERSION);
@@ -1014,7 +1029,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
-        s.clipboard.replace_all(vec![
+        s.clipboard.store.replace_all(vec![
             crate::model::ClipEntry::from_image(
                 "clip-ocr".into(),
                 "img-ocr.png".into(),
@@ -1067,7 +1082,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         let (mut rt, host) = runtime();
         rt.update(|s, tx| {
             s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
-            s.clipboard.replace_all(vec![
+            s.clipboard.store.replace_all(vec![
                 crate::model::ClipEntry::from_image(
                     "clip-ocr".into(),
                     "img-ocr.png".into(),
@@ -1103,7 +1118,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         let (mut rt, _host) = runtime();
         rt.update(|s, tx| {
             s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
-            s.clipboard.replace_all(vec![
+            s.clipboard.store.replace_all(vec![
                 crate::model::ClipEntry::from_image(
                     "clip-ocr".into(),
                     "img-ocr.png".into(),
@@ -1135,7 +1150,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         let (mut rt, host) = runtime();
         rt.update(|s, tx| {
             s.paths.clipboard_images = Some(std::path::PathBuf::from(r"C:\data\clipboard-images"));
-            s.clipboard.replace_all(vec![
+            s.clipboard.store.replace_all(vec![
                 crate::model::ClipEntry::from_image(
                     "clip-ocr".into(),
                     "img-ocr.png".into(),
@@ -1880,7 +1895,10 @@ fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
     assert_eq!(host.pasted(), vec![(String::new(), 0)]);
     assert_eq!(host.huds()[0].0, "Pasted");
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.clipboard.read().entries[0].id, "clip-demo-image");
+    assert_eq!(
+        rt.state.clipboard.store.read().entries[0].id,
+        "clip-demo-image"
+    );
 
     // Ctrl+Enter on an image copies the image only and never pastes.
     let (mut rt, host) = runtime();

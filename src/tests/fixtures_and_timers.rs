@@ -48,7 +48,7 @@ fn all_fixture_scenes_render_without_panicking() {
 fn empty_clipboard_keeps_filter_bar_and_returns_to_all() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
-        s.clipboard.clear();
+        s.clipboard.store.clear();
         s.set_scope(Scope::Clipboard, tx);
     });
     rt.frame(1.0 / 60.0);

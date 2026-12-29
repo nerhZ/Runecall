@@ -33,7 +33,7 @@ impl AppState {
         }
         match self.host.copy_text(text) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 self.hide(tx);
@@ -65,7 +65,7 @@ impl AppState {
         }
         match self.host.copy_text(text) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 let restore_previous = self.visible;
@@ -127,6 +127,7 @@ impl AppState {
 
     pub(super) fn clipboard_is_image(&self, id: &str) -> bool {
         self.clipboard
+            .store
             .read()
             .entries
             .iter()
@@ -134,7 +135,7 @@ impl AppState {
     }
 
     pub(super) fn clipboard_files(&self, id: &str) -> Option<Vec<PathBuf>> {
-        let data = self.clipboard.read();
+        let data = self.clipboard.store.read();
         let clip = data
             .entries
             .iter()
@@ -176,7 +177,7 @@ impl AppState {
     ) {
         match self.host.copy_files(files) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 self.hide(tx);
@@ -198,7 +199,7 @@ impl AppState {
     pub(super) fn paste_clipboard_files(&mut self, id: &str, files: &[PathBuf], tx: &mut Tx) {
         match self.host.copy_files(files) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 let restore_previous = self.visible;
@@ -226,6 +227,7 @@ impl AppState {
     pub(super) fn clipboard_image_path(&self, id: &str) -> Option<PathBuf> {
         let file = self
             .clipboard
+            .store
             .read()
             .entries
             .iter()
@@ -248,7 +250,7 @@ impl AppState {
         };
         match self.host.copy_image(&path) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 self.hide(tx);
@@ -273,7 +275,7 @@ impl AppState {
         };
         match self.host.copy_image(&path) {
             Ok(()) => {
-                self.clipboard.promote(id, self.now);
+                self.clipboard.store.promote(id, self.now);
                 self.host.clipboard_command(ClipboardCommand::Persist);
                 self.invalidate_snapshot();
                 let restore_previous = self.visible;

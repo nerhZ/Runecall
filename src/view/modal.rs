@@ -127,7 +127,7 @@ pub(super) fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
     match &s.modal {
         Modal::None => None,
         Modal::ClearClipboard => {
-            let count = s.clipboard_count;
+            let count = s.clipboard.count;
             let noun = if count == 1 { "entry" } else { "entries" };
             Some(confirm_dialog(
                 "clear-dialog",

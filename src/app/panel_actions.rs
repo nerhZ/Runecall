@@ -273,6 +273,7 @@ impl AppState {
 
     pub(super) fn find_clip_by_text_or_id(&self, id: &str) -> Option<ClipEntry> {
         self.clipboard
+            .store
             .read()
             .entries
             .iter()

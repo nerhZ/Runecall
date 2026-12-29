@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {
-        if self.clipboard.is_empty() {
+        if self.clipboard.store.is_empty() {
             self.modal = Modal::None;
             self.modal_in_settings = false;
             self.set_notice_for_tx(Some(Notice::info("Clipboard history is already empty")), tx);
@@ -199,7 +199,7 @@ impl AppState {
     }
 
     pub fn confirm_clear_clipboard(&mut self, tx: &mut Tx) {
-        let removed = self.clipboard.clear();
+        let removed = self.clipboard.store.clear();
         self.evict_all_clip_icons();
         self.reset_list_scroll();
         self.modal = Modal::None;

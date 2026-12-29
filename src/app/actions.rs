@@ -8,6 +8,7 @@ impl AppState {
             Action::PasteClipboard { id, .. } => {
                 let clip = self
                     .clipboard
+                    .store
                     .read()
                     .entries
                     .iter()

@@ -187,7 +187,7 @@ impl AppState {
                 self.local.hidden.push(id.to_owned());
             }
             self.local.pinned.retain(|pinned| pinned != id);
-            self.clipboard.set_pinned(&self.local.pinned);
+            self.clipboard.store.set_pinned(&self.local.pinned);
         }
         self.persist_local();
         self.invalidate_snapshot();

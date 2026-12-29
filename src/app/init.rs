@@ -72,7 +72,20 @@ impl AppState {
         let font_scale_draft = TextEdit::new(settings.font_scale.to_string());
         let mut state = Self {
             host,
-            clipboard,
+            clipboard: ClipboardState {
+                store: clipboard,
+                count: clipboard_count,
+                paused,
+                thumbs: HashMap::new(),
+                thumb_order: VecDeque::new(),
+                preview: None,
+                image_pending: HashSet::new(),
+                image_failed: HashSet::new(),
+                asset_generation: 0,
+                preview_sequence: 0,
+                ocr_pending: HashSet::new(),
+                ocr_failed: HashSet::new(),
+            },
             paused_signal,
             visible_signal,
             visible: false,
@@ -288,9 +301,7 @@ impl AppState {
             config_issues,
             windows: Vec::new(),
             window_count: 0,
-            clipboard_count,
             apps_loading,
-            paused,
             usage,
             paths,
             plugins: Vec::new(),
@@ -325,13 +336,6 @@ impl AppState {
             icon_order: VecDeque::new(),
             icon_pending: HashSet::new(),
             icon_failed: HashSet::new(),
-            clip_thumbs: HashMap::new(),
-            clip_thumb_order: VecDeque::new(),
-            clip_preview: None,
-            clip_image_pending: HashSet::new(),
-            clip_image_failed: HashSet::new(),
-            clip_asset_generation: 0,
-            clip_preview_sequence: 0,
             files: Arc::new(Vec::new()),
             files_loading: false,
             file_scan_dirs_scanned: 0,
@@ -347,8 +351,6 @@ impl AppState {
             file_privileged_scanned_routes: Vec::new(),
             app_hotkey_missing_scans: HashMap::new(),
             privileged_files: Arc::new(Vec::new()),
-            ocr_pending: HashSet::new(),
-            ocr_failed: HashSet::new(),
             file_preview: None,
             file_preview_generation: 0,
             file_preview_path: None,
@@ -365,6 +367,70 @@ impl AppState {
             search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]

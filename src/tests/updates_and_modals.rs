@@ -249,12 +249,12 @@ fn clipboard_image_ocr_failure_stays_silent() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.settings.ocr_images = true;
-        s.ocr_pending.insert("clip-ocr".into());
+        s.clipboard.ocr_pending.insert("clip-ocr".into());
         s.finish_clipboard_ocr("clip-ocr", None);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.ocr_failed.contains("clip-ocr"));
+    assert!(rt.state.clipboard.ocr_failed.contains("clip-ocr"));
     assert!(rt.state.notice.is_none());
 }
 

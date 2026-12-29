@@ -166,7 +166,8 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
                 _ => "Image".to_owned(),
             };
             let preview_pixels = s
-                .clip_preview
+                .clipboard
+                .preview
                 .as_ref()
                 .filter(|(id, _)| id == &clip.id)
                 .map(|(_, pixels)| pixels);

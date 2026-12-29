@@ -465,7 +465,7 @@ impl AppState {
             Action::PasteClipboard { id, .. } => id.clone(),
             _ => return false,
         };
-        if !self.clipboard.remove(&id) {
+        if !self.clipboard.store.remove(&id) {
             return false;
         }
         self.evict_clip_icon(&id);
@@ -481,50 +481,53 @@ impl AppState {
     }
 
     pub(super) fn evict_clip_icon(&mut self, id: &str) {
-        self.clip_thumbs.remove(id);
-        self.clip_thumb_order.retain(|existing| existing != id);
+        self.clipboard.thumbs.remove(id);
+        self.clipboard.thumb_order.retain(|existing| existing != id);
         if self
-            .clip_preview
+            .clipboard
+            .preview
             .as_ref()
             .is_some_and(|(current, _)| current == id)
         {
-            self.clip_preview = None;
+            self.clipboard.preview = None;
         }
         for key in [format!("thumb:{id}"), format!("preview:{id}")] {
-            self.clip_image_pending.remove(&key);
-            self.clip_image_failed.remove(&key);
+            self.clipboard.image_pending.remove(&key);
+            self.clipboard.image_failed.remove(&key);
         }
     }
 
     pub(super) fn evict_all_clip_icons(&mut self) {
-        self.clip_thumbs.clear();
-        self.clip_thumb_order.clear();
-        self.clip_preview = None;
-        self.clip_image_pending.clear();
-        self.clip_image_failed.clear();
+        self.clipboard.thumbs.clear();
+        self.clipboard.thumb_order.clear();
+        self.clipboard.preview = None;
+        self.clipboard.image_pending.clear();
+        self.clipboard.image_failed.clear();
     }
 
     pub(super) fn prune_clip_icons(&mut self) {
         let live: HashSet<String> = self
             .clipboard
+            .store
             .read()
             .entries
             .iter()
             .filter(|clip| clip.kind == crate::model::ClipKind::Image)
             .map(|clip| clip.id.clone())
             .collect();
-        self.clip_thumbs.retain(|id, _| live.contains(id));
-        self.clip_thumb_order.retain(|id| live.contains(id));
+        self.clipboard.thumbs.retain(|id, _| live.contains(id));
+        self.clipboard.thumb_order.retain(|id| live.contains(id));
         if self
-            .clip_preview
+            .clipboard
+            .preview
             .as_ref()
             .is_some_and(|(id, _)| !live.contains(id))
         {
-            self.clip_preview = None;
+            self.clipboard.preview = None;
         }
         let id_live = |key: &str| key.split_once(':').is_some_and(|(_, id)| live.contains(id));
-        self.clip_image_pending.retain(|key| id_live(key));
-        self.clip_image_failed.retain(|key| id_live(key));
+        self.clipboard.image_pending.retain(|key| id_live(key));
+        self.clipboard.image_failed.retain(|key| id_live(key));
     }
 
     // ---- Plugin views ------------------------------------------------------------------------

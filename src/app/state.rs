@@ -11,3 +11,5 @@ mod appearance;
 pub(crate) use appearance::AppearanceState;
 mod hotkeys;
 pub(crate) use hotkeys::HotkeysState;
+mod clipboard;
+pub(crate) use clipboard::ClipboardState;

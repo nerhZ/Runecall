@@ -407,7 +407,7 @@ struct ManagedListsCache {
 
 pub struct AppState {
     pub host: Box<dyn UiHost>,
-    pub clipboard: Arc<ClipboardStore>,
+    pub clipboard: ClipboardState,
     pub paused_signal: Arc<AtomicBool>,
     pub visible_signal: Arc<AtomicBool>,
 
@@ -619,9 +619,7 @@ pub struct AppState {
     pub config_issues: Vec<String>,
     pub windows: Vec<WindowEntry>,
     pub window_count: usize,
-    pub clipboard_count: usize,
     pub apps_loading: bool,
-    pub paused: bool,
     pub usage: Usage,
     pub paths: StatePaths,
     pub plugins: Vec<DiscoveredPlugin>,
@@ -663,15 +661,6 @@ pub struct AppState {
     icon_order: VecDeque<String>,
     icon_pending: HashSet<String>,
     icon_failed: HashSet<String>,
-    /// Bounded 64 px thumbnails for clipboard image rows, loaded only while visible.
-    pub clip_thumbs: HashMap<String, Pixels>,
-    clip_thumb_order: VecDeque<String>,
-    /// Bounded preview for the selected clipboard image: `(clip_id, pixels)`.
-    pub clip_preview: Option<(String, Pixels)>,
-    clip_image_pending: HashSet<String>,
-    clip_image_failed: HashSet<String>,
-    clip_asset_generation: u64,
-    clip_preview_sequence: u64,
     /// Background-built file index (searched through the `f ` keyword or direct paths). Shared
     /// with `SearchSnapshot` so typing never deep-clones the full list.
     pub files: Arc<Vec<FileEntry>>,
@@ -694,10 +683,6 @@ pub struct AppState {
     /// Files found by an elevated scan, kept separately so normal rescans and watcher batches
     /// never drop them.
     privileged_files: Arc<Vec<FileEntry>>,
-    /// Clipboard image IDs with an OCR request currently in flight.
-    pub ocr_pending: HashSet<String>,
-    /// Image IDs whose OCR request failed this session (retried after restart/toggle).
-    pub ocr_failed: HashSet<String>,
     /// Latest bounded preview for the selected file/folder row.
     pub file_preview: Option<crate::file_preview::FilePreview>,
     pub file_preview_generation: u64,

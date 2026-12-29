@@ -25,7 +25,7 @@ impl AppState {
         {
             return Arc::clone(snapshot);
         }
-        let clips = self.clipboard.read().entries.clone();
+        let clips = self.clipboard.store.read().entries.clone();
         #[cfg(test)]
         {
             self.snapshot_builds += 1;
@@ -44,7 +44,7 @@ impl AppState {
             windows: self.windows.clone(),
             clipboard: clips,
             usage: self.usage.clone(),
-            paused: self.paused,
+            paused: self.clipboard.paused,
             now: self.now,
             max_rows: MAX_ROWS,
             pinned: self.local.pinned.clone(),
@@ -103,14 +103,14 @@ impl AppState {
         self.icon_order.clear();
         self.icon_pending.clear();
         self.icon_failed.clear();
-        self.clip_thumbs.clear();
-        self.clip_preview = None;
-        self.clip_image_pending.clear();
-        self.clip_image_failed.clear();
-        self.clip_thumb_order.clear();
-        self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+        self.clipboard.thumbs.clear();
+        self.clipboard.preview = None;
+        self.clipboard.image_pending.clear();
+        self.clipboard.image_failed.clear();
+        self.clipboard.thumb_order.clear();
+        self.clipboard.asset_generation = self.clipboard.asset_generation.wrapping_add(1);
         self.host
-            .cancel_clipboard_images(self.clip_asset_generation);
+            .cancel_clipboard_images(self.clipboard.asset_generation);
         self.search_snapshot = None;
         self.snapshot_dirty = true;
     }
@@ -125,14 +125,14 @@ impl AppState {
         if self.settings_window_open {
             // Keep Applications icons and Settings-owned drafts/modals alive while the launcher
             // briefly appears over the open Settings window.
-            self.clip_thumbs.clear();
-            self.clip_preview = None;
-            self.clip_image_pending.clear();
-            self.clip_image_failed.clear();
-            self.clip_thumb_order.clear();
-            self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+            self.clipboard.thumbs.clear();
+            self.clipboard.preview = None;
+            self.clipboard.image_pending.clear();
+            self.clipboard.image_failed.clear();
+            self.clipboard.thumb_order.clear();
+            self.clipboard.asset_generation = self.clipboard.asset_generation.wrapping_add(1);
             self.host
-                .cancel_clipboard_images(self.clip_asset_generation);
+                .cancel_clipboard_images(self.clipboard.asset_generation);
             self.search_snapshot = None;
             self.snapshot_dirty = true;
             return;
@@ -212,10 +212,12 @@ impl AppState {
         }
         self.windows = self.host.list_windows();
         // Enforce retention on each summon; pinned entries are exempt.
-        self.clipboard.set_pinned(&self.local.pinned);
-        let before_prune = self.clipboard.len();
-        self.clipboard.prune_with_pins(self.now, &self.local.pinned);
-        if self.clipboard.len() != before_prune {
+        self.clipboard.store.set_pinned(&self.local.pinned);
+        let before_prune = self.clipboard.store.len();
+        self.clipboard
+            .store
+            .prune_with_pins(self.now, &self.local.pinned);
+        if self.clipboard.store.len() != before_prune {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
         self.ensure_clipboard_ocr();

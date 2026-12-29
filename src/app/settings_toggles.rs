@@ -432,9 +432,9 @@ impl AppState {
         if self.settings.ocr_images {
             self.ensure_clipboard_ocr();
         } else {
-            self.ocr_pending.clear();
-            self.ocr_failed.clear();
-            if self.clipboard.clear_ocr_text() {
+            self.clipboard.ocr_pending.clear();
+            self.clipboard.ocr_failed.clear();
+            if self.clipboard.store.clear_ocr_text() {
                 self.host.clipboard_command(ClipboardCommand::Persist);
             }
         }

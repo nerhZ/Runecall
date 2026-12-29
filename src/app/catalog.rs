@@ -207,6 +207,7 @@ impl AppState {
         };
         let is_image = self
             .clipboard
+            .store
             .read()
             .entries
             .iter()
@@ -216,32 +217,35 @@ impl AppState {
 
     pub(super) fn sync_clip_assets(&mut self) {
         if !self.visible || self.subview.is_some() {
-            self.clip_preview = None;
+            self.clipboard.preview = None;
             let stale_previews: Vec<String> = self
-                .clip_image_pending
+                .clipboard
+                .image_pending
                 .iter()
                 .filter(|key| key.starts_with("preview:"))
                 .cloned()
                 .collect();
             for key in stale_previews {
-                self.clip_image_pending.remove(&key);
+                self.clipboard.image_pending.remove(&key);
             }
             return;
         }
         let Some(dir) = self.paths.clipboard_images.clone() else {
-            self.clip_preview = None;
+            self.clipboard.preview = None;
             return;
         };
         let target_preview = self.selected_clipboard_image_id();
         if self
-            .clip_preview
+            .clipboard
+            .preview
             .as_ref()
             .is_some_and(|(current, _)| Some(current) != target_preview.as_ref())
         {
-            self.clip_preview = None;
+            self.clipboard.preview = None;
         }
         let stale_preview_pending: Vec<String> = self
-            .clip_image_pending
+            .clipboard
+            .image_pending
             .iter()
             .filter(|key| {
                 key.starts_with("preview:")
@@ -252,12 +256,12 @@ impl AppState {
             .cloned()
             .collect();
         for key in stale_preview_pending {
-            self.clip_image_pending.remove(&key);
+            self.clipboard.image_pending.remove(&key);
         }
         let mut thumb_targets: Vec<(String, String)> = Vec::new();
         let mut preview_target: Option<(String, String)> = None;
         {
-            let data = self.clipboard.read();
+            let data = self.clipboard.store.read();
             for row in &self.results {
                 let Action::PasteClipboard { id, .. } = &row.action else {
                     continue;
@@ -281,17 +285,17 @@ impl AppState {
                 }
             }
         }
-        let generation = self.clip_asset_generation;
+        let generation = self.clipboard.asset_generation;
         let mut requests = Vec::new();
         for (id, file) in thumb_targets {
             let pending_key = format!("thumb:{id}");
-            if self.clip_thumbs.contains_key(&id)
-                || self.clip_image_pending.contains(&pending_key)
-                || self.clip_image_failed.contains(&pending_key)
+            if self.clipboard.thumbs.contains_key(&id)
+                || self.clipboard.image_pending.contains(&pending_key)
+                || self.clipboard.image_failed.contains(&pending_key)
             {
                 continue;
             }
-            self.clip_image_pending.insert(pending_key);
+            self.clipboard.image_pending.insert(pending_key);
             requests.push(ClipImageRequest {
                 generation,
                 sequence: 0,
@@ -303,18 +307,19 @@ impl AppState {
         if let Some((id, file)) = preview_target {
             let pending_key = format!("preview:{id}");
             let have_preview = self
-                .clip_preview
+                .clipboard
+                .preview
                 .as_ref()
                 .is_some_and(|(current, _)| current == &id);
             if !have_preview
-                && !self.clip_image_pending.contains(&pending_key)
-                && !self.clip_image_failed.contains(&pending_key)
+                && !self.clipboard.image_pending.contains(&pending_key)
+                && !self.clipboard.image_failed.contains(&pending_key)
             {
-                self.clip_image_pending.insert(pending_key);
-                self.clip_preview_sequence = self.clip_preview_sequence.wrapping_add(1);
+                self.clipboard.image_pending.insert(pending_key);
+                self.clipboard.preview_sequence = self.clipboard.preview_sequence.wrapping_add(1);
                 requests.push(ClipImageRequest {
                     generation,
-                    sequence: self.clip_preview_sequence.max(1),
+                    sequence: self.clipboard.preview_sequence.max(1),
                     clip_id: id,
                     path: dir.join(file),
                     kind: ClipImageKind::Preview,
@@ -328,6 +333,7 @@ impl AppState {
 
     pub(super) fn clipboard_has_image(&self, id: &str) -> bool {
         self.clipboard
+            .store
             .read()
             .entries
             .iter()
@@ -342,14 +348,14 @@ impl AppState {
         kind: ClipImageKind,
         pixels: Option<Pixels>,
     ) {
-        if generation != self.clip_asset_generation {
+        if generation != self.clipboard.asset_generation {
             return;
         }
         let pending_key = match kind {
             ClipImageKind::Thumbnail => format!("thumb:{clip_id}"),
             ClipImageKind::Preview => format!("preview:{clip_id}"),
         };
-        self.clip_image_pending.remove(&pending_key);
+        self.clipboard.image_pending.remove(&pending_key);
         if !self.visible {
             return;
         }
@@ -363,26 +369,28 @@ impl AppState {
             return;
         }
         let Some(pixels) = pixels else {
-            self.clip_image_failed.insert(pending_key);
+            self.clipboard.image_failed.insert(pending_key);
             return;
         };
         match kind {
             ClipImageKind::Thumbnail => {
                 const MAX_CACHED_CLIP_THUMBS: usize = 96;
-                if self.clip_thumbs.contains_key(clip_id) {
-                    self.clip_thumb_order.retain(|existing| existing != clip_id);
+                if self.clipboard.thumbs.contains_key(clip_id) {
+                    self.clipboard
+                        .thumb_order
+                        .retain(|existing| existing != clip_id);
                 }
-                self.clip_thumbs.insert(clip_id.to_owned(), pixels);
-                self.clip_thumb_order.push_back(clip_id.to_owned());
-                while self.clip_thumbs.len() > MAX_CACHED_CLIP_THUMBS {
-                    let Some(oldest) = self.clip_thumb_order.pop_front() else {
+                self.clipboard.thumbs.insert(clip_id.to_owned(), pixels);
+                self.clipboard.thumb_order.push_back(clip_id.to_owned());
+                while self.clipboard.thumbs.len() > MAX_CACHED_CLIP_THUMBS {
+                    let Some(oldest) = self.clipboard.thumb_order.pop_front() else {
                         break;
                     };
-                    self.clip_thumbs.remove(&oldest);
+                    self.clipboard.thumbs.remove(&oldest);
                 }
             }
             ClipImageKind::Preview => {
-                self.clip_preview = Some((clip_id.to_owned(), pixels));
+                self.clipboard.preview = Some((clip_id.to_owned(), pixels));
             }
         }
     }
@@ -396,7 +404,7 @@ impl AppState {
             return;
         };
         let pending: Vec<(String, String)> = {
-            let data = self.clipboard.read();
+            let data = self.clipboard.store.read();
             data.entries
                 .iter()
                 .filter_map(|clip| {
@@ -404,8 +412,8 @@ impl AppState {
                         && clip.ocr_version >= crate::model::OCR_PIPELINE_VERSION;
                     if !clip.is_image()
                         || current_ocr
-                        || self.ocr_pending.contains(&clip.id)
-                        || self.ocr_failed.contains(&clip.id)
+                        || self.clipboard.ocr_pending.contains(&clip.id)
+                        || self.clipboard.ocr_failed.contains(&clip.id)
                     {
                         return None;
                     }
@@ -418,7 +426,7 @@ impl AppState {
                 .collect()
         };
         for (id, file) in pending {
-            self.ocr_pending.insert(id.clone());
+            self.clipboard.ocr_pending.insert(id.clone());
             self.host.run_ocr(OcrRequest {
                 id,
                 path: dir.join(file),
@@ -428,16 +436,16 @@ impl AppState {
 
     /// Completion hook from the OCR worker. `None` means extraction failed.
     pub fn finish_clipboard_ocr(&mut self, id: &str, text: Option<String>) {
-        self.ocr_pending.remove(id);
+        self.clipboard.ocr_pending.remove(id);
         if !self.settings.ocr_images {
             return;
         }
         let Some(text) = text else {
-            self.ocr_failed.insert(id.to_owned());
+            self.clipboard.ocr_failed.insert(id.to_owned());
             return;
         };
-        self.ocr_failed.remove(id);
-        if self.clipboard.set_ocr_text(id, text) {
+        self.clipboard.ocr_failed.remove(id);
+        if self.clipboard.store.set_ocr_text(id, text) {
             self.host.clipboard_command(ClipboardCommand::Persist);
             self.invalidate_snapshot();
             if self.visible {

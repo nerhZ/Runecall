@@ -617,10 +617,10 @@ fn action_panel_direct_shortcuts_run_available_actions() {
     // Ctrl+Del deletes the selected clipboard item from inside the panel.
     let (mut rt, host) = runtime();
     paste(&mut rt, "cb ");
-    let before = rt.state.clipboard.len();
+    let before = rt.state.clipboard.store.len();
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     send(&mut rt, with_mods(Key::Delete, ctrl()));
-    assert_eq!(rt.state.clipboard.len(), before - 1);
+    assert_eq!(rt.state.clipboard.store.len(), before - 1);
     assert!(!rt.state.panel_open);
     assert!(rt.state.visible);
     assert_eq!(

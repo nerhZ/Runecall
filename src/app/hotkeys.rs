@@ -572,6 +572,7 @@ impl AppState {
 
     pub(super) fn latest_clipboard_text(&self) -> String {
         self.clipboard
+            .store
             .read()
             .entries
             .iter()

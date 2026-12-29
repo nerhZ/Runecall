@@ -122,9 +122,9 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     // Arrow Down moves to the next toggle and Enter toggles it without leaving Settings.
     send(&mut rt, key(Key::Down));
     assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
-    let paused = rt.state.paused;
+    let paused = rt.state.clipboard.paused;
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.paused, !paused);
+    assert_eq!(rt.state.clipboard.paused, !paused);
     assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
     assert!(rt.state.settings_window_open);
 
@@ -403,7 +403,7 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     assert_eq!(rt.state.modal, Modal::ClearClipboard);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.clipboard.is_empty());
+    assert!(rt.state.clipboard.store.is_empty());
     assert!(rt.state.settings_window_open);
     let focus = rt.presented_focus_key();
     assert_eq!(
@@ -1012,7 +1012,7 @@ fn modal_outside_click_and_os_close_reset_state() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::None);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.clipboard.len(), 7);
+    assert_eq!(rt.state.clipboard.store.len(), 7);
 
     host.set_defer_entrance(true);
     rt.update(|s, tx| {
@@ -1117,7 +1117,7 @@ fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
     rt.frame(0.0);
     paste(&mut rt, "pause");
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.paused);
+    assert!(rt.state.clipboard.paused);
     assert_eq!(host.tray_syncs(), vec![true]);
     let raw = std::fs::read_to_string(&settings_path).unwrap();
     assert!(raw.contains("clipboard_history = false"), "raw: {raw}");
@@ -1127,7 +1127,7 @@ fn clipboard_pause_persists_settings_and_syncs_tray_menu() {
     rt.state.set_query_text("resume");
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.paused);
+    assert!(!rt.state.clipboard.paused);
     assert_eq!(host.tray_syncs(), vec![true, false]);
 }
 
@@ -1140,7 +1140,7 @@ fn tray_controls_still_work_hidden() {
 
     rt.update(|s, tx| s.tray_toggle_clipboard(tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.paused);
+    assert!(rt.state.clipboard.paused);
     assert!(!rt.state.visible);
     assert!(!host.is_visible());
 
@@ -1273,9 +1273,9 @@ fn text_modals_support_keyboard_button_navigation() {
 fn clipboard_capture_updates_open_split_view() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cb ");
-    assert_eq!(rt.state.clipboard_count, 7);
+    assert_eq!(rt.state.clipboard.count, 7);
     rt.update(|s, _tx| {
-        s.clipboard.upsert(
+        s.clipboard.store.upsert(
             "clip-live".into(),
             "fresh from the clipboard worker".into(),
             s.now,
@@ -1283,6 +1283,6 @@ fn clipboard_capture_updates_open_split_view() {
         s.on_clipboard_changed();
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.clipboard_count, 8);
+    assert_eq!(rt.state.clipboard.count, 8);
     assert_eq!(rt.state.results[0].id, "clip-live");
 }

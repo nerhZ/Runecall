@@ -45,7 +45,7 @@ pub(super) fn settings_general_tab(s: &AppState) -> El {
                 s.open_backup_modal(crate::model::BackupMode::Import, tx)
             },
         ));
-    if !s.clipboard.is_empty() {
+    if !s.clipboard.store.is_empty() {
         actions = actions.child(settings_action_button(
             "settings-clear-clipboard",
             "Clear clipboard…",
@@ -79,7 +79,7 @@ pub(super) fn settings_general_tab(s: &AppState) -> El {
                     "toggle-clipboard",
                     "Record clipboard history",
                     "Capture copied text, links, colours, and images locally.",
-                    !s.paused,
+                    !s.clipboard.paused,
                     |s, tx| s.toggle_clipboard(tx),
                 ),
             ],

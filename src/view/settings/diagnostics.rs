@@ -18,13 +18,14 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
     let snippet_count = s.catalog.snippets.len();
     let images = s
         .clipboard
+        .store
         .read()
         .entries
         .iter()
         .filter(|c| c.kind == ClipKind::Image)
         .count();
     let image_noun = if images == 1 { "image" } else { "images" };
-    let clipboard_count = s.clipboard.len();
+    let clipboard_count = s.clipboard.store.len();
     let config_path = s
         .paths
         .settings

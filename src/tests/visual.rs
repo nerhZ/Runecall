@@ -693,5 +693,5 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     rt.state.recompute(true);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "Live Window - Editor");
-    assert_eq!(rt.state.clipboard_count, 7);
+    assert_eq!(rt.state.clipboard.count, 7);
 }

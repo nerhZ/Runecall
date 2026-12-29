@@ -44,8 +44,8 @@ pub fn scene_preview_window(state: &mut AppState) {
 
 pub fn scene_paused(state: &mut AppState) {
     apply_demo(state);
-    state.clipboard.clear();
-    state.paused = true;
+    state.clipboard.store.clear();
+    state.clipboard.paused = true;
     state.paused_signal.store(true, Ordering::SeqCst);
     state.scope = Scope::Clipboard;
     state.set_query_text("");
@@ -110,7 +110,7 @@ pub fn scene_gen(state: &mut AppState) {
 pub fn scene_commands(state: &mut AppState) {
     apply_demo(state);
     state.local.pinned = vec!["clip-demo-2".into()];
-    state.clipboard.set_pinned(&state.local.pinned);
+    state.clipboard.store.set_pinned(&state.local.pinned);
     state.set_query_text("my");
 }
 

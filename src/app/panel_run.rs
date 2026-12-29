@@ -24,7 +24,7 @@ impl AppState {
                 if pinned {
                     self.local.hidden.retain(|h| h != &id);
                 }
-                self.clipboard.set_pinned(&self.local.pinned);
+                self.clipboard.store.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
                 self.invalidate_snapshot();
@@ -50,7 +50,7 @@ impl AppState {
                 if hidden {
                     self.local.pinned.retain(|p| p != &id);
                 }
-                self.clipboard.set_pinned(&self.local.pinned);
+                self.clipboard.store.set_pinned(&self.local.pinned);
                 self.persist_local();
                 self.panel_open = false;
                 self.reset_list_scroll();
@@ -74,7 +74,7 @@ impl AppState {
             }
             PanelAction::DeleteClipboard => {
                 if let Action::PasteClipboard { id: clip_id, .. } = &row.action
-                    && self.clipboard.remove(clip_id)
+                    && self.clipboard.store.remove(clip_id)
                 {
                     self.evict_clip_icon(clip_id);
                     self.reset_list_scroll();
@@ -852,7 +852,7 @@ impl AppState {
                 };
                 match self.host.copy_image(&dir.join(file)) {
                     Ok(()) => {
-                        self.clipboard.promote(&id, self.now);
+                        self.clipboard.store.promote(&id, self.now);
                         self.host.clipboard_command(ClipboardCommand::Persist);
                         self.invalidate_snapshot();
                         self.hide(tx);

@@ -362,7 +362,7 @@ impl AppState {
         self.apply_appearance();
         self.activate_aero_backdrop(tx);
         let paused = !self.settings.clipboard_history;
-        self.paused = paused;
+        self.clipboard.paused = paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
         self.host.clipboard_command(if paused {
             ClipboardCommand::Persist

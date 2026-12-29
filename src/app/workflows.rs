@@ -31,6 +31,7 @@ impl AppState {
         let (date, time) = local_date_time();
         let clipboard_text = self
             .clipboard
+            .store
             .read()
             .entries
             .iter()

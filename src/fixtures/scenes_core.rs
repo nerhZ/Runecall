@@ -103,9 +103,9 @@ fn main() {
 "#;
     let long = ClipEntry::from_text("clip-long-code".into(), code.into(), NOW - 2 * 3600)
         .with_source_app(Some("Visual Studio Code".into()));
-    let mut entries = state.clipboard.read().entries.clone();
+    let mut entries = state.clipboard.store.read().entries.clone();
     entries.insert(0, long);
-    state.clipboard.replace_all(entries);
+    state.clipboard.store.replace_all(entries);
     state.scope = Scope::Clipboard;
     state.set_query_text("");
     state.selected = 0;
@@ -131,9 +131,10 @@ pub fn scene_clipboard_image(state: &mut AppState) {
     }
     state.refresh_overlays();
     state
-        .clip_thumbs
+        .clipboard
+        .thumbs
         .insert("clip-demo-image".to_owned(), demo_image_pixels());
-    state.clip_preview = Some(("clip-demo-image".to_owned(), demo_image_pixels()));
+    state.clipboard.preview = Some(("clip-demo-image".to_owned(), demo_image_pixels()));
 }
 
 pub fn scene_action_panel(state: &mut AppState) {

@@ -101,6 +101,7 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
     rt.update(|s, tx| {
         s.paths.clipboard_images = Some(images.clone());
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_image(
                 "clip-img".into(),
                 "img-test.png".into(),
@@ -190,7 +191,7 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
 fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     let (mut rt, host) = runtime();
     rt.update(|s, tx| {
-        s.clipboard.replace_all(vec![
+        s.clipboard.store.replace_all(vec![
             crate::model::ClipEntry::from_text("clip-a".into(), "first clip".into(), s.now),
             crate::model::ClipEntry::from_text("clip-b".into(), "second clip".into(), s.now - 10),
         ]);

@@ -333,7 +333,7 @@ fn commands_are_discoverable_and_rank_above_clipboard() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.local.pinned = vec!["clip-demo-2".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
     });
     paste(&mut rt, "my");

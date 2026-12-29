@@ -91,7 +91,7 @@ fn brightness_partial_query_ranks_above_clipboard_and_completes() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.local.pinned = vec!["clip-demo-2".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
     });
     paste(&mut rt, "bright");
@@ -363,7 +363,7 @@ fn audio_partial_queries_discover_commands_above_clipboard() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.local.pinned = vec!["clip-demo-2".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
     });
     paste(&mut rt, "volu");
@@ -647,7 +647,7 @@ fn media_partial_queries_discover_commands_above_clipboard() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.local.pinned = vec!["clip-demo-2".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
     });
     paste(&mut rt, "now p");
@@ -929,13 +929,14 @@ fn screen_ocr_keywords_and_partial_discovery() {
 
     rt.update(|s, _| {
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_text(
                 "clip-screen".into(),
                 "screen ocr helper".into(),
                 1,
             )]);
         s.local.pinned = vec!["clip-screen".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
         s.set_query_text("screen o");
     });
@@ -1041,6 +1042,7 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_text(
                 "clip-screen".into(),
                 "screen ocr helper".into(),
@@ -1184,13 +1186,14 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
     // Partial query discovery ranks above a matching pinned clipboard entry.
     rt.update(|s, _| {
         s.clipboard
+            .store
             .replace_all(vec![crate::model::ClipEntry::from_text(
                 "clip-pick".into(),
                 "eyedropper helper".into(),
                 1,
             )]);
         s.local.pinned = vec!["clip-pick".into()];
-        s.clipboard.set_pinned(&s.local.pinned);
+        s.clipboard.store.set_pinned(&s.local.pinned);
         s.invalidate_snapshot();
         s.set_query_text("eyed");
     });

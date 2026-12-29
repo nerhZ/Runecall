@@ -753,6 +753,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
 
 fn find_clip(s: &AppState, id: &str) -> Option<ClipEntry> {
     s.clipboard
+        .store
         .read()
         .entries
         .iter()
@@ -885,7 +886,7 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
         .border(1.0, theme::border_soft())
         .padding(1.0)
         .center();
-    if let Some(pixels) = s.clip_thumbs.get(&clip.id) {
+    if let Some(pixels) = s.clipboard.thumbs.get(&clip.id) {
         frame = frame.child(
             el().size(ICON_SIZE - 2.0, ICON_SIZE - 2.0)
                 .radius(5.0)

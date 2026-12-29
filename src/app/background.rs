@@ -58,7 +58,7 @@ impl AppState {
                 push(snippet.id.clone(), snippet.name.clone());
             }
         }
-        for clip in &self.clipboard.read().entries {
+        for clip in &self.clipboard.store.read().entries {
             if self.local.is_pinned(&clip.id) || self.local.is_hidden(&clip.id) {
                 push(clip.id.clone(), clip.collapsed(48));
             }
@@ -122,7 +122,7 @@ impl AppState {
     pub fn unpin_item(&mut self, id: &str, tx: &mut Tx) {
         if self.local.pinned.iter().any(|p| p == id) {
             self.local.toggle_pin(id);
-            self.clipboard.set_pinned(&self.local.pinned);
+            self.clipboard.store.set_pinned(&self.local.pinned);
             self.persist_local();
             self.invalidate_snapshot();
             self.recompute(false);
@@ -133,7 +133,7 @@ impl AppState {
     // ---- Clipboard controls ------------------------------------------------------------------
 
     pub fn toggle_clipboard(&mut self, tx: &mut Tx) {
-        let next = !self.paused;
+        let next = !self.clipboard.paused;
         let save_error = self.apply_clipboard_pause(next);
         self.notice = Some(match save_error {
             Some(err) => Notice::error(format!(
@@ -158,11 +158,11 @@ impl AppState {
             self.toggle_clipboard(tx);
             return;
         }
-        let _ = self.apply_clipboard_pause(!self.paused);
+        let _ = self.apply_clipboard_pause(!self.clipboard.paused);
     }
 
     pub(super) fn apply_clipboard_pause(&mut self, paused: bool) -> Option<String> {
-        self.paused = paused;
+        self.clipboard.paused = paused;
         self.settings.clipboard_history = !paused;
         self.paused_signal.store(paused, Ordering::SeqCst);
         self.host.clipboard_command(if paused {
@@ -197,7 +197,7 @@ impl AppState {
         };
         to_save.hotkey = self.settings.hotkey.clone();
         to_save.clipboard_hotkey = self.settings.clipboard_hotkey.clone();
-        to_save.clipboard_history = !self.paused;
+        to_save.clipboard_history = !self.clipboard.paused;
         to_save.include_start_menu_noise = self.settings.include_start_menu_noise;
         to_save.web_fallback = self.settings.web_fallback;
         to_save.run_command_fallback = self.settings.run_command_fallback;
