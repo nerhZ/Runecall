@@ -74,7 +74,7 @@ impl AppState {
                 let _ = tx;
             }
             UpdateCheckEvent::Launched => {
-                if self.timers.active_count() > 0 {
+                if self.timers.data.active_count() > 0 {
                     self.persist_timers();
                 }
                 self.quit_application();

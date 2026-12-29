@@ -42,9 +42,9 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
     assert_eq!(rt.state.results[0].title, "Start timer - 15:00");
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.timers.timers.len(), 1);
-    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
-    assert_eq!(rt.state.timers.timers[0].label, "tea");
+    assert_eq!(rt.state.timers.data.timers.len(), 1);
+    assert_eq!(rt.state.timers.data.timers[0].remaining_secs, 900);
+    assert_eq!(rt.state.timers.data.timers[0].label, "tea");
     let huds = host.huds();
     assert!(
         huds.iter()
@@ -62,13 +62,13 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
 
     // Enter pauses, Enter again resumes.
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.timers.timers[0].running);
+    assert!(!rt.state.timers.data.timers[0].running);
     assert_eq!(rt.state.results[0].enter_hint(), "Resume");
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.timers.timers[0].running);
+    assert!(rt.state.timers.data.timers[0].running);
 
     rt.update(|s, tx| s.advance_timers(10, tx));
-    assert_eq!(rt.state.timers.timers[0].remaining_secs, 890);
+    assert_eq!(rt.state.timers.data.timers[0].remaining_secs, 890);
     assert_eq!(rt.state.results[0].title, "14:50");
 
     // Panel controls reset and cancel.
@@ -83,14 +83,14 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
     paste(&mut rt, "reset");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::TimerReset]);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
-    assert!(!rt.state.timers.timers[0].running);
+    assert_eq!(rt.state.timers.data.timers[0].remaining_secs, 900);
+    assert!(!rt.state.timers.data.timers[0].running);
 
     // Resume and complete: notification fires and the timer leaves the list.
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.timers.timers[0].running);
+    assert!(rt.state.timers.data.timers[0].running);
     rt.update(|s, tx| s.advance_timers(900, tx));
-    assert!(rt.state.timers.timers.is_empty());
+    assert!(rt.state.timers.data.timers.is_empty());
     let notes = host.notifications();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].0, "Timer complete");
@@ -418,7 +418,7 @@ fn commands_are_discoverable_and_rank_above_clipboard() {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.timers.stopwatch.running);
+    assert!(rt.state.timers.data.stopwatch.running);
     assert!(!rt.state.visible);
 }
 

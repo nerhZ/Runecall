@@ -260,7 +260,7 @@ impl AppState {
                     }
                     Action::Timer(action) => action
                         .timer_id()
-                        .and_then(|id| self.timers.find(id))
+                        .and_then(|id| self.timers.data.find(id))
                         .map(|timer| timer.label.clone())
                         .or_else(|| Some("Timer".to_owned()))
                         .unwrap_or_else(|| "Timer".to_owned()),

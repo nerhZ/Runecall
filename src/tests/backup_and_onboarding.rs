@@ -9,8 +9,8 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
     assert!(rt.state.results[0].subtitle.starts_with("17:00 - One-shot"));
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.timers.reminders.len(), 1);
-    let reminder = &rt.state.timers.reminders[0];
+    assert_eq!(rt.state.timers.data.reminders.len(), 1);
+    let reminder = &rt.state.timers.data.reminders[0];
     assert_eq!(reminder.label, "standup");
     assert_eq!((reminder.hour, reminder.minute), (17, 0));
     assert_eq!(host.huds().last().unwrap().0, "Reminder set");
@@ -25,7 +25,7 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
     assert_eq!(rt.state.results[0].title, "standup at 17:00");
     assert!(rt.state.results[0].subtitle.starts_with("One-shot - "));
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.timers.reminders.is_empty());
+    assert!(rt.state.timers.data.reminders.is_empty());
 
     // Singular `reminder` shows the same command hint and creates reminders too.
     rt.update(|s, _| s.set_query_text("reminder"));
@@ -42,17 +42,18 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
     assert_eq!(rt.state.results[0].title, "Set reminder - meds");
     assert!(rt.state.results[0].subtitle.contains("Daily"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.timers.reminders.len(), 1);
+    assert_eq!(rt.state.timers.data.reminders.len(), 1);
     assert_eq!(
-        rt.state.timers.reminders[0].repeat,
+        rt.state.timers.data.reminders[0].repeat,
         crate::timers::ReminderRepeat::Daily
     );
 
     // Due one-shot reminders notify once and are removed.
     let now = rt.state.now;
     rt.update(|s, _| {
-        s.timers.reminders.clear();
+        s.timers.data.reminders.clear();
         s.timers
+            .data
             .add_reminder(
                 crate::timers::ReminderSpec {
                     label: "ping".into(),
@@ -66,6 +67,7 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
             )
             .unwrap();
         s.timers
+            .data
             .add_reminder(
                 crate::timers::ReminderSpec {
                     label: "daily ping".into(),
@@ -87,9 +89,9 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
     assert_eq!(notifications.len(), 2);
     assert_eq!(notifications[0].0, "Reminder");
     assert!(notifications[0].1.contains("ping"));
-    assert_eq!(rt.state.timers.reminders.len(), 1);
-    assert_eq!(rt.state.timers.reminders[0].label, "daily ping");
-    assert!(rt.state.timers.reminders[0].due_unix > now + 60);
+    assert_eq!(rt.state.timers.data.reminders.len(), 1);
+    assert_eq!(rt.state.timers.data.reminders[0].label, "daily ping");
+    assert!(rt.state.timers.data.reminders[0].due_unix > now + 60);
 }
 
 #[test]
@@ -320,8 +322,8 @@ fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
             tx,
         );
     });
-    assert_eq!(rt.state.timers.reminders.len(), 1);
-    assert!(rt.state.timers.reminders[0].due_unix > now);
+    assert_eq!(rt.state.timers.data.reminders.len(), 1);
+    assert!(rt.state.timers.data.reminders[0].due_unix > now);
 
     rt.update(|s, tx| {
         s.show(tx);
@@ -340,12 +342,19 @@ fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
             tx,
         );
     });
-    assert!(rt.state.timers.reminders.iter().all(|r| r.label != "past"));
+    assert!(
+        rt.state
+            .timers
+            .data
+            .reminders
+            .iter()
+            .all(|r| r.label != "past")
+    );
     assert!(rt.state.notice.as_ref().unwrap().text.contains("past"));
 
     // An open `remind` compose row refreshes its due time as the clock advances.
     rt.update(|s, tx| {
-        s.timers.reminders.clear();
+        s.timers.data.reminders.clear();
         s.show(tx);
         s.now = now;
         s.set_query_text("remind 17:00 standup");

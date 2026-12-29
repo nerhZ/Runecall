@@ -20,7 +20,7 @@ pub fn scene_timers(state: &mut AppState) {
         running: true,
         elapsed_secs: 12 * 60 + 34,
     };
-    state.timers = timers;
+    state.timers.data = timers;
     state.set_query_text("timer");
 }
 

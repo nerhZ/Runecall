@@ -107,6 +107,7 @@ impl AppState {
                     let now = self.now;
                     if self
                         .timers
+                        .data
                         .start_countdown(label.clone(), *duration_secs, now)
                         .is_some()
                     {
@@ -230,7 +231,7 @@ impl AppState {
                 }
             }
             BuiltinAction::Quit => {
-                if self.timers.active_count() > 0 {
+                if self.timers.data.active_count() > 0 {
                     self.persist_timers();
                 }
                 self.quit_application();

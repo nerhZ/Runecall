@@ -479,7 +479,7 @@ fn main() {
         state.hotkey = init_hotkey;
         state.local_writable = local_writable;
         state.usage_writable = usage_writable;
-        state.timers_writable = timers_writable;
+        state.timers.writable = timers_writable;
         if headless {
             // Headless runs start hidden with demo data primed, just like the real background
             // app. Scenes make the deck visible; scripts can summon it with the virtual shortcut.

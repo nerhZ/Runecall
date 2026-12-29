@@ -58,7 +58,7 @@ impl AppState {
             live_eval: self.live_eval.clone(),
             options: self.search_options(),
             files: Arc::clone(&self.files),
-            timers: self.timers.clone(),
+            timers: self.timers.data.clone(),
             brightness: self.brightness.clone(),
             system_status: self.system_status.clone(),
             audio: self.audio.clone(),

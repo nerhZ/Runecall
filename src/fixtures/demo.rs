@@ -306,10 +306,10 @@ pub fn apply_demo(state: &mut AppState) {
     state.reset_file_preview();
     state.ocr_pending.clear();
     state.ocr_failed.clear();
-    state.timers = crate::timers::TimerState::default();
-    state.timers_writable = true;
-    state.timer_last_tick = NOW;
-    state.timer_save_ticks = 0;
+    state.timers.data = crate::timers::TimerState::default();
+    state.timers.writable = true;
+    state.timers.last_tick = NOW;
+    state.timers.save_ticks = 0;
     state.brightness = crate::brightness::BrightnessState::Unknown;
     state.audio = crate::audio::AudioState::Unknown;
     state.media = crate::media::MediaState::Unknown;

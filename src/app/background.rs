@@ -11,8 +11,8 @@ impl AppState {
             self.now = now;
             self.invalidate_snapshot();
         }
-        let elapsed = now.saturating_sub(self.timer_last_tick);
-        self.timer_last_tick = now;
+        let elapsed = now.saturating_sub(self.timers.last_tick);
+        self.timers.last_tick = now;
         self.advance_timers(elapsed, tx);
     }
 

@@ -78,6 +78,7 @@ mod search_runtime;
 mod selection;
 mod settings_toggles;
 mod settings_window;
+mod state;
 mod subviews;
 mod system_controls;
 mod timers;
@@ -87,6 +88,7 @@ mod weather_state;
 mod workflows;
 
 pub(crate) use helpers::*;
+pub(crate) use state::*;
 
 pub fn now_unix() -> u64 {
     SystemTime::now()
@@ -383,11 +385,11 @@ pub fn combined_script_output(stdout: &str, stderr: &str) -> String {
 
 impl Drop for AppState {
     fn drop(&mut self) {
-        if self.timers_writable
-            && self.timers.active_count() > 0
+        if self.timers.writable
+            && self.timers.data.active_count() > 0
             && let Some(path) = &self.paths.timers
         {
-            let _ = self.timers.save_file(path, self.now);
+            let _ = self.timers.data.save_file(path, self.now);
         }
         self.host
             .flush_file_index_cache_blocking(std::time::Duration::from_millis(750));
@@ -465,11 +467,7 @@ pub struct AppState {
     color_pick_generation: u64,
     pub(crate) script_toasts: HashMap<u64, String>,
     pub(crate) script_run_seq: u64,
-    pub timers: crate::timers::TimerState,
-    pub timers_writable: bool,
-    pub timer_last_tick: u64,
-    pub timer_save_ticks: u8,
-    _timer_service: Option<crate::timers::TimerService>,
+    pub timers: TimersState,
     pub brightness: crate::brightness::BrightnessState,
     brightness_query_active: bool,
     pub system_status: crate::system_status::SystemStatusInfo,

@@ -496,7 +496,7 @@ fn stopwatch_and_pomodoro_ui_flows_start_and_hide() {
     );
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert!(rt.state.timers.stopwatch.running);
+    assert!(rt.state.timers.data.stopwatch.running);
     assert!(
         host.huds()
             .iter()
@@ -511,6 +511,7 @@ fn stopwatch_and_pomodoro_ui_flows_start_and_hide() {
     assert!(
         rt.state
             .timers
+            .data
             .timers
             .iter()
             .any(|timer| matches!(timer.kind, crate::timers::TimerKind::Pomodoro { .. }))

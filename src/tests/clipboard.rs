@@ -1536,9 +1536,9 @@ fn workflows_run_steps_in_order() {
         host.system_actions(),
         vec![crate::model::SystemAction::SnapLeft]
     );
-    assert_eq!(rt.state.timers.timers.len(), 1);
-    assert_eq!(rt.state.timers.timers[0].label, "tea");
-    assert_eq!(rt.state.timers.timers[0].remaining_secs, 900);
+    assert_eq!(rt.state.timers.data.timers.len(), 1);
+    assert_eq!(rt.state.timers.data.timers[0].label, "tea");
+    assert_eq!(rt.state.timers.data.timers[0].remaining_secs, 900);
 }
 
 #[test]
@@ -1593,7 +1593,7 @@ fn workflow_fail_fast_and_continue_modes() {
     let notice = rt.state.notice.as_ref().expect("failure notice");
     assert!(notice.text.contains("stopped at step 1"), "{}", notice.text);
     assert!(notice.text.contains("boom"), "{}", notice.text);
-    assert!(rt.state.timers.timers.is_empty());
+    assert!(rt.state.timers.data.timers.is_empty());
 
     rt.update(|s, _| s.set_query_text("contflow"));
     rt.frame(1.0 / 60.0);
@@ -1606,8 +1606,8 @@ fn workflow_fail_fast_and_continue_modes() {
         notice.text
     );
     assert!(notice.text.contains("boom"), "{}", notice.text);
-    assert_eq!(rt.state.timers.timers.len(), 1);
-    assert_eq!(rt.state.timers.timers[0].label, "started");
+    assert_eq!(rt.state.timers.data.timers.len(), 1);
+    assert_eq!(rt.state.timers.data.timers[0].label, "started");
 }
 
 #[test]

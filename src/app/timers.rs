@@ -2,32 +2,32 @@ use super::*;
 
 impl AppState {
     pub fn persist_timers(&mut self) {
-        if !self.timers_writable {
+        if !self.timers.writable {
             return;
         }
         let Some(path) = self.paths.timers.clone() else {
             return;
         };
-        if let Err(err) = self.timers.save_file(&path, self.now) {
+        if let Err(err) = self.timers.data.save_file(&path, self.now) {
             eprintln!("runecall: timers: {err}");
         }
     }
 
     pub fn advance_timers(&mut self, seconds: u64, tx: &mut Tx) {
-        let active_before = self.timers.has_running() || self.timers.active_count() > 0;
+        let active_before = self.timers.data.has_running() || self.timers.data.active_count() > 0;
         let mut notifications = if seconds == 0 {
             Vec::new()
         } else {
-            self.timers.advance(seconds)
+            self.timers.data.advance(seconds)
         };
-        let reminder_notifications = self.timers.advance_reminders(self.now);
+        let reminder_notifications = self.timers.data.advance_reminders(self.now);
         notifications.extend(reminder_notifications);
         if active_before || !notifications.is_empty() {
             self.invalidate_snapshot();
         }
         if !notifications.is_empty() {
             self.persist_timers();
-            self.timer_save_ticks = 0;
+            self.timers.save_ticks = 0;
             for note in &notifications {
                 self.host.notify(&note.title, &note.body);
             }
@@ -36,10 +36,10 @@ impl AppState {
                     .first()
                     .map(|n| Notice::success(format!("{}: {}", n.title, n.body)));
             }
-        } else if self.timers.has_running() {
-            self.timer_save_ticks = self.timer_save_ticks.saturating_add(1);
-            if self.timer_save_ticks >= 5 {
-                self.timer_save_ticks = 0;
+        } else if self.timers.data.has_running() {
+            self.timers.save_ticks = self.timers.save_ticks.saturating_add(1);
+            if self.timers.save_ticks >= 5 {
+                self.timers.save_ticks = 0;
                 self.persist_timers();
             }
         }
@@ -78,7 +78,7 @@ impl AppState {
                 } else {
                     Ok(())
                 };
-                match due_result.and_then(|_| self.timers.add_reminder(spec, now)) {
+                match due_result.and_then(|_| self.timers.data.add_reminder(spec, now)) {
                     Ok(entry) => {
                         started_title = "Reminder set";
                         started = Some(format!(
@@ -94,15 +94,16 @@ impl AppState {
                 }
             }
             TimerAction::CancelReminder { id } => {
-                changed = self.timers.cancel_reminder(&id);
+                changed = self.timers.data.cancel_reminder(&id);
             }
             TimerAction::Start {
                 duration_secs,
                 label,
             } => {
-                if let Some(entry) = self
-                    .timers
-                    .start_countdown(label.clone(), duration_secs, now)
+                if let Some(entry) =
+                    self.timers
+                        .data
+                        .start_countdown(label.clone(), duration_secs, now)
                 {
                     started = Some(if entry.label == "Timer" {
                         entry.display_title()
@@ -121,7 +122,7 @@ impl AppState {
                 focus_secs,
                 break_secs,
             } => {
-                if let Some(entry) = self.timers.start_pomodoro(focus_secs, break_secs, now) {
+                if let Some(entry) = self.timers.data.start_pomodoro(focus_secs, break_secs, now) {
                     started = Some(format!("Pomodoro - {} focus", entry.display_title()));
                 } else {
                     self.notice = Some(Notice::error(format!(
@@ -132,20 +133,20 @@ impl AppState {
                 }
             }
             TimerAction::StartStopwatch => {
-                self.timers.start_stopwatch();
+                self.timers.data.start_stopwatch();
                 started = Some("Stopwatch started".to_owned());
             }
             TimerAction::Pause { id } => {
-                changed = self.timers.pause(&id);
+                changed = self.timers.data.pause(&id);
             }
             TimerAction::Resume { id } => {
-                changed = self.timers.resume(&id);
+                changed = self.timers.data.resume(&id);
             }
             TimerAction::Reset { id } => {
-                changed = self.timers.reset(&id);
+                changed = self.timers.data.reset(&id);
             }
             TimerAction::Cancel { id } => {
-                changed = self.timers.cancel(&id);
+                changed = self.timers.data.cancel(&id);
             }
         }
         if !changed {

@@ -103,16 +103,17 @@ fn timer_action_ticks_other_timers_and_respects_frozen_clock() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
         s.freeze_clock = false;
-        s.timers = crate::timers::TimerState::default();
+        s.timers.data = crate::timers::TimerState::default();
         let now = crate::app::now_unix();
         s.now = now;
-        s.timer_last_tick = now.saturating_sub(10);
-        let _active = s.timers.start_countdown("Active", 100, now);
-        let paused = s.timers.start_countdown("Paused", 100, now).unwrap();
-        assert!(s.timers.pause(&paused.id));
+        s.timers.last_tick = now.saturating_sub(10);
+        let _active = s.timers.data.start_countdown("Active", 100, now);
+        let paused = s.timers.data.start_countdown("Paused", 100, now).unwrap();
+        assert!(s.timers.data.pause(&paused.id));
         s.run_timer_action(crate::timers::TimerAction::Resume { id: paused.id }, tx);
         let active = s
             .timers
+            .data
             .timers
             .iter()
             .find(|timer| timer.label == "Active")
@@ -122,12 +123,13 @@ fn timer_action_ticks_other_timers_and_respects_frozen_clock() {
             "elapsed seconds on other timers must not be dropped, got {}",
             active.remaining_secs
         );
-        assert!(s.timer_last_tick >= now);
+        assert!(s.timers.last_tick >= now);
 
         s.freeze_clock = true;
-        s.timer_last_tick = 123;
+        s.timers.last_tick = 123;
         let paused_id = s
             .timers
+            .data
             .timers
             .iter()
             .find(|timer| timer.label == "Paused")
@@ -135,7 +137,7 @@ fn timer_action_ticks_other_timers_and_respects_frozen_clock() {
             .id
             .clone();
         s.run_timer_action(crate::timers::TimerAction::Pause { id: paused_id }, tx);
-        assert_eq!(s.timer_last_tick, 123);
+        assert_eq!(s.timers.last_tick, 123);
     });
 }
 

@@ -5,9 +5,9 @@ impl AppState {
     /// While visible it ticks once per second so the clock, relative ages, and timestamped
     /// actions stay current.
     pub(super) fn sync_timer_worker(&self) {
-        if let Some(service) = &self._timer_service {
+        if let Some(service) = &self.timers.service {
             service.set_active(
-                self.visible || self.timers.has_running() || self.timers.has_reminders(),
+                self.visible || self.timers.data.has_running() || self.timers.data.has_reminders(),
             );
         }
     }

@@ -14,7 +14,7 @@ impl AppState {
 
     pub fn hide(&mut self, tx: &mut Tx) {
         self.dismiss_preview_window();
-        if self.timers.active_count() > 0 {
+        if self.timers.data.active_count() > 0 {
             self.persist_timers();
         }
         self.host.flush_file_index_cache();
@@ -139,7 +139,7 @@ impl AppState {
     /// clear in-window state and let the next summon recreate the retained window.
     pub fn handle_window_closed(&mut self) {
         self.dismiss_preview_window();
-        if self.timers.active_count() > 0 {
+        if self.timers.data.active_count() > 0 {
             self.persist_timers();
         }
         self.host.flush_file_index_cache();

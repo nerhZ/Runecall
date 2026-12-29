@@ -125,11 +125,13 @@ impl AppState {
             color_pick_generation: 0,
             script_toasts: HashMap::new(),
             script_run_seq: 0,
-            timers,
-            timers_writable: true,
-            timer_last_tick: now,
-            timer_save_ticks: 0,
-            _timer_service: timer_service,
+            timers: TimersState {
+                data: timers,
+                writable: true,
+                last_tick: now,
+                save_ticks: 0,
+                service: timer_service,
+            },
             brightness: crate::brightness::BrightnessState::Unknown,
             brightness_query_active: false,
             system_status: crate::system_status::SystemStatusInfo::default(),
@@ -355,6 +357,7 @@ impl AppState {
             search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
             #[cfg(test)]
             snapshot_builds: 0,
             pending_reset: true,
