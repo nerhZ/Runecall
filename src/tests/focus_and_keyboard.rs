@@ -50,7 +50,7 @@ fn onboarding_tab_key_keeps_focus_inside_the_dialog() {
         s.paths.state = Some(state_path.clone());
         s.local_writable = true;
         s.local.onboarding_complete = Some(false);
-        s.show_onboarding = true;
+        s.onboarding.show = true;
     });
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));

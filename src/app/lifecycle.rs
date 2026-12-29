@@ -83,7 +83,7 @@ impl AppState {
     pub fn toggle(&mut self, tx: &mut Tx) {
         if self.visible {
             if matches!(self.modal, Modal::Onboarding) {
-                self.onboarding_hotkey_ok = true;
+                self.onboarding.hotkey_ok = true;
                 self.invalidate_snapshot();
                 return;
             }

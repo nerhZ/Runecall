@@ -359,6 +359,8 @@ impl AppState {
             snapshot_dirty: true,
             #[cfg(test)]
             #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             snapshot_builds: 0,
             pending_reset: true,
             pending_selection: None,
@@ -367,13 +369,15 @@ impl AppState {
             update_status: None,
             update_manual: false,
             update_installing: false,
-            show_onboarding,
-            onboarding_slide: 0,
-            onboarding_direction: 0,
-            onboarding_motion_started: None,
-            onboarding_pulse: Live::new(1.0),
-            onboarding_caret: Live::new(1.0),
-            onboarding_hotkey_ok: false,
+            onboarding: OnboardingState {
+                show: show_onboarding,
+                slide: 0,
+                direction: 0,
+                motion_started: None,
+                pulse: Live::new(1.0),
+                caret: Live::new(1.0),
+                hotkey_ok: false,
+            },
             aero: crate::aero::AeroBackdropState::default(),
             aero_raw_scene: crate::aero::AeroRawScene::None,
             freeze_clock: false,

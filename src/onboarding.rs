@@ -58,7 +58,7 @@ fn slide_transition(s: &AppState) -> Transition {
     if reduced(s) {
         return Transition::none();
     }
-    let (dx, dy) = match s.onboarding_direction {
+    let (dx, dy) = match s.onboarding.direction {
         1 => (18.0, 0.0),
         -1 => (-18.0, 0.0),
         _ => (0.0, 8.0),
@@ -74,7 +74,7 @@ fn pulse(el: El, s: &AppState) -> El {
     if reduced(s) {
         el
     } else {
-        el.live_scale(&s.onboarding_pulse)
+        el.live_scale(&s.onboarding.pulse)
     }
 }
 
@@ -83,7 +83,7 @@ fn caret(s: &AppState) -> El {
     if reduced(s) {
         el
     } else {
-        el.live_opacity(&s.onboarding_caret)
+        el.live_opacity(&s.onboarding.caret)
     }
 }
 
@@ -176,7 +176,7 @@ fn slide_welcome_art(s: &AppState) -> El {
     } else {
         hotkey
     };
-    let tested = s.onboarding_hotkey_ok;
+    let tested = s.onboarding.hotkey_ok;
     let dot_color = if tested {
         theme::green()
     } else {
@@ -1321,7 +1321,7 @@ fn slide_art(s: &AppState, index: usize, glow: crate::view::ActionGlowEnv) -> El
 
 fn hotkey_test_card(s: &AppState) -> El {
     let hotkey = crate::config::hotkey_label(&s.settings.hotkey);
-    let tested = s.onboarding_hotkey_ok;
+    let tested = s.onboarding.hotkey_ok;
     let accent = if tested {
         theme::green()
     } else {
@@ -1462,7 +1462,7 @@ fn onboarding_button(
 }
 
 fn progress_dots(s: &AppState) -> El {
-    let current = s.onboarding_slide.min(SLIDE_COUNT - 1);
+    let current = s.onboarding.slide.min(SLIDE_COUNT - 1);
     let mut dots = row()
         .key("onboarding-dots")
         .role("tablist")
@@ -1516,7 +1516,7 @@ fn progress_dots(s: &AppState) -> El {
 }
 
 pub fn dialog(s: &AppState, glow: crate::view::ActionGlowEnv) -> El {
-    let index = s.onboarding_slide.min(SLIDE_COUNT - 1);
+    let index = s.onboarding.slide.min(SLIDE_COUNT - 1);
     let copy = &SLIDES[index];
     let last = index + 1 >= SLIDE_COUNT;
     let back_disabled = index == 0;

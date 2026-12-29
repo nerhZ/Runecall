@@ -4,13 +4,13 @@ impl AppState {
     pub(super) fn maybe_show_onboarding(&mut self, tx: &mut Tx) {
         if matches!(self.modal, Modal::Onboarding) {
             self.resume_onboarding(tx);
-        } else if self.show_onboarding && self.local.onboarding_complete != Some(true) {
+        } else if self.onboarding.show && self.local.onboarding_complete != Some(true) {
             self.open_onboarding(tx);
         }
     }
 
     pub(super) fn resume_onboarding(&mut self, tx: &mut Tx) {
-        self.onboarding_direction = 0;
+        self.onboarding.direction = 0;
         self.reset_onboarding_motion();
         self.panel_open = false;
         self.notice = None;
@@ -18,18 +18,18 @@ impl AppState {
     }
 
     pub(super) fn reset_onboarding_motion(&mut self) {
-        self.onboarding_motion_started = None;
-        self.onboarding_pulse.set(1.0);
-        self.onboarding_caret.set(1.0);
+        self.onboarding.motion_started = None;
+        self.onboarding.pulse.set(1.0);
+        self.onboarding.caret.set(1.0);
     }
 
     pub fn open_onboarding(&mut self, tx: &mut Tx) {
         self.modal = Modal::Onboarding;
         self.modal_in_settings = false;
-        self.onboarding_slide = 0;
-        self.onboarding_direction = 0;
+        self.onboarding.slide = 0;
+        self.onboarding.direction = 0;
         self.reset_onboarding_motion();
-        self.onboarding_hotkey_ok = false;
+        self.onboarding.hotkey_ok = false;
         self.panel_open = false;
         self.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
@@ -50,10 +50,10 @@ impl AppState {
     pub(super) fn complete_onboarding(&mut self) {
         self.local.onboarding_complete = Some(true);
         self.local.onboarding_version = crate::onboarding::CURRENT_ONBOARDING_VERSION;
-        self.show_onboarding = false;
-        self.onboarding_hotkey_ok = false;
-        self.onboarding_slide = 0;
-        self.onboarding_direction = 0;
+        self.onboarding.show = false;
+        self.onboarding.hotkey_ok = false;
+        self.onboarding.slide = 0;
+        self.onboarding.direction = 0;
         self.reset_onboarding_motion();
         self.persist_local();
     }
@@ -72,11 +72,11 @@ impl AppState {
             return;
         }
         let slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
-        if slide == self.onboarding_slide {
+        if slide == self.onboarding.slide {
             return;
         }
-        self.onboarding_direction = if slide > self.onboarding_slide { 1 } else { -1 };
-        self.onboarding_slide = slide;
+        self.onboarding.direction = if slide > self.onboarding.slide { 1 } else { -1 };
+        self.onboarding.slide = slide;
         self.reset_onboarding_motion();
     }
 
@@ -84,16 +84,16 @@ impl AppState {
         if !matches!(self.modal, Modal::Onboarding) {
             return;
         }
-        if self.onboarding_slide + 1 >= crate::onboarding::SLIDE_COUNT {
+        if self.onboarding.slide + 1 >= crate::onboarding::SLIDE_COUNT {
             self.dismiss_onboarding(tx);
         } else {
-            self.onboarding_go_to(self.onboarding_slide + 1);
+            self.onboarding_go_to(self.onboarding.slide + 1);
         }
     }
 
     pub fn onboarding_back(&mut self, _tx: &mut Tx) {
-        if self.onboarding_slide > 0 {
-            self.onboarding_go_to(self.onboarding_slide - 1);
+        if self.onboarding.slide > 0 {
+            self.onboarding_go_to(self.onboarding.slide - 1);
         }
     }
 
@@ -107,15 +107,16 @@ impl AppState {
             return;
         }
         if self.settings.reduced_motion || self.freeze_clock {
-            self.onboarding_motion_started = None;
-            self.onboarding_pulse.set(1.0);
-            self.onboarding_caret.set(1.0);
+            self.onboarding.motion_started = None;
+            self.onboarding.pulse.set(1.0);
+            self.onboarding.caret.set(1.0);
             return;
         }
-        let start = *self.onboarding_motion_started.get_or_insert(now);
+        let start = *self.onboarding.motion_started.get_or_insert(now);
         let t = (now - start).max(0.0) as f32;
-        self.onboarding_pulse.set(1.0 + 0.055 * (t * 3.4).sin());
-        self.onboarding_caret
+        self.onboarding.pulse.set(1.0 + 0.055 * (t * 3.4).sin());
+        self.onboarding
+            .caret
             .set(if (t % 1.15) < 0.62 { 1.0 } else { 0.22 });
         tx.wake_after(std::time::Duration::from_millis(33));
     }
@@ -138,7 +139,7 @@ impl AppState {
                     return true;
                 }
                 Key::Right => {
-                    if self.onboarding_slide + 1 < crate::onboarding::SLIDE_COUNT {
+                    if self.onboarding.slide + 1 < crate::onboarding::SLIDE_COUNT {
                         self.onboarding_next(tx);
                     }
                     return true;
@@ -154,7 +155,7 @@ impl AppState {
             return false;
         };
         if chord.eq_ignore_ascii_case(self.settings.hotkey.trim()) {
-            self.onboarding_hotkey_ok = true;
+            self.onboarding.hotkey_ok = true;
             self.invalidate_snapshot();
             return true;
         }

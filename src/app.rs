@@ -756,19 +756,7 @@ pub struct AppState {
     pub update_status: Option<String>,
     pub update_manual: bool,
     pub update_installing: bool,
-    /// True for a real fresh install until onboarding is dismissed.
-    pub show_onboarding: bool,
-    /// Current first-run walkthrough slide.
-    pub onboarding_slide: usize,
-    /// Last slide navigation direction (-1 back, 1 forward) for the slide transition.
-    pub onboarding_direction: i8,
-    /// Monotonic start time of the current slide's demo animation loop.
-    pub onboarding_motion_started: Option<f64>,
-    /// Live loop bindings for the walkthrough illustration cues.
-    pub onboarding_pulse: Live<f32>,
-    pub onboarding_caret: Live<f32>,
-    /// True once the configured main hotkey has been pressed on the welcome screen.
-    pub onboarding_hotkey_ok: bool,
+    pub onboarding: OnboardingState,
 
     /// Shader readiness and `Live<f32>` animation clock for the Frutiger Aero backdrop theme.
     pub aero: crate::aero::AeroBackdropState,

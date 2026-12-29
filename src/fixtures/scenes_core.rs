@@ -399,12 +399,12 @@ pub(super) fn scene_onboarding_slide(state: &mut AppState, slide: usize) {
     apply_demo(state);
     state.local.onboarding_complete = Some(false);
     state.modal = Modal::Onboarding;
-    state.onboarding_slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
-    state.onboarding_direction = 0;
-    state.onboarding_motion_started = None;
-    state.onboarding_pulse.set(1.0);
-    state.onboarding_caret.set(1.0);
-    state.onboarding_hotkey_ok = false;
+    state.onboarding.slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
+    state.onboarding.direction = 0;
+    state.onboarding.motion_started = None;
+    state.onboarding.pulse.set(1.0);
+    state.onboarding.caret.set(1.0);
+    state.onboarding.hotkey_ok = false;
     state.refresh_overlays();
 }
 

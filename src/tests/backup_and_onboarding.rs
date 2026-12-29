@@ -837,13 +837,13 @@ fn onboarding_walkthrough_navigates_and_finishes() {
         s.paths.state = Some(state_path.clone());
         s.local_writable = true;
         s.local.onboarding_complete = Some(false);
-        s.show_onboarding = true;
+        s.onboarding.show = true;
     });
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 0);
+    assert_eq!(rt.state.onboarding.slide, 0);
     assert!(rt.find("onboarding-dialog").is_some());
     assert!(rt.find("modal-onboarding").is_none());
     assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
@@ -859,12 +859,12 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.update(|s, tx| s.toggle(tx));
     assert!(rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert!(rt.state.onboarding_hotkey_ok);
+    assert!(rt.state.onboarding.hotkey_ok);
     rt.frame(1.0 / 60.0);
 
     // Key events for the configured chord are detected as well (for example in tests or
     // desktops where the hotkey is delivered to the focused window).
-    rt.update(|s, _| s.onboarding_hotkey_ok = false);
+    rt.update(|s, _| s.onboarding.hotkey_ok = false);
     send(
         &mut rt,
         with_mods(
@@ -875,27 +875,27 @@ fn onboarding_walkthrough_navigates_and_finishes() {
             },
         ),
     );
-    assert!(rt.state.onboarding_hotkey_ok);
+    assert!(rt.state.onboarding.hotkey_ok);
 
     // Keyboard arrows move between slides and clamp at the ends.
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.onboarding_slide, 0);
+    assert_eq!(rt.state.onboarding.slide, 0);
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.onboarding_slide, 1);
+    assert_eq!(rt.state.onboarding.slide, 1);
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.onboarding_slide, 0);
+    assert_eq!(rt.state.onboarding.slide, 0);
 
     // Progress dots jump to a slide; Back and Next buttons also work with the pointer.
     tap_key(&mut rt, "onboarding-dot-3");
-    assert_eq!(rt.state.onboarding_slide, 3);
+    assert_eq!(rt.state.onboarding.slide, 3);
     tap_key(&mut rt, "onboarding-next");
-    assert_eq!(rt.state.onboarding_slide, 4);
+    assert_eq!(rt.state.onboarding.slide, 4);
     tap_key(&mut rt, "onboarding-back");
-    assert_eq!(rt.state.onboarding_slide, 3);
+    assert_eq!(rt.state.onboarding.slide, 3);
     tap_key(&mut rt, "onboarding-dot-7");
-    assert_eq!(rt.state.onboarding_slide, 7);
+    assert_eq!(rt.state.onboarding.slide, 7);
     assert!(
-        rt.state.onboarding_slide + 1 == crate::onboarding::SLIDE_COUNT,
+        rt.state.onboarding.slide + 1 == crate::onboarding::SLIDE_COUNT,
         "last slide reached"
     );
 
@@ -904,7 +904,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 7);
+    assert_eq!(rt.state.onboarding.slide, 7);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
 
     // Enter on the dialog advances; on the last slide it finishes and persists completion.
@@ -921,12 +921,12 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     // Reopen to verify Esc also skips without any mouse button.
     rt.update(|s, tx| {
         s.local.onboarding_complete = Some(false);
-        s.show_onboarding = true;
+        s.onboarding.show = true;
         s.open_onboarding(tx);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 0);
+    assert_eq!(rt.state.onboarding.slide, 0);
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
@@ -975,7 +975,7 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
         settings_window: None,
         preview_window: None,
     });
-    assert!(state.show_onboarding);
+    assert!(state.onboarding.show);
     let mut rt = Runtime::new(
         state,
         view::view,
@@ -1004,7 +1004,7 @@ fn onboarding_dismiss_opens_pending_patch_notes_immediately() {
     rt.update(|s, tx| {
         s.local.onboarding_complete = Some(false);
         s.local.patch_notes_seen_version = "0.12.0".to_owned();
-        s.show_onboarding = true;
+        s.onboarding.show = true;
         s.hide(tx);
         s.show(tx);
     });
@@ -1028,7 +1028,7 @@ fn onboarding_dismiss_opens_pending_patch_notes_immediately() {
     rt.update(|s, tx| {
         s.local.onboarding_complete = Some(false);
         s.local.patch_notes_seen_version = "0.12.0".to_owned();
-        s.show_onboarding = true;
+        s.onboarding.show = true;
         s.open_onboarding(tx);
     });
     rt.frame(1.0 / 60.0);
@@ -1053,7 +1053,7 @@ fn onboarding_can_be_replayed_from_guide() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.local.onboarding_complete = Some(true);
-        s.show_onboarding = false;
+        s.onboarding.show = false;
     });
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
@@ -1063,14 +1063,14 @@ fn onboarding_can_be_replayed_from_guide() {
     assert!(!rt.state.settings_window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 0);
+    assert_eq!(rt.state.onboarding.slide, 0);
     assert!(rt.find("onboarding-dialog").is_some());
 
     // The hotkey test works during a replay even though onboarding was already completed.
     rt.update(|s, tx| s.toggle(tx));
     assert!(rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert!(rt.state.onboarding_hotkey_ok);
+    assert!(rt.state.onboarding.hotkey_ok);
     rt.frame(1.0 / 60.0);
 
     send(&mut rt, key(Key::Escape));
@@ -1083,36 +1083,36 @@ fn onboarding_animation_respects_visibility_and_reduced_motion() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_onboarding(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
-    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
+    assert_eq!(rt.state.onboarding.pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding.caret.get(), 1.0);
 
     // Frozen clocks keep snapshots deterministic.
     rt.update(|s, tx| s.poll_onboarding_animation(10.0, tx));
-    assert_eq!(rt.state.onboarding_motion_started, None);
+    assert_eq!(rt.state.onboarding.motion_started, None);
     rt.update(|s, _| s.freeze_clock = false);
     rt.update(|s, tx| s.poll_onboarding_animation(10.0, tx));
-    assert_eq!(rt.state.onboarding_motion_started, Some(10.0));
+    assert_eq!(rt.state.onboarding.motion_started, Some(10.0));
     rt.update(|s, tx| s.poll_onboarding_animation(10.8, tx));
-    assert_ne!(rt.state.onboarding_pulse.get(), 1.0);
-    assert_ne!(rt.state.onboarding_caret.get(), 1.0);
+    assert_ne!(rt.state.onboarding.pulse.get(), 1.0);
+    assert_ne!(rt.state.onboarding.caret.get(), 1.0);
 
     // Freezing or reduced motion resets live values and never schedules more ticks.
     rt.update(|s, _| s.freeze_clock = true);
     rt.update(|s, tx| s.poll_onboarding_animation(11.0, tx));
-    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
-    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
-    assert_eq!(rt.state.onboarding_motion_started, None);
+    assert_eq!(rt.state.onboarding.pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding.caret.get(), 1.0);
+    assert_eq!(rt.state.onboarding.motion_started, None);
 
     rt.update(|s, _| s.freeze_clock = false);
     rt.update(|s, tx| s.poll_onboarding_animation(11.5, tx));
-    assert_eq!(rt.state.onboarding_motion_started, Some(11.5));
+    assert_eq!(rt.state.onboarding.motion_started, Some(11.5));
     rt.update(|s, tx| s.poll_onboarding_animation(12.3, tx));
-    assert_ne!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_ne!(rt.state.onboarding.pulse.get(), 1.0);
     rt.update(|s, tx| s.toggle_reduced_motion(tx));
     rt.update(|s, tx| s.poll_onboarding_animation(13.0, tx));
-    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
-    assert_eq!(rt.state.onboarding_caret.get(), 1.0);
-    assert_eq!(rt.state.onboarding_motion_started, None);
+    assert_eq!(rt.state.onboarding.pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding.caret.get(), 1.0);
+    assert_eq!(rt.state.onboarding.motion_started, None);
 
     // Hidden or closed modals do not advance the loop either.
     rt.update(|s, tx| {
@@ -1120,7 +1120,7 @@ fn onboarding_animation_respects_visibility_and_reduced_motion() {
         s.dismiss_onboarding(tx);
     });
     rt.update(|s, tx| s.poll_onboarding_animation(14.0, tx));
-    assert_eq!(rt.state.onboarding_pulse.get(), 1.0);
+    assert_eq!(rt.state.onboarding.pulse.get(), 1.0);
 }
 
 #[test]
@@ -1132,7 +1132,7 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
         s.paths.state = Some(state_path.clone());
         s.local_writable = true;
         s.local.onboarding_complete = Some(false);
-        s.show_onboarding = true;
+        s.onboarding.show = true;
         s.settings.close_on_focus_loss = true;
     });
     rt.update(|s, tx| s.hide(tx));
@@ -1141,8 +1141,8 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
     assert_eq!(rt.state.modal, Modal::Onboarding);
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.onboarding_slide, 2);
-    rt.update(|s, _| s.onboarding_hotkey_ok = true);
+    assert_eq!(rt.state.onboarding.slide, 2);
+    rt.update(|s, _| s.onboarding.hotkey_ok = true);
 
     // Clicking away hides the overlay without completing or resetting the tour.
     rt.update(|s, tx| {
@@ -1151,23 +1151,23 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
     });
     assert!(!rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 2);
+    assert_eq!(rt.state.onboarding.slide, 2);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 2);
-    assert!(rt.state.onboarding_hotkey_ok);
+    assert_eq!(rt.state.onboarding.slide, 2);
+    assert!(rt.state.onboarding.hotkey_ok);
     assert!(rt.find("onboarding-dialog").is_some());
 
     // Closing the native window follows the same resume path.
     rt.update(|s, _| s.handle_window_closed());
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 2);
+    assert_eq!(rt.state.onboarding.slide, 2);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 2);
+    assert_eq!(rt.state.onboarding.slide, 2);
 
     // Only an explicit dismissal completes and persists the tour.
     send(&mut rt, key(Key::Escape));
@@ -1186,7 +1186,7 @@ fn onboarding_replay_resumes_after_hide_until_dismissed() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.local.onboarding_complete = Some(true);
-        s.show_onboarding = false;
+        s.onboarding.show = false;
     });
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
@@ -1196,16 +1196,16 @@ fn onboarding_replay_resumes_after_hide_until_dismissed() {
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.onboarding_slide, 3);
+    assert_eq!(rt.state.onboarding.slide, 3);
 
     rt.update(|s, tx| s.hide(tx));
     assert!(!rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 3);
+    assert_eq!(rt.state.onboarding.slide, 3);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::Onboarding);
-    assert_eq!(rt.state.onboarding_slide, 3);
+    assert_eq!(rt.state.onboarding.slide, 3);
     assert!(rt.find("onboarding-dialog").is_some());
 
     send(&mut rt, key(Key::Escape));
