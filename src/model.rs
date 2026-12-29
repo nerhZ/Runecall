@@ -17,9 +17,11 @@ pub(crate) use catalog::normalized_lower_path_text;
 pub use catalog::{
     AppEntry, AppTier, Catalog, CommandEntry, FileEntry, Quicklink, SnippetEntry, WindowEntry,
 };
+#[cfg(test)]
+pub use clipboard::format_relative_age;
 pub use clipboard::{
-    ClipEntry, ClipKind, OCR_PIPELINE_VERSION, classify_text, format_count, format_relative_age,
-    format_short_age, looks_like_code,
+    ClipEntry, ClipKind, OCR_PIPELINE_VERSION, classify_text, format_count, format_short_age,
+    looks_like_code,
 };
 pub use rows::{
     Action, BuiltinAction, ClipFilter, LaunchTarget, ResultRow, RowKind, ScriptOutputMode, Section,

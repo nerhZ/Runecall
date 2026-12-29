@@ -50,8 +50,10 @@ use action_drawer::{
     row_action_cue,
 };
 pub use body::content_overflows;
+#[cfg(test)]
 pub(crate) use body::list_scroll_metrics;
 use body::{body, list_scrollbar};
+#[cfg(test)]
 pub use chrome::placeholder_for;
 use chrome::{
     TOOL_ICON_SIZE, header, issue_banners, notice_strip, plugin_permission_update_banner,
@@ -70,6 +72,7 @@ use results::{
     alias_badge, clip_filter_bar, eval_token_spans, list_entry_el, row_clip, srgba_to_color,
     weather_icon_color,
 };
+#[cfg(test)]
 pub(crate) use settings::file_drive_key;
 pub use settings::settings_window_view;
 use settings::{small_button, subview_title};

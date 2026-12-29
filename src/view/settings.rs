@@ -18,6 +18,7 @@ use applications::settings_applications_tab;
 use commands::settings_commands_tab;
 use diagnostics::settings_diagnostics_tab;
 use evaluation::settings_evaluation_tab;
+#[cfg(test)]
 pub(crate) use files::file_drive_key;
 use files::settings_files_tab;
 use general::settings_general_tab;
