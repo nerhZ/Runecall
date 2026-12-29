@@ -1,0 +1,798 @@
+use super::*;
+
+// ---- Action Panel ----------------------------------------------------------------------------
+
+#[test]
+fn action_panel_drawer_is_hidden_by_default_and_opens_from_triggers() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.panel_open);
+    assert!(rt.find("action-panel").is_none(), "drawer starts hidden");
+    assert!(rt.find("footer-actions-button").is_some());
+    assert!(rt.find("row-action-cue").is_some());
+    assert!(rt.find("panel-filter").is_none());
+    assert_eq!(rt.state.panel_actions[0], PanelAction::Primary);
+
+    // Right arrow at the end of the query opens the overlay action drawer.
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    assert!(rt.find("action-panel").is_some());
+    assert!(rt.find("action-panel-scrim").is_some());
+    assert!(rt.find("panel-0").is_some());
+    assert!(rt.find("panel-filter").is_some());
+
+    // Left with an empty filter closes the drawer and returns to results.
+    send(&mut rt, key(Key::Left));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.state.query.text, "");
+    assert!(rt.state.visible);
+    assert!(rt.find("action-panel").is_none());
+
+    // Ctrl+K still toggles the drawer open/closed and filters actions.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    paste(&mut rt, "copy");
+    assert!(
+        rt.state
+            .panel_actions
+            .iter()
+            .all(|action| *action != PanelAction::Primary)
+    );
+    send(&mut rt, key(Key::Left));
+    assert!(
+        rt.state.panel_open,
+        "Left edits the filter while it contains text"
+    );
+    assert_eq!(rt.state.panel_filter.text, "copy");
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.find("action-panel").is_none());
+
+    // Clicking the prominent footer Actions button opens the drawer, and clicking the scrim closes it.
+    settle(&mut rt);
+    tap_key(&mut rt, "footer-actions-button");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    tap_key(&mut rt, "action-panel-scrim");
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Clicking the selected-row cue also opens the drawer.
+    tap_key(&mut rt, "row-action-cue");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+}
+
+#[test]
+fn footer_actions_glow_respects_reduced_motion() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("footer-actions-glow").is_some(),
+        "rotating glow layer mounts when animations are enabled"
+    );
+
+    rt.update(|s, _| s.settings.reduced_motion = true);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find("footer-actions-glow").is_none(),
+        "rotating glow layer is omitted under reduced motion"
+    );
+}
+
+#[test]
+fn right_arrow_only_enters_action_panel_at_query_end() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual code");
+    rt.update(|s, _| {
+        s.query.anchor = 2;
+        s.query.focus = 2;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.panel_open, "Right inside query moves the caret");
+    assert_eq!(rt.state.query.focus, 3);
+    assert_eq!(rt.state.query.text, "visual code");
+
+    // A selection also keeps normal text editing behaviour.
+    rt.update(|s, _| {
+        s.query.anchor = 0;
+        s.query.focus = 6;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(!rt.state.panel_open);
+
+    rt.update(|s, _| {
+        let end = s.query.text.len();
+        s.query.anchor = end;
+        s.query.focus = end;
+    });
+    rt.frame(1.0 / 60.0);
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+}
+
+#[test]
+fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cb ");
+    assert!(rt.find("clip-preview").is_some());
+    assert!(rt.find("action-panel").is_none());
+    assert!(rt.find("footer-actions-button").is_some());
+    assert!(!rt.state.panel_open);
+
+    send(&mut rt, key(Key::Right));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    assert!(rt.find("clip-preview").is_some());
+    assert!(rt.find("action-panel").is_some());
+
+    send(&mut rt, key(Key::Left));
+    assert!(!rt.state.panel_open);
+    assert!(rt.find("action-panel").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert_eq!(rt.state.scope, Scope::Clipboard);
+}
+
+#[test]
+fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(rt.find("action-panel").is_some());
+    let actions = rt.state.panel_actions.clone();
+    assert_eq!(actions[0], PanelAction::Primary);
+    assert!(actions.contains(&PanelAction::RunAsAdmin));
+    assert!(actions.contains(&PanelAction::OpenFileLocation));
+    assert!(actions.contains(&PanelAction::CopyPath));
+    assert!(actions.contains(&PanelAction::TogglePin));
+    assert!(actions.contains(&PanelAction::ToggleHidden));
+    assert!(actions.contains(&PanelAction::Uninstall));
+    assert_eq!(actions.last(), Some(&PanelAction::Uninstall));
+    assert_eq!(rt.state.panel_label(PanelAction::Primary), "Open");
+
+    // Navigate to Copy Path and activate it.
+    let index = actions
+        .iter()
+        .position(|a| *a == PanelAction::CopyPath)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    assert_eq!(rt.state.panel_selected, index);
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.copied()[0].ends_with("Visual Studio Code.lnk"));
+    assert!(!rt.state.visible);
+    assert_eq!(host.huds()[0].0, "Copied path");
+}
+
+#[test]
+fn action_panel_uninstall_flow_confirms_and_reports_errors() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let actions = rt.state.panel_actions.clone();
+    assert!(actions.contains(&PanelAction::Uninstall));
+    assert_eq!(actions.last(), Some(&PanelAction::Uninstall));
+    assert!(PanelAction::Uninstall.destructive());
+    assert_eq!(rt.state.panel_label(PanelAction::Uninstall), "Uninstall…");
+
+    // Filter to Uninstall, verify the confirmation modal, and cancel first.
+    paste(&mut rt, "uninstall");
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::Uninstall]);
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(rt.state.modal, Modal::ConfirmUninstall { .. }));
+    assert_eq!(rt.presented_focus_key(), Some("modal-uninstall"));
+    assert!(rt.state.visible);
+    assert!(host.uninstall_requests().is_empty());
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Confirming a classic app launches the matched uninstaller request.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(rt.state.modal, Modal::None);
+    let requests = host.uninstall_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].name, "Visual Studio Code");
+    assert!(
+        requests[0]
+            .shortcut_path
+            .as_ref()
+            .is_some_and(|path| path.ends_with("Visual Studio Code.lnk"))
+    );
+    assert_eq!(requests[0].packaged_id, None);
+    assert!(!rt.state.visible);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Opened uninstaller" && body == "Visual Studio Code")
+    );
+
+    // Host failures surface as an error notice and keep the deck open, even if a queued blur
+    // event from restore_for_launch arrives on the next event-loop turn.
+    let (mut rt, host) = runtime();
+    host.set_uninstall_error(Some(
+        "No unique uninstaller was found for Visual Studio Code",
+    ));
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    rt.update(|s, _| s.focused_once = true);
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    rt.update(|s, tx| s.on_window_focus(false, tx));
+    assert!(rt.state.visible);
+    let notice = rt.state.notice.as_ref().expect("uninstall error notice");
+    assert_eq!(notice.tone, NoticeTone::Error);
+    assert!(
+        notice
+            .text
+            .contains("Could not uninstall Visual Studio Code")
+    );
+
+    // Non-app rows do not offer Uninstall.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cb ");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(!rt.state.panel_actions.contains(&PanelAction::Uninstall));
+
+    // Noise/documentation rows do not offer Uninstall even when revealed by a noise search.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "uninstall");
+    let index = rt
+        .state
+        .results
+        .iter()
+        .position(|row| row.title == "Uninstall Helper" && row.kind == RowKind::App)
+        .expect("noise app row should be revealed by searching uninstall");
+    rt.update(|s, _| s.selected = index);
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert!(
+        !rt.state.panel_actions.contains(&PanelAction::Uninstall),
+        "noise app rows must not expose Uninstall"
+    );
+}
+
+#[test]
+fn packaged_app_uninstall_starts_background_removal_and_completes() {
+    let (mut rt, host) = runtime();
+    let before_refresh = host.refresh_apps_calls();
+    rt.update(|s, _| {
+        s.catalog.apps = vec![
+            crate::model::AppEntry {
+                id: "uwp-zeta".into(),
+                name: "Zeta Calc".into(),
+                path: std::path::PathBuf::from(
+                    r"shell:AppsFolder\Microsoft.ZetaCalc_8wekyb3d8bbwe!App",
+                ),
+                keywords: vec!["zcalc".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into()),
+                icon_key: None,
+            },
+            crate::model::AppEntry {
+                id: "uwp-zeta-mail".into(),
+                name: "Zeta Mail".into(),
+                path: std::path::PathBuf::from(
+                    r"shell:AppsFolder\Microsoft.ZetaCalc_8wekyb3d8bbwe!Mail",
+                ),
+                keywords: vec!["zmail".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!Mail".into()),
+                icon_key: None,
+            },
+            crate::model::AppEntry {
+                id: "uwp-other".into(),
+                name: "Unrelated App".into(),
+                path: std::path::PathBuf::from(r"shell:AppsFolder\Other.Vendor_1234567890!App"),
+                keywords: vec!["zother".into()],
+                tier: crate::model::AppTier::App,
+                packaged_id: Some("Other.Vendor_1234567890!App".into()),
+                icon_key: None,
+            },
+        ];
+        s.catalog.apps_loaded = true;
+        s.invalidate_snapshot();
+        s.recompute(true);
+    });
+    host.set_uninstall_outcome(crate::platform::UninstallOutcome::Started);
+    paste(&mut rt, "zcalc");
+    assert_eq!(rt.state.results[0].id, "uwp-zeta");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    paste(&mut rt, "uninstall");
+    send(&mut rt, key(Key::Enter));
+    send(&mut rt, key(Key::Enter));
+    let requests = host.uninstall_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].packaged_id.as_deref(),
+        Some("Microsoft.ZetaCalc_8wekyb3d8bbwe!App")
+    );
+    assert_eq!(requests[0].shortcut_path, None);
+    assert!(!rt.state.visible);
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalling" && body == "Zeta Calc")
+    );
+
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Zeta Calc".into(),
+            "Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into(),
+            Ok(()),
+            tx,
+        )
+    });
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.id != "uwp-zeta" && app.id != "uwp-zeta-mail"),
+        "all sibling entries sharing the package family are pruned immediately"
+    );
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .any(|app| app.id == "uwp-other"),
+        "unrelated packaged apps are retained"
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Success && notice.text == "Uninstalled Zeta Calc"
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalled" && body == "Zeta Calc")
+    );
+
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Zeta Calc".into(),
+            "Microsoft.ZetaCalc_8wekyb3d8bbwe!App".into(),
+            Err("Access denied".into()),
+            tx,
+        )
+    });
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Error
+            && notice
+                .text
+                .contains("Could not uninstall Zeta Calc: Access denied")
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstall failed" && body.contains("Access denied"))
+    );
+}
+
+#[test]
+fn classic_uninstall_completion_prunes_cached_app_immediately() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let shortcut = rt
+        .state
+        .catalog
+        .apps
+        .iter()
+        .find(|app| app.name == "Visual Studio Code")
+        .unwrap()
+        .path
+        .clone();
+    let before_refresh = host.refresh_apps_calls();
+    rt.update(|s, tx| s.finish_classic_uninstall("Visual Studio Code".into(), shortcut, tx));
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code")
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code"),
+        "stale app row is removed from the visible results"
+    );
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Success && notice.text == "Uninstalled Visual Studio Code"
+    }));
+    assert!(
+        host.huds()
+            .iter()
+            .any(|(title, body)| title == "Uninstalled" && body == "Visual Studio Code")
+    );
+}
+
+#[test]
+fn uninstall_completion_does_not_steal_focus_from_open_panel() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    rt.update(|s, tx| {
+        s.finish_packaged_uninstall(
+            "Other App".into(),
+            "Other.Publisher_1234567890!App".into(),
+            Ok(()),
+            tx,
+        )
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.panel_open);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("panel-filter"),
+        "background uninstall completion must not pull focus back to the query"
+    );
+}
+
+#[test]
+fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let shortcut = dir.path().join("Visual Studio Code.lnk");
+    std::fs::write(&shortcut, "not a real link").unwrap();
+    let (mut rt, host) = runtime();
+    rt.update(|s, _| {
+        let app = s
+            .catalog
+            .apps
+            .iter_mut()
+            .find(|app| app.name == "Visual Studio Code")
+            .expect("fixture app");
+        app.path = shortcut.clone();
+        s.invalidate_snapshot();
+    });
+    host.set_shortcut_dead(&shortcut, true);
+    host.set_launch_error(Some("file not found (error 2)"));
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let before_refresh = host.refresh_apps_calls();
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code"),
+        "dead shortcut with an existing .lnk should be pruned"
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code")
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Info
+            && notice
+                .text
+                .contains("Visual Studio Code is no longer installed")
+    }));
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+}
+
+#[test]
+fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
+    let (mut rt, host) = runtime();
+    host.set_launch_error(Some("file not found (error 2)"));
+    paste(&mut rt, "visual");
+    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    let before_refresh = host.refresh_apps_calls();
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible);
+    assert!(
+        rt.state
+            .catalog
+            .apps
+            .iter()
+            .all(|app| app.name != "Visual Studio Code")
+    );
+    assert!(
+        rt.state
+            .results
+            .iter()
+            .all(|row| row.title != "Visual Studio Code")
+    );
+    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+        notice.tone == NoticeTone::Info
+            && notice
+                .text
+                .contains("Visual Studio Code is no longer installed")
+    }));
+    assert_eq!(host.refresh_apps_calls(), before_refresh + 1);
+}
+
+#[test]
+fn action_panel_filters_actions_by_typing_and_clears_on_close() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "win ");
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+    let all_count = rt.state.panel_actions.len();
+
+    // Typing filters while the panel stays open; no-results keeps the panel visible.
+    paste(&mut rt, "path");
+    assert!(rt.state.panel_open);
+    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyPath]);
+    assert_eq!(rt.state.panel_selected, 0);
+    assert!(rt.find("panel-actions").is_some());
+
+    paste(&mut rt, "zzzz");
+    assert!(rt.state.panel_open);
+    assert!(rt.state.panel_actions.is_empty());
+    assert!(rt.find("panel-filter").is_some());
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+    assert!(rt.state.panel_filter.text.is_empty());
+
+    // Reopening starts with the full unfiltered list again.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert_eq!(rt.state.panel_actions.len(), all_count);
+    assert!(!rt.state.panel_actions.is_empty());
+
+    // Filtering to Copy Path and pressing Enter runs it.
+    paste(&mut rt, "path");
+    send(&mut rt, key(Key::Enter));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied(), vec!["Windows Terminal".to_owned()]);
+}
+
+#[test]
+fn action_panel_direct_shortcuts_run_available_actions() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let ctrl_shift = Mods {
+        shift: true,
+        ..ctrl()
+    };
+
+    // Ctrl+Shift+C copies the path without hunting through the list.
+    send(&mut rt, with_mods(Key::Command('c'), ctrl_shift));
+    assert!(!rt.state.panel_open);
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.copied()[0].ends_with("Visual Studio Code.lnk"));
+
+    // Ctrl+Shift+Enter runs as administrator.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Enter, ctrl_shift));
+    assert_eq!(host.admin_launches().len(), 1);
+    assert!(!rt.state.visible);
+
+    // Adding Alt must not trigger RunAsAdmin.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let ctrl_alt_shift = Mods {
+        alt: true,
+        shift: true,
+        ..ctrl()
+    };
+    send(&mut rt, with_mods(Key::Enter, ctrl_alt_shift));
+    assert!(host.admin_launches().is_empty());
+    assert!(rt.state.panel_open);
+    assert!(rt.state.visible);
+
+    // Ctrl+Enter in the panel copies a clipboard item without pasting.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "cb ");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Enter, ctrl()));
+    assert_eq!(host.copied().len(), 1);
+    assert!(host.pasted().is_empty());
+    assert!(!rt.state.visible);
+
+    // Ctrl+Del deletes the selected clipboard item from inside the panel.
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "cb ");
+    let before = rt.state.clipboard.len();
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, with_mods(Key::Delete, ctrl()));
+    assert_eq!(rt.state.clipboard.len(), before - 1);
+    assert!(!rt.state.panel_open);
+    assert!(rt.state.visible);
+    assert_eq!(
+        host.clipboard_commands().last(),
+        Some(&crate::platform::ClipboardCommand::Persist)
+    );
+}
+
+#[test]
+fn action_panel_filters_and_runs_clipboard_transform() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "cb ");
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.results[1].id, "clip-demo-2");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(
+        rt.state.panel_actions.len() > 10,
+        "clipboard row exposes many transforms"
+    );
+    paste(&mut rt, "snake");
+    assert_eq!(
+        rt.state.panel_actions,
+        vec![PanelAction::Transform(
+            crate::transforms::TextTransform::SnakeCase
+        )]
+    );
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.copied().len(), 1);
+    assert!(
+        host.copied()[0].starts_with("the_quick_brown_fox_jumps_over_the_lazy_dog"),
+        "copied: {}",
+        host.copied()[0]
+    );
+    assert!(!rt.state.visible);
+}
+
+#[test]
+fn action_panel_runs_as_administrator_and_handles_cancellation() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::RunAsAdmin)
+        .unwrap();
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.panel_selected, index);
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.admin_launches().len(), 1);
+    assert!(matches!(
+        host.admin_launches()[0],
+        LaunchTarget::Shortcut(_)
+    ));
+    assert!(!rt.state.visible);
+
+    // UAC cancellation (host error) reopens with an error notice and keeps state usable.
+    let (mut rt, host) = runtime();
+    host.set_admin_error(Some("The operation was cancelled by the user (error 1223)"));
+    paste(&mut rt, "visual");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    send(&mut rt, key(Key::Down));
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.visible, "cancelled elevation reopens the deck");
+    assert_eq!(
+        rt.state.notice.as_ref().map(|n| n.tone),
+        Some(NoticeTone::Error)
+    );
+    assert!(
+        rt.state
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("administrator")
+    );
+}
+
+#[test]
+fn action_panel_pins_hides_and_restores_items() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "calculator");
+    assert_eq!(rt.state.results[0].title, "Calculator");
+    let app_id = rt.state.results[0].id.clone();
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::TogglePin)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.local.is_pinned(&app_id));
+    assert_eq!(rt.state.query.text, "calculator", "pin keeps query");
+    assert!(!rt.state.panel_open);
+
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::ToggleHidden)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(rt.state.local.is_hidden(&app_id));
+    assert!(!rt.state.local.is_pinned(&app_id), "hiding unpins");
+    assert!(rt.state.results.iter().all(|r| r.id != app_id));
+
+    // Restore from Settings → Hidden & Pinned.
+    rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("managed-0").is_some());
+    rt.update(|s, tx| s.unhide_item(&app_id.clone(), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.local.is_hidden(&app_id));
+    assert!(rt.state.managed_items().is_empty());
+}
+
+#[test]
+fn kill_process_requires_confirmation_and_then_terminates() {
+    let (mut rt, host) = runtime();
+    paste(&mut rt, "win ");
+    paste(&mut rt, "terminal");
+    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    let index = rt
+        .state
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::KillProcess)
+        .unwrap();
+    for _ in 0..index {
+        send(&mut rt, key(Key::Down));
+    }
+    send(&mut rt, key(Key::Enter));
+    assert!(matches!(
+        rt.state.modal,
+        Modal::KillProcess { pid: 4424, .. }
+    ));
+    assert!(rt.find("kill-dialog").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("modal-kill"));
+    assert!(
+        host.killed_pids().is_empty(),
+        "nothing is killed before confirming"
+    );
+
+    // Esc cancels without killing.
+    send(&mut rt, key(Key::Escape));
+    assert_eq!(rt.state.modal, Modal::None);
+    assert!(host.killed_pids().is_empty());
+
+    // Reopen and confirm.
+    rt.update(|s, _| {
+        s.modal = Modal::KillProcess {
+            pid: 4424,
+            name: "Windows Terminal".into(),
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.presented_focus_key(), Some("modal-kill"));
+    send(&mut rt, key(Key::Enter));
+    assert_eq!(host.killed_pids(), vec![4424]);
+    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(
+        rt.state.notice.as_ref().map(|n| n.tone),
+        Some(NoticeTone::Success)
+    );
+}
