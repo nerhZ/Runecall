@@ -450,23 +450,29 @@ Classic shortcuts dedupe by canonical resolved target path; `.url` entries dedup
 
 ## Architecture
 
+`AppState` remains the single state root passed to views. Its fields are grouped into focused substates under `src/app/state/` and its feature methods live under `src/app/*.rs`; both are module roots with focused child files.
+
 ```text
 src/
   main.rs                        bootstrap: single instance, config/prefs, tray, CPU HUD overlay, windowless Rune App wiring and shared Settings window registration
-  app.rs                         AppState, host calls, Esc unwind chain, async search/live-eval, actions, modals, script runs,
-                                 timer ticks/notifications, hotkey recording and entry sync, Settings window state/keys
+  app.rs                         AppState composition root, Drop hooks, and shared app enums/helpers
+  app/                           feature modules implementing AppState transitions (actions, input, selection, search, files, plugins, settings, timers, ...)
+  app/state.rs                   module root re-exporting focused AppState substates
+  app/state/                     search, overlays, files, eval, weather, plugins, catalog, clipboard, settings_ui, hotkeys, appearance, system, timers, onboarding, updates, scroll
   settings_window.rs             shared SettingsWindowSpec (key, size, placement restore, keep-running lifecycle hooks, focus and placement persistence)
   onboarding.rs                  eight-slide animated first-run walkthrough: slide UI/illustrations, progress dots, navigation controls, reduced-motion fallbacks, onboarding tour versioning
-  view.rs                        pure Rune view: Warm Carbon header + highlight overlay, dashboard, view breadcrumb, virtualised rows,
-                                 eval card, split clipboard/file previews, Action Panel, standalone sidebar Settings window, Eval History, Script Output detail view, modals
+  view.rs                        module root re-exporting the pure Rune view
+  view/                          header, results, previews, modal, subviews, footer, and settings tabs (view/settings/)
   aero.rs                        Frutiger Aero hybrid backdrop helper (baked base texture + lightweight live shader; static snapshot for loading/reduced motion)
   aero_bake.wgsl                 offline static Frutiger Aero panorama bake shader (rendered once to src/aero_base.png)
   aero_base.png                  embedded 960x608 baked static panorama sampled on t_tex0 by aero_water.wgsl
   aero_backdrop.png              embedded 960x608 pixel-exact t=0 first-frame snapshot for loading, GPU release, and reduced motion
   aero_water.wgsl                lightweight live Frutiger Aero shader (water caustics, waterfall streaks, shimmer, veil, and 8 bubbles)
   hud.rs                         non-activating Rune overlay toast surface
-  theme.rs                       full linear-sRGB theme palettes (Warm Carbon, Paper, Blush, Frutiger Aero, Ocean, Violet, Rose, Forest, OLED), live appearance state, layout tokens, typography, motion
-  model.rs                       shared types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
+  theme.rs                       module root for full linear-sRGB theme palettes and appearance state
+  theme/                         palettes (Warm Carbon, Paper, Blush, Frutiger Aero, Ocean, Violet, Rose, Forest, OLED), layout tokens, typography, motion
+  model.rs                       module root for shared domain types, clipboard kinds, AppTier, SystemAction, Settings, LocalPrefs, actions
+  model/                         catalog, clipboard, rows, scope, settings, and UI preference types
   prefs.rs                       versioned DPAPI-encrypted state.json persistence (pins, hidden IDs, custom aliases, app hotkeys, Settings window placement)
   timers.rs                      countdown timers, stopwatch, Pomodoro phases, background timer pulse, DPAPI timers.json
   system_status.rs               battery, local drive list, uptime, and local IP query parsing, cards, and formatting
@@ -478,14 +484,17 @@ src/
   color_picker.rs                eyedropper / colour picker command keywords
   patch_notes.rs                 embedded CHANGELOG.md parser and version lookup for patch notes
   legacy_notes.rs                scoped deletion of legacy built-in Notes data on interactive startup
-  plugin_view.rs                 native Rune plugin list, grid, detail, form, and split-pane rendering
+  plugin_view.rs                 module root for native Rune plugin view rendering
+  plugin_view/                   list, grid, detail, form, header, drawer, and shared rendering helpers
   plugins/                       plugin discovery, host RPC, permissions, marketplace, OAuth, and UI state
   quicklink.rs                   quicklink pattern parsing, argument extraction, single-pass template expansion
-  config.rs                      AppPaths, legacy migration, config.toml & atomic commands.toml load/save
+  config.rs                      module root for AppPaths, legacy migration, config.toml and commands.toml load/save
+  config/                        paths, settings, commands, templates, atomic writes, and tests
   secure_store.rs                DPAPI-encrypted local file envelope with plaintext migration support
   catalog.rs                     Start Menu shortcut scanning, packaged-app discovery, 3-tier classifier
   clipboard.rs                   typed clipboard store (text/images/files/OCR), dedupe, retention caps, atomic encrypted JSON persistence
-  file_index.rs                  bounded background file index scanner, encrypted disk cache, incremental updates + prefix helpers
+  file_index.rs                  module root for the background file index
+  file_index/                    scanner, cache, changes, ignore rules, roots, ranking, paths, and tests
   file_preview.rs                bounded text/image/folder preview builder for the selected file row
   path_browse.rs                 explicit path parsing, on-demand directory listing, file-name validation
   snippets.rs                    snippet placeholder expansion and cursor offset calculation
@@ -499,7 +508,8 @@ src/
   usage.rs                       frecency ledger and capped boost
   updater.rs                     GitHub Releases update check/events, Minisign manifest and artifact verification, SHA-256 checks, pending-update marker, and silent installer handoff
   tray.rs                        programmatic tray icon, minimal menu (Open / Settings / Quit)
-  fixtures.rs                    deterministic scene registry for snapshots, scripted runs, and demo data
+  fixtures.rs                    module root and deterministic scene registry for snapshots, scripted runs, and demo data
+  fixtures/                      demo data and scene fixtures for core, controls, dialogs, weather, and plugin views
   eval/
     mod.rs                       EngineConfig, EngineContext, EvaluationResult, VisualMetadata, evaluate()
     generators.rs                UUID, password, lorem, hash, cron, and IPv4 CIDR generators
@@ -515,7 +525,8 @@ src/
     datetime.rs                  keywords, airports/accent folding, states/regions/countries, diffs, DST offsets, countdowns, work schedules
     timezone.rs                  state, province, country, timezone-phrase, and city alias table
     color.rs                     CSS Colour 4 parser/converter (named keywords + functions) + WCAG 2.1 contrast checker
-    predict.rs                   pre-emptive predictions, mid-command hints, typo matching & related options
+    predict.rs                   module root for pre-emptive predictions, mid-command hints, typo matching & related options
+    predict/                     prediction templates and tests
     live/
       mod.rs                     debounced (250 ms), generation-cancelled worker + TTL cache
       http.rs                    Windows curl.exe JSON GET helper
@@ -527,13 +538,17 @@ src/
       holidays.rs                keyless public holidays via Nager.Date (country table + aliases)
       dns.rs                     keyless DNS record lookups via Google Public DNS JSON
   search/
-    mod.rs                       ranked sections, aliases, emoji/calc/file routing, dynamic eval rows, highlights
+    mod.rs                       module root: ranked sections, aliases, emoji/calc/file routing, dynamic eval rows, highlights
+    aliases.rs, builtins.rs, clipboard.rs, emoji.rs, files.rs, generators.rs, matching.rs, rows.rs, suggestions.rs,
+    system_controls.rs, timers.rs, url.rs
+                                 focused provider and suggestion modules used by ranked search
+    tests.rs                     search coverage
     worker.rs                    single-flight search thread with generation-based cancellation
-    url.rs                       typed URL detection and percent-encoding
   platform/
     mod.rs                       UiHost trait, IconRequest, bounded ClipImageRequest, clipboard commands, script run request/result types
     fake.rs                      recorded in-memory host for tests and headless runs
-    real.rs                      Rune window/placement, live hotkeys, background workers (icons/bounded clipboard images/preview/OCR/files/clipboard), captured script runner, HUD, hidden memory trim
+    real.rs                      RealHost Rune window/placement, live hotkeys, and UiHost implementation
+    real/                        background workers, plugin services, file cache, and tests
     windows/
       reparse.rs                 read-only reparse-tag query used to allow OneDrive cloud entries while skipping links
       uninstall.rs               registry uninstaller matching/launch and Remove-AppxPackage helper for app uninstall
@@ -557,7 +572,8 @@ src/
       shortcut.rs                .lnk target resolution via IShellLinkW/IPersistFile
       version.rs                 executable FileDescription/ProductName + fallbacks
       input.rs                   verified foreground restore + SendInput Ctrl+V / caret-left
-  tests.rs                       Rune Runtime interaction, geometry, a11y, spring, hotkey, and modal tests
+  tests.rs                       module root for Rune Runtime interaction, geometry, a11y, spring, hotkey, and modal tests
+  tests/                         feature-focused test modules and shared harness/builders
 ```
 
 Win32 `unsafe` is confined to `src/platform/windows/*` with local `SAFETY` comments; the rest of the crate compiles under `#![deny(unsafe_code)]`.
