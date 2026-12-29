@@ -463,11 +463,12 @@ fn eval_setting_changes_reconcile_live_cards() {
         s.set_query_text("sunrise");
         s.maybe_schedule_live_eval();
         assert!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .is_some_and(|e| e.is_loading() && e.module == crate::eval::EvalModule::Sun)
         );
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
     });
     rt.frame(1.0 / 60.0);
@@ -475,21 +476,21 @@ fn eval_setting_changes_reconcile_live_cards() {
 
     // Disabling sun reconciles immediately, cancels in-flight generations, and drops the card.
     rt.update(|s, tx| {
-        let stale_generation = s.live_eval_generation;
+        let stale_generation = s.eval.live_generation;
         s.toggle_eval_flag("sun");
         assert!(!s.settings.evaluation.enable_sun);
-        assert!(s.live_eval.is_none());
-        assert!(s.live_eval_intent.is_none());
+        assert!(s.eval.live.is_none());
+        assert!(s.eval.live_intent.is_none());
         s.finish_live_eval(stale_generation, "sunrise".into(), Ok(parsed_sun()), tx);
-        assert!(s.live_eval.is_none());
+        assert!(s.eval.live.is_none());
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.results.iter().all(|row| row.title != "06:47"));
 
     // Search rendering also gates a stale live card when its source is disabled.
     rt.update(|s, _| {
-        s.live_eval = Some(parsed_sun());
-        s.live_eval_intent = None;
+        s.eval.live = Some(parsed_sun());
+        s.eval.live_intent = None;
         s.invalidate_snapshot();
         s.recompute(false);
     });
@@ -499,18 +500,18 @@ fn eval_setting_changes_reconcile_live_cards() {
     rt.update(|s, tx| {
         s.toggle_eval_flag("sun");
         assert!(s.settings.evaluation.enable_sun);
-        assert!(s.live_eval.as_ref().is_some_and(|e| e.is_loading()));
-        let generation = s.live_eval_generation;
+        assert!(s.eval.live.as_ref().is_some_and(|e| e.is_loading()));
+        let generation = s.eval.live_generation;
         s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.results[0].title, "06:47");
-    let before_location_generation = rt.state.live_eval_generation;
+    let before_location_generation = rt.state.eval.live_generation;
     rt.update(|s, _| {
-        s.eval_location_draft = rune::TextEdit::new("London");
+        s.eval.location_draft = rune::TextEdit::new("London");
         s.apply_eval_settings();
         assert_eq!(s.settings.evaluation.default_location, "London");
-        assert!(s.live_eval_generation > before_location_generation);
-        assert!(s.live_eval.as_ref().is_some_and(|e| e.is_loading()));
+        assert!(s.eval.live_generation > before_location_generation);
+        assert!(s.eval.live.as_ref().is_some_and(|e| e.is_loading()));
     });
 }

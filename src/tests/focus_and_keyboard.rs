@@ -116,9 +116,10 @@ fn settings_plugin_subtab_strip_supports_keyboard_activation() {
 fn eval_history_down_arrow_traverses_rows() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.eval_history
+        s.eval
+            .history
             .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
-        s.eval_history.record_raw(
+        s.eval.history.record_raw(
             crate::eval::EvalModule::Math,
             "3*3",
             "3*3",
@@ -126,7 +127,7 @@ fn eval_history_down_arrow_traverses_rows() {
             "9",
             s.now + 1,
         );
-        s.eval_history.record_raw(
+        s.eval.history.record_raw(
             crate::eval::EvalModule::Math,
             "4*4",
             "4*4",

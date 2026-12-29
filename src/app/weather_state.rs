@@ -9,7 +9,7 @@ impl AppState {
         weather::result_from_snapshot(
             raw_query,
             snapshot,
-            &self.locale,
+            &self.eval.locale,
             self.settings.evaluation.weather_unit,
         )
     }
@@ -18,7 +18,7 @@ impl AppState {
         self.settings
             .evaluation
             .weather_unit
-            .for_imperial(self.locale.uses_imperial)
+            .for_imperial(self.eval.locale.uses_imperial)
     }
 
     pub(crate) fn selected_weather_snapshot(&self) -> Option<weather::WeatherSnapshot> {
@@ -181,8 +181,8 @@ impl AppState {
         let intent = crate::eval::live::LiveIntent::Weather {
             city: city.to_owned(),
         };
-        if !force && self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some() {
-            if let Some(cur) = &mut self.live_eval {
+        if !force && self.eval.live_intent.as_ref() == Some(&intent) && self.eval.live.is_some() {
+            if let Some(cur) = &mut self.eval.live {
                 cur.raw_input = q;
             }
             self.invalidate_snapshot();
@@ -195,8 +195,8 @@ impl AppState {
         };
         if let Some(snapshot) = cached {
             let result = self.weather_result(&snapshot, &q);
-            self.live_eval_intent = Some(intent);
-            self.live_eval = Some(result);
+            self.eval.live_intent = Some(intent);
+            self.eval.live = Some(result);
             self.weather_error = None;
             self.invalidate_snapshot();
             if city.is_empty() {
@@ -206,10 +206,10 @@ impl AppState {
             }
             return;
         }
-        let generation = self.live_eval_generation.wrapping_add(1);
-        self.live_eval_generation = generation;
-        self.live_eval_intent = Some(intent.clone());
-        self.live_eval = Some(crate::eval::live::loading_placeholder(&q, &intent));
+        let generation = self.eval.live_generation.wrapping_add(1);
+        self.eval.live_generation = generation;
+        self.eval.live_intent = Some(intent.clone());
+        self.eval.live = Some(crate::eval::live::loading_placeholder(&q, &intent));
         self.invalidate_snapshot();
         if city.is_empty() {
             self.ensure_local_weather(force);
@@ -248,8 +248,8 @@ impl AppState {
             q.as_str()
         };
         let result = self.weather_result(&snapshot, raw);
-        self.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather { city });
-        self.live_eval = Some(result);
+        self.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather { city });
+        self.eval.live = Some(result);
     }
 
     pub(super) fn persist_weather_cache(&self) {
@@ -349,7 +349,7 @@ impl AppState {
                 || {
                     (self.query.text.trim().is_empty()
                         && matches!(
-                            self.live_eval_intent,
+                            self.eval.live_intent,
                             Some(crate::eval::live::LiveIntent::Weather { .. })
                         ))
                     .then_some(crate::eval::live::LiveIntent::Weather {
@@ -373,12 +373,12 @@ impl AppState {
         if current_weather_query
             && !has_snapshot
             && matches!(
-                self.live_eval_intent,
+                self.eval.live_intent,
                 Some(crate::eval::live::LiveIntent::Weather { .. })
             )
         {
-            self.live_eval = None;
-            self.live_eval_intent = None;
+            self.eval.live = None;
+            self.eval.live_intent = None;
         }
         if current_weather_query && self.subview != Some(SubView::Weather) {
             self.notice = Some(Notice::error(err));

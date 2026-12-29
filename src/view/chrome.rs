@@ -240,7 +240,7 @@ pub(super) fn header(s: &AppState) -> El {
         && !s.query.text.contains('\n')
         && (s.results.first().is_some_and(|r| r.eval.is_some())
             || s.query.text.trim_start().starts_with('=')
-            || s.live_intent_active);
+            || s.eval.live_intent_active);
 
     let mut input = text_input(active_query_edit(s), theme::style(19.0, 450.0))
         .key(QUERY_KEY)

@@ -247,7 +247,7 @@ impl AppState {
         }
         self.search_pending = false;
         self.results = output.rows;
-        self.calc_error = output.calc_error;
+        self.eval.calc_error = output.calc_error;
         self.rebuild_entries();
         self.clipboard.count = self.clipboard.store.len();
         self.catalog.window_count = self.catalog.windows.len();

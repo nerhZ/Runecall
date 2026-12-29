@@ -1256,7 +1256,7 @@ fn failed_live_card_reopen_reschedules_live_eval() {
     rt.update(|s, _| s.set_query_text("drive from paris to lyon"));
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
-        s.live_eval = Some(EvaluationResult::new(
+        s.eval.live = Some(EvaluationResult::new(
             EvalModule::Travel,
             "drive from paris to lyon",
             "paris to lyon",
@@ -1268,7 +1268,7 @@ fn failed_live_card_reopen_reschedules_live_eval() {
                 label: "Open Route in Maps".into(),
             }],
         ));
-        s.live_eval_intent = Some(crate::eval::live::LiveIntent::Travel {
+        s.eval.live_intent = Some(crate::eval::live::LiveIntent::Travel {
             origin: "paris".into(),
             destination: "lyon".into(),
         });
@@ -1298,7 +1298,8 @@ fn failed_live_card_reopen_reschedules_live_eval() {
     );
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|result| result.is_loading()),
         "live eval should be re-armed after a failed reopen"

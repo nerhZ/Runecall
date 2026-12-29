@@ -264,9 +264,9 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
         rt.presented_focus_key()
     );
     rt.update(|s, _| {
-        let focused = s.rem_base_draft.focused;
-        s.rem_base_draft = rune::TextEdit::new("20");
-        s.rem_base_draft.focused = focused;
+        let focused = s.eval.rem_base_draft.focused;
+        s.eval.rem_base_draft = rune::TextEdit::new("20");
+        s.eval.rem_base_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
@@ -756,9 +756,10 @@ fn hidden_pinned_keyboard_unpins_and_keeps_focus_in_view() {
 fn eval_history_keyboard_uses_and_removes_entries() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.eval_history
+        s.eval
+            .history
             .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
-        s.eval_history.record_raw(
+        s.eval.history.record_raw(
             crate::eval::EvalModule::Math,
             "3*3",
             "3*3",
@@ -782,11 +783,11 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     // Remove deletes the entry and stays in the view with focus somewhere useful.
     rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
     rt.frame(1.0 / 60.0);
-    let before = rt.state.eval_history.entries.len();
+    let before = rt.state.eval.history.entries.len();
     rt.update(|_, tx| tx.focus("eval-hist-rm-0", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.eval_history.entries.len(), before - 1);
+    assert_eq!(rt.state.eval.history.entries.len(), before - 1);
     assert_eq!(rt.state.subview, Some(SubView::EvalHistory));
     let focus = rt.presented_focus_key();
     assert_eq!(
@@ -798,7 +799,8 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     // Enter on a row copies the result and closes with the HUD.
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.eval_history
+        s.eval
+            .history
             .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
     });
     rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));
@@ -938,7 +940,8 @@ fn subview_content_arrows_stay_out_of_headers() {
     // Evaluation History: Up from the first row must not focus Clear All or Back.
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.eval_history
+        s.eval
+            .history
             .record_raw(crate::eval::EvalModule::Math, "2+2", "2+2", "4", "4", s.now);
     });
     rt.update(|s, tx| s.open_subview(SubView::EvalHistory, tx));

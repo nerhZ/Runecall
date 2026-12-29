@@ -309,7 +309,7 @@ fn screen_ocr_view(s: &AppState) -> El {
 
 fn eval_history_view(s: &AppState) -> El {
     let mut list = col().w_full().gap(4.0);
-    if s.eval_history.entries.is_empty() {
+    if s.eval.history.entries.is_empty() {
         list = list.child(
             el().w_full().py(28.0).center().child(
                 text("No evaluation history yet. Try 52% of 900, 100 usd in gbp, or weather.")
@@ -318,7 +318,7 @@ fn eval_history_view(s: &AppState) -> El {
             ),
         );
     } else {
-        for (idx, entry) in s.eval_history.entries.iter().enumerate() {
+        for (idx, entry) in s.eval.history.entries.iter().enumerate() {
             let raw = entry.raw_input.clone();
             let raw_del = entry.raw_input.clone();
             let copy_val = entry.copy_value.clone();

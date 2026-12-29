@@ -15,7 +15,7 @@ fn install_london_weather(state: &mut AppState) {
 
 fn force_metric_locale(state: &mut AppState) {
     state.settings.evaluation.locale = "en-GB".to_owned();
-    state.locale = crate::eval::LocaleFormat::for_tag("en-GB");
+    state.eval.locale = crate::eval::LocaleFormat::for_tag("en-GB");
 }
 
 #[test]
@@ -139,7 +139,8 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
     assert_eq!(rt.state.weather_hero_token, 2);
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.formatted_output == "52°F · Overcast")
     );
@@ -166,7 +167,8 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
     assert_eq!(rt.state.query.text, "weather");
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.formatted_output == "52°F · Overcast"),
         "the compact card reflects the selected unit after closing"
@@ -240,7 +242,7 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
         force_metric_locale(s);
         s.set_query_text("w");
         assert!(
-            s.live_eval.as_ref().is_some_and(|eval| eval.is_loading()),
+            s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()),
             "a cold weather lookup starts with a loading card"
         );
         let snapshot = fixtures::demo_weather_snapshot(s.now, None);
@@ -261,7 +263,8 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
         assert!(s.weather_error.is_none());
         assert!(s.weather_cache.auto_snapshot().is_some());
         assert_eq!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .map(|eval| eval.formatted_output.as_str()),
             Some("9°C · Overcast")
@@ -278,7 +281,8 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
         assert!(s.weather_inflight.is_empty());
         assert_eq!(s.weather_error.as_deref(), Some("offline"));
         assert_eq!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .map(|eval| eval.formatted_output.as_str()),
             Some("9°C · Overcast"),
@@ -415,7 +419,8 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
     assert!(rt.find("weather-placeholder").is_none());
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.formatted_output == "11°C · Overcast")
     );
@@ -462,7 +467,8 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
     assert_rect(&rt, "weather-hourly", initial_hourly);
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.formatted_output == "18°C · Overcast")
     );
@@ -581,10 +587,10 @@ fn weather_default_location_reaches_local_requests() {
         s.weather_cache.auto_source = Some("paris".to_owned());
         s.weather_cache.upsert(snapshot);
         s.settings.evaluation.default_location = "Old".to_owned();
-        s.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather {
+        s.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather {
             city: String::new(),
         });
-        s.eval_location_draft = rune::TextEdit::new("Paris");
+        s.eval.location_draft = rune::TextEdit::new("Paris");
         s.apply_eval_settings();
     });
     match rx.try_recv().expect("forced idle local request") {
@@ -613,7 +619,7 @@ fn clearing_default_location_requests_ip_geolocation() {
         s.weather_cache.auto_source = Some("paris".to_owned());
         s.weather_cache.upsert(paris);
         s.settings.evaluation.default_location = "Paris".to_owned();
-        s.eval_location_draft = rune::TextEdit::new("");
+        s.eval.location_draft = rune::TextEdit::new("");
         s.apply_eval_settings();
     });
     match rx
@@ -683,7 +689,7 @@ fn forced_default_location_change_replaces_inflight_and_rejects_stale_outcome() 
         _ => panic!("expected Local request"),
     }
     rt.update(|s, _| {
-        s.eval_location_draft = rune::TextEdit::new("London");
+        s.eval.location_draft = rune::TextEdit::new("London");
         s.apply_eval_settings();
     });
     match rx.try_recv().expect("forced London Local request") {
@@ -746,7 +752,8 @@ fn stale_compact_city_weather_results_are_discarded() {
     });
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.is_loading())
     );
@@ -765,14 +772,14 @@ fn stale_compact_city_weather_results_are_discarded() {
             tx,
         );
         assert!(s.weather_cache.snapshot_for_city("tokyo").is_none());
-        assert!(s.live_eval.as_ref().is_some_and(|eval| eval.is_loading()));
+        assert!(s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()));
         s.finish_weather_error(
             city_inflight_key("tokyo"),
             "Location not found".to_owned(),
             tx,
         );
         assert!(s.notice.is_none());
-        assert!(s.live_eval.as_ref().is_some_and(|eval| eval.is_loading()));
+        assert!(s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()));
 
         let snapshot =
             fixtures::demo_weather_snapshot(s.now, Some(("London", "GB", 51.5072, -0.1276)));
@@ -788,7 +795,7 @@ fn stale_compact_city_weather_results_are_discarded() {
             tx,
         );
         assert!(s.weather_cache.snapshot_for_city("london").is_some());
-        assert!(s.live_eval.as_ref().is_some_and(|eval| !eval.is_loading()));
+        assert!(s.eval.live.as_ref().is_some_and(|eval| !eval.is_loading()));
     });
 }
 
@@ -799,12 +806,13 @@ fn compact_city_error_clears_loading_with_cached_local() {
         force_metric_locale(s);
         fixtures::install_demo_weather(s);
         s.set_query_text("weather nowhere");
-        assert!(s.live_eval.as_ref().is_some_and(|eval| eval.is_loading()));
+        assert!(s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()));
         s.finish_weather_error("city:nowhere".into(), "Location not found".into(), tx);
     });
     assert!(
         !rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|eval| eval.is_loading())
     );

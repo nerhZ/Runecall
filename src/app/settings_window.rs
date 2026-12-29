@@ -764,7 +764,7 @@ impl AppState {
     }
 
     pub(super) fn eval_history_initial_focus_key(&self) -> &'static str {
-        if self.eval_history.entries.is_empty() {
+        if self.eval.history.entries.is_empty() {
             "eval-hist-back"
         } else {
             "eval-hist-0"

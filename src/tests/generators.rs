@@ -188,8 +188,8 @@ fn generator_search_handles_cidr_and_hash_cards() {
         let result =
             crate::eval::live::public_ip::parse_response("public ip", r#"{"ip":"203.0.113.7"}"#)
                 .unwrap();
-        s.live_eval = Some(result);
-        s.live_eval_intent = Some(crate::eval::live::LiveIntent::PublicIp);
+        s.eval.live = Some(result);
+        s.eval.live_intent = Some(crate::eval::live::LiveIntent::PublicIp);
         s.invalidate_snapshot();
         s.set_query_text("public ip");
     });
@@ -371,7 +371,7 @@ fn commands_are_discoverable_and_rank_above_clipboard() {
             .is_some_and(|e| e.is_loading())
     );
     rt.update(|s, _| {
-        s.live_eval = Some(
+        s.eval.live = Some(
             crate::eval::live::public_ip::parse_response("my ip", r#"{"ip":"203.0.113.7"}"#)
                 .unwrap(),
         );

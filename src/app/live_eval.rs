@@ -4,24 +4,24 @@ impl AppState {
     pub(super) fn schedule_live_eval(&mut self, force: bool) {
         let q = self.query.text.clone();
         if self.scope != Scope::All {
-            self.live_intent_active = false;
-            let generation = self.live_eval_generation.wrapping_add(1);
-            self.live_eval_generation = generation;
-            if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+            self.eval.live_intent_active = false;
+            let generation = self.eval.live_generation.wrapping_add(1);
+            self.eval.live_generation = generation;
+            if self.eval.live.is_some() || self.eval.live_intent.is_some() {
                 self.invalidate_snapshot();
             }
-            self.live_eval = None;
-            self.live_eval_intent = None;
-            if let Some(svc) = &self.live_eval_service {
+            self.eval.live = None;
+            self.eval.live_intent = None;
+            if let Some(svc) = &self.eval.live_service {
                 svc.cancel(generation);
             }
             return;
         }
         if q.trim().is_empty() {
-            self.live_intent_active = false;
-            let generation = self.live_eval_generation.wrapping_add(1);
-            self.live_eval_generation = generation;
-            if let Some(svc) = &self.live_eval_service {
+            self.eval.live_intent_active = false;
+            let generation = self.eval.live_generation.wrapping_add(1);
+            self.eval.live_generation = generation;
+            if let Some(svc) = &self.eval.live_service {
                 svc.cancel(generation);
             }
             let cached = if self.settings.evaluation.enable_weather {
@@ -31,13 +31,13 @@ impl AppState {
             };
             if let Some(snapshot) = cached {
                 let result = self.weather_result(&snapshot, "weather");
-                self.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather {
+                self.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather {
                     city: String::new(),
                 });
-                self.live_eval = Some(result);
+                self.eval.live = Some(result);
             } else {
-                self.live_eval = None;
-                self.live_eval_intent = None;
+                self.eval.live = None;
+                self.eval.live_intent = None;
             }
             if self.settings.evaluation.enable_weather {
                 self.ensure_local_weather(force);
@@ -46,7 +46,7 @@ impl AppState {
             return;
         }
         let intent = crate::eval::live::detect_intent(&q, &self.settings.evaluation);
-        self.live_intent_active = intent.is_some();
+        self.eval.live_intent_active = intent.is_some();
         if let Some(crate::eval::live::LiveIntent::Weather { city }) = &intent {
             let city = city.clone();
             self.schedule_weather_live_eval(&city, force);
@@ -57,38 +57,38 @@ impl AppState {
             // the existing loaded/loading card intact with zero flicker and no extra HTTP fetch.
             // Do not advance the generation here: an in-flight request for the same intent stays
             // valid, while forced refreshes and reopen flows advance it below.
-            if !force && self.live_eval_intent.as_ref() == Some(&intent) && self.live_eval.is_some()
+            if !force && self.eval.live_intent.as_ref() == Some(&intent) && self.eval.live.is_some()
             {
-                if let Some(cur) = &mut self.live_eval {
+                if let Some(cur) = &mut self.eval.live {
                     cur.raw_input = q;
                 }
                 self.invalidate_snapshot();
                 return;
             }
-            let generation = self.live_eval_generation.wrapping_add(1);
-            self.live_eval_generation = generation;
-            self.live_eval_intent = Some(intent.clone());
-            self.live_eval = Some(crate::eval::live::loading_placeholder(&q, &intent));
+            let generation = self.eval.live_generation.wrapping_add(1);
+            self.eval.live_generation = generation;
+            self.eval.live_intent = Some(intent.clone());
+            self.eval.live = Some(crate::eval::live::loading_placeholder(&q, &intent));
             self.invalidate_snapshot();
-            if let Some(svc) = &self.live_eval_service {
+            if let Some(svc) = &self.eval.live_service {
                 svc.request(crate::eval::live::LiveRequest {
                     generation,
                     query: q,
                     intent,
                     default_location: self.settings.evaluation.default_location.clone(),
-                    locale: self.locale.clone(),
+                    locale: self.eval.locale.clone(),
                     force,
                 });
             }
         } else {
-            let generation = self.live_eval_generation.wrapping_add(1);
-            self.live_eval_generation = generation;
-            if self.live_eval.is_some() || self.live_eval_intent.is_some() {
-                self.live_eval = None;
-                self.live_eval_intent = None;
+            let generation = self.eval.live_generation.wrapping_add(1);
+            self.eval.live_generation = generation;
+            if self.eval.live.is_some() || self.eval.live_intent.is_some() {
+                self.eval.live = None;
+                self.eval.live_intent = None;
                 self.invalidate_snapshot();
             }
-            if let Some(svc) = &self.live_eval_service {
+            if let Some(svc) = &self.eval.live_service {
                 svc.cancel(generation);
             }
         }
@@ -115,7 +115,7 @@ impl AppState {
         result: Result<crate::eval::EvaluationResult, String>,
         tx: &mut Tx,
     ) {
-        if generation != self.live_eval_generation {
+        if generation != self.eval.live_generation {
             return;
         }
         if !self.visible || self.scope != Scope::All {
@@ -125,11 +125,11 @@ impl AppState {
         match result {
             Ok(mut eval_res) => {
                 eval_res.raw_input = self.query.text.clone();
-                self.live_eval = Some(eval_res);
+                self.eval.live = Some(eval_res);
             }
             Err(err) => {
-                self.live_eval = None;
-                self.live_eval_intent = None;
+                self.eval.live = None;
+                self.eval.live_intent = None;
                 self.notice = Some(Notice::error(err));
             }
         }
@@ -174,7 +174,7 @@ impl AppState {
     }
 
     pub fn apply_eval_settings(&mut self) {
-        let rem_str = self.rem_base_draft.text.trim();
+        let rem_str = self.eval.rem_base_draft.text.trim();
         let Some(rem_px) = rem_str
             .parse::<f64>()
             .ok()
@@ -186,23 +186,23 @@ impl AppState {
             return;
         };
         let before_eval = self.settings.evaluation.clone();
-        let before_locale = self.locale.clone();
+        let before_locale = self.eval.locale.clone();
         self.settings.evaluation.rem_base_px = rem_px;
         self.settings.evaluation.default_currency =
-            self.eval_currency_draft.text.trim().to_ascii_uppercase();
-        self.settings.evaluation.locale = self.eval_locale_draft.text.trim().to_owned();
-        self.settings.evaluation.default_time_zone = self.eval_tz_draft.text.trim().to_owned();
-        self.settings.evaluation.default_location = self.eval_location_draft.text.trim().to_owned();
+            self.eval.currency_draft.text.trim().to_ascii_uppercase();
+        self.settings.evaluation.locale = self.eval.locale_draft.text.trim().to_owned();
+        self.settings.evaluation.default_time_zone = self.eval.tz_draft.text.trim().to_owned();
+        self.settings.evaluation.default_location = self.eval.location_draft.text.trim().to_owned();
         let live_inputs_changed = before_eval.default_location
             != self.settings.evaluation.default_location
             || before_eval.locale != self.settings.evaluation.locale;
-        self.locale = crate::eval::LocaleFormat::resolve(
+        self.eval.locale = crate::eval::LocaleFormat::resolve(
             &self.settings.evaluation.locale,
             &self.settings.evaluation.default_currency,
         );
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation = before_eval;
-            self.locale = before_locale;
+            self.eval.locale = before_locale;
             self.settings_notice = Some(Notice::error(format!(
                 "Could not save evaluation settings: {err}"
             )));

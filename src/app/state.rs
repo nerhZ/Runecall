@@ -15,3 +15,5 @@ mod clipboard;
 pub(crate) use clipboard::ClipboardState;
 mod catalog;
 pub(crate) use catalog::CatalogState;
+mod eval;
+pub(crate) use eval::EvalState;

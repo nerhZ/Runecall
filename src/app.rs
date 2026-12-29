@@ -451,7 +451,7 @@ pub struct AppState {
     pub results: Vec<ResultRow>,
     pub entries: Vec<ListEntry>,
     pub show_sections: bool,
-    pub calc_error: Option<String>,
+    pub eval: EvalState,
     pub modal: Modal,
     pub notice: Option<Notice>,
 
@@ -534,14 +534,6 @@ pub struct AppState {
     pub lib_name: TextEdit,
     pub lib_target: TextEdit,
     pub lib_extra: TextEdit,
-    pub currency: crate::eval::CurrencyRates,
-    pub eval_history: crate::eval::EvalHistory,
-    pub locale: crate::eval::LocaleFormat,
-    pub live_eval: Option<crate::eval::EvaluationResult>,
-    pub live_eval_intent: Option<crate::eval::live::LiveIntent>,
-    pub live_intent_active: bool,
-    pub live_eval_generation: u64,
-    live_eval_service: Option<crate::eval::live::LiveEvalService>,
     pub weather_cache: crate::eval::live::weather::WeatherCache,
     pub weather_inflight: HashSet<String>,
     pub weather_search_cache: HashMap<String, Vec<crate::eval::live::weather::WeatherPlace>>,
@@ -563,11 +555,6 @@ pub struct AppState {
     /// Keep Weather data updates stationary except for the temperature roll.
     pub weather_stationary: bool,
     pub(crate) weather_service: Option<crate::eval::live::weather::WeatherService>,
-    pub rem_base_draft: TextEdit,
-    pub eval_currency_draft: TextEdit,
-    pub eval_locale_draft: TextEdit,
-    pub eval_tz_draft: TextEdit,
-    pub eval_location_draft: TextEdit,
     pub appearance: AppearanceState,
 
     // Scroll metrics reported by Rune scroll viewports (points).

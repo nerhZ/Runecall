@@ -6,14 +6,14 @@ fn forced_live_eval_refresh_rejects_older_generation_responses() {
     rt.update(|s, tx| {
         s.set_query_text("public ip");
         s.maybe_schedule_live_eval();
-        let first_generation = s.live_eval_generation;
-        assert!(s.live_eval.is_some());
+        let first_generation = s.eval.live_generation;
+        assert!(s.eval.live.is_some());
         // Same-intent typing refresh keeps the generation so an in-flight request stays valid.
         s.maybe_schedule_live_eval();
-        assert_eq!(s.live_eval_generation, first_generation);
+        assert_eq!(s.eval.live_generation, first_generation);
 
         s.refresh_public_ip(tx);
-        let refresh_generation = s.live_eval_generation;
+        let refresh_generation = s.eval.live_generation;
         assert!(refresh_generation > first_generation);
 
         let stale = crate::eval::EvaluationResult::new(
@@ -27,7 +27,8 @@ fn forced_live_eval_refresh_rejects_older_generation_responses() {
         );
         s.finish_live_eval(first_generation, "public ip".into(), Ok(stale), tx);
         assert!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .is_some_and(|result| result.is_loading()),
             "stale response must not overwrite the forced refresh placeholder"
@@ -49,11 +50,12 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.set_query_text("sunrise in Tokyo");
         s.maybe_schedule_live_eval();
         assert!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Sun })
         );
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         let result = crate::eval::live::sun::parse_sun(
             "sunrise in Tokyo",
             "Tokyo, JP",
@@ -73,10 +75,10 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
     rt.update(|s, tx| {
         s.set_query_text("aqi in London");
         s.maybe_schedule_live_eval();
-        assert!(s.live_eval.as_ref().is_some_and(|e| {
+        assert!(s.eval.live.as_ref().is_some_and(|e| {
             e.is_loading() && e.module == crate::eval::EvalModule::AirQuality
         }));
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         let result = crate::eval::live::air_quality::parse_air_quality(
             "aqi in London",
             "London, GB",
@@ -93,11 +95,12 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.set_query_text("uv in Lisbon");
         s.maybe_schedule_live_eval();
         assert!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Uv })
         );
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         let result = crate::eval::live::air_quality::parse_air_quality(
             "uv in Lisbon",
             "Lisbon, PT",
@@ -114,11 +117,11 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.set_query_text("holidays in Japan");
         s.maybe_schedule_live_eval();
         assert!(
-            s.live_eval.as_ref().is_some_and(|e| {
+            s.eval.live.as_ref().is_some_and(|e| {
                 e.is_loading() && e.module == crate::eval::EvalModule::Holiday
             })
         );
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         let country = crate::eval::live::holidays::country_for_code("JP").unwrap();
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
         let result = crate::eval::live::holidays::parse_next_holiday(
@@ -137,11 +140,12 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.set_query_text("dns github.com");
         s.maybe_schedule_live_eval();
         assert!(
-            s.live_eval
+            s.eval
+                .live
                 .as_ref()
                 .is_some_and(|e| { e.is_loading() && e.module == crate::eval::EvalModule::Dns })
         );
-        let generation = s.live_eval_generation;
+        let generation = s.eval.live_generation;
         let query = crate::eval::live::dns::parse_query("dns github.com").unwrap();
         let result = crate::eval::live::dns::parse_response(
             "dns github.com",
@@ -169,7 +173,7 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
             s.set_query_text(query);
             s.maybe_schedule_live_eval();
             assert!(
-                s.live_eval.is_none(),
+                s.eval.live.is_none(),
                 "{query} must not schedule a live lookup when disabled"
             );
         }

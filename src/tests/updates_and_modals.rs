@@ -756,7 +756,7 @@ fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
     assert!(!persisted.evaluation.syntax_highlighting);
 
     rt.update(|s, _| {
-        s.rem_base_draft = rune::TextEdit::new("NaN");
+        s.eval.rem_base_draft = rune::TextEdit::new("NaN");
         s.apply_eval_settings();
     });
     assert!(
@@ -768,7 +768,7 @@ fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
     assert_eq!(rt.state.settings.evaluation.rem_base_px, 16.0);
 
     rt.update(|s, _| {
-        s.rem_base_draft = rune::TextEdit::new("20");
+        s.eval.rem_base_draft = rune::TextEdit::new("20");
         s.apply_eval_settings();
     });
     assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
@@ -887,7 +887,7 @@ fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
         s.set_query_text("weather");
-        let stale_generation = s.live_eval_generation;
+        let stale_generation = s.eval.live_generation;
         s.hide(tx);
         let fake = crate::eval::EvaluationResult::new(
             crate::eval::EvalModule::Weather,
@@ -900,11 +900,11 @@ fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
         );
         s.finish_live_eval(stale_generation, "weather".into(), Ok(fake), tx);
         assert!(!s.visible);
-        assert!(s.live_eval.is_none());
+        assert!(s.eval.live.is_none());
     });
     rt.update(|s, tx| {
         s.visible = true;
-        s.live_eval = Some(crate::eval::EvaluationResult::new(
+        s.eval.live = Some(crate::eval::EvaluationResult::new(
             crate::eval::EvalModule::Weather,
             "weather",
             "weather",
@@ -914,6 +914,6 @@ fn stale_live_eval_results_are_ignored_after_hide_and_clear() {
             Vec::new(),
         ));
         s.clear_query(tx);
-        assert!(s.live_eval.is_none());
+        assert!(s.eval.live.is_none());
     });
 }

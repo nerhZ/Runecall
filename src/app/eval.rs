@@ -69,9 +69,9 @@ impl AppState {
     }
 
     pub fn set_currency_rates(&mut self, rates: crate::eval::CurrencyRates, notify: bool) {
-        self.currency = rates;
+        self.eval.currency = rates;
         if notify {
-            self.set_context_notice(Notice::success(if self.currency.crypto_live {
+            self.set_context_notice(Notice::success(if self.eval.currency.crypto_live {
                 "Updated fiat & crypto rates"
             } else {
                 "Updated fiat currency rates"
@@ -99,12 +99,12 @@ impl AppState {
     pub fn record_eval_row(&mut self, row: &ResultRow) {
         if let Some(eval) = &row.eval {
             if !eval.is_loading() {
-                self.eval_history.record(eval, self.now);
+                self.eval.history.record(eval, self.now);
                 self.persist_eval_history();
                 self.invalidate_snapshot();
             }
         } else if let Action::CopyCalculator { expression, value } = &row.action {
-            self.eval_history.record_raw(
+            self.eval.history.record_raw(
                 crate::eval::EvalModule::Math,
                 expression,
                 expression,
@@ -119,12 +119,12 @@ impl AppState {
 
     pub fn persist_eval_history(&self) {
         if let Some(path) = &self.paths.eval_history {
-            let _ = crate::eval::history::save_file(path, &self.eval_history, self.now);
+            let _ = crate::eval::history::save_file(path, &self.eval.history, self.now);
         }
     }
 
     pub fn clear_eval_history(&mut self) {
-        self.eval_history.clear();
+        self.eval.history.clear();
         self.persist_eval_history();
         self.invalidate_snapshot();
         self.recompute(false);
@@ -132,7 +132,7 @@ impl AppState {
     }
 
     pub fn remove_eval_history(&mut self, raw_input: &str) {
-        self.eval_history.remove(raw_input);
+        self.eval.history.remove(raw_input);
         self.persist_eval_history();
         self.invalidate_snapshot();
         self.recompute(false);

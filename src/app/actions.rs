@@ -244,11 +244,11 @@ impl AppState {
                         }
                         return;
                     }
-                    self.eval_history.record(eval, self.now);
+                    self.eval.history.record(eval, self.now);
                     self.persist_eval_history();
                     self.invalidate_snapshot();
                 } else if !value.trim().is_empty() {
-                    self.eval_history.record_raw(
+                    self.eval.history.record_raw(
                         crate::eval::EvalModule::Math,
                         &expression,
                         &expression,

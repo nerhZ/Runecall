@@ -1734,7 +1734,7 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     // Incomplete live/dev forms show their ALMOST hints instead of starting bad lookups/errors.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "weather in");
-    assert!(rt.state.live_eval.is_none());
+    assert!(rt.state.eval.live.is_none());
     assert_eq!(rt.state.results[0].id, "eval-predict:weather ");
     assert!(rt.state.results[0].almost);
     assert!(
@@ -1822,12 +1822,13 @@ fn mid_command_hints_persist_and_transition_to_eval_cards() {
     paste(&mut rt, "forecast for london");
     assert!(
         rt.state
-            .live_eval
+            .eval
+            .live
             .as_ref()
             .is_some_and(|result| result.is_loading())
     );
     assert!(matches!(
-        rt.state.live_eval_intent,
+        rt.state.eval.live_intent,
         Some(crate::eval::live::LiveIntent::Weather { ref city }) if city == "london"
     ));
 

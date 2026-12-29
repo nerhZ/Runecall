@@ -52,11 +52,11 @@ impl AppState {
             hidden: self.local.hidden.clone(),
             aliases: self.local.aliases.clone(),
             clip_filter: self.clip_filter,
-            eval_history: self.eval_history.entries.clone(),
-            currency: self.currency.clone(),
+            eval_history: self.eval.history.entries.clone(),
+            currency: self.eval.currency.clone(),
             eval_config: self.settings.evaluation.clone(),
-            locale: self.locale.clone(),
-            live_eval: self.live_eval.clone(),
+            locale: self.eval.locale.clone(),
+            live_eval: self.eval.live.clone(),
             options: self.search_options(),
             files: Arc::clone(&self.files),
             timers: self.timers.data.clone(),
@@ -80,17 +80,17 @@ impl AppState {
     }
 
     pub(super) fn cancel_inflight_live_eval(&mut self) {
-        self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
-        if let Some(service) = &self.live_eval_service {
-            service.cancel(self.live_eval_generation);
+        self.eval.live_generation = self.eval.live_generation.wrapping_add(1);
+        if let Some(service) = &self.eval.live_service {
+            service.cancel(self.eval.live_generation);
         }
-        if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+        if self.eval.live.is_some() || self.eval.live_intent.is_some() {
             self.invalidate_snapshot();
         }
-        self.live_intent_active =
+        self.eval.live_intent_active =
             crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).is_some();
-        self.live_eval = None;
-        self.live_eval_intent = None;
+        self.eval.live = None;
+        self.eval.live_intent = None;
     }
 
     pub(super) fn cancel_capture_operations(&mut self) {
@@ -160,7 +160,7 @@ impl AppState {
         self.activate_aero_backdrop(tx);
         let preserve_form = self.plugin_form_preserved_across_hide();
         self.query = TextEdit::new("");
-        self.live_intent_active = false;
+        self.eval.live_intent_active = false;
         self.query.focused = !preserve_form;
         self.scope = Scope::All;
         self.emoji_tab = crate::emoji::EmojiTab::Emoji;
@@ -184,9 +184,9 @@ impl AppState {
         if !preserve_form {
             self.subview = None;
         }
-        self.calc_error = None;
-        self.live_eval = None;
-        self.live_eval_intent = None;
+        self.eval.calc_error = None;
+        self.eval.live = None;
+        self.eval.live_intent = None;
         self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
         self.weather_city_query = TextEdit::new("");
         self.weather_search_results.clear();
@@ -207,7 +207,7 @@ impl AppState {
         self.reload_plugins();
         if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
             let cache = dir.join("currency.json");
-            if self.currency.is_stale(self.now) {
+            if self.eval.currency.is_stale(self.now) {
                 self.host.refresh_currency(cache, self.now, false);
             }
         }

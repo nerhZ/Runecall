@@ -33,7 +33,7 @@ fn eval_history_arrow_keys_move_between_entries() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         for (i, q) in ["2+2", "3*3", "4*4"].iter().enumerate() {
-            s.eval_history.record_raw(
+            s.eval.history.record_raw(
                 crate::eval::EvalModule::Math,
                 q,
                 q,

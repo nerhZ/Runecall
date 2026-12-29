@@ -686,7 +686,10 @@ fn calculator_runs_inline_and_copies_formatted_result() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "=1/0");
     assert!(rt.state.results.is_empty());
-    assert_eq!(rt.state.calc_error.as_deref(), Some("Division by zero"));
+    assert_eq!(
+        rt.state.eval.calc_error.as_deref(),
+        Some("Division by zero")
+    );
     assert!(rt.find("empty").is_some());
     send(&mut rt, key(Key::Enter));
     assert!(host.copied().is_empty());

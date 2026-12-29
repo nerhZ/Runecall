@@ -67,7 +67,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
             format!("No indexed file matched “{needle}”. Try fewer characters after f."),
         ))
     };
-    let (glyph, title, subtitle) = if let Some(error) = &s.calc_error {
+    let (glyph, title, subtitle) = if let Some(error) = &s.eval.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
     } else if s.subview.is_none() && crate::path_browse::parse_path_query(query).is_some() {
         (

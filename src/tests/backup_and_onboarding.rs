@@ -410,10 +410,10 @@ fn backup_import_refreshes_changed_live_eval_cards() {
         s.paths.commands = Some(commands_path.clone());
         s.settings.evaluation.default_location = "OldPlace".into();
         s.query = rune::TextEdit::new("weather");
-        s.live_eval_intent = Some(crate::eval::live::LiveIntent::Weather {
+        s.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather {
             city: String::new(),
         });
-        s.live_eval = Some(crate::eval::EvaluationResult::new(
+        s.eval.live = Some(crate::eval::EvaluationResult::new(
             crate::eval::EvalModule::Weather,
             "weather",
             "OldPlace",
@@ -430,7 +430,8 @@ fn backup_import_refreshes_changed_live_eval_cards() {
     assert_eq!(rt.state.settings.evaluation.default_location, "NewPlace");
     let refreshed = rt
         .state
-        .live_eval
+        .eval
+        .live
         .as_ref()
         .expect("live eval should be rescheduled");
     assert_ne!(refreshed.formatted_output, "Old weather");

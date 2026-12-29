@@ -370,15 +370,16 @@ impl AppState {
             ClipboardCommand::Resume
         });
         self.host.sync_tray(paused);
-        self.locale = crate::eval::LocaleFormat::resolve(
+        self.eval.locale = crate::eval::LocaleFormat::resolve(
             &self.settings.evaluation.locale,
             &self.settings.evaluation.default_currency,
         );
-        self.rem_base_draft = TextEdit::new(format!("{}", self.settings.evaluation.rem_base_px));
-        self.eval_currency_draft = TextEdit::new(self.settings.evaluation.default_currency.clone());
-        self.eval_locale_draft = TextEdit::new(self.settings.evaluation.locale.clone());
-        self.eval_tz_draft = TextEdit::new(self.settings.evaluation.default_time_zone.clone());
-        self.eval_location_draft = TextEdit::new(self.settings.evaluation.default_location.clone());
+        self.eval.rem_base_draft =
+            TextEdit::new(format!("{}", self.settings.evaluation.rem_base_px));
+        self.eval.currency_draft = TextEdit::new(self.settings.evaluation.default_currency.clone());
+        self.eval.locale_draft = TextEdit::new(self.settings.evaluation.locale.clone());
+        self.eval.tz_draft = TextEdit::new(self.settings.evaluation.default_time_zone.clone());
+        self.eval.location_draft = TextEdit::new(self.settings.evaluation.default_location.clone());
         self.sync_appearance_drafts();
         self.catalog.data.commands = parsed.commands;
         self.catalog.data.snippets = parsed.snippets;

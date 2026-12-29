@@ -218,7 +218,7 @@ impl AppState {
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
                 self.query = TextEdit::new("");
-                self.live_intent_active = false;
+                self.eval.live_intent_active = false;
                 self.query.focused = true;
                 self.set_scope(scope, tx);
             }
