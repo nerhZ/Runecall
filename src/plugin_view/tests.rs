@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn action_with_icon(name: &str) -> Action {
