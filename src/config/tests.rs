@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn paths(dir: &tempfile::TempDir) -> AppPaths {

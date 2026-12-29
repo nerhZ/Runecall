@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::eval::color::parse_hex_color;
 use crate::model::{LocalPrefs, Settings};

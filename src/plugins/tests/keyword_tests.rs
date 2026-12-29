@@ -1,4 +1,3 @@
-
 use crate::plugins::*;
 use runecall_plugin_proto::manifest::{ExecutableSpec, PermissionsSpec, PluginManifest};
 use std::collections::BTreeMap;

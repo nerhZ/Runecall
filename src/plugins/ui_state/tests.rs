@@ -1,4 +1,3 @@
-
 use runecall_plugin_proto::ui::{
     Action, ActionKind, ActionPanel, ActionSection, ConfirmDialog, FormField, FormFieldKind,
     FormView, GridItem, GridSection, GridView, ListItem, ListSection, ListView, NavDirective,
