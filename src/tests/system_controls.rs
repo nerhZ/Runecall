@@ -294,7 +294,7 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Output set to Headphones")
     );
-    let state = match &rt.state.audio {
+    let state = match &rt.state.system.audio {
         crate::audio::AudioState::Ready(info) => info.clone(),
         other => panic!("expected ready audio state, got {other:?}"),
     };

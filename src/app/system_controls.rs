@@ -4,32 +4,32 @@ impl AppState {
     pub(super) fn refresh_system_status_for_query(&mut self) {
         let active = matches!(self.scope, Scope::All | Scope::System)
             && crate::system_status::parse_query(&self.query.text).is_some();
-        if active && !self.system_status_query_active {
-            self.system_status = self.host.read_system_status();
+        if active && !self.system.status_active {
+            self.system.status = self.host.read_system_status();
             self.invalidate_snapshot();
         }
-        self.system_status_query_active = active;
+        self.system.status_active = active;
     }
 
     /// Re-read the system status snapshot (used by tests and the Refresh action).
     #[cfg(test)]
     pub fn refresh_system_status(&mut self) {
-        self.system_status = self.host.read_system_status();
+        self.system.status = self.host.read_system_status();
         self.invalidate_snapshot();
     }
 
     pub(super) fn refresh_brightness_for_query(&mut self) {
         let active = matches!(self.scope, Scope::All | Scope::System)
             && crate::brightness::parse_query(&self.query.text).is_some();
-        if active && !self.brightness_query_active {
+        if active && !self.system.brightness_active {
             self.read_brightness();
             self.invalidate_snapshot();
         }
-        self.brightness_query_active = active;
+        self.system.brightness_active = active;
     }
 
     pub(super) fn read_brightness(&mut self) {
-        self.brightness = match self.host.read_brightness() {
+        self.system.brightness = match self.host.read_brightness() {
             Ok(info) => crate::brightness::BrightnessState::Supported(info),
             Err(err) => crate::brightness::BrightnessState::Unsupported(err),
         };
@@ -48,7 +48,7 @@ impl AppState {
             }
             BrightnessAction::Refresh => {
                 self.read_brightness();
-                self.notice = match &self.brightness {
+                self.notice = match &self.system.brightness {
                     crate::brightness::BrightnessState::Unsupported(err) => {
                         Some(Notice::error(err.clone()))
                     }
@@ -65,12 +65,14 @@ impl AppState {
             BrightnessAction::Adjust { delta } => {
                 // Re-read the live OS brightness before applying a relative delta.
                 self.read_brightness();
-                let current = match &self.brightness {
+                let current = match &self.system.brightness {
                     crate::brightness::BrightnessState::Supported(info) => Some(info.percent),
                     _ => None,
                 };
                 let Some(current) = current else {
-                    if let crate::brightness::BrightnessState::Unsupported(err) = &self.brightness {
+                    if let crate::brightness::BrightnessState::Unsupported(err) =
+                        &self.system.brightness
+                    {
                         self.notice = Some(Notice::error(err.clone()));
                     } else {
                         self.notice = Some(Notice::error("Current brightness is unavailable"));
@@ -87,14 +89,15 @@ impl AppState {
         };
         match self.host.set_brightness(target) {
             Ok(info) => {
-                self.brightness = crate::brightness::BrightnessState::Supported(info);
+                self.system.brightness = crate::brightness::BrightnessState::Supported(info);
                 self.notice = Some(Notice::success(format!(
                     "Brightness set to {}%",
                     info.percent
                 )));
             }
             Err(err) => {
-                self.brightness = crate::brightness::BrightnessState::Unsupported(err.clone());
+                self.system.brightness =
+                    crate::brightness::BrightnessState::Unsupported(err.clone());
                 self.notice = Some(Notice::error(err));
             }
         }
@@ -110,15 +113,15 @@ impl AppState {
     pub(super) fn refresh_audio_for_query(&mut self) {
         let active = matches!(self.scope, Scope::All | Scope::System)
             && crate::audio::parse_query(&self.query.text).is_some();
-        if active && !self.audio_query_active {
+        if active && !self.system.audio_active {
             self.read_audio();
             self.invalidate_snapshot();
         }
-        self.audio_query_active = active;
+        self.system.audio_active = active;
     }
 
     pub(super) fn read_audio(&mut self) {
-        self.audio = match self.host.read_audio() {
+        self.system.audio = match self.host.read_audio() {
             Ok(info) => crate::audio::AudioState::Ready(info),
             Err(err) => crate::audio::AudioState::Unavailable(err),
         };
@@ -127,7 +130,7 @@ impl AppState {
     pub(super) fn audio_current(&mut self) -> Option<crate::audio::AudioInfo> {
         // Relative volume/mute actions must use live OS state, not a stale cached snapshot.
         self.read_audio();
-        match &self.audio {
+        match &self.system.audio {
             crate::audio::AudioState::Ready(info) => Some(info.clone()),
             _ => None,
         }
@@ -137,7 +140,7 @@ impl AppState {
         match self.host.set_audio_volume(percent.min(100)) {
             Ok(info) => {
                 let message = format!("Volume set to {}%", info.volume);
-                self.audio = crate::audio::AudioState::Ready(info);
+                self.system.audio = crate::audio::AudioState::Ready(info);
                 self.notice = Some(Notice::success(message));
                 true
             }
@@ -156,7 +159,7 @@ impl AppState {
                 } else {
                     "Volume unmuted"
                 };
-                self.audio = crate::audio::AudioState::Ready(info);
+                self.system.audio = crate::audio::AudioState::Ready(info);
                 self.notice = Some(Notice::success(message));
                 true
             }
@@ -177,7 +180,7 @@ impl AppState {
             }
             AudioAction::Refresh => {
                 self.read_audio();
-                self.notice = match &self.audio {
+                self.notice = match &self.system.audio {
                     AudioState::Unavailable(err) => Some(Notice::error(err.clone())),
                     _ => None,
                 };
@@ -194,7 +197,7 @@ impl AppState {
             AudioAction::SwitchDevice { flow, id, name } => {
                 match self.host.set_default_audio_device(flow, &id) {
                     Ok(info) => {
-                        self.audio = AudioState::Ready(info);
+                        self.system.audio = AudioState::Ready(info);
                         self.notice =
                             Some(Notice::success(format!("{} set to {name}", flow.title())));
                         true
@@ -212,7 +215,7 @@ impl AppState {
                     self.apply_audio_volume(target)
                 }
                 None => {
-                    if let AudioState::Unavailable(err) = &self.audio {
+                    if let AudioState::Unavailable(err) = &self.system.audio {
                         self.notice = Some(Notice::error(err.clone()));
                     } else {
                         self.notice = Some(Notice::error("Current volume is unavailable"));
@@ -224,7 +227,7 @@ impl AppState {
             AudioAction::ToggleMute => match self.audio_current() {
                 Some(current) => self.apply_audio_mute(!current.muted),
                 None => {
-                    if let AudioState::Unavailable(err) = &self.audio {
+                    if let AudioState::Unavailable(err) = &self.system.audio {
                         self.notice = Some(Notice::error(err.clone()));
                     } else {
                         self.notice = Some(Notice::error("Current volume is unavailable"));
@@ -254,10 +257,10 @@ impl AppState {
 
     pub(super) fn refresh_media_for_query(&mut self) {
         let active = self.is_media_query_active();
-        if active && !self.media_query_active {
+        if active && !self.system.media_active {
             self.read_media();
         }
-        self.media_query_active = active;
+        self.system.media_active = active;
     }
 
     pub(super) fn read_media(&mut self) {
@@ -266,10 +269,10 @@ impl AppState {
     }
 
     pub(super) fn apply_media_state(&mut self, state: crate::media::MediaState) -> bool {
-        if self.media == state {
+        if self.system.media == state {
             return false;
         }
-        self.media = state;
+        self.system.media = state;
         self.invalidate_snapshot();
         true
     }
@@ -294,7 +297,7 @@ impl AppState {
             Ok(()) => {
                 self.notice = Some(Notice::success(crate::media::command_success_message(
                     action,
-                    &self.media,
+                    &self.system.media,
                 )));
             }
             Err(err) => {
@@ -313,7 +316,7 @@ impl AppState {
         use crate::media::{MediaAction, MediaCommandAck, MediaState};
         if action == MediaAction::Refresh {
             self.read_media();
-            self.notice = match &self.media {
+            self.notice = match &self.system.media {
                 MediaState::Unavailable(err) => Some(Notice::error(err.clone())),
                 _ => None,
             };
@@ -327,10 +330,10 @@ impl AppState {
         let mut promoted = false;
         match self.host.media_command(action) {
             Ok(MediaCommandAck::State(state)) => {
-                self.media = state;
+                self.system.media = state;
                 self.notice = Some(Notice::success(crate::media::command_success_message(
                     action,
-                    &self.media,
+                    &self.system.media,
                 )));
                 self.invalidate_snapshot();
                 self.recompute(false);

@@ -32,7 +32,7 @@ pub fn scene_brightness(state: &mut AppState) {
 pub fn scene_brightness_unsupported(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("brightness");
-    state.brightness = crate::brightness::BrightnessState::Unsupported(
+    state.system.brightness = crate::brightness::BrightnessState::Unsupported(
         "Brightness control is not supported on this display.".to_owned(),
     );
     state.invalidate_snapshot();
@@ -57,7 +57,7 @@ pub fn scene_media(state: &mut AppState) {
 pub fn scene_media_none(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("now playing");
-    state.media = crate::media::MediaState::NoSession;
+    state.system.media = crate::media::MediaState::NoSession;
     state.invalidate_snapshot();
     state.recompute(true);
 }

@@ -5,3 +5,5 @@ mod onboarding;
 pub(crate) use onboarding::OnboardingState;
 mod updates;
 pub(crate) use updates::UpdatesState;
+mod system;
+pub(crate) use system::SystemControlsState;

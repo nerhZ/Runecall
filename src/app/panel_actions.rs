@@ -92,7 +92,7 @@ impl AppState {
             }
             Action::Brightness(_) => {
                 if !matches!(
-                    self.brightness,
+                    self.system.brightness,
                     crate::brightness::BrightnessState::Unsupported(_)
                 ) {
                     out.push(PanelAction::BrightnessUp);
@@ -106,7 +106,7 @@ impl AppState {
                     audio_action,
                     crate::audio::AudioAction::SwitchDevice { .. }
                         | crate::audio::AudioAction::OpenSoundSettings
-                ) && !matches!(self.audio, crate::audio::AudioState::Unavailable(_))
+                ) && !matches!(self.system.audio, crate::audio::AudioState::Unavailable(_))
                 {
                     out.push(PanelAction::VolumeUp);
                     out.push(PanelAction::VolumeDown);
@@ -118,7 +118,7 @@ impl AppState {
                 }
             }
             Action::Media(action) => {
-                if self.media.ready().is_some() {
+                if self.system.media.ready().is_some() {
                     if !matches!(action, crate::media::MediaAction::TogglePlayPause) {
                         out.push(PanelAction::MediaToggle);
                     }
@@ -449,11 +449,11 @@ impl AppState {
                 .and_then(|e| e.external_url())
                 .map(|(_, label)| label.to_owned())
                 .unwrap_or_else(|| "Open in Browser".to_owned()),
-            PanelAction::VolumeMute => match &self.audio {
+            PanelAction::VolumeMute => match &self.system.audio {
                 crate::audio::AudioState::Ready(info) if info.muted => "Unmute".to_owned(),
                 _ => "Mute".to_owned(),
             },
-            PanelAction::MediaToggle => match &self.media {
+            PanelAction::MediaToggle => match &self.system.media {
                 state if state.is_playing() => "Pause".to_owned(),
                 crate::media::MediaState::Ready(_) => "Play".to_owned(),
                 _ => "Play/Pause".to_owned(),

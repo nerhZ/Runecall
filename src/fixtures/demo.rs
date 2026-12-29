@@ -310,9 +310,9 @@ pub fn apply_demo(state: &mut AppState) {
     state.timers.writable = true;
     state.timers.last_tick = NOW;
     state.timers.save_ticks = 0;
-    state.brightness = crate::brightness::BrightnessState::Unknown;
-    state.audio = crate::audio::AudioState::Unknown;
-    state.media = crate::media::MediaState::Unknown;
+    state.system.brightness = crate::brightness::BrightnessState::Unknown;
+    state.system.audio = crate::audio::AudioState::Unknown;
+    state.system.media = crate::media::MediaState::Unknown;
     state.panel_open = false;
     state.panel_selected = 0;
     state.panel_actions.clear();

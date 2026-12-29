@@ -338,7 +338,7 @@ impl AppState {
             }
             PanelAction::MediaCopyInfo => {
                 self.panel_open = false;
-                if let crate::media::MediaState::Ready(info) = &self.media {
+                if let crate::media::MediaState::Ready(info) = &self.system.media {
                     let text = info.copy_text();
                     self.copy_with_hud(&text, "Copied track info", tx);
                 }

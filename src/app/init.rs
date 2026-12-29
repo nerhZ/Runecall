@@ -132,14 +132,16 @@ impl AppState {
                 save_ticks: 0,
                 service: timer_service,
             },
-            brightness: crate::brightness::BrightnessState::Unknown,
-            brightness_query_active: false,
-            system_status: crate::system_status::SystemStatusInfo::default(),
-            system_status_query_active: false,
-            audio: crate::audio::AudioState::Unknown,
-            audio_query_active: false,
-            media: crate::media::MediaState::Unknown,
-            media_query_active: false,
+            system: SystemControlsState {
+                brightness: crate::brightness::BrightnessState::Unknown,
+                brightness_active: false,
+                status: crate::system_status::SystemStatusInfo::default(),
+                status_active: false,
+                audio: crate::audio::AudioState::Unknown,
+                audio_active: false,
+                media: crate::media::MediaState::Unknown,
+                media_active: false,
+            },
             settings_tab: SettingsTab::General,
             plugin_settings_subtab: crate::model::PluginSettingsSubTab::Installed,
             plugin_settings_selected: None,
@@ -357,6 +359,14 @@ impl AppState {
             search_status_hide_at: None,
             search_snapshot: None,
             snapshot_dirty: true,
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
+            #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
             #[cfg(test)]
