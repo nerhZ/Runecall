@@ -327,7 +327,11 @@ pub(super) fn plugin_form_text_input(
     multiline: bool,
     secure: bool,
 ) -> El {
-    let Some(edit) = s.plugin_form_edits.get(&field.id) else {
+    let Some(edit) = s
+        .plugin_view
+        .as_ref()
+        .and_then(|view| view.form_edits.get(&field.id))
+    else {
         let value = match &field.kind {
             FormFieldKind::Text { value, .. }
             | FormFieldKind::Password { value, .. }
@@ -355,7 +359,11 @@ pub(super) fn plugin_form_text_input(
         .color(theme::ink())
         .placeholder(placeholder, theme::faint())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit_opt(move |s: &mut AppState| s.plugin_form_edits.get_mut(&edit_id))
+        .on_edit_opt(move |s: &mut AppState| {
+            s.plugin_view
+                .as_mut()
+                .and_then(|view| view.form_edits.get_mut(&edit_id))
+        })
         .on_input_change(move |s: &mut AppState, tx: &mut Tx| {
             s.on_plugin_form_field_changed(&change_id, tx);
         })

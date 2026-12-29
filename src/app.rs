@@ -588,12 +588,10 @@ pub struct AppState {
     pub plugin_issues: Vec<PluginIssue>,
     pub plugin_indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
     pub plugin_view: Option<PluginViewState>,
-    pub plugin_form_edits: BTreeMap<String, TextEdit>,
     /// Capabilities each plugin declared during its handshake, keyed by plugin
     /// id. Used to reserve Right arrow for navigation plugin-wide when a
     /// plugin declares `grid`.
     pub plugin_capabilities: HashMap<String, Vec<String>>,
-    pub plugin_viz_phase: u8,
     plugin_toast_seq: u64,
     pub plugin_artwork: HashMap<String, Pixels>,
     plugin_artwork_order: VecDeque<String>,
@@ -611,9 +609,6 @@ pub struct AppState {
     plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
     next_plugin_session_id: u64,
     plugin_oauth_in_flight: bool,
-    /// Set when a plugin action ran its own focus handling (for example form validation
-    /// errors); the drawer activation restore checks it so it never overrides that focus.
-    plugin_action_took_focus: bool,
     plugins_initialized: bool,
     pub settings: Settings,
     pub local: LocalPrefs,

@@ -452,7 +452,6 @@ impl AppState {
         view.initial_query = (!query.is_empty()).then_some(query.clone());
         self.plugin_view = Some(view);
         self.sync_plugin_status_ticker();
-        self.plugin_form_edits.clear();
         self.query = TextEdit::new(&query);
         self.query.focused = true;
         let previous = self.subview;
@@ -649,7 +648,6 @@ impl AppState {
                         let session_id = view.session_id;
                         let generation = view.generation;
                         self.plugin_view = Some(view);
-                        self.plugin_form_edits.clear();
                         self.query = TextEdit::new(query.clone());
                         self.query.focused = true;
                         self.open_subview(SubView::Plugin, tx);

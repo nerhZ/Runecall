@@ -109,7 +109,6 @@ impl AppState {
         }
         if self.subview == Some(SubView::Plugin) {
             self.plugin_view = None;
-            self.plugin_form_edits.clear();
         }
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();

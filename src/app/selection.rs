@@ -407,7 +407,6 @@ impl AppState {
         self.abort_script_view();
         if self.plugin_view.is_some() {
             self.plugin_view = None;
-            self.plugin_form_edits.clear();
         }
         self.subview = None;
         if self.scope == scope {

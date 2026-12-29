@@ -56,7 +56,6 @@ impl AppState {
             }
         } else {
             self.plugin_view = None;
-            self.plugin_form_edits.clear();
             self.subview = None;
             self.plugin_artwork.clear();
             self.plugin_artwork_order.clear();
@@ -160,7 +159,6 @@ impl AppState {
         self.reset_panel_scroll();
         self.abort_script_view();
         self.plugin_view = None;
-        self.plugin_form_edits.clear();
         self.subview = None;
         self.plugin_artwork.clear();
         self.plugin_artwork_order.clear();

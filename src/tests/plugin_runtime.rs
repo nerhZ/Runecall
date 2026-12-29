@@ -298,7 +298,11 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
         },
     );
     rt.update(|s, tx| {
-        if let Some(edit) = s.plugin_form_edits.get_mut("client_id") {
+        if let Some(edit) = s
+            .plugin_view
+            .as_mut()
+            .and_then(|view| view.form_edits.get_mut("client_id"))
+        {
             edit.text = "my-client-id".into();
         }
         s.on_plugin_form_field_changed("client_id", tx);
@@ -306,13 +310,19 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     rt.update(|s, tx| s.hide(tx));
     assert!(!rt.state.visible);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert_eq!(rt.state.plugin_form_edits["client_id"].text, "my-client-id");
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().form_edits["client_id"].text,
+        "my-client-id"
+    );
 
     rt.update(|s, tx| s.show(tx));
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
     assert!(!rt.state.query.focused);
-    assert_eq!(rt.state.plugin_form_edits["client_id"].text, "my-client-id");
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().form_edits["client_id"].text,
+        "my-client-id"
+    );
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
@@ -505,7 +515,7 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
     assert!(rt.find("plugin-status-action-2").is_some());
 
     // Ticker advances equalizer phase and smooth progress offset.
-    let phase_before = rt.state.plugin_viz_phase;
+    let phase_before = rt.state.plugin_view.as_ref().unwrap().viz_phase;
     let offset_before = rt
         .state
         .plugin_view
@@ -513,7 +523,10 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
         .unwrap()
         .status_bar_progress_offset;
     rt.update(|s, tx| s.tick_plugin_status_viz(tx));
-    assert_eq!(rt.state.plugin_viz_phase, phase_before.wrapping_add(1));
+    assert_eq!(
+        rt.state.plugin_view.as_ref().unwrap().viz_phase,
+        phase_before.wrapping_add(1)
+    );
     assert!(
         rt.state
             .plugin_view

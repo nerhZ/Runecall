@@ -6,7 +6,6 @@ impl AppState {
             return;
         }
         self.plugin_view = None;
-        self.plugin_form_edits.clear();
         self.sync_plugin_status_ticker();
         self.query = TextEdit::new("");
         self.query.focused = true;
@@ -525,7 +524,10 @@ impl AppState {
             return true;
         }
         let text_input_active = (self.query.focused && !self.query.text.is_empty())
-            || self.plugin_form_edits.values().any(|edit| edit.focused);
+            || self
+                .plugin_view
+                .as_ref()
+                .is_some_and(|view| view.form_edits.values().any(|edit| edit.focused));
         if !(is_text_edit_shortcut(ev) && text_input_active) {
             let status_action = view
                 .status_bar

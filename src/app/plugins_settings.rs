@@ -1480,7 +1480,8 @@ impl AppState {
         use runecall_plugin_proto::ui::{FormFieldKind, View};
 
         let mut next = BTreeMap::new();
-        if let Some(entry) = self.plugin_view.as_ref().and_then(|view| view.top())
+        if let Some(view) = self.plugin_view.as_ref()
+            && let Some(entry) = view.top()
             && let View::Form(form) = &entry.view
         {
             for field in &form.fields {
@@ -1496,7 +1497,7 @@ impl AppState {
                     FormFieldKind::Checkbox { .. } | FormFieldKind::Dropdown { .. } => continue,
                 };
                 let mut edit = TextEdit::new(value);
-                if let Some(old) = self.plugin_form_edits.get(&field.id)
+                if let Some(old) = view.form_edits.get(&field.id)
                     && old.text == edit.text
                 {
                     edit.focused = old.focused;
@@ -1509,13 +1510,16 @@ impl AppState {
                 next.insert(field.id.clone(), edit);
             }
         }
-        self.plugin_form_edits = next;
+        if let Some(view) = self.plugin_view.as_mut() {
+            view.form_edits = next;
+        }
     }
 
     pub fn on_plugin_form_field_changed(&mut self, field_id: &str, tx: &mut Tx) {
         let Some(text) = self
-            .plugin_form_edits
-            .get(field_id)
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.form_edits.get(field_id))
             .map(|edit| edit.text.clone())
         else {
             return;

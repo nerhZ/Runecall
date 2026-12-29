@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
+use rune::TextEdit;
 use runecall_plugin_proto::ui::{
     Action, ActionKind, ActionPanel, ConfirmDialog, FilterDropdown, FormField, FormFieldKind,
     GridItem, GridSection, ListItem, ListSection, NavDirective, RenderFrame, StatusActivity,
@@ -125,6 +126,13 @@ pub struct PluginViewState {
     pub status_bar_progress_offset: f32,
     pub status_bar_elapsed_offset_secs: f32,
     pub status_bar_end_notified: bool,
+    /// Text-field edit models bound to the active form view.
+    pub form_edits: BTreeMap<String, TextEdit>,
+    /// Animation phase for status-bar spinners and equalizer icons in this view.
+    pub viz_phase: u8,
+    /// Set when a plugin action ran its own focus handling (for example form validation
+    /// errors); the drawer activation restore checks it so it never overrides that focus.
+    pub action_took_focus: bool,
 }
 
 impl Default for PluginNavEntry {
@@ -440,6 +448,9 @@ impl PluginViewState {
             status_bar_progress_offset: 0.0,
             status_bar_elapsed_offset_secs: 0.0,
             status_bar_end_notified: false,
+            form_edits: BTreeMap::new(),
+            viz_phase: 0,
+            action_took_focus: false,
         }
     }
 

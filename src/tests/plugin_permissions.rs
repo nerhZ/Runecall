@@ -682,9 +682,12 @@ fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
         s.marketplace_icon_pending.insert("market-pending".into());
         s.marketplace_icon_failed.insert("market-failed".into());
         s.marketplace_icon_monochrome.insert("market-cached".into());
-        s.plugin_form_edits
-            .insert("field".into(), rune::TextEdit::new("draft text"));
         s.plugin_view = Some(crate::plugins::ui_state::PluginViewState::default());
+        s.plugin_view
+            .as_mut()
+            .unwrap()
+            .form_edits
+            .insert("field".into(), rune::TextEdit::new("draft text"));
     });
     let generation_before = rt.state.plugin_artwork_generation;
 
@@ -722,8 +725,9 @@ fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
     // Preserved forms and view state survive the invalidation.
     assert_eq!(
         rt.state
-            .plugin_form_edits
-            .get("field")
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.form_edits.get("field"))
             .map(|edit| edit.text.as_str()),
         Some("draft text"),
         "form drafts are preserved across preference saves"

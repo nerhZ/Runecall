@@ -328,7 +328,6 @@ pub fn apply_demo(state: &mut AppState) {
     state.palette_selected = 0;
     state.subview = None;
     state.plugin_view = None;
-    state.plugin_form_edits.clear();
     state.plugin_artwork.clear();
     state.plugin_icons.clear();
     state.plugin_artwork_generation = state.plugin_artwork_generation.wrapping_add(1);

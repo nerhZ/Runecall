@@ -693,8 +693,9 @@ fn plugin_form_text_field_typing_updates_submitted_values() {
     assert!(rt.find("plugin-form-input-bio").is_some());
     assert!(
         rt.state
-            .plugin_form_edits
-            .get("secret")
+            .plugin_view
+            .as_ref()
+            .and_then(|view| view.form_edits.get("secret"))
             .is_some_and(rune::TextEdit::is_secure)
     );
 
