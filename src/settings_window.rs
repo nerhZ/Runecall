@@ -203,11 +203,11 @@ fn on_visibility(s: &mut AppState, visible: bool, tx: &mut Tx) {
         s.flush_settings_window_placement();
         return;
     }
-    if s.settings_scroll_pending_top {
-        s.settings_scroll_pending_top = false;
+    if s.settings_ui.scroll_pending_top {
+        s.settings_ui.scroll_pending_top = false;
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
     }
-    if let Some(key) = s.settings_pending_focus.take() {
+    if let Some(key) = s.settings_ui.pending_focus.take() {
         tx.focus_when_shown(key, true);
     }
 }

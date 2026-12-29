@@ -143,7 +143,7 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
             if let Some(path) = s.paths.commands.clone()
                 && let Err(err) = s.host.open_in_editor(&path)
             {
-                s.settings_notice = Some(crate::model::Notice::error(format!(
+                s.settings_ui.notice = Some(crate::model::Notice::error(format!(
                     "Could not open commands.toml: {err}"
                 )));
             }
@@ -153,7 +153,7 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
             if let Some(path) = s.paths.settings.clone()
                 && let Err(err) = s.host.open_in_editor(&path)
             {
-                s.settings_notice = Some(crate::model::Notice::error(format!(
+                s.settings_ui.notice = Some(crate::model::Notice::error(format!(
                     "Could not open config.toml: {err}"
                 )));
             }
@@ -164,7 +164,7 @@ pub(super) fn settings_diagnostics_tab(s: &AppState) -> El {
             if let Some(path) = s.paths.config_dir.clone()
                 && let Err(err) = s.host.open_folder(&path)
             {
-                s.settings_notice = Some(crate::model::Notice::error(format!(
+                s.settings_ui.notice = Some(crate::model::Notice::error(format!(
                     "Could not open config folder: {err}"
                 )));
             }

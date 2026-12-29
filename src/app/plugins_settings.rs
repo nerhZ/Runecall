@@ -90,7 +90,7 @@ impl AppState {
             self.sync_entry_hotkeys();
         }
         self.invalidate_snapshot();
-        if self.settings_tab == SettingsTab::Plugins {
+        if self.settings_ui.tab == SettingsTab::Plugins {
             self.refresh_plugin_settings_drafts();
         }
     }
@@ -210,7 +210,7 @@ impl AppState {
     pub fn reload_plugins_from_settings(&mut self) {
         self.reload_plugins();
         self.refresh_plugin_settings_drafts();
-        self.settings_notice = Some(Notice::info("Reloaded plugins"));
+        self.settings_ui.notice = Some(Notice::info("Reloaded plugins"));
     }
 
     pub fn set_plugin_settings_subtab(
@@ -221,7 +221,7 @@ impl AppState {
         self.plugins.settings.subtab = tab;
         self.plugins.settings.uninstall_confirm = None;
         self.plugins.marketplace.confirm_install = None;
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         if tab == crate::model::PluginSettingsSubTab::Marketplace {
             // A deliberate return to Marketplace retries failed artwork; pending and successful
             // requests remain deduplicated, and invalid URLs are still bounded by the failure set.
@@ -290,7 +290,7 @@ impl AppState {
     }
 
     pub fn ensure_marketplace_loaded(&mut self, tx: &mut Tx) {
-        if self.settings_tab != SettingsTab::Plugins
+        if self.settings_ui.tab != SettingsTab::Plugins
             || self.plugins.settings.subtab != crate::model::PluginSettingsSubTab::Marketplace
         {
             return;
@@ -316,7 +316,7 @@ impl AppState {
     pub fn toggle_auto_update_plugins(&mut self, tx: &mut Tx) {
         self.settings.auto_update_plugins = !self.settings.auto_update_plugins;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         if self.settings.auto_update_plugins {
             self.pump_plugin_auto_update_queue(tx);
@@ -946,7 +946,7 @@ impl AppState {
 
     pub fn save_plugin_keyword(&mut self, plugin_id: &str, command_id: &str, tx: &mut Tx) {
         if let Some(error) = self.plugin_keyword_error(plugin_id, command_id) {
-            self.settings_notice = Some(Notice::error(error));
+            self.settings_ui.notice = Some(Notice::error(error));
             return;
         }
         let key = format!("{plugin_id}:{command_id}");
@@ -979,13 +979,13 @@ impl AppState {
             edit.text = raw;
         }
         match self.persist_local_checked() {
-            Err(err) => self.settings_notice = Some(Notice::error(err)),
+            Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
             Ok(()) => {
                 self.invalidate_snapshot();
                 if self.visible {
                     self.recompute(false);
                 }
-                self.settings_notice =
+                self.settings_ui.notice =
                     Some(Notice::success(format!("Keyword updated for {command_id}")));
             }
         }
@@ -1020,13 +1020,13 @@ impl AppState {
             edit.text = default;
         }
         match self.persist_local_checked() {
-            Err(err) => self.settings_notice = Some(Notice::error(err)),
+            Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
             Ok(()) => {
                 self.invalidate_snapshot();
                 if self.visible {
                     self.recompute(false);
                 }
-                self.settings_notice =
+                self.settings_ui.notice =
                     Some(Notice::success(format!("Keyword reset for {command_id}")));
             }
         }
@@ -1047,7 +1047,7 @@ impl AppState {
         }
         if let Err(err) = self.persist_local_checked() {
             self.local.disabled_plugins = previous;
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
         if was_enabled {
@@ -1069,7 +1069,7 @@ impl AppState {
         if self.visible {
             self.recompute(false);
         }
-        self.settings_notice = Some(Notice::info(if was_enabled {
+        self.settings_ui.notice = Some(Notice::info(if was_enabled {
             format!("{plugin_id} disabled")
         } else {
             format!("{plugin_id} enabled")
@@ -1080,13 +1080,13 @@ impl AppState {
         self.host.plugin_request(PluginHostRequest::RestartPlugin {
             plugin_id: plugin_id.to_owned(),
         });
-        self.settings_notice = Some(Notice::info(format!("Restarting {plugin_id}")));
+        self.settings_ui.notice = Some(Notice::info(format!("Restarting {plugin_id}")));
     }
 
     pub fn request_uninstall_plugin(&mut self, plugin_id: &str, tx: &mut Tx) {
         if self.plugins.settings.uninstall_confirm.as_deref() != Some(plugin_id) {
             self.plugins.settings.uninstall_confirm = Some(plugin_id.to_owned());
-            self.settings_notice = Some(Notice::info(
+            self.settings_ui.notice = Some(Notice::info(
                 "Click Uninstall again to confirm removing this plugin and its local data",
             ));
             return;
@@ -1094,7 +1094,7 @@ impl AppState {
         self.plugins.settings.uninstall_confirm = None;
         match self.host.uninstall_plugin(plugin_id) {
             Err(err) => {
-                self.settings_notice =
+                self.settings_ui.notice =
                     Some(Notice::error(format!("Could not uninstall plugin: {err}")));
             }
             Ok(()) => {
@@ -1126,9 +1126,9 @@ impl AppState {
                     self.close_subview(tx);
                 }
                 if let Err(err) = self.persist_local_checked() {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                 } else {
-                    self.settings_notice =
+                    self.settings_ui.notice =
                         Some(Notice::success(format!("Uninstalled {plugin_id}")));
                 }
                 self.reload_plugins();
@@ -1143,7 +1143,7 @@ impl AppState {
 
     pub fn save_plugin_preferences(&mut self, plugin_id: &str) {
         if let Some(err) = self.plugins.settings.pref_errors.get(plugin_id) {
-            self.settings_notice = Some(Notice::error(format!(
+            self.settings_ui.notice = Some(Notice::error(format!(
                 "Preferences could not be loaded: {err}"
             )));
             return;
@@ -1217,11 +1217,11 @@ impl AppState {
             .write_plugin_preferences(plugin_id, &values, &secret_keys, &dir_grants)
         {
             Err(err) => {
-                self.settings_notice =
+                self.settings_ui.notice =
                     Some(Notice::error(format!("Could not save preferences: {err}")));
             }
             Ok(()) => {
-                self.settings_notice = Some(Notice::success(format!(
+                self.settings_ui.notice = Some(Notice::success(format!(
                     "Saved preferences for {plugin_id}"
                 )));
                 self.finish_plugin_preference_change(
@@ -1334,20 +1334,20 @@ impl AppState {
             .cloned()
             .unwrap_or_default();
         let Some(edit) = draft.text.get(key) else {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "Open the plugin's Preferences and confirm access there".to_owned(),
             ));
             return;
         };
         if !draft.baseline_text.contains_key(key) {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "Open the plugin's Preferences and confirm access there".to_owned(),
             ));
             return;
         }
         let value = edit.text.clone();
         if value.trim().is_empty() {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "Enter a folder path before confirming access".to_owned(),
             ));
             return;
@@ -1367,11 +1367,11 @@ impl AppState {
             .write_plugin_preferences(plugin_id, &values, &[], &dir_grants)
         {
             Err(err) => {
-                self.settings_notice =
+                self.settings_ui.notice =
                     Some(Notice::error(format!("Could not confirm access: {err}")));
             }
             Ok(()) => {
-                self.settings_notice = Some(Notice::success(format!(
+                self.settings_ui.notice = Some(Notice::success(format!(
                     "Confirmed read access for `{key}`"
                 )));
                 self.finish_plugin_preference_change(
@@ -1386,7 +1386,7 @@ impl AppState {
     pub fn add_plugin_dev_folder(&mut self, tx: &mut Tx) {
         let raw = self.plugins.settings.dev_path_draft.text.trim().to_owned();
         if raw.is_empty() {
-            self.settings_notice = Some(Notice::info("Enter a plugin folder path first"));
+            self.settings_ui.notice = Some(Notice::info("Enter a plugin folder path first"));
             return;
         }
         if self.settings.plugin_dev_paths.iter().any(|path| {
@@ -1396,21 +1396,21 @@ impl AppState {
                 path == &raw
             }
         }) {
-            self.settings_notice = Some(Notice::info("That dev folder is already listed"));
+            self.settings_ui.notice = Some(Notice::info("That dev folder is already listed"));
             return;
         }
         self.settings.plugin_dev_paths.push(raw);
         self.plugins.settings.dev_path_draft = TextEdit::new("");
         if let Some(err) = self.persist_settings() {
             self.settings.plugin_dev_paths.pop();
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
         self.host
             .set_plugin_dev_paths(&self.settings.plugin_dev_paths);
         self.reload_plugins();
         self.refresh_plugin_settings_drafts();
-        self.settings_notice = Some(Notice::success("Added plugin dev folder"));
+        self.settings_ui.notice = Some(Notice::success("Added plugin dev folder"));
         if self.visible {
             self.recompute(false);
         }
@@ -1429,14 +1429,14 @@ impl AppState {
         let removed = self.settings.plugin_dev_paths.remove(index);
         if let Some(err) = self.persist_settings() {
             self.settings.plugin_dev_paths.insert(index, removed);
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
         self.host
             .set_plugin_dev_paths(&self.settings.plugin_dev_paths);
         self.reload_plugins();
         self.refresh_plugin_settings_drafts();
-        self.settings_notice = Some(Notice::success("Removed plugin dev folder"));
+        self.settings_ui.notice = Some(Notice::success("Removed plugin dev folder"));
         if self.visible {
             self.recompute(false);
         }

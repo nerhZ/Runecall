@@ -345,23 +345,23 @@ impl AppState {
             }
             PanelAction::SaveAsSnippet => {
                 if let Action::PasteClipboard { text, .. } = &row.action {
-                    let was_on_commands =
-                        self.settings_window_open && self.settings_tab == SettingsTab::Commands;
+                    let was_on_commands = self.settings_ui.window_open
+                        && self.settings_ui.tab == SettingsTab::Commands;
                     let preview = preview_line(text, 28);
                     self.panel_open = false;
                     if was_on_commands {
                         // Queue the Settings focus request before focusing the existing window so
                         // its next poll drains a ready request.
-                        self.settings_focus_request = Some("lib-extra".to_owned());
+                        self.settings_ui.focus_request = Some("lib-extra".to_owned());
                     }
                     self.open_settings_window(Some(SettingsTab::Commands), tx);
-                    self.lib_name = TextEdit::new(preview);
-                    self.lib_target = TextEdit::new(text.clone());
-                    self.lib_extra = TextEdit::new("");
-                    self.lib_mode = LibAddMode::Snippet;
+                    self.settings_ui.library.name = TextEdit::new(preview);
+                    self.settings_ui.library.target = TextEdit::new(text.clone());
+                    self.settings_ui.library.extra = TextEdit::new("");
+                    self.settings_ui.library.mode = LibAddMode::Snippet;
                     if !was_on_commands {
-                        self.settings_pending_focus = Some("lib-extra".to_owned());
-                        self.settings_focus_request = None;
+                        self.settings_ui.pending_focus = Some("lib-extra".to_owned());
+                        self.settings_ui.focus_request = None;
                     }
                     tx.focus_window(crate::settings_window::KEY);
                 }

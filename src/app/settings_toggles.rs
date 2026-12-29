@@ -6,7 +6,7 @@ impl AppState {
         match self.host.set_startup_enabled(next) {
             Ok(()) => {
                 self.startup_enabled = next;
-                self.settings_notice = Some(Notice::success(if next {
+                self.settings_ui.notice = Some(Notice::success(if next {
                     if cfg!(target_os = "linux") {
                         "Runecall will start automatically on sign-in"
                     } else {
@@ -20,16 +20,16 @@ impl AppState {
                     }
                 }));
             }
-            Err(err) => self.settings_notice = Some(Notice::error(err)),
+            Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
         }
     }
 
     pub fn set_lib_mode(&mut self, mode: LibAddMode, tx: &mut Tx) {
-        self.lib_mode = mode;
-        self.lib_name = TextEdit::new("");
-        self.lib_target = TextEdit::new("");
-        self.lib_extra = TextEdit::new("");
-        self.settings_notice = None;
+        self.settings_ui.library.mode = mode;
+        self.settings_ui.library.name = TextEdit::new("");
+        self.settings_ui.library.target = TextEdit::new("");
+        self.settings_ui.library.extra = TextEdit::new("");
+        self.settings_ui.notice = None;
         if mode != LibAddMode::None {
             tx.focus_when_shown(
                 if matches!(mode, LibAddMode::FileRoot | LibAddMode::FileExclude) {
@@ -39,7 +39,7 @@ impl AppState {
                 },
                 tx.by_keys(),
             );
-        } else if self.settings_window_open {
+        } else if self.settings_ui.window_open {
             tx.focus_when_shown("lib-add-cmd", true);
         }
     }
@@ -68,14 +68,14 @@ impl AppState {
     }
 
     pub fn submit_library_form(&mut self, tx: &mut Tx) {
-        let name = self.lib_name.text.trim().to_owned();
-        let target = self.lib_target.text.trim().to_owned();
-        let extra = self.lib_extra.text.trim().to_owned();
-        match self.lib_mode {
+        let name = self.settings_ui.library.name.text.trim().to_owned();
+        let target = self.settings_ui.library.target.text.trim().to_owned();
+        let extra = self.settings_ui.library.extra.text.trim().to_owned();
+        match self.settings_ui.library.mode {
             LibAddMode::None => {}
             LibAddMode::Command => {
                 if name.is_empty() || target.is_empty() {
-                    self.settings_notice = Some(Notice::error("Name and URL/path are required"));
+                    self.settings_ui.notice = Some(Notice::error("Name and URL/path are required"));
                     return;
                 }
                 let is_url = target.starts_with("http://") || target.starts_with("https://");
@@ -109,15 +109,15 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.settings_notice =
+                        self.settings_ui.notice =
                             Some(Notice::success(format!("Added command “{name}”")));
                     }
-                    Err(err) => self.settings_notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::Quicklink => {
                 if name.is_empty() || target.is_empty() || extra.is_empty() {
-                    self.settings_notice = Some(Notice::error(
+                    self.settings_ui.notice = Some(Notice::error(
                         "Name, keyword pattern, and URL/path are required",
                     ));
                     return;
@@ -125,7 +125,7 @@ impl AppState {
                 let quicklink = match crate::config::build_quicklink(&extra, &target) {
                     Ok(quicklink) => quicklink,
                     Err(err) => {
-                        self.settings_notice = Some(Notice::error(err));
+                        self.settings_ui.notice = Some(Notice::error(err));
                         return;
                     }
                 };
@@ -165,15 +165,15 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.settings_notice =
+                        self.settings_ui.notice =
                             Some(Notice::success(format!("Added quicklink “{name}”")));
                     }
-                    Err(err) => self.settings_notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::Snippet => {
                 if name.is_empty() || target.is_empty() {
-                    self.settings_notice =
+                    self.settings_ui.notice =
                         Some(Notice::error("Name and snippet text are required"));
                     return;
                 }
@@ -196,7 +196,7 @@ impl AppState {
                 ) {
                     Ok(snippet) => snippet,
                     Err(err) => {
-                        self.settings_notice = Some(Notice::error(err));
+                        self.settings_ui.notice = Some(Notice::error(err));
                         return;
                     }
                 };
@@ -205,25 +205,25 @@ impl AppState {
                 match self.persist_library_catalog() {
                     Ok(()) => {
                         self.set_lib_mode(LibAddMode::None, tx);
-                        self.settings_notice =
+                        self.settings_ui.notice =
                             Some(Notice::success(format!("Saved snippet “{name}”")));
                     }
-                    Err(err) => self.settings_notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
                 }
             }
             LibAddMode::FileRoot => {
                 if target.is_empty() {
-                    self.settings_notice = Some(Notice::error("Folder path is required"));
+                    self.settings_ui.notice = Some(Notice::error("Folder path is required"));
                     return;
                 }
                 let Some(path) = crate::path_browse::expand_user_path(&target) else {
-                    self.settings_notice = Some(Notice::error(
+                    self.settings_ui.notice = Some(Notice::error(
                         "Enter an absolute folder path (for example C:\\ or ~\\Documents)",
                     ));
                     return;
                 };
                 if !self.host.path_is_dir(&path) {
-                    self.settings_notice =
+                    self.settings_ui.notice =
                         Some(Notice::error(format!("Folder does not exist: {target}")));
                     return;
                 }
@@ -252,12 +252,12 @@ impl AppState {
                         self.settings.file_search_roots.pop();
                     }
                     self.settings.file_search_specific_folders = previous_specific;
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                     return;
                 }
                 self.start_file_index();
                 self.set_lib_mode(LibAddMode::None, tx);
-                self.settings_notice = Some(Notice::success(if already_indexed {
+                self.settings_ui.notice = Some(Notice::success(if already_indexed {
                     format!("Folder already indexed: {display_path}")
                 } else {
                     format!("Added folder {display_path}")
@@ -265,17 +265,17 @@ impl AppState {
             }
             LibAddMode::FileExclude => {
                 if target.is_empty() {
-                    self.settings_notice = Some(Notice::error("Folder path is required"));
+                    self.settings_ui.notice = Some(Notice::error("Folder path is required"));
                     return;
                 }
                 let Some(path) = crate::path_browse::expand_user_path(&target) else {
-                    self.settings_notice = Some(Notice::error(
+                    self.settings_ui.notice = Some(Notice::error(
                         "Enter an absolute folder path (for example C:\\flutter or ~\\Downloads)",
                     ));
                     return;
                 };
                 if !self.host.path_is_dir(&path) {
-                    self.settings_notice =
+                    self.settings_ui.notice =
                         Some(Notice::error(format!("Folder does not exist: {target}")));
                     return;
                 }
@@ -301,12 +301,12 @@ impl AppState {
                     {
                         self.settings.file_search_excludes.pop();
                     }
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                     return;
                 }
                 self.start_file_index();
                 self.set_lib_mode(LibAddMode::None, tx);
-                self.settings_notice = Some(Notice::success(if already_excluded {
+                self.settings_ui.notice = Some(Notice::success(if already_excluded {
                     format!("Folder already excluded: {display_path}")
                 } else {
                     format!("Excluded folder {display_path}")
@@ -318,18 +318,18 @@ impl AppState {
     pub fn remove_library_command(&mut self, id: &str) {
         self.catalog.data.commands.retain(|c| c.id != id);
         if let Err(err) = self.persist_library_catalog() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         } else {
-            self.settings_notice = Some(Notice::info("Removed command"));
+            self.settings_ui.notice = Some(Notice::info("Removed command"));
         }
     }
 
     pub fn remove_library_snippet(&mut self, id: &str) {
         self.catalog.data.snippets.retain(|s| s.id != id);
         if let Err(err) = self.persist_library_catalog() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         } else {
-            self.settings_notice = Some(Notice::info("Removed snippet"));
+            self.settings_ui.notice = Some(Notice::info("Removed snippet"));
         }
     }
 
@@ -339,11 +339,11 @@ impl AppState {
         }
         self.settings.file_search_roots.remove(index);
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
         self.start_file_index();
-        self.settings_notice = Some(Notice::info("Removed file search folder"));
+        self.settings_ui.notice = Some(Notice::info("Removed file search folder"));
     }
 
     pub fn remove_file_exclude(&mut self, index: usize) {
@@ -352,17 +352,17 @@ impl AppState {
         }
         self.settings.file_search_excludes.remove(index);
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
         self.start_file_index();
-        self.settings_notice = Some(Notice::info("Removed excluded folder"));
+        self.settings_ui.notice = Some(Notice::info("Removed excluded folder"));
     }
 
     pub fn toggle_file_search_include_system(&mut self) {
         self.settings.file_search_include_system = !self.settings.file_search_include_system;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -370,7 +370,7 @@ impl AppState {
     pub fn toggle_file_search(&mut self) {
         self.settings.file_search = !self.settings.file_search;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -378,7 +378,7 @@ impl AppState {
     pub fn toggle_file_search_index_drives(&mut self) {
         self.settings.file_search_index_drives = !self.settings.file_search_index_drives;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -415,7 +415,7 @@ impl AppState {
             }
         }
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -423,7 +423,7 @@ impl AppState {
     pub fn toggle_file_search_specific_folders(&mut self) {
         self.settings.file_search_specific_folders = !self.settings.file_search_specific_folders;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.start_file_index();
     }
@@ -431,7 +431,7 @@ impl AppState {
     pub fn toggle_ocr_images(&mut self) {
         self.settings.ocr_images = !self.settings.ocr_images;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         if self.settings.ocr_images {
             self.ensure_clipboard_ocr();
@@ -451,7 +451,7 @@ impl AppState {
     pub fn toggle_include_noise(&mut self) {
         self.settings.include_start_menu_noise = !self.settings.include_start_menu_noise;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -460,7 +460,7 @@ impl AppState {
     pub fn toggle_web_fallback(&mut self) {
         self.settings.web_fallback = !self.settings.web_fallback;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -469,7 +469,7 @@ impl AppState {
     pub fn toggle_run_command_fallback(&mut self) {
         self.settings.run_command_fallback = !self.settings.run_command_fallback;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         self.recompute(false);
@@ -478,9 +478,9 @@ impl AppState {
     pub fn toggle_close_on_focus_loss(&mut self) {
         self.settings.close_on_focus_loss = !self.settings.close_on_focus_loss;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         } else {
-            self.settings_notice = Some(Notice::info(if self.settings.close_on_focus_loss {
+            self.settings_ui.notice = Some(Notice::info(if self.settings.close_on_focus_loss {
                 "Close on focus loss enabled"
             } else {
                 "Close on focus loss disabled"

@@ -25,7 +25,7 @@ impl AppState {
 
     pub fn open_onboarding(&mut self, tx: &mut Tx) {
         self.modal = Modal::Onboarding;
-        self.modal_in_settings = false;
+        self.settings_ui.modal_in_settings = false;
         self.onboarding.slide = 0;
         self.onboarding.direction = 0;
         self.reset_onboarding_motion();

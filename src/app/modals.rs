@@ -4,11 +4,11 @@ impl AppState {
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {
         if self.clipboard.store.is_empty() {
             self.modal = Modal::None;
-            self.modal_in_settings = false;
+            self.settings_ui.modal_in_settings = false;
             self.set_notice_for_tx(Some(Notice::info("Clipboard history is already empty")), tx);
             return;
         }
-        self.modal_in_settings = self.in_settings_window(tx);
+        self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::ClearClipboard;
         self.panel_open = false;
         self.set_notice_for_tx(None, tx);
@@ -16,7 +16,7 @@ impl AppState {
     }
 
     pub fn open_patch_notes(&mut self, tx: &mut Tx) {
-        self.modal_in_settings = self.in_settings_window(tx);
+        self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::PatchNotes;
         self.panel_open = false;
         self.set_notice_for_tx(None, tx);

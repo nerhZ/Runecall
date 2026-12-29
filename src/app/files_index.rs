@@ -42,7 +42,7 @@ impl AppState {
     /// Rescan the enabled roots even when a valid cache is present.
     pub fn refresh_file_index(&mut self) {
         if !self.settings.file_search {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "Turn on File search before refreshing the index",
             ));
             return;
@@ -161,7 +161,7 @@ impl AppState {
     /// Start an elevated scan for protected folders discovered by the normal file scan.
     pub fn start_privileged_file_scan(&mut self) {
         if !self.settings.file_search {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "Turn on File search before indexing protected folders",
             ));
             return;
@@ -171,7 +171,7 @@ impl AppState {
         }
         let roots = self.effective_file_roots();
         if roots.is_empty() {
-            self.settings_notice = Some(Notice::error("No folders are enabled for file search"));
+            self.settings_ui.notice = Some(Notice::error("No folders are enabled for file search"));
             return;
         }
         let routes: Vec<PathBuf> = self
@@ -181,7 +181,7 @@ impl AppState {
             .cloned()
             .collect();
         if routes.is_empty() {
-            self.settings_notice = Some(Notice::info(
+            self.settings_ui.notice = Some(Notice::info(
                 "No administrator or sudo folders were skipped by the last scan",
             ));
             return;
@@ -204,7 +204,7 @@ impl AppState {
         if let Err(err) = self.host.scan_privileged_routes(request) {
             self.file_privileged_loading = false;
             self.file_privileged_scanned_routes.clear();
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
         self.invalidate_snapshot();
         if self.visible {
@@ -238,10 +238,10 @@ impl AppState {
 
     /// Pulses the indeterminate indexing bar while the Files section is open.
     pub fn poll_file_scan_progress(&mut self, now: f64, tx: &mut Tx) {
-        if !(self.files_loading || self.file_privileged_loading) || !self.settings_window_open {
+        if !(self.files_loading || self.file_privileged_loading) || !self.settings_ui.window_open {
             return;
         }
-        if self.settings_tab != SettingsTab::Files {
+        if self.settings_ui.tab != SettingsTab::Files {
             return;
         }
         if self.settings.reduced_motion {
@@ -429,7 +429,7 @@ impl AppState {
         self.file_privileged_routes = remaining;
         self.file_privileged_loading = false;
         self.file_scan_progress.set(0.0);
-        self.settings_notice = Some(if added == 0 {
+        self.settings_ui.notice = Some(if added == 0 {
             Notice::info("Privileged routes scanned - no extra files found")
         } else {
             Notice::success(format!(
@@ -452,7 +452,7 @@ impl AppState {
         self.file_privileged_loading = false;
         self.file_privileged_scanned_routes.clear();
         self.file_scan_progress.set(0.0);
-        self.settings_notice = Some(Notice::error(error));
+        self.settings_ui.notice = Some(Notice::error(error));
     }
 
     /// Completion hook for a raw incremental file-index update (used by tests).

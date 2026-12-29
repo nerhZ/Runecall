@@ -30,10 +30,10 @@ impl AppState {
         self.reset_search_status();
         if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
-            self.modal_in_settings = false;
+            self.settings_ui.modal_in_settings = false;
         }
         self.notice = None;
-        if !self.settings_window_open {
+        if !self.settings_ui.window_open {
             self.hotkeys.recording = None;
         }
         self.panel_open = false;
@@ -148,10 +148,10 @@ impl AppState {
         self.focused_once = false;
         if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
-            self.modal_in_settings = false;
+            self.settings_ui.modal_in_settings = false;
         }
         self.notice = None;
-        if !self.settings_window_open {
+        if !self.settings_ui.window_open {
             self.hotkeys.recording = None;
         }
         self.panel_open = false;

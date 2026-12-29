@@ -45,10 +45,10 @@ fn saving_library_entries_preserves_existing_hotkeys() {
     });
 
     rt.update(|s, tx| {
-        s.lib_mode = crate::app::LibAddMode::Command;
-        s.lib_name = rune::TextEdit::new("Deploy");
-        s.lib_target = rune::TextEdit::new("https://example.org");
-        s.lib_extra = rune::TextEdit::new("New subtitle");
+        s.settings_ui.library.mode = crate::app::LibAddMode::Command;
+        s.settings_ui.library.name = rune::TextEdit::new("Deploy");
+        s.settings_ui.library.target = rune::TextEdit::new("https://example.org");
+        s.settings_ui.library.extra = rune::TextEdit::new("New subtitle");
         s.submit_library_form(tx);
         let command = s
             .catalog
@@ -60,10 +60,10 @@ fn saving_library_entries_preserves_existing_hotkeys() {
         assert_eq!(command.subtitle, "New subtitle");
         assert_eq!(command.hotkey, "ctrl+alt+d");
 
-        s.lib_mode = crate::app::LibAddMode::Quicklink;
-        s.lib_name = rune::TextEdit::new("Search");
-        s.lib_target = rune::TextEdit::new("https://example.org/?q={query}");
-        s.lib_extra = rune::TextEdit::new("sr {query}");
+        s.settings_ui.library.mode = crate::app::LibAddMode::Quicklink;
+        s.settings_ui.library.name = rune::TextEdit::new("Search");
+        s.settings_ui.library.target = rune::TextEdit::new("https://example.org/?q={query}");
+        s.settings_ui.library.extra = rune::TextEdit::new("sr {query}");
         s.submit_library_form(tx);
         let command = s
             .catalog
@@ -75,10 +75,10 @@ fn saving_library_entries_preserves_existing_hotkeys() {
         assert!(command.quicklink.is_some());
         assert_eq!(command.hotkey, "ctrl+alt+f");
 
-        s.lib_mode = crate::app::LibAddMode::Snippet;
-        s.lib_name = rune::TextEdit::new("Signoff");
-        s.lib_target = rune::TextEdit::new("New text{cursor}");
-        s.lib_extra = rune::TextEdit::new("sig");
+        s.settings_ui.library.mode = crate::app::LibAddMode::Snippet;
+        s.settings_ui.library.name = rune::TextEdit::new("Signoff");
+        s.settings_ui.library.target = rune::TextEdit::new("New text{cursor}");
+        s.settings_ui.library.extra = rune::TextEdit::new("sig");
         s.submit_library_form(tx);
         let snippet = s
             .catalog

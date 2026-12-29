@@ -165,11 +165,12 @@ fn settings_mutation_created_draft_cannot_launder_author_default_into_grant() {
     );
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("Open the plugin's Preferences")),
         "the refusal must be actionable: {:?}",
-        rt.state.settings_notice
+        rt.state.settings_ui.notice
     );
 }
 

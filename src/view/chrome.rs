@@ -338,7 +338,7 @@ pub(super) fn header(s: &AppState) -> El {
         input_slot = input_slot.child(status.pin(None, Some(2.0), Some(0.0), None));
     }
 
-    let settings_active = s.settings_window_open;
+    let settings_active = s.settings_ui.window_open;
     let settings_btn = row()
         .key("settings-button")
         .role("button")

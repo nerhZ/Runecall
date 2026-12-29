@@ -154,10 +154,10 @@ pub(super) fn open_settings_scene(state: &mut AppState, tab: crate::model::Setti
     state.entered = false;
     state.focused_once = false;
     state.query.focused = false;
-    state.settings_window_open = true;
-    state.settings_tab = tab;
+    state.settings_ui.window_open = true;
+    state.settings_ui.tab = tab;
     let key = state.settings_initial_focus_key();
-    state.settings_pending_focus = Some(key);
+    state.settings_ui.pending_focus = Some(key);
     state.refresh_overlays();
 }
 

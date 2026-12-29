@@ -68,7 +68,7 @@ impl AppState {
 
     pub fn quit_application(&mut self) {
         self.flush_settings_window_placement();
-        self.settings_suppress_launcher_return = true;
+        self.settings_ui.suppress_launcher_return = true;
         self.host.quit();
     }
 

@@ -327,8 +327,8 @@ fn marketplace_icons_mount_in_shared_settings_window() {
         },
     );
     rt.update(|s, _tx| {
-        s.settings_window_open = true;
-        s.settings_tab = crate::model::SettingsTab::Plugins;
+        s.settings_ui.window_open = true;
+        s.settings_ui.tab = crate::model::SettingsTab::Plugins;
         s.plugins.settings.subtab = crate::model::PluginSettingsSubTab::Marketplace;
         s.plugins.marketplace.plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
             id: "market-one".into(),
@@ -364,8 +364,8 @@ fn marketplace_icons_are_limited_to_the_mounted_scroll_window() {
         },
     );
     rt.update(|s, _tx| {
-        s.settings_window_open = true;
-        s.settings_tab = crate::model::SettingsTab::Plugins;
+        s.settings_ui.window_open = true;
+        s.settings_ui.tab = crate::model::SettingsTab::Plugins;
         s.plugins.settings.subtab = crate::model::PluginSettingsSubTab::Marketplace;
         s.plugins.marketplace.plugins = (0..24)
             .map(|index| {

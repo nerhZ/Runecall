@@ -129,7 +129,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     cx.press_on_return();
     cx.focus_ring(2.0, 1.0, theme::accent());
     if !s.visible {
-        if s.settings_window_open && (s.settings_window.is_none() || rune::is_headless()) {
+        if s.settings_ui.window_open && (s.settings_ui.window.is_none() || rune::is_headless()) {
             return settings_window_view(s, cx);
         }
         return el().key("root").w_full().h_full();

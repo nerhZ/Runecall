@@ -162,7 +162,7 @@ impl AppState {
         }
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation = before;
-            self.settings_notice = Some(Notice::error(format!(
+            self.settings_ui.notice = Some(Notice::error(format!(
                 "Could not save evaluation settings: {err}"
             )));
         }
@@ -180,7 +180,7 @@ impl AppState {
             .ok()
             .filter(|px| px.is_finite() && (4.0..=128.0).contains(px))
         else {
-            self.settings_notice = Some(Notice::error(
+            self.settings_ui.notice = Some(Notice::error(
                 "CSS rem base must be a number between 4 and 128 px",
             ));
             return;
@@ -203,7 +203,7 @@ impl AppState {
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation = before_eval;
             self.eval.locale = before_locale;
-            self.settings_notice = Some(Notice::error(format!(
+            self.settings_ui.notice = Some(Notice::error(format!(
                 "Could not save evaluation settings: {err}"
             )));
             return;
@@ -216,6 +216,6 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        self.settings_notice = Some(Notice::success("Saved evaluation settings"));
+        self.settings_ui.notice = Some(Notice::success("Saved evaluation settings"));
     }
 }

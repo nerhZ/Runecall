@@ -7,19 +7,19 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
         settings_action_button(
             "lib-add-cmd",
             "+ Command",
-            s.lib_mode == LibAddMode::Command,
+            s.settings_ui.library.mode == LibAddMode::Command,
             |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Command, tx),
         ),
         settings_action_button(
             "lib-add-quicklink",
             "+ Quicklink",
-            s.lib_mode == LibAddMode::Quicklink,
+            s.settings_ui.library.mode == LibAddMode::Quicklink,
             |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Quicklink, tx),
         ),
         settings_action_button(
             "lib-add-snippet",
             "+ Snippet",
-            s.lib_mode == LibAddMode::Snippet,
+            s.settings_ui.library.mode == LibAddMode::Snippet,
             |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::Snippet, tx),
         ),
     ]);
@@ -35,7 +35,7 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
         ));
 
     if matches!(
-        s.lib_mode,
+        s.settings_ui.library.mode,
         LibAddMode::Command | LibAddMode::Quicklink | LibAddMode::Snippet
     ) {
         let mut form = col()
@@ -45,33 +45,33 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
             .py(12.0)
             .gap(10.0)
             .on_mount(|s: &mut AppState, tx: &mut Tx| {
-                if let Some(key) = s.settings_focus_request.take() {
+                if let Some(key) = s.settings_ui.focus_request.take() {
                     tx.focus_when_shown(key, true);
                 }
             });
-        match s.lib_mode {
+        match s.settings_ui.library.mode {
             LibAddMode::Command => {
                 form = form
                     .child(lib_input_box(
                         "lib-name",
                         "Name",
                         "e.g. Open GitHub",
-                        &s.lib_name,
-                        |s| &mut s.lib_name,
+                        &s.settings_ui.library.name,
+                        |s| &mut s.settings_ui.library.name,
                     ))
                     .child(lib_input_box(
                         "lib-target",
                         "URL or Local Path",
                         "https://github.com or C:/Tools/app.exe",
-                        &s.lib_target,
-                        |s| &mut s.lib_target,
+                        &s.settings_ui.library.target,
+                        |s| &mut s.settings_ui.library.target,
                     ))
                     .child(lib_input_box(
                         "lib-extra",
                         "Subtitle (optional)",
                         "Short description",
-                        &s.lib_extra,
-                        |s| &mut s.lib_extra,
+                        &s.settings_ui.library.extra,
+                        |s| &mut s.settings_ui.library.extra,
                     ));
             }
             LibAddMode::Quicklink => {
@@ -80,22 +80,22 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
                         "lib-name",
                         "Name",
                         "e.g. GitHub Search",
-                        &s.lib_name,
-                        |s| &mut s.lib_name,
+                        &s.settings_ui.library.name,
+                        |s| &mut s.settings_ui.library.name,
                     ))
                     .child(lib_input_box(
                         "lib-extra",
                         "Keyword pattern",
                         "gh {query}",
-                        &s.lib_extra,
-                        |s| &mut s.lib_extra,
+                        &s.settings_ui.library.extra,
+                        |s| &mut s.settings_ui.library.extra,
                     ))
                     .child(lib_input_box(
                         "lib-target",
                         "URL or Path template ({query}, {clipboard})",
                         "https://github.com/search?q={query}",
-                        &s.lib_target,
-                        |s| &mut s.lib_target,
+                        &s.settings_ui.library.target,
+                        |s| &mut s.settings_ui.library.target,
                     ));
             }
             LibAddMode::Snippet => {
@@ -104,22 +104,22 @@ pub(super) fn settings_commands_tab(s: &AppState) -> El {
                         "lib-name",
                         "Name",
                         "e.g. Email sign-off",
-                        &s.lib_name,
-                        |s| &mut s.lib_name,
+                        &s.settings_ui.library.name,
+                        |s| &mut s.settings_ui.library.name,
                     ))
                     .child(lib_input_box(
                         "lib-extra",
                         "Keyword or pattern (optional)",
                         ";sig or ;sig {name} {role}",
-                        &s.lib_extra,
-                        |s| &mut s.lib_extra,
+                        &s.settings_ui.library.extra,
+                        |s| &mut s.settings_ui.library.extra,
                     ))
                     .child(lib_input_box(
                         "lib-target",
                         "Text ({date}, {time}, {clipboard}, {uuid}, {random:8}, {datetime:iso}, {cursor})",
                         "Best, {name}{cursor}",
-                        &s.lib_target,
-                        |s| &mut s.lib_target,
+                        &s.settings_ui.library.target,
+                        |s| &mut s.settings_ui.library.target,
                     ));
             }
             LibAddMode::FileRoot | LibAddMode::FileExclude | LibAddMode::None => {}

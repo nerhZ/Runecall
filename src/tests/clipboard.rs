@@ -589,7 +589,7 @@ fn live_rebind_conflict_shows_distinct_error_and_recovers() {
 
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     host.set_hotkey_error("ctrl+shift+v", Some(HotkeyErrorKind::Conflict));
     rt.update(|s, tx| s.start_recording_hotkey(HotkeyTarget::Clipboard, tx));
@@ -606,7 +606,7 @@ fn live_rebind_conflict_shows_distinct_error_and_recovers() {
     );
 
     // The conflict is distinct from an invalid chord and keeps the recorder open for a retry.
-    let notice = rt.state.settings_notice.clone().unwrap_or_else(|| {
+    let notice = rt.state.settings_ui.notice.clone().unwrap_or_else(|| {
         panic!("expected a settings notice after the conflicting rebind");
     });
     assert_eq!(notice.tone, NoticeTone::Error);
@@ -667,7 +667,7 @@ fn live_rebind_service_down_uses_service_guidance() {
 
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     host.set_shortcut_service_down(true);
     rt.update(|s, tx| s.start_recording_hotkey(HotkeyTarget::Clipboard, tx));
@@ -683,7 +683,7 @@ fn live_rebind_service_down_uses_service_guidance() {
         ),
     );
 
-    let notice = rt.state.settings_notice.clone().unwrap_or_else(|| {
+    let notice = rt.state.settings_ui.notice.clone().unwrap_or_else(|| {
         panic!("expected a settings notice after the failed rebind");
     });
     assert_eq!(notice.tone, NoticeTone::Error);

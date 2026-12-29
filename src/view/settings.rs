@@ -349,7 +349,7 @@ fn settings_tab_icon(tab: crate::model::SettingsTab, color: Color) -> El {
 }
 
 fn settings_nav_item(s: &AppState, tab: crate::model::SettingsTab) -> El {
-    let active = s.settings_tab == tab;
+    let active = s.settings_ui.tab == tab;
     let tab_key = format!("settings-tab-{}", tab.key());
     row()
         .key(tab_key)
@@ -388,7 +388,7 @@ fn settings_nav_item(s: &AppState, tab: crate::model::SettingsTab) -> El {
         .no_window_drag()
         .motion(spring_or_none(theme::TAB_MOTION))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.settings_pending_focus = None;
+            s.settings_ui.pending_focus = None;
             s.set_settings_tab(tab);
             s.ensure_marketplace_loaded(tx);
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
@@ -590,7 +590,7 @@ fn settings_window_controls() -> El {
 }
 fn settings_tab_content(s: &AppState) -> El {
     use crate::model::SettingsTab;
-    match s.settings_tab {
+    match s.settings_ui.tab {
         SettingsTab::General => settings_general_tab(s),
         SettingsTab::Appearance => settings_appearance_tab(s),
         SettingsTab::Hotkeys => settings_hotkeys_tab(s),
@@ -636,7 +636,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     .pt(SETTINGS_CONTENT_PAD_TOP)
                     .pb(SETTINGS_CONTENT_PAD_BOTTOM)
                     .child(
-                        el().key(format!("settings-tab-body-{}", s.settings_tab.key()))
+                        el().key(format!("settings-tab-body-{}", s.settings_ui.tab.key()))
                             .w_full()
                             .max_w(SETTINGS_CONTENT_MAX_WIDTH)
                             .directional_focus()
@@ -645,7 +645,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                                 if tx
                                     .window_key()
                                     .is_none_or(|key| key == crate::settings_window::KEY)
-                                    && let Some(key) = s.settings_pending_focus.take()
+                                    && let Some(key) = s.settings_ui.pending_focus.take()
                                 {
                                     tx.focus_when_shown(key, true);
                                 }
@@ -685,12 +685,12 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                                 .gap(5.0)
                                 .window_drag()
                                 .child(
-                                    text(s.settings_tab.label())
+                                    text(s.settings_ui.tab.label())
                                         .font(theme::style(26.0, 680.0))
                                         .color(theme::ink()),
                                 )
                                 .child(
-                                    text(settings_tab_description(s.settings_tab))
+                                    text(settings_tab_description(s.settings_ui.tab))
                                         .font(theme::style(12.5, 450.0).lh(17.0))
                                         .color(theme::muted())
                                         .wrap(),
@@ -699,7 +699,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                         .child(settings_window_controls()),
                 ),
         );
-    if s.settings_tab == crate::model::SettingsTab::Plugins {
+    if s.settings_ui.tab == crate::model::SettingsTab::Plugins {
         pane = pane.child(
             row()
                 .w_full()
@@ -723,7 +723,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             .gap(0.0)
             .child(scroll),
     );
-    if let Some(notice) = notice_strip(s.settings_notice.as_ref()) {
+    if let Some(notice) = notice_strip(s.settings_ui.notice.as_ref()) {
         pane = pane.child(
             row()
                 .w_full()
@@ -771,7 +771,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
             if tx
                 .window_key()
                 .is_none_or(|key| key == crate::settings_window::KEY)
-                && let Some(key) = s.settings_pending_focus.take()
+                && let Some(key) = s.settings_ui.pending_focus.take()
             {
                 tx.focus_when_shown(key, true);
             }

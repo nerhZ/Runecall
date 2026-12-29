@@ -237,21 +237,24 @@ fn applications_row(s: &AppState, app: &crate::model::AppEntry) -> El {
 pub(super) fn settings_applications_tab(s: &AppState) -> El {
     #[cfg(debug_assertions)]
     s.debug_assert_applications_cache_current();
-    let search_input = text_input(&s.applications_filter, theme::style(13.5, 480.0))
-        .key("applications-search")
-        .label("Search applications")
-        .single_line()
-        .grow(1.0)
-        .min_w(0.0)
-        .color(theme::ink())
-        .placeholder("Search applications...", theme::muted())
-        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.applications_filter)
-        .on_input_change(|s: &mut AppState, tx: &mut Tx| {
-            s.applications_filter_changed();
-            s.reset_settings_scroll();
-            tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
-        });
+    let search_input = text_input(
+        &s.settings_ui.applications_filter,
+        theme::style(13.5, 480.0),
+    )
+    .key("applications-search")
+    .label("Search applications")
+    .single_line()
+    .grow(1.0)
+    .min_w(0.0)
+    .color(theme::ink())
+    .placeholder("Search applications...", theme::muted())
+    .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+    .on_edit(|s: &mut AppState| &mut s.settings_ui.applications_filter)
+    .on_input_change(|s: &mut AppState, tx: &mut Tx| {
+        s.applications_filter_changed();
+        s.reset_settings_scroll();
+        tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
+    });
     let search_row = row()
         .key("applications-search-row")
         .w_full()
@@ -285,7 +288,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
         } else {
             format!(
                 "No applications match \"{}\".",
-                s.applications_filter.text.trim()
+                s.settings_ui.applications_filter.text.trim()
             )
         };
         card = card.child(applications_separator()).child(
@@ -306,6 +309,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
                 APPLICATIONS_ROW_HEIGHT + APPLICATIONS_SEPARATOR_HEIGHT,
                 |s: &AppState, i| {
                     let key = s
+                        .settings_ui
                         .applications_visible
                         .get(i)
                         .and_then(|&app_index| s.catalog.data.apps.get(app_index))
@@ -314,7 +318,7 @@ pub(super) fn settings_applications_tab(s: &AppState) -> El {
                     Cow::Owned(key)
                 },
                 move |s: &AppState, i| {
-                    let Some(&app_index) = s.applications_visible.get(i) else {
+                    let Some(&app_index) = s.settings_ui.applications_visible.get(i) else {
                         return el().w_full().h(APPLICATIONS_ROW_HEIGHT);
                     };
                     let Some(app) = s.catalog.data.apps.get(app_index) else {

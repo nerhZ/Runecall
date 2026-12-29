@@ -421,7 +421,7 @@ impl AppState {
         self.multi_selected.clear();
         self.path_back.clear();
         self.path_forward.clear();
-        self.lib_mode = LibAddMode::None;
+        self.settings_ui.library.mode = LibAddMode::None;
         self.cancel_capture_operations();
         self.reset_file_preview();
         self.reset_list_scroll();

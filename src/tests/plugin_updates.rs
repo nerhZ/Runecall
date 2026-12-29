@@ -469,7 +469,7 @@ fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
     // Clicking Review opens Settings -> Plugins -> Marketplace with confirm review open.
     tap_key(&mut rt, "plugin-permission-banner-review");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Plugins);
     assert_eq!(
         rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Marketplace

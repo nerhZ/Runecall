@@ -4,7 +4,7 @@ use super::*;
 fn settings_view_shows_totals_and_hidden_pinned_manager() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert!(!rt.state.visible, "opening Settings hides the launcher");
     assert!(rt.find("settings-window-root").is_some());
     assert!(rt.find("settings-card").is_some());
@@ -46,13 +46,13 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     for ch in ["c", "o", "d", "e"] {
         send(&mut rt, key(Key::Text(ch.into())));
     }
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert!(rt.state.query.text.is_empty());
     assert_eq!(rt.state.subview, None);
 
     // Closing Settings returns to the tray; the launcher can be summoned and searched normally.
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("settings-button").is_some());
@@ -76,14 +76,14 @@ fn settings_window_switches_tabs_and_persists_placement() {
     rt.update(|s, _| s.paths.state = Some(state_path.clone()));
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::General), tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::General);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Hotkeys), tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
     let placement = rune::WindowPlacement {
@@ -112,11 +112,11 @@ fn settings_window_open_failure_reports_on_launcher() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
         s.visible = false;
-        s.settings_window_open = true;
+        s.settings_ui.window_open = true;
     });
     rt.update(|s, tx| s.settings_window_open_failed("no display", tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert!(
         rt.state
@@ -146,12 +146,18 @@ fn save_as_snippet_opens_library_settings_form() {
         .expect("text clip exposes Save as Snippet");
     rt.update(|s, tx| s.activate_panel_index(save_index, tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Snippet);
     assert_eq!(
-        rt.state.lib_target.text,
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Commands
+    );
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::Snippet
+    );
+    assert_eq!(
+        rt.state.settings_ui.library.target.text,
         "cargo test --workspace --all-targets"
     );
     assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
@@ -180,11 +186,17 @@ fn save_as_snippet_focuses_settings_when_commands_already_open() {
         .expect("text clip exposes Save as Snippet");
     rt.update(|s, tx| s.activate_panel_index(save_index, tx));
     settle(&mut rt);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Snippet);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Commands
+    );
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::Snippet
+    );
     assert!(
-        rt.state.settings_focus_request.is_none(),
+        rt.state.settings_ui.focus_request.is_none(),
         "the mounted Commands form consumed the focus request without polling"
     );
     assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
@@ -226,7 +238,7 @@ fn launcher_modal_and_save_draft_do_not_leak_into_open_settings() {
     );
     assert!(rt.state.save_draft.text.is_empty());
     assert!(rt.state.save_error.is_none());
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 }
 
 #[test]
@@ -269,7 +281,7 @@ fn settings_applications_lists_filters_requests_icons_and_toggles_enabled() {
     rt.update(|s, tx| s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     assert_eq!(rt.presented_focus_key(), Some("applications-search"));
@@ -296,12 +308,12 @@ fn settings_applications_lists_filters_requests_icons_and_toggles_enabled() {
 
     paste(&mut rt, "vsc");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.applications_filter.text, "vsc");
+    assert_eq!(rt.state.settings_ui.applications_filter.text, "vsc");
     assert!(rt.find("applications-row-app-visual-studio-code").is_some());
     assert!(rt.find("applications-row-app-microsoft-edge").is_none());
 
     rt.update(|s, _| {
-        s.applications_filter = rune::TextEdit::new("");
+        s.settings_ui.applications_filter = rune::TextEdit::new("");
         s.applications_filter_changed();
     });
     rt.frame(1.0 / 60.0);
@@ -710,7 +722,8 @@ fn settings_applications_alias_hotkey_and_launch_work() {
     );
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("Already bound to Visual Studio Code"))
     );
@@ -729,7 +742,7 @@ fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.visible);
     tap_key(&mut rt, "settings-close");
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
@@ -739,7 +752,7 @@ fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| s.settings_window_closed_callback(tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
 
     // If the launcher is already visible behind Settings, closing keeps its query.
@@ -753,7 +766,7 @@ fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
     assert!(rt.state.visible);
     rt.update(|s, tx| s.settings_window_closed_callback(tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.query.text, "cargo");
 
@@ -761,11 +774,11 @@ fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
         s.open_settings_window(None, tx);
-        s.settings_suppress_launcher_return = true;
+        s.settings_ui.suppress_launcher_return = true;
     });
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| s.settings_window_closed_callback(tx));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(!rt.state.visible);
 
     // Opening Settings again clears the one-shot quit/relaunch suppression.
@@ -781,16 +794,16 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
     rt.update(|s, tx| {
         s.open_settings_window(Some(crate::model::SettingsTab::Commands), tx);
         s.set_lib_mode(crate::app::LibAddMode::Command, tx);
-        s.lib_name = rune::TextEdit::new("My command");
-        s.lib_target = rune::TextEdit::new("https://example.com");
+        s.settings_ui.library.name = rune::TextEdit::new("My command");
+        s.settings_ui.library.target = rune::TextEdit::new("https://example.com");
         s.open_alias_modal("app:visual-studio-code".into(), "VS Code".into(), tx);
         s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx);
-        s.settings_notice = Some(crate::model::Notice::info("Settings notice"));
+        s.settings_ui.notice = Some(crate::model::Notice::info("Settings notice"));
     });
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib_name.text, "My command");
+    assert_eq!(rt.state.settings_ui.library.name.text, "My command");
     assert!(
         matches!(rt.state.modal, Modal::SetAlias { .. }),
         "settings modal survives summoning the launcher"
@@ -801,20 +814,21 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
     );
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.text == "Settings notice")
     );
 
     rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib_name.text, "My command");
-    assert!(rt.state.settings_window_open);
+    assert_eq!(rt.state.settings_ui.library.name.text, "My command");
+    assert!(rt.state.settings_ui.window_open);
 
     rt.update(|s, tx| s.settings_window_closed_callback(tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.settings_window_open);
-    assert!(rt.state.lib_mode == crate::app::LibAddMode::None);
+    assert!(!rt.state.settings_ui.window_open);
+    assert!(rt.state.settings_ui.library.mode == crate::app::LibAddMode::None);
     assert!(rt.state.hotkeys.recording.is_none());
     assert!(rt.state.modal == Modal::None);
 }
@@ -824,7 +838,7 @@ fn launcher_notice_does_not_leak_into_open_settings() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| {
         s.open_settings_window(Some(crate::model::SettingsTab::Applications), tx);
-        s.settings_notice = Some(crate::model::Notice::success("Settings saved"));
+        s.settings_ui.notice = Some(crate::model::Notice::success("Settings saved"));
     });
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| s.show(tx));
@@ -840,14 +854,15 @@ fn launcher_notice_does_not_leak_into_open_settings() {
     );
     assert_eq!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Settings saved"),
         "launcher notice does not overwrite the Settings notice"
     );
     rt.update(|s, _tx| {
-        s.settings_notice = Some(crate::model::Notice::error("Settings write failed"));
+        s.settings_ui.notice = Some(crate::model::Notice::error("Settings write failed"));
     });
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
@@ -859,7 +874,8 @@ fn launcher_notice_does_not_leak_into_open_settings() {
     assert!(rt.state.notice.is_none());
     assert_eq!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Settings write failed")
@@ -1066,16 +1082,16 @@ fn settings_clear_clipboard_modal_survives_launcher_overlay() {
 fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
 
     rt.update(|s, _| s.subview = Some(SubView::HiddenPinned));
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     // Ctrl+, still opens Settings while a subview is active.
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     rt.update(|s, tx| {
         s.close_settings_window(tx);
@@ -1085,9 +1101,9 @@ fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
     });
     assert!(rt.state.panel_open);
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     // Opening Settings from the panel closes the panel and hides the launcher.
     assert!(!rt.state.panel_open);
     assert!(!rt.state.visible);
@@ -1103,11 +1119,11 @@ fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
         let handled =
             crate::app::handle_app_key(s, &with_mods(Key::Text("s".into()), Mods::ALT), tx);
         assert!(!handled);
-        assert!(!s.settings_window_open);
+        assert!(!s.settings_ui.window_open);
     });
     rt.update(|s, tx| {
         let handled = crate::app::handle_app_key(s, &with_mods(Key::Command(','), ctrl()), tx);
         assert!(handled);
-        assert!(s.settings_window_open);
+        assert!(s.settings_ui.window_open);
     });
 }

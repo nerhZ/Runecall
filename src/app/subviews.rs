@@ -7,7 +7,7 @@ impl AppState {
             self.invalidate_snapshot();
             self.refresh_applications_visible();
             self.recompute(false);
-            self.settings_notice = Some(Notice::info("Removed alias"));
+            self.settings_ui.notice = Some(Notice::info("Removed alias"));
         }
     }
 

@@ -124,7 +124,7 @@ impl AppState {
         // Save Image belongs to the launcher even while Settings stays open underneath.
         self.save_draft = TextEdit::new("");
         self.save_error = None;
-        if self.settings_window_open {
+        if self.settings_ui.window_open {
             // Keep Applications icons and Settings-owned drafts/modals alive while the launcher
             // briefly appears over the open Settings window.
             self.clipboard.thumbs.clear();
@@ -140,10 +140,10 @@ impl AppState {
             return;
         }
         self.release_render_caches();
-        self.lib_mode = LibAddMode::None;
-        self.lib_name = TextEdit::new("");
-        self.lib_target = TextEdit::new("");
-        self.lib_extra = TextEdit::new("");
+        self.settings_ui.library.mode = LibAddMode::None;
+        self.settings_ui.library.name = TextEdit::new("");
+        self.settings_ui.library.target = TextEdit::new("");
+        self.settings_ui.library.extra = TextEdit::new("");
         self.backup_draft = TextEdit::new("");
         self.backup_error = None;
     }
@@ -174,7 +174,7 @@ impl AppState {
         self.selected = 0;
         if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
-            self.modal_in_settings = false;
+            self.settings_ui.modal_in_settings = false;
         }
         self.notice = None;
         self.panel_open = false;

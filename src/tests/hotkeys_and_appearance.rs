@@ -12,8 +12,11 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
         );
         send(&mut rt, key(Key::Enter));
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.settings_window_open);
-        assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+        assert!(rt.state.settings_ui.window_open);
+        assert_eq!(
+            rt.state.settings_ui.tab,
+            crate::model::SettingsTab::Appearance
+        );
         assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
         for key in [
             "warm", "paper", "blush", "aero", "ocean", "violet", "rose", "forest", "oled",
@@ -36,8 +39,8 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     );
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
 
     let (mut rt, _host) = runtime();
@@ -45,7 +48,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     assert_eq!(rt.state.results[0].id, "builtin:guide");
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "hotkeys");
@@ -55,8 +58,8 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     );
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     assert!(rt.find("hotkey-main").is_some());
     assert!(rt.find("hotkey-clipboard").is_some());
@@ -151,7 +154,8 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     assert_eq!(deploy_hotkey(&rt), "ctrl+alt+d");
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
@@ -341,8 +345,8 @@ fn system_status_queries_render_and_refresh_from_the_host() {
 fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::General);
 
     for expected in [
         crate::model::SettingsTab::Appearance,
@@ -357,10 +361,10 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
         crate::model::SettingsTab::Diagnostics,
     ] {
         send(&mut rt, with_mods(Key::Tab, ctrl()));
-        assert_eq!(rt.state.settings_tab, expected);
+        assert_eq!(rt.state.settings_ui.tab, expected);
     }
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::General);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     // Reverse cycling wraps from General back to Diagnostics.
@@ -372,7 +376,7 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
     };
     send(&mut rt, with_mods(Key::Tab, shift_ctrl));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Diagnostics
     );
     assert_eq!(rt.presented_focus_key(), Some("settings-open-folder"));
@@ -384,12 +388,12 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
     assert_eq!(rt.state.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 
     // Esc with no modal or form open closes the standalone window and summons the launcher.
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
 }
 

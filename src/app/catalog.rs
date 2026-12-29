@@ -466,12 +466,12 @@ impl AppState {
     /// Receive a batch of extracted icons from the native host worker.
     pub fn finish_icon_batch(&mut self, batch: Vec<(String, Pixels)>) {
         const MAX_CACHED_ICONS: usize = 192;
-        if !self.visible && !self.settings_window_open {
+        if !self.visible && !self.settings_ui.window_open {
             return;
         }
         // Applications can request an icon for every installed app, so allow enough room for
         // one icon per app while the Settings window is open to avoid evicting rows mid-list.
-        let max_cached = if self.settings_window_open {
+        let max_cached = if self.settings_ui.window_open {
             MAX_CACHED_ICONS.max(self.catalog.data.apps.len())
         } else {
             MAX_CACHED_ICONS
@@ -496,7 +496,7 @@ impl AppState {
     /// Receive icon requests the host could not resolve so they leave the pending set and can
     /// be retried later instead of leaving their rows on the letter fallback forever.
     pub fn finish_icon_misses(&mut self, keys: Vec<String>) {
-        if !self.visible && !self.settings_window_open {
+        if !self.visible && !self.settings_ui.window_open {
             return;
         }
         for key in keys {

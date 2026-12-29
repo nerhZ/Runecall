@@ -106,7 +106,7 @@ impl AppState {
     pub fn open_backup_modal(&mut self, mode: crate::model::BackupMode, tx: &mut Tx) {
         use crate::model::BackupMode;
         self.panel_open = false;
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         self.backup_error = None;
         let draft = match mode {
             BackupMode::Export => self.default_backup_export_path(),
@@ -116,7 +116,7 @@ impl AppState {
         self.backup_draft.anchor = 0;
         self.backup_draft.focus = self.backup_draft.text.len();
         self.backup_draft.focused = true;
-        self.modal_in_settings = self.in_settings_window(tx);
+        self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::Backup { mode };
         tx.focus_when_shown("backup-input", false);
     }
@@ -256,7 +256,7 @@ impl AppState {
             Ok(()) => {
                 self.modal = Modal::None;
                 self.backup_error = None;
-                self.settings_notice = Some(Notice::success(format!(
+                self.settings_ui.notice = Some(Notice::success(format!(
                     "Exported backup to {}",
                     dest.display()
                 )));
@@ -287,7 +287,7 @@ impl AppState {
         match result {
             Ok(_) => {
                 self.backup_error = None;
-                self.modal_in_settings = self.in_settings_window(tx);
+                self.settings_ui.modal_in_settings = self.in_settings_window(tx);
                 self.modal = Modal::ConfirmImportBackup { source };
                 tx.focus_when_shown("modal-import", true);
             }
@@ -307,7 +307,7 @@ impl AppState {
             Ok(backup) => self.apply_backup(backup, tx),
             Err(err) => {
                 self.modal = Modal::None;
-                self.settings_notice = Some(Notice::error(err));
+                self.settings_ui.notice = Some(Notice::error(err));
                 if self.in_settings_window(tx) {
                     let key = self.settings_initial_focus_key();
                     tx.focus_when_shown(key, true);
@@ -323,13 +323,13 @@ impl AppState {
             (self.paths.settings.clone(), self.paths.commands.clone())
         else {
             self.modal = Modal::None;
-            self.settings_notice = Some(Notice::error("Config paths are unavailable"));
+            self.settings_ui.notice = Some(Notice::error("Config paths are unavailable"));
             return;
         };
         let previous_config = std::fs::read(&settings_path).ok();
         if let Err(err) = crate::config::save_settings(&settings_path, &backup.settings) {
             self.modal = Modal::None;
-            self.settings_notice =
+            self.settings_ui.notice =
                 Some(Notice::error(format!("Could not write config.toml: {err}")));
             return;
         }
@@ -348,7 +348,7 @@ impl AppState {
                 message.push_str(&format!("; config rollback also failed: {rollback}"));
             }
             self.modal = Modal::None;
-            self.settings_notice = Some(Notice::error(message));
+            self.settings_ui.notice = Some(Notice::error(message));
             return;
         }
         let parsed = crate::config::parse_commands(&backup.commands_toml);
@@ -417,7 +417,7 @@ impl AppState {
         self.backup_error = None;
         self.invalidate_snapshot();
         self.recompute(false);
-        self.settings_notice = Some(match hotkey_error {
+        self.settings_ui.notice = Some(match hotkey_error {
             Some(err) => Notice::error(format!(
                 "Imported backup, but hotkey registration failed: {err}"
             )),

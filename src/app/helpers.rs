@@ -436,7 +436,7 @@ pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
 /// App-level key fallback used when focus is not in the query field.
 pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.visible {
-        if s.settings_window_open {
+        if s.settings_ui.window_open {
             return s.handle_settings_window_key(ev, tx);
         }
         return false;

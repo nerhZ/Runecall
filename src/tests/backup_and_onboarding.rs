@@ -129,7 +129,8 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
     assert!(backup_path.is_file());
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .unwrap()
             .text
@@ -203,7 +204,8 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
     assert_eq!(rt.state.settings.hotkey, "alt+space");
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .unwrap()
             .text
@@ -288,7 +290,8 @@ fn backup_export_validates_commands_and_import_rolls_back_config_failure() {
     assert_eq!(rt.state.modal, Modal::None);
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .unwrap()
             .text
@@ -446,7 +449,10 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     rt.update(|s, _| s.paths.settings = Some(settings_path.clone()));
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
     assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     assert_eq!(theme::accent(), theme::ORANGE);
     assert_eq!(theme::panel_opacity_percent(), 92);
@@ -571,7 +577,10 @@ fn appearance_number_fields_commit_on_tab_and_ignore_invalid_input() {
     rt.update(|s, _| s.paths.settings = Some(settings_path));
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
 
     rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
     rt.frame(1.0 / 60.0);
@@ -608,7 +617,10 @@ fn appearance_number_fields_pointer_focus_types_to_replace() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
 
     for _ in 0..4 {
         rt.wheel(600.0, 300.0, -240.0);
@@ -651,7 +663,10 @@ fn appearance_number_fields_edit_at_caret_after_selection_change() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
 
     rt.update(|_, tx| tx.focus("appearance-panel-opacity-input", true));
     rt.frame(1.0 / 60.0);
@@ -680,8 +695,8 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     settle(&mut rt);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::General);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::General);
 
     let mut reached_import = false;
     for _ in 0..40 {
@@ -731,7 +746,10 @@ fn appearance_number_fields_type_to_replace_and_commit() {
     rt.update(|s, _| s.paths.settings = Some(settings_path.clone()));
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
     assert!(rt.find("appearance-panel-opacity-dec").is_none());
     assert!(rt.find("appearance-panel-opacity-inc").is_none());
     assert!(rt.find("appearance-font-scale-dec").is_none());
@@ -824,7 +842,7 @@ fn appearance_number_fields_type_to_replace_and_commit() {
     assert_eq!(rt.state.appearance.opacity_draft.text, "92");
     assert_eq!(rt.state.appearance.font_scale_draft.text, "100");
     assert_eq!(rt.presented_focus_key(), Some("appearance-defaults"));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     theme::set_appearance("warm", 92, 100, true);
 }
@@ -1061,7 +1079,7 @@ fn onboarding_can_be_replayed_from_guide() {
     assert!(rt.find("guide-replay-onboarding").is_some());
     tap_key(&mut rt, "guide-replay-onboarding");
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 0);

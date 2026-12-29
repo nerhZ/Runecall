@@ -15,7 +15,7 @@ impl AppState {
         self.sync_plugin_status_ticker();
         self.activate_aero_backdrop(tx);
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
     }
 
@@ -59,7 +59,7 @@ impl AppState {
     pub(super) fn persist_appearance_change(&mut self, tx: &mut Tx) {
         self.apply_appearance();
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(format!(
+            self.settings_ui.notice = Some(Notice::error(format!(
                 "Could not save appearance settings: {err}"
             )));
         }

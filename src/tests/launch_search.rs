@@ -780,10 +780,10 @@ fn escape_unwinds_one_layer_at_a_time() {
     // Closing the standalone Settings window summons a fresh launcher.
     rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert!(!rt.state.visible);
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.visible, "closing Settings summons Runecall");
     assert_eq!(rt.state.scope, Scope::All);

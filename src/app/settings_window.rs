@@ -2,10 +2,10 @@ use super::*;
 
 impl AppState {
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
-        let entering_applications = tab == SettingsTab::Applications && self.settings_tab != tab;
-        let entering_appearance = tab == SettingsTab::Appearance && self.settings_tab != tab;
-        let entering_plugins = tab == SettingsTab::Plugins && self.settings_tab != tab;
-        self.settings_tab = tab;
+        let entering_applications = tab == SettingsTab::Applications && self.settings_ui.tab != tab;
+        let entering_appearance = tab == SettingsTab::Appearance && self.settings_ui.tab != tab;
+        let entering_plugins = tab == SettingsTab::Plugins && self.settings_ui.tab != tab;
+        self.settings_ui.tab = tab;
         if entering_appearance {
             self.sync_appearance_drafts();
         }
@@ -22,7 +22,7 @@ impl AppState {
             self.startup_enabled = self.host.startup_enabled();
         }
         self.hotkeys.recording = None;
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         self.reset_settings_scroll();
         if tab == SettingsTab::Applications {
             if entering_applications {
@@ -39,7 +39,7 @@ impl AppState {
         let tabs = SettingsTab::ALL;
         let current = tabs
             .iter()
-            .position(|tab| *tab == self.settings_tab)
+            .position(|tab| *tab == self.settings_ui.tab)
             .unwrap_or(0);
         let next = if backwards {
             (current + tabs.len() - 1) % tabs.len()
@@ -47,13 +47,13 @@ impl AppState {
             (current + 1) % tabs.len()
         };
         self.hotkeys.recording = None;
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         let tab = tabs[next];
         self.set_settings_tab(tab);
         self.ensure_marketplace_loaded(tx);
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         let key = self.settings_initial_focus_key();
-        self.settings_pending_focus = Some(key.clone());
+        self.settings_ui.pending_focus = Some(key.clone());
         tx.focus_when_shown(key, true);
     }
 
@@ -62,7 +62,7 @@ impl AppState {
         let tabs = SettingsTab::ALL;
         let current = tabs
             .iter()
-            .position(|tab| *tab == self.settings_tab)
+            .position(|tab| *tab == self.settings_ui.tab)
             .unwrap_or(0);
         let next = if backwards {
             (current + tabs.len() - 1) % tabs.len()
@@ -71,16 +71,21 @@ impl AppState {
         };
         let tab = tabs[next];
         self.hotkeys.recording = None;
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         self.set_settings_tab(tab);
         self.ensure_marketplace_loaded(tx);
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
-        self.settings_pending_focus = None;
+        self.settings_ui.pending_focus = None;
         tx.focus(format!("settings-tab-{}", tab.key()), true);
     }
 
     pub(super) fn compute_applications_visible(&self) -> Vec<usize> {
-        let query = self.applications_filter.text.trim().to_ascii_lowercase();
+        let query = self
+            .settings_ui
+            .applications_filter
+            .text
+            .trim()
+            .to_ascii_lowercase();
         let tokens: Vec<&str> = query.split_whitespace().collect();
         let mut indices: Vec<usize> = self
             .catalog
@@ -116,13 +121,13 @@ impl AppState {
 
     /// Recompute the cached filtered/sorted Applications index list.
     pub fn refresh_applications_visible(&mut self) {
-        self.applications_visible = self.compute_applications_visible();
+        self.settings_ui.applications_visible = self.compute_applications_visible();
     }
 
     #[cfg(debug_assertions)]
     pub fn debug_assert_applications_cache_current(&self) {
         debug_assert_eq!(
-            self.applications_visible,
+            self.settings_ui.applications_visible,
             self.compute_applications_visible(),
             "applications_visible cache is stale; refresh it from the mutating path"
         );
@@ -130,7 +135,7 @@ impl AppState {
 
     /// Cached installed apps matching the Applications search, sorted case-insensitively by name.
     pub fn applications_visible_indices(&self) -> &[usize] {
-        &self.applications_visible
+        &self.settings_ui.applications_visible
     }
 
     pub fn applications_filter_changed(&mut self) {
@@ -139,12 +144,12 @@ impl AppState {
     }
 
     pub fn sync_applications_icons(&mut self) {
-        if !self.settings_window_open || self.settings_tab != SettingsTab::Applications {
+        if !self.settings_ui.window_open || self.settings_ui.tab != SettingsTab::Applications {
             return;
         }
         let mut requests = Vec::new();
-        for position in 0..self.applications_visible.len() {
-            let Some(&index) = self.applications_visible.get(position) else {
+        for position in 0..self.settings_ui.applications_visible.len() {
+            let Some(&index) = self.settings_ui.applications_visible.get(position) else {
                 continue;
             };
             let Some(app) = self.catalog.data.apps.get(index) else {
@@ -194,7 +199,7 @@ impl AppState {
         self.persist_local();
         self.invalidate_snapshot();
         self.recompute(false);
-        self.settings_notice = Some(if enabled {
+        self.settings_ui.notice = Some(if enabled {
             Notice::success(format!("{name} is shown in Runecall search"))
         } else {
             Notice::info(format!("{name} is hidden from Runecall search"))
@@ -217,7 +222,7 @@ impl AppState {
         self.alias_draft.focused = true;
         self.alias_opener_key = opener_key;
         self.panel_open = false;
-        self.modal_in_settings = self.in_settings_window(tx);
+        self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::SetAlias { id, label };
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("alias-input", false);
@@ -235,14 +240,14 @@ impl AppState {
         self.view_keyword_error = None;
         self.alias_opener_key = opener_key;
         self.panel_open = false;
-        self.modal_in_settings = self.in_settings_window(tx);
+        self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.modal = Modal::SetViewKeyword { scope };
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("view-keyword-input", false);
     }
 
     pub(crate) fn settings_initial_focus_key(&self) -> String {
-        match self.settings_tab {
+        match self.settings_ui.tab {
             SettingsTab::General => "toggle-startup".to_owned(),
             SettingsTab::Appearance => format!(
                 "appearance-theme-{}",
@@ -278,7 +283,7 @@ impl AppState {
     /// Sidebar keyboard navigation: Up/Down move between sections, Right enters the active
     /// section body, and Left returns to the sidebar from the active section's first control.
     pub fn handle_settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.settings_window_open || self.modal.is_open() {
+        if !self.settings_ui.window_open || self.modal.is_open() {
             return false;
         }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
@@ -287,14 +292,14 @@ impl AppState {
         let focused = tx.focused().map(str::to_owned);
         let initial_key = self.settings_initial_focus_key();
         let left_can_leave_body = !matches!(
-            self.settings_tab,
+            self.settings_ui.tab,
             SettingsTab::Appearance | SettingsTab::Applications
         ) && focused
             .as_deref()
             .is_some_and(|key| key == initial_key && !key.ends_with("-input"));
         if ev.key == Key::Left && !ev.mods.shift && left_can_leave_body {
-            let key = format!("settings-tab-{}", self.settings_tab.key());
-            self.settings_pending_focus = None;
+            let key = format!("settings-tab-{}", self.settings_ui.tab.key());
+            self.settings_ui.pending_focus = None;
             tx.focus(key, true);
             return true;
         }
@@ -304,7 +309,7 @@ impl AppState {
             if let Some(tab) = SettingsTab::ALL
                 .into_iter()
                 .find(|tab| format!("settings-tab-{}", tab.key()) == key)
-                && tab != self.settings_tab
+                && tab != self.settings_ui.tab
             {
                 self.set_settings_tab(tab);
                 self.ensure_marketplace_loaded(tx);
@@ -321,7 +326,7 @@ impl AppState {
                 }
                 Key::Right if !ev.mods.shift => {
                     let key = self.settings_initial_focus_key();
-                    self.settings_pending_focus = None;
+                    self.settings_ui.pending_focus = None;
                     tx.focus(key, true);
                     return true;
                 }
@@ -330,7 +335,7 @@ impl AppState {
         }
         if ev.mods.shift && ev.key == Key::Tab && focused.as_deref() == Some("settings-window-root")
         {
-            let key = format!("settings-tab-{}", self.settings_tab.key());
+            let key = format!("settings-tab-{}", self.settings_ui.tab.key());
             tx.focus(key, true);
             return true;
         }
@@ -340,7 +345,7 @@ impl AppState {
     /// App-level key handling for the standalone Settings window (and the headless test runtime
     /// that renders the same view).
     pub fn handle_settings_window_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.settings_window_open {
+        if !self.settings_ui.window_open {
             return false;
         }
         if self.hotkeys.recording.is_some() {
@@ -368,7 +373,7 @@ impl AppState {
     }
 
     pub fn handle_settings_escape(&mut self, tx: &mut Tx) {
-        if self.lib_mode != LibAddMode::None {
+        if self.settings_ui.library.mode != LibAddMode::None {
             self.set_lib_mode(LibAddMode::None, tx);
         } else {
             self.close_settings_window(tx);
@@ -377,24 +382,24 @@ impl AppState {
 
     pub fn settings_window_closed(&mut self) {
         self.flush_settings_window_placement();
-        self.settings_window_open = false;
-        self.settings_scroll_pending_top = false;
+        self.settings_ui.window_open = false;
+        self.settings_ui.scroll_pending_top = false;
         self.hotkeys.recording = None;
-        self.applications_filter = TextEdit::new("");
+        self.settings_ui.applications_filter = TextEdit::new("");
         self.refresh_applications_visible();
-        self.lib_mode = LibAddMode::None;
-        self.lib_name = TextEdit::new("");
-        self.lib_target = TextEdit::new("");
-        self.lib_extra = TextEdit::new("");
+        self.settings_ui.library.mode = LibAddMode::None;
+        self.settings_ui.library.name = TextEdit::new("");
+        self.settings_ui.library.target = TextEdit::new("");
+        self.settings_ui.library.extra = TextEdit::new("");
         self.backup_draft = TextEdit::new("");
         self.backup_error = None;
-        self.settings_pending_focus = None;
-        self.settings_focus_request = None;
+        self.settings_ui.pending_focus = None;
+        self.settings_ui.focus_request = None;
         if self.modal_owned_by_settings() {
             self.modal = Modal::None;
         }
-        self.modal_in_settings = false;
-        self.settings_notice = None;
+        self.settings_ui.modal_in_settings = false;
+        self.settings_ui.notice = None;
     }
 
     pub fn settings_window_open_failed(&mut self, reason: &str, tx: &mut Tx) {
@@ -466,7 +471,8 @@ impl AppState {
             }
         } else {
             let outer_size = self
-                .settings_window
+                .settings_ui
+                .window
                 .as_ref()
                 .and_then(|handle| handle.outer_size())
                 .map(|(width, height)| {
@@ -494,8 +500,8 @@ impl AppState {
             return;
         };
         self.local.settings_window_placement = Some(saved);
-        self.settings_placement_dirty = false;
-        self.settings_placement_since = None;
+        self.settings_ui.placement_dirty = false;
+        self.settings_ui.placement_since = None;
         self.persist_local();
     }
 
@@ -505,41 +511,42 @@ impl AppState {
             return false;
         };
         self.local.settings_window_placement = Some(saved);
-        self.settings_placement_dirty = true;
-        self.settings_placement_since = Some(std::time::Instant::now());
+        self.settings_ui.placement_dirty = true;
+        self.settings_ui.placement_since = Some(std::time::Instant::now());
         true
     }
 
     pub fn flush_settings_window_placement(&mut self) {
-        if !self.settings_placement_dirty {
+        if !self.settings_ui.placement_dirty {
             return;
         }
-        self.settings_placement_dirty = false;
-        self.settings_placement_since = None;
+        self.settings_ui.placement_dirty = false;
+        self.settings_ui.placement_since = None;
         self.persist_local();
     }
 
     pub fn poll_settings_window(&mut self, tx: &mut Tx) {
-        if self.settings_placement_dirty
+        if self.settings_ui.placement_dirty
             && self
-                .settings_placement_since
+                .settings_ui
+                .placement_since
                 .is_some_and(|since| since.elapsed() >= std::time::Duration::from_millis(350))
         {
             self.flush_settings_window_placement();
         }
-        if self.settings_window_open && self.settings_scroll_pending_top {
-            self.settings_scroll_pending_top = false;
+        if self.settings_ui.window_open && self.settings_ui.scroll_pending_top {
+            self.settings_ui.scroll_pending_top = false;
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         }
-        if self.settings_window_open
-            && let Some(key) = self.settings_focus_request.take()
+        if self.settings_ui.window_open
+            && let Some(key) = self.settings_ui.focus_request.take()
         {
             tx.focus_when_shown(key, true);
         }
     }
 
     pub(super) fn modal_owned_by_settings(&self) -> bool {
-        self.modal_in_settings
+        self.settings_ui.modal_in_settings
             && matches!(
                 self.modal,
                 Modal::SetAlias { .. }
@@ -568,7 +575,7 @@ impl AppState {
     /// Route a shared action's notice to the active Settings or launcher window.
     pub(super) fn set_notice_for_tx(&mut self, notice: Option<Notice>, tx: &Tx) {
         if self.in_settings_window(tx) {
-            self.settings_notice = notice;
+            self.settings_ui.notice = notice;
         } else {
             self.notice = notice;
         }
@@ -576,8 +583,8 @@ impl AppState {
 
     /// Route a tx-less shared action to Settings when the launcher is hidden behind it.
     pub(super) fn set_context_notice(&mut self, notice: Notice) {
-        if self.settings_window_open && !self.visible {
-            self.settings_notice = Some(notice);
+        if self.settings_ui.window_open && !self.visible {
+            self.settings_ui.notice = Some(notice);
         } else {
             self.notice = Some(notice);
         }
@@ -585,12 +592,12 @@ impl AppState {
 
     pub fn in_settings_window(&self, tx: &Tx) -> bool {
         tx.window_key() == Some(crate::settings_window::KEY)
-            || (self.settings_window_open && !self.visible)
+            || (self.settings_ui.window_open && !self.visible)
     }
 
     pub fn open_settings_window(&mut self, tab: Option<SettingsTab>, tx: &mut Tx) {
-        let already_open = self.settings_window_open;
-        self.settings_suppress_launcher_return = false;
+        let already_open = self.settings_ui.window_open;
+        self.settings_ui.suppress_launcher_return = false;
         // Keep already decoded launcher icons across the hide so Applications can paint them
         // immediately and avoid re-extracting icons the launcher just loaded.
         let preserved_icons = if self.visible {
@@ -613,51 +620,51 @@ impl AppState {
         if !already_open {
             self.catalog.icon_failed.clear();
             self.hotkeys.recording = None;
-            self.settings_notice = None;
+            self.settings_ui.notice = None;
         }
-        let previous_tab = self.settings_tab;
+        let previous_tab = self.settings_ui.tab;
         if let Some(tab) = tab {
-            self.settings_tab = tab;
+            self.settings_ui.tab = tab;
         }
-        let tab_changed = self.settings_tab != previous_tab;
+        let tab_changed = self.settings_ui.tab != previous_tab;
         if (!already_open || tab_changed)
             && matches!(
-                self.settings_tab,
+                self.settings_ui.tab,
                 SettingsTab::Files | SettingsTab::Diagnostics
             )
         {
             self.refresh_system_drives();
         }
-        if self.settings_tab == SettingsTab::General {
+        if self.settings_ui.tab == SettingsTab::General {
             self.startup_enabled = self.host.startup_enabled();
         }
         if !already_open || tab_changed {
             self.reset_settings_scroll();
-            self.settings_scroll_pending_top = true;
-            self.settings_focus_request = None;
+            self.settings_ui.scroll_pending_top = true;
+            self.settings_ui.focus_request = None;
             tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
         }
-        if self.settings_tab == SettingsTab::Appearance && (!already_open || tab_changed) {
+        if self.settings_ui.tab == SettingsTab::Appearance && (!already_open || tab_changed) {
             self.sync_appearance_drafts();
         }
-        if self.settings_tab == SettingsTab::Plugins && (!already_open || tab_changed) {
+        if self.settings_ui.tab == SettingsTab::Plugins && (!already_open || tab_changed) {
             self.refresh_plugin_settings_drafts();
             if self.plugins.settings.subtab == crate::model::PluginSettingsSubTab::Marketplace {
                 self.ensure_marketplace_loaded(tx);
             }
         }
         let key = self.settings_initial_focus_key();
-        self.settings_pending_focus = if already_open && !tab_changed {
+        self.settings_ui.pending_focus = if already_open && !tab_changed {
             None
         } else {
             Some(key)
         };
-        self.settings_window_open = true;
-        if self.settings_tab == SettingsTab::Applications {
+        self.settings_ui.window_open = true;
+        if self.settings_ui.tab == SettingsTab::Applications {
             self.refresh_applications_visible();
         }
         self.sync_applications_icons();
-        if let Some(handle) = self.settings_window.clone() {
+        if let Some(handle) = self.settings_ui.window.clone() {
             if !already_open {
                 self.place_settings_on_launcher_monitor(&handle);
             }
@@ -666,7 +673,7 @@ impl AppState {
             } else {
                 handle.open();
             }
-        } else if let Some(key) = self.settings_pending_focus.take() {
+        } else if let Some(key) = self.settings_ui.pending_focus.take() {
             tx.focus_when_shown(key, true);
         }
     }
@@ -730,13 +737,13 @@ impl AppState {
         self.summon_launcher_after_settings(tx);
         if tx.window_key() == Some(crate::settings_window::KEY) {
             tx.close_window();
-        } else if let Some(handle) = &self.settings_window {
+        } else if let Some(handle) = &self.settings_ui.window {
             handle.close();
         }
     }
 
     pub fn settings_window_closed_callback(&mut self, tx: &mut Tx) {
-        let was_open = self.settings_window_open;
+        let was_open = self.settings_ui.window_open;
         self.settings_window_closed();
         if was_open {
             self.summon_launcher_after_settings(tx);
@@ -745,7 +752,7 @@ impl AppState {
     }
 
     pub(super) fn summon_launcher_after_settings(&mut self, tx: &mut Tx) {
-        if self.settings_suppress_launcher_return {
+        if self.settings_ui.suppress_launcher_return {
             return;
         }
         if !self.visible {
@@ -781,7 +788,7 @@ impl AppState {
     }
 
     pub(super) fn restore_hotkey_focus(&self, target: &HotkeyTarget, tx: &mut Tx) {
-        if self.settings_window_open && self.modal == Modal::None {
+        if self.settings_ui.window_open && self.modal == Modal::None {
             tx.focus(hotkey_record_key(target), true);
         }
     }

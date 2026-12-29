@@ -4,7 +4,7 @@ use super::*;
 fn settings_records_and_clears_hotkeys_live() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
     assert_eq!(
@@ -14,7 +14,7 @@ fn settings_records_and_clears_hotkeys_live() {
     // Esc cancels recording without closing Settings.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.hotkeys.recording, None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     // Record Ctrl+Shift+V for Clipboard History.
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Clipboard, tx));
@@ -48,7 +48,7 @@ fn settings_records_and_clears_hotkeys_live() {
 fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     // Super + Space (Mods::logo) records super+space.
     rt.update(|s, tx| s.start_recording_hotkey(crate::model::HotkeyTarget::Main, tx));
@@ -107,7 +107,7 @@ fn settings_records_super_and_does_not_confuse_ctrl_with_super() {
 fn settings_keyboard_navigation_toggles_and_tabs() {
     let (mut rt, host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     // Enter toggles the first Settings control and keeps focus on the row.
@@ -126,36 +126,45 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.clipboard.paused, !paused);
     assert_eq!(rt.presented_focus_key(), Some("toggle-clipboard"));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 
     // Reload keeps focus on its button instead of jumping back to the query.
     rt.update(|_, tx| tx.focus("settings-reload", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-reload"));
 
     // Ctrl+Tab cycles tabs and focuses the first control in the new tab.
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
     assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Evaluation
+    );
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     assert_eq!(rt.presented_focus_key(), Some("applications-search"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Files);
     assert_eq!(rt.presented_focus_key(), Some("toggle-file-search"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Commands
+    );
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
     let shift_ctrl_reverse = Mods {
         ctrl: true,
@@ -164,11 +173,11 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
         ..Mods::NONE
     };
     send(&mut rt, with_mods(Key::Tab, shift_ctrl_reverse));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Files);
     assert_eq!(rt.presented_focus_key(), Some("toggle-file-search"));
     send(&mut rt, with_mods(Key::Tab, shift_ctrl_reverse));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     assert_eq!(rt.presented_focus_key(), Some("applications-search"));
@@ -179,13 +188,13 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-hotkeys"));
     rt.update(|_, tx| tx.focus("settings-tab-eval", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Down));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-applications"));
@@ -198,13 +207,13 @@ fn settings_arrows_stay_in_the_active_tab_body() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
     assert!(rt.find("guide-keyboard-card").is_some());
 
     let assert_in_guide_body = |rt: &Runtime<AppState>| {
         let focus = rt.presented_focus_key();
-        assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+        assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
         assert!(
             focus.is_some_and(|key| {
                 !key.starts_with("settings-tab-")
@@ -247,7 +256,10 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Evaluation
+    );
     assert_eq!(rt.presented_focus_key(), Some("eval-opt-highlight"));
 
     let mut reached_field = false;
@@ -276,16 +288,22 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
     // Enter in a field submits the form and returns focus to + Command.
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Files);
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Commands
+    );
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::Command
+    );
     assert_eq!(rt.presented_focus_key(), Some("lib-name"));
     paste(&mut rt, "Open GitHub");
     send(&mut rt, key(Key::Tab));
@@ -295,7 +313,10 @@ fn settings_eval_fields_and_library_forms_work_from_keyboard() {
     assert_eq!(rt.presented_focus_key(), Some("lib-extra"));
     paste(&mut rt, "GitHub");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::None);
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::None
+    );
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
     assert!(
         rt.state
@@ -313,10 +334,13 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Appearance);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Appearance
+    );
     assert_eq!(rt.presented_focus_key(), Some("appearance-theme-warm"));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
     // Enter starts recording while the record button keeps focus; Esc cancels and stays put.
@@ -328,7 +352,7 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.hotkeys.recording, None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("hotkey-main-record"));
 
     // A recorded chord saves and returns focus to the record button.
@@ -381,7 +405,7 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 }
 
@@ -396,7 +420,7 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-clear-clipboard"));
 
     // Confirming clears history; the opener disappears, but focus stays inside Settings.
@@ -405,7 +429,7 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.modal, Modal::None);
     assert!(rt.state.clipboard.store.is_empty());
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     let focus = rt.presented_focus_key();
     assert_eq!(
         focus,
@@ -427,21 +451,30 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     send(&mut rt, with_mods(Key::Tab, ctrl()));
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Files);
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Commands);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Commands
+    );
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::Command);
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::Command
+    );
     assert_eq!(rt.presented_focus_key(), Some("lib-name"));
 
     // Esc cancels the Library form and returns focus to + Command.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.lib_mode, crate::app::LibAddMode::None);
-    assert!(rt.state.settings_window_open);
+    assert_eq!(
+        rt.state.settings_ui.library.mode,
+        crate::app::LibAddMode::None
+    );
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("lib-add-cmd"));
 
     // Escape in an Eval field closes the Settings window and summons the launcher.
@@ -457,7 +490,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
             },
         ),
     );
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Files);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Files);
     send(
         &mut rt,
         with_mods(
@@ -471,7 +504,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
         ),
     );
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
     send(
@@ -486,11 +519,14 @@ fn settings_text_field_escape_and_backspace_resume_search() {
             },
         ),
     );
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Evaluation);
+    assert_eq!(
+        rt.state.settings_ui.tab,
+        crate::model::SettingsTab::Evaluation
+    );
     rt.update(|_, tx| tx.focus("eval-rem-base", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.visible);
 
@@ -498,10 +534,10 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cod");
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.state.query.text, "cod");
 }
 
@@ -510,11 +546,11 @@ fn settings_guide_alias_enter_opens_view_and_closes() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.settings_window_open);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Guide);
+    assert!(rt.state.settings_ui.window_open);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
     assert_eq!(rt.presented_focus_key(), Some("guide-alias-cb"));
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.state.scope, Scope::Clipboard);
@@ -549,8 +585,8 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
             .aliases
             .contains_key("app:visual-studio-code")
     );
-    assert!(rt.state.settings_window_open);
-    assert!(rt.state.settings_tab == crate::model::SettingsTab::Aliases);
+    assert!(rt.state.settings_ui.window_open);
+    assert!(rt.state.settings_ui.tab == crate::model::SettingsTab::Aliases);
 
     rt.update(|s, tx| {
         s.open_settings_window(Some(crate::model::SettingsTab::Diagnostics), tx);
@@ -622,7 +658,7 @@ fn settings_hotkeys_plugins_link_opens_installed_subtab() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Plugins);
     assert_eq!(
         rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Installed
@@ -643,7 +679,7 @@ fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.settings_tab,
+        rt.state.settings_ui.tab,
         crate::model::SettingsTab::Applications
     );
 
@@ -651,7 +687,7 @@ fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     rt.frame(1.0 / 60.0);
     tap_key(&mut rt, "guide-open-hotkeys");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Hotkeys);
+    assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Hotkeys);
 
     // Section aliases are editable from Hotkeys, reject conflicts, and update the Guide.
     rt.update(|_, tx| tx.focus("hotkeys-keyword-edit-system", true));

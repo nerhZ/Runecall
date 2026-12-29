@@ -134,7 +134,7 @@ fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
     assert!(rt.find("patch-notes-dialog").is_some());
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
 }
 
 fn sample_dependency_prompt(command: Option<&str>) -> crate::model::DependencyPrompt {
@@ -761,7 +761,8 @@ fn evaluation_settings_persist_when_config_exists_and_validation_is_reported() {
     });
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
@@ -871,7 +872,7 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
     );
     send(&mut rt, key(Key::Tab));
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(rt.state.query.text, query_before);
     assert!(host.copied_paths().is_empty());

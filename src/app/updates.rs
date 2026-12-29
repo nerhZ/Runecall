@@ -4,7 +4,7 @@ impl AppState {
     pub fn toggle_auto_update(&mut self) {
         self.settings.auto_update = !self.settings.auto_update;
         if let Some(err) = self.persist_settings() {
-            self.settings_notice = Some(Notice::error(err));
+            self.settings_ui.notice = Some(Notice::error(err));
         }
     }
 

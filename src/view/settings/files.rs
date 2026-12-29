@@ -368,7 +368,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
             .child(settings_action_button(
                 "lib-add-root",
                 "+ Add Folder",
-                s.lib_mode == LibAddMode::FileRoot,
+                s.settings_ui.library.mode == LibAddMode::FileRoot,
                 |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileRoot, tx),
             )),
     ];
@@ -528,7 +528,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
             )
             .mb(12.0),
         );
-    if s.lib_mode == LibAddMode::FileRoot {
+    if s.settings_ui.library.mode == LibAddMode::FileRoot {
         let form = settings_card(
             "lib-form",
             vec![
@@ -541,8 +541,8 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
                         "lib-target",
                         "Folder path to index for f search",
                         "C:/Users/you/Documents",
-                        &s.lib_target,
-                        |s| &mut s.lib_target,
+                        &s.settings_ui.library.target,
+                        |s| &mut s.settings_ui.library.target,
                     ))
                     .child(
                         row()
@@ -597,7 +597,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
             .child(settings_action_button(
                 "lib-add-exclude",
                 "+ Exclude Folder",
-                s.lib_mode == LibAddMode::FileExclude,
+                s.settings_ui.library.mode == LibAddMode::FileExclude,
                 |s: &mut AppState, tx: &mut Tx| s.set_lib_mode(LibAddMode::FileExclude, tx),
             )),
     ];
@@ -646,7 +646,7 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
         .child(settings_card("files-roots-card", root_rows))
         .child(section_label("Excluded folders").key("files-label-excludes"))
         .child(settings_card("files-excludes-add-card", exclude_add_rows).mb(12.0));
-    if s.lib_mode == LibAddMode::FileExclude {
+    if s.settings_ui.library.mode == LibAddMode::FileExclude {
         let form = settings_card(
             "lib-exclude-form",
             vec![
@@ -659,8 +659,8 @@ pub(super) fn settings_files_tab(s: &AppState) -> El {
                         "lib-target",
                         "Folder path to exclude from f search",
                         "C:/flutter",
-                        &s.lib_target,
-                        |s| &mut s.lib_target,
+                        &s.settings_ui.library.target,
+                        |s| &mut s.settings_ui.library.target,
                     ))
                     .child(
                         row()

@@ -334,9 +334,9 @@ pub fn apply_demo(state: &mut AppState) {
     state.plugins.installed.clear();
     state.plugins.issues.clear();
     state.plugins.indices.clear();
-    state.settings_window_open = false;
-    state.settings_pending_focus = None;
-    state.settings_tab = crate::model::SettingsTab::General;
+    state.settings_ui.window_open = false;
+    state.settings_ui.pending_focus = None;
+    state.settings_ui.tab = crate::model::SettingsTab::General;
     state
         .clipboard
         .thumbs

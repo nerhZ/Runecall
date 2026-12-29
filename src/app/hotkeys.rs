@@ -3,19 +3,19 @@ use super::*;
 impl AppState {
     pub fn start_recording_hotkey(&mut self, target: HotkeyTarget, tx: &mut Tx) {
         self.hotkeys.recording = Some(target);
-        self.settings_notice = Some(Notice::info(
+        self.settings_ui.notice = Some(Notice::info(
             "Press a key combination (e.g. Ctrl+Shift+V), or Esc to cancel",
         ));
         // In the standalone Settings window the record button keeps focus and the app-level
         // key handler captures the chord. In the overlay fallback, capture on the query field.
-        if !self.settings_window_open {
+        if !self.settings_ui.window_open {
             tx.focus("query", false);
         }
     }
 
     pub fn cancel_recording_hotkey(&mut self, tx: &mut Tx) {
         let target = self.hotkeys.recording.take();
-        self.settings_notice = None;
+        self.settings_ui.notice = None;
         if let Some(target) = target {
             self.restore_hotkey_focus(&target, tx);
         }
@@ -30,27 +30,27 @@ impl AppState {
         self.hotkeys.recording = None;
         match &target {
             HotkeyTarget::Main => {
-                self.settings_notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
+                self.settings_ui.notice = Some(Notice::error("Toggle Runecall needs a hotkey"));
                 self.restore_hotkey_focus(&target, tx);
                 return;
             }
             HotkeyTarget::Clipboard => {
                 if let Err(err) = self.host.set_hotkey(HotkeyTarget::Clipboard, "") {
-                    self.settings_notice = Some(Notice::error(err.to_string()));
+                    self.settings_ui.notice = Some(Notice::error(err.to_string()));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
                 self.settings.clipboard_hotkey.clear();
                 if let Some(err) = self.persist_settings() {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                 } else {
-                    self.settings_notice = Some(Notice::info("Clipboard hotkey disabled"));
+                    self.settings_ui.notice = Some(Notice::info("Clipboard hotkey disabled"));
                 }
             }
             HotkeyTarget::Entry(id) => {
                 let id = id.clone();
                 if let Err(err) = self.host.set_hotkey(target.clone(), "") {
-                    self.settings_notice = Some(Notice::error(err.to_string()));
+                    self.settings_ui.notice = Some(Notice::error(err.to_string()));
                     self.restore_hotkey_focus(&target, tx);
                     return;
                 }
@@ -70,9 +70,9 @@ impl AppState {
                     self.sync_entry_hotkeys();
                 }
                 match result {
-                    Err(err) => self.settings_notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
                     Ok(()) => {
-                        self.settings_notice = Some(Notice::info(match name {
+                        self.settings_ui.notice = Some(Notice::info(match name {
                             Some(name) => format!("Hotkey cleared for {name}"),
                             None => "Hotkey cleared".to_owned(),
                         }));
@@ -303,18 +303,18 @@ impl AppState {
         let current = self.current_hotkey_for(&target);
         if current.eq_ignore_ascii_case(chord) {
             self.hotkeys.recording = None;
-            self.settings_notice = None;
+            self.settings_ui.notice = None;
             self.restore_hotkey_focus(&target, tx);
             return;
         }
         if let Some(conflict) = self.hotkey_conflict(&target, chord) {
-            self.settings_notice = Some(Notice::error(format!(
+            self.settings_ui.notice = Some(Notice::error(format!(
                 "{conflict} - try another combination"
             )));
             return;
         }
         if let Err(err) = self.host.set_hotkey(target.clone(), chord) {
-            self.settings_notice = Some(Notice::error(format!("{err} - {}", err.rebind_hint())));
+            self.settings_ui.notice = Some(Notice::error(format!("{err} - {}", err.rebind_hint())));
             return;
         }
         self.hotkeys.recording = None;
@@ -324,9 +324,9 @@ impl AppState {
                 self.settings.hotkey = chord.to_owned();
                 self.hotkeys.label = label.clone();
                 if let Some(err) = self.persist_settings() {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                 } else {
-                    self.settings_notice = Some(Notice::success(format!(
+                    self.settings_ui.notice = Some(Notice::success(format!(
                         "Runecall hotkey updated to {label} (active now)"
                     )));
                 }
@@ -334,9 +334,9 @@ impl AppState {
             HotkeyTarget::Clipboard => {
                 self.settings.clipboard_hotkey = chord.to_owned();
                 if let Some(err) = self.persist_settings() {
-                    self.settings_notice = Some(Notice::error(err));
+                    self.settings_ui.notice = Some(Notice::error(err));
                 } else {
-                    self.settings_notice = Some(Notice::success(format!(
+                    self.settings_ui.notice = Some(Notice::success(format!(
                         "Clipboard History hotkey updated to {label} (active now)"
                     )));
                 }
@@ -359,9 +359,9 @@ impl AppState {
                     self.sync_entry_hotkeys();
                 }
                 match result {
-                    Err(err) => self.settings_notice = Some(Notice::error(err)),
+                    Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
                     Ok(()) => {
-                        self.settings_notice = Some(Notice::success(match name {
+                        self.settings_ui.notice = Some(Notice::success(match name {
                             Some(name) => format!("{name} hotkey updated to {label} (active now)"),
                             None => format!("Hotkey updated to {label} (active now)"),
                         }));
@@ -381,7 +381,7 @@ impl AppState {
             return true;
         }
         let Some(chord) = shortcut_string_from_event(ev) else {
-            self.settings_notice = Some(Notice::info(if cfg!(target_os = "linux") {
+            self.settings_ui.notice = Some(Notice::info(if cfg!(target_os = "linux") {
                 "Hold a modifier (Super, Alt, Ctrl, or Shift) with another key, or Esc to cancel"
             } else {
                 "Hold a modifier (Win, Alt, Ctrl, or Shift) with another key, or Esc to cancel"

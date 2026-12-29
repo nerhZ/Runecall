@@ -622,9 +622,9 @@ fn files_settings_toggle_individual_drives_specific_folders_and_show_progress() 
     let custom = dir.path().to_string_lossy().into_owned();
     rt.update(|s, tx| {
         s.set_lib_mode(crate::app::LibAddMode::FileRoot, tx);
-        let focused = s.lib_target.focused;
-        s.lib_target = rune::TextEdit::new(custom.clone());
-        s.lib_target.focused = focused;
+        let focused = s.settings_ui.library.target.focused;
+        s.settings_ui.library.target = rune::TextEdit::new(custom.clone());
+        s.settings_ui.library.target.focused = focused;
         s.submit_library_form(tx);
     });
     rt.frame(1.0 / 60.0);
@@ -747,9 +747,9 @@ fn settings_file_option_changes_prune_stale_files_immediately() {
             crate::model::FileEntry::from_path(keep_file.clone()),
         ]);
         s.set_lib_mode(crate::app::LibAddMode::FileExclude, tx);
-        let focused = s.lib_target.focused;
-        s.lib_target = rune::TextEdit::new(noisy.to_string_lossy().into_owned());
-        s.lib_target.focused = focused;
+        let focused = s.settings_ui.library.target.focused;
+        s.settings_ui.library.target = rune::TextEdit::new(noisy.to_string_lossy().into_owned());
+        s.settings_ui.library.target.focused = focused;
         s.submit_library_form(tx);
     });
     rt.frame(1.0 / 60.0);
@@ -859,7 +859,8 @@ fn privileged_routes_require_elevation_then_merge_preserve_and_clear() {
     );
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("privileged folder"))
     );
@@ -938,7 +939,7 @@ fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
     rt.update(|s, _| s.start_privileged_file_scan());
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.file_privileged_loading);
-    assert!(rt.state.settings_notice.as_ref().is_some_and(|notice| {
+    assert!(rt.state.settings_ui.notice.as_ref().is_some_and(|notice| {
         notice.tone == NoticeTone::Error && notice.text.contains("cancelled")
     }));
 
@@ -948,7 +949,8 @@ fn privileged_route_scan_reports_cancellation_and_ignores_missing_routes() {
     assert!(host.last_privileged_scan_request().is_none());
     assert!(
         rt.state
-            .settings_notice
+            .settings_ui
+            .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("No administrator"))
     );

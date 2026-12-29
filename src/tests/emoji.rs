@@ -462,7 +462,7 @@ fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
 fn ctrl_comma_keeps_the_focused_settings_control_open() {
     let (mut rt, _host) = runtime();
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     tap_key(&mut rt, "settings-tab-eval");
     assert_eq!(rt.presented_focus_key(), Some("settings-tab-eval"));
@@ -477,11 +477,11 @@ fn ctrl_comma_keeps_the_focused_settings_control_open() {
         "Settings button clicks keep focus on the button for keyboard navigation"
     );
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
-    assert!(rt.state.settings_window_open);
+    assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.presented_focus_key(), Some("eval-save"));
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.settings_window_open);
+    assert!(!rt.state.settings_ui.window_open);
 }
 
 #[test]
